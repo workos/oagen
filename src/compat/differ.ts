@@ -193,7 +193,13 @@ export function diffSnapshots(
   // required as its type declares it (an `Omit<Pet, 'name'>` hands no
   // `name`, a `Partial<Pet>` none that is sure to be there).
   const readThrough = (field: CompatSymbol): string | undefined => {
-    seenHandedTo ??= certainOutputTypes(context?.unscopedBaseline ?? recordedBaseline, wholeBaselineTypes);
+    // The candidate is asked one thing: whether a type the field's owner is
+    // handed out amid (`Pet & Named`) still requires a member of its name.
+    seenHandedTo ??= certainOutputTypes(
+      context?.unscopedBaseline ?? recordedBaseline,
+      wholeBaselineTypes,
+      candidateTypes,
+    );
     return seenHandedTo.requiredMember(field);
   };
 
