@@ -461,7 +461,7 @@ The declared-subtype rule is untouched by this: on a field callers supply it dow
 - a class, whose properties carry no optionality;
 - a field whose optionality is not recorded: a Python `TypedDict`'s key, a PHP property declared in the class body, and every field of a baseline written before the snapshot recorded `optional`. Against such a baseline, no fork or rename of a field callers supply is downgraded until the baseline is extracted again;
 - a policy that does not state `parameterTypesAreStructural`, which is what says how the language accepts a value: the `policies` of a baseline written before the key, where `compat-diff` takes its policy from the baseline;
-- in Node, everything a retyped parameter is not credited for: a type with an index or a call signature or one that does not say (`hasUnlistedMembers`, which no type of a baseline written before the key states), a type that extends an instantiation, the SDK's own generic around the name (`Sink<Owner>` → `Sink<OwnerWithCode>`);
+- in Node, everything a retyped parameter is not credited for: a type with an index or a call signature or one that does not say (`hasUnlistedMembers`, which no type of a baseline written before the key states), a type that extends an instantiation, the SDK's own generic around the name (`Sink<Owner>` → `Sink<OwnerWithCode>`), and a name the SDK declares itself that the two fields do not list with the same text (`localNames`: `owner: Owner` in a module that keeps an interface `Owner` to itself is not the exported `Owner` whose fields the new type has);
 - in the other languages, a type the snapshot lists no fields for: a type alias recorded by name only, a type that extends one the snapshot does not record the same way.
 
 ### Example: schema fork

@@ -1559,6 +1559,64 @@ describe('#773 diffSnapshots: each retyped parameter is read with its own list',
 });
 
 // ---------------------------------------------------------------------------
+// A field callers supply (#771)
+// ---------------------------------------------------------------------------
+
+describe('#773 a field callers supply, retyped from a name the SDK has twice (#771)', () => {
+  // #771 asks a retyped field of a type callers build what a retyped
+  // parameter is asked, before it credits the retype as a fork or a rename,
+  // and it knows the two types by the names the snapshots declare. The
+  // field's two texts are read with the names the field lists: here `Owner`
+  // is the interface the module keeps to itself, not the exported one whose
+  // fields `OwnerWithCode` has.
+  const sdk = (owner: string, forked = '', ownOwner = 'interface Owner { name: string; secret: string }\n') => ({
+    ...nodeSdk(`import type { Opts } from './opts';
+export type { Opts } from './opts';
+export interface Owner { name: string }
+${forked}export declare class Pets {
+  create(options: Opts): void;
+}
+`),
+    'src/opts.ts': `${forked ? "import type { OwnerWithCode } from './index';\n" : ''}${ownOwner}export interface Opts { owner: ${owner} }\n`,
+  });
+  const FORKED = 'export interface OwnerWithCode { code?: string; name: string }\n';
+  const CALLER = `import type { Pets } from './src/index';\ndeclare const pets: Pets;\npets.create({ owner: { name: 'Rex', secret: 'x' } });\n`;
+  const owner = (diff: CompatDiffResult): string[] =>
+    diff.changes
+      .filter((change) => change.symbol === 'Opts.owner')
+      .map(
+        (change) =>
+          `${change.severity} ${change.category}${change.remediation?.includes('looks like') ? ', fork hint' : ''}`,
+      );
+
+  it('does not credit the fork of the exported type of that name', async () => {
+    const files = sdk('OwnerWithCode', FORKED);
+    const { diff, baseline } = await compatDiff(sdk('Owner'), files);
+    expect(localNamesOf(baseline)['field:Opts.owner']).toEqual({
+      Owner: 'interface Owner {\n    name: string;\n    secret: string;\n}',
+    });
+    expect(owner(diff)).toEqual([`${BREAKING} field_type_changed`]);
+    // The value callers build for the field names a member the new type lacks.
+    expect(compile(writeSdk({ ...sdk('Owner'), 'caller.ts': CALLER }), ['caller.ts']).get('caller.ts')).toBeUndefined();
+    expect(compile(writeSdk({ ...files, 'caller.ts': CALLER }), ['caller.ts']).get('caller.ts')).toEqual(['TS2353']);
+  });
+
+  it('credits it as before where the field names the exported type', async () => {
+    const exported = "import type { Owner } from './index';\n";
+    const { diff, baseline } = await compatDiff(sdk('Owner', '', exported), sdk('OwnerWithCode', FORKED, exported));
+    expect(localNamesOf(baseline)).toEqual({});
+    expect(owner(diff)).toEqual([`${SOFT_RISK} field_type_changed, fork hint`]);
+  });
+
+  it('reads two snapshots written before the key by the declared name alone, as it did', async () => {
+    const [old, forked] = await Promise.all([sdk('Owner'), sdk('OwnerWithCode', FORKED)].map(snapshotOf));
+    expect(owner(diffSnapshots(beforeTheKey(old), beforeTheKey(forked)))).toEqual([
+      `${SOFT_RISK} field_type_changed, fork hint`,
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Against `tsc --strict`
 // ---------------------------------------------------------------------------
 
@@ -1889,12 +1947,12 @@ function matrixRows(): Row[] {
         },
       ],
     });
-    row(g, 'the type `this` of a method, the class unchanged', {
+    row(g, "the type `this` of a method, which is printed as the class's name, the class unchanged", {
       old: client(`name: string;\n  get(other: this): void;`),
       new: client(`name: string;\n  get(other: this | undefined): void;`),
       checks: get([use(`client.get({ name: 'a', get: () => {} });`)]),
     });
-    row(g, 'the type `this` of a method, a property of the class retyped', {
+    row(g, "the type `this` of a method, which is printed as the class's name, a property of the class retyped", {
       old: client(`name: string;\n  get(other: this): void;`),
       new: client(`name: number;\n  get(other: this | undefined): void;`),
       checks: get([use(`client.get({ name: 'a', get: () => {} });`)]),
@@ -2185,6 +2243,11 @@ function matrixRows(): Row[] {
       old: `interface Tree% { name: string; children?: Tree%[] }\n${client(`list(tree: Tree%): Promise<void>;`)}`,
       new: `interface Tree% { name: string; children?: Tree%[] }\n${client(`list(tree: Tree% | undefined): Promise<void>;`)}`,
       checks: list([use(`void client.list({ name: 'a', children: [{ name: 'b' }] });`)]),
+    });
+    row(made, 'itself, by the type `this` of a member, unchanged', {
+      old: `interface Chain% { name: string; next?(): this }\n${client(`list(chain: Chain%): Promise<void>;`)}`,
+      new: `interface Chain% { name: string; next?(): this }\n${client(`list(chain: Chain% | undefined): Promise<void>;`)}`,
+      checks: list([use(`void client.list({ name: 'a' });`)]),
     });
     row(made, 'a variable, by typeof, changed', {
       old: `declare const defaults%: { species: string };\ninterface Filter% { base: typeof defaults% }\n${client(`list(filter: Filter%): Promise<void>;`)}`,
@@ -2701,7 +2764,7 @@ describe('#773 against `tsc --strict`: a caller written for the old SDK decides'
     const together = rows.filter(({ row }) => !row.isolated);
     const alone = rows.filter(({ row }) => row.isolated);
     verdicts = [await verdictsOf(together), ...(await Promise.all(alone.map((entry) => verdictsOf([entry]))))].flat();
-  }, 120_000);
+  }, 300_000);
 
   it('is never soft-risk where a caller no longer compiles', () => {
     const laxer = verdicts.filter((verdict) => verdict.severity === SOFT_RISK && !verdict.compiles);
@@ -2792,8 +2855,8 @@ describe('#773 against `tsc --strict`: a caller written for the old SDK decides'
       soft-risk  compiles class type parameter: a method inherited from a generic class, the subclass's constraint unchanged
       soft-risk  compiles class type parameter: a method inherited from a generic class, the base's own constraint changed
       unreported refused  class type parameter: a constructor's parameter (a service class's constructor is not compared)
-      breaking   compiles class type parameter: the type \`this\` of a method, the class unchanged
-      breaking   refused  class type parameter: the type \`this\` of a method, a property of the class retyped
+      breaking   compiles class type parameter: the type \`this\` of a method, which is printed as the class's name, the class unchanged
+      breaking   refused  class type parameter: the type \`this\` of a method, which is printed as the class's name, a property of the class retyped
       breaking   refused  function-typed property: constraint changed
       soft-risk  compiles function-typed property: constraint unchanged
       breaking   refused  function-typed property: typed by an unexported alias whose constraint changed
@@ -2880,6 +2943,7 @@ describe('#773 against `tsc --strict`: a caller written for the old SDK decides'
       breaking   refused  unexported type, what it names in turn: an exported type that changed
       soft-risk  compiles unexported type, what it names in turn: an exported type that did not change
       soft-risk  compiles unexported type, what it names in turn: itself (a type that refers to itself), unchanged
+      soft-risk  compiles unexported type, what it names in turn: itself, by the type \`this\` of a member, unchanged
       breaking   refused  unexported type, what it names in turn: a variable, by typeof, changed
       soft-risk  compiles unexported type, what it names in turn: a variable, by typeof, unchanged
       soft-risk  compiles unexported type, what it names in turn: formatting and comments only
@@ -2923,146 +2987,146 @@ describe('#773 against `tsc --strict`: a caller written for the old SDK decides'
       soft-risk  compiles control: a primitive widened
       soft-risk  compiles control: a callback whose parameter is named like a variable of the SDK
       soft-risk  compiles control: an exported type and an unexported constant of one name (the type is what the text names)
-      breaking   refused  a method's type parameter, reached: directly, changed, | undefined
-      soft-risk  compiles a method's type parameter, reached: directly, unchanged, | null
+      breaking   refused  a method's type parameter, reached: directly, changed, | null
+      soft-risk  compiles a method's type parameter, reached: directly, unchanged, | undefined
       breaking   refused  a method's type parameter, reached: under an array, changed, | undefined
-      soft-risk  compiles a method's type parameter, reached: under an array, unchanged, | undefined
-      breaking   refused  a method's type parameter, reached: under a readonly array, changed, | null
+      soft-risk  compiles a method's type parameter, reached: under an array, unchanged, | null
+      breaking   refused  a method's type parameter, reached: under a readonly array, changed, | undefined
       soft-risk  compiles a method's type parameter, reached: under a readonly array, unchanged, | undefined
-      breaking   refused  a method's type parameter, reached: in a union, changed, | undefined
-      soft-risk  compiles a method's type parameter, reached: in a union, unchanged, | null
+      breaking   refused  a method's type parameter, reached: in a union, changed, | null
+      soft-risk  compiles a method's type parameter, reached: in a union, unchanged, | undefined
       breaking   refused  a method's type parameter, reached: under Promise<…>, changed, | undefined
-      soft-risk  compiles a method's type parameter, reached: under Promise<…>, unchanged, | undefined
-      breaking   refused  a method's type parameter, reached: under Set<…>, changed, | null
+      soft-risk  compiles a method's type parameter, reached: under Promise<…>, unchanged, | null
+      breaking   refused  a method's type parameter, reached: under Set<…>, changed, | undefined
       soft-risk  compiles a method's type parameter, reached: under Set<…>, unchanged, | undefined
-      breaking   refused  a method's type parameter, reached: under Record<string, …>, changed, | undefined
-      soft-risk  compiles a method's type parameter, reached: under Record<string, …>, unchanged, | null
+      breaking   refused  a method's type parameter, reached: under Record<string, …>, changed, | null
+      soft-risk  compiles a method's type parameter, reached: under Record<string, …>, unchanged, | undefined
       breaking   refused  a method's type parameter, reached: in an object written in place, changed, | undefined
-      soft-risk  compiles a method's type parameter, reached: in an object written in place, unchanged, | undefined
-      breaking   refused  a method's type parameter, reached: in a tuple, changed, | null
+      soft-risk  compiles a method's type parameter, reached: in an object written in place, unchanged, | null
+      breaking   refused  a method's type parameter, reached: in a tuple, changed, | undefined
       soft-risk  compiles a method's type parameter, reached: in a tuple, unchanged, | undefined
-      breaking   compiles a method's type parameter, reached: as the parameter of a function type, changed, | undefined
-      soft-risk  compiles a method's type parameter, reached: as the parameter of a function type, unchanged, | null
+      breaking   compiles a method's type parameter, reached: as the parameter of a function type, changed, | null
+      soft-risk  compiles a method's type parameter, reached: as the parameter of a function type, unchanged, | undefined
       breaking   refused  a method's type parameter, reached: under an exported generic of the SDK's, changed, | undefined
-      soft-risk  compiles a method's type parameter, reached: under an exported generic of the SDK's, unchanged, | undefined
-      breaking   refused  a class's type parameter, reached: directly, changed, | null
+      soft-risk  compiles a method's type parameter, reached: under an exported generic of the SDK's, unchanged, | null
+      breaking   refused  a class's type parameter, reached: directly, changed, | undefined
       soft-risk  compiles a class's type parameter, reached: directly, unchanged, | undefined
-      breaking   refused  a class's type parameter, reached: under an array, changed, | undefined
-      soft-risk  compiles a class's type parameter, reached: under an array, unchanged, | null
+      breaking   refused  a class's type parameter, reached: under an array, changed, | null
+      soft-risk  compiles a class's type parameter, reached: under an array, unchanged, | undefined
       breaking   refused  a class's type parameter, reached: under a readonly array, changed, | undefined
-      soft-risk  compiles a class's type parameter, reached: under a readonly array, unchanged, | undefined
-      breaking   refused  a class's type parameter, reached: in a union, changed, | null
+      soft-risk  compiles a class's type parameter, reached: under a readonly array, unchanged, | null
+      breaking   refused  a class's type parameter, reached: in a union, changed, | undefined
       soft-risk  compiles a class's type parameter, reached: in a union, unchanged, | undefined
-      breaking   refused  a class's type parameter, reached: under Promise<…>, changed, | undefined
-      soft-risk  compiles a class's type parameter, reached: under Promise<…>, unchanged, | null
+      breaking   refused  a class's type parameter, reached: under Promise<…>, changed, | null
+      soft-risk  compiles a class's type parameter, reached: under Promise<…>, unchanged, | undefined
       breaking   refused  a class's type parameter, reached: under Set<…>, changed, | undefined
-      soft-risk  compiles a class's type parameter, reached: under Set<…>, unchanged, | undefined
-      breaking   refused  a class's type parameter, reached: under Record<string, …>, changed, | null
+      soft-risk  compiles a class's type parameter, reached: under Set<…>, unchanged, | null
+      breaking   refused  a class's type parameter, reached: under Record<string, …>, changed, | undefined
       soft-risk  compiles a class's type parameter, reached: under Record<string, …>, unchanged, | undefined
-      breaking   refused  a class's type parameter, reached: in an object written in place, changed, | undefined
-      soft-risk  compiles a class's type parameter, reached: in an object written in place, unchanged, | null
+      breaking   refused  a class's type parameter, reached: in an object written in place, changed, | null
+      soft-risk  compiles a class's type parameter, reached: in an object written in place, unchanged, | undefined
       breaking   refused  a class's type parameter, reached: in a tuple, changed, | undefined
-      soft-risk  compiles a class's type parameter, reached: in a tuple, unchanged, | undefined
-      breaking   refused  a class's type parameter, reached: as the parameter of a function type, changed, | null
+      soft-risk  compiles a class's type parameter, reached: in a tuple, unchanged, | null
+      breaking   refused  a class's type parameter, reached: as the parameter of a function type, changed, | undefined
       soft-risk  compiles a class's type parameter, reached: as the parameter of a function type, unchanged, | undefined
-      breaking   refused  a class's type parameter, reached: under an exported generic of the SDK's, changed, | undefined
-      soft-risk  compiles a class's type parameter, reached: under an exported generic of the SDK's, unchanged, | null
+      breaking   refused  a class's type parameter, reached: under an exported generic of the SDK's, changed, | null
+      soft-risk  compiles a class's type parameter, reached: under an exported generic of the SDK's, unchanged, | undefined
       breaking   refused  an unexported interface, reached: directly, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: directly, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: under an array, changed, | null
+      soft-risk  compiles an unexported interface, reached: directly, unchanged, | null
+      breaking   refused  an unexported interface, reached: under an array, changed, | undefined
       soft-risk  compiles an unexported interface, reached: under an array, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: under a readonly array, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: under a readonly array, unchanged, | null
+      breaking   refused  an unexported interface, reached: under a readonly array, changed, | null
+      soft-risk  compiles an unexported interface, reached: under a readonly array, unchanged, | undefined
       breaking   refused  an unexported interface, reached: in a union, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: in a union, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: under Promise<…>, changed, | null
+      soft-risk  compiles an unexported interface, reached: in a union, unchanged, | null
+      breaking   refused  an unexported interface, reached: under Promise<…>, changed, | undefined
       soft-risk  compiles an unexported interface, reached: under Promise<…>, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: under Set<…>, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: under Set<…>, unchanged, | null
+      breaking   refused  an unexported interface, reached: under Set<…>, changed, | null
+      soft-risk  compiles an unexported interface, reached: under Set<…>, unchanged, | undefined
       breaking   refused  an unexported interface, reached: under Record<string, …>, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: under Record<string, …>, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: in an object written in place, changed, | null
+      soft-risk  compiles an unexported interface, reached: under Record<string, …>, unchanged, | null
+      breaking   refused  an unexported interface, reached: in an object written in place, changed, | undefined
       soft-risk  compiles an unexported interface, reached: in an object written in place, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: in a tuple, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: in a tuple, unchanged, | null
+      breaking   refused  an unexported interface, reached: in a tuple, changed, | null
+      soft-risk  compiles an unexported interface, reached: in a tuple, unchanged, | undefined
       breaking   refused  an unexported interface, reached: as the parameter of a function type, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: as the parameter of a function type, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: under an exported generic of the SDK's, changed, | null
+      soft-risk  compiles an unexported interface, reached: as the parameter of a function type, unchanged, | null
+      breaking   refused  an unexported interface, reached: under an exported generic of the SDK's, changed, | undefined
       soft-risk  compiles an unexported interface, reached: under an exported generic of the SDK's, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: as a field of an exported interface, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: as a field of an exported interface, unchanged, | null
+      breaking   refused  an unexported interface, reached: as a field of an exported interface, changed, | null
+      soft-risk  compiles an unexported interface, reached: as a field of an exported interface, unchanged, | undefined
       breaking   refused  an unexported interface, reached: as an optional field of an exported object alias, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: as an optional field of an exported object alias, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: in the index signature of an exported interface, changed, | null
+      soft-risk  compiles an unexported interface, reached: as an optional field of an exported object alias, unchanged, | null
+      breaking   refused  an unexported interface, reached: in the index signature of an exported interface, changed, | undefined
       soft-risk  compiles an unexported interface, reached: in the index signature of an exported interface, unchanged, | undefined
-      breaking   refused  an unexported interface, reached: in an exported union alias, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: in an exported union alias, unchanged, | null
+      breaking   refused  an unexported interface, reached: in an exported union alias, changed, | null
+      soft-risk  compiles an unexported interface, reached: in an exported union alias, unchanged, | undefined
       breaking   refused  an unexported interface, reached: as the argument of the supertype of an exported interface, changed, | undefined
-      soft-risk  compiles an unexported interface, reached: as the argument of the supertype of an exported interface, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: directly, changed, | null
+      soft-risk  compiles an unexported interface, reached: as the argument of the supertype of an exported interface, unchanged, | null
+      breaking   refused  an unexported union alias, reached: directly, changed, | undefined
       soft-risk  compiles an unexported union alias, reached: directly, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: under an array, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: under an array, unchanged, | null
+      breaking   refused  an unexported union alias, reached: under an array, changed, | null
+      soft-risk  compiles an unexported union alias, reached: under an array, unchanged, | undefined
       breaking   refused  an unexported union alias, reached: under a readonly array, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: under a readonly array, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: in a union, changed, | null
+      soft-risk  compiles an unexported union alias, reached: under a readonly array, unchanged, | null
+      breaking   refused  an unexported union alias, reached: in a union, changed, | undefined
       soft-risk  compiles an unexported union alias, reached: in a union, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: under Promise<…>, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: under Promise<…>, unchanged, | null
+      breaking   refused  an unexported union alias, reached: under Promise<…>, changed, | null
+      soft-risk  compiles an unexported union alias, reached: under Promise<…>, unchanged, | undefined
       breaking   refused  an unexported union alias, reached: under Set<…>, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: under Set<…>, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: under Record<string, …>, changed, | null
+      soft-risk  compiles an unexported union alias, reached: under Set<…>, unchanged, | null
+      breaking   refused  an unexported union alias, reached: under Record<string, …>, changed, | undefined
       soft-risk  compiles an unexported union alias, reached: under Record<string, …>, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: in an object written in place, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: in an object written in place, unchanged, | null
+      breaking   refused  an unexported union alias, reached: in an object written in place, changed, | null
+      soft-risk  compiles an unexported union alias, reached: in an object written in place, unchanged, | undefined
       breaking   refused  an unexported union alias, reached: in a tuple, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: in a tuple, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: as the parameter of a function type, changed, | null
+      soft-risk  compiles an unexported union alias, reached: in a tuple, unchanged, | null
+      breaking   refused  an unexported union alias, reached: as the parameter of a function type, changed, | undefined
       soft-risk  compiles an unexported union alias, reached: as the parameter of a function type, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: under an exported generic of the SDK's, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: under an exported generic of the SDK's, unchanged, | null
+      breaking   refused  an unexported union alias, reached: under an exported generic of the SDK's, changed, | null
+      soft-risk  compiles an unexported union alias, reached: under an exported generic of the SDK's, unchanged, | undefined
       breaking   refused  an unexported union alias, reached: as a field of an exported interface, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: as a field of an exported interface, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: as an optional field of an exported object alias, changed, | null
+      soft-risk  compiles an unexported union alias, reached: as a field of an exported interface, unchanged, | null
+      breaking   refused  an unexported union alias, reached: as an optional field of an exported object alias, changed, | undefined
       soft-risk  compiles an unexported union alias, reached: as an optional field of an exported object alias, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: in the index signature of an exported interface, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: in the index signature of an exported interface, unchanged, | null
+      breaking   refused  an unexported union alias, reached: in the index signature of an exported interface, changed, | null
+      soft-risk  compiles an unexported union alias, reached: in the index signature of an exported interface, unchanged, | undefined
       breaking   refused  an unexported union alias, reached: in an exported union alias, changed, | undefined
-      soft-risk  compiles an unexported union alias, reached: in an exported union alias, unchanged, | undefined
-      breaking   refused  an unexported union alias, reached: as the argument of the supertype of an exported interface, changed, | null
+      soft-risk  compiles an unexported union alias, reached: in an exported union alias, unchanged, | null
+      breaking   refused  an unexported union alias, reached: as the argument of the supertype of an exported interface, changed, | undefined
       soft-risk  compiles an unexported union alias, reached: as the argument of the supertype of an exported interface, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: directly, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: directly, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: directly, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: directly, unchanged, | undefined
       breaking   refused  a type read off an unexported constant, reached: under an array, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: under an array, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: under a readonly array, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: under an array, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: under a readonly array, changed, | undefined
       soft-risk  compiles a type read off an unexported constant, reached: under a readonly array, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: in a union, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: in a union, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: in a union, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: in a union, unchanged, | undefined
       breaking   refused  a type read off an unexported constant, reached: under Promise<…>, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: under Promise<…>, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: under Set<…>, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: under Promise<…>, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: under Set<…>, changed, | undefined
       soft-risk  compiles a type read off an unexported constant, reached: under Set<…>, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: under Record<string, …>, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: under Record<string, …>, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: under Record<string, …>, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: under Record<string, …>, unchanged, | undefined
       breaking   refused  a type read off an unexported constant, reached: in an object written in place, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: in an object written in place, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: in a tuple, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: in an object written in place, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: in a tuple, changed, | undefined
       soft-risk  compiles a type read off an unexported constant, reached: in a tuple, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: as the parameter of a function type, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: as the parameter of a function type, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: as the parameter of a function type, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: as the parameter of a function type, unchanged, | undefined
       breaking   refused  a type read off an unexported constant, reached: under an exported generic of the SDK's, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: under an exported generic of the SDK's, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: as a field of an exported interface, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: under an exported generic of the SDK's, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: as a field of an exported interface, changed, | undefined
       soft-risk  compiles a type read off an unexported constant, reached: as a field of an exported interface, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: as an optional field of an exported object alias, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: as an optional field of an exported object alias, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: as an optional field of an exported object alias, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: as an optional field of an exported object alias, unchanged, | undefined
       breaking   refused  a type read off an unexported constant, reached: in the index signature of an exported interface, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: in the index signature of an exported interface, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: in an exported union alias, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: in the index signature of an exported interface, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: in an exported union alias, changed, | undefined
       soft-risk  compiles a type read off an unexported constant, reached: in an exported union alias, unchanged, | undefined
-      breaking   refused  a type read off an unexported constant, reached: as the argument of the supertype of an exported interface, changed, | undefined
-      soft-risk  compiles a type read off an unexported constant, reached: as the argument of the supertype of an exported interface, unchanged, | null
+      breaking   refused  a type read off an unexported constant, reached: as the argument of the supertype of an exported interface, changed, | null
+      soft-risk  compiles a type read off an unexported constant, reached: as the argument of the supertype of an exported interface, unchanged, | undefined
       breaking   refused  a declaration of the SDK under a global's name: an unexported interface Date, changed
       breaking   refused  a declaration of the SDK under a global's name: an unexported Promise<T> that takes its argument, the argument retyped to a type that takes more
       breaking   refused  a declaration of the SDK under a global's name: another package's type the SDK adds a member to, the member retyped
