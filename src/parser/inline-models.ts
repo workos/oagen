@@ -6515,7 +6515,11 @@ function buildMergedModel(name: string, merged: MergedAllOf, componentSchemas?: 
  * pattern, as `true` does; a `$ref` to `{}` types them `unknown` on its
  * own, as `{}` does; and a `$ref` to a schema with a keyword — a typed
  * component, one that only annotates (`{ description }`) — is the value
- * schema, the reference itself, typed as any `$ref` is.
+ * schema, the reference itself, typed as any `$ref` is. So is a `$ref`
+ * with a keyword written beside it in an OAS 3.1 document, which reads the
+ * keyword with the `$ref`: `{ $ref: Any, description: 'Extra keys.' }` is
+ * a schema with a keyword there, and the `true` it names in an OAS 3.0
+ * document, which reads nothing beside a `$ref` (`namedSchema`).
  */
 export function mapValueSchema(
   schema: SchemaObject,

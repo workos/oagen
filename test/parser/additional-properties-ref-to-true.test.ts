@@ -24,7 +24,10 @@ import type { ApiSpec, TypeRef } from '../../src/ir/types.js';
  * JSON Pointer walk that mirrors both) now read a `$ref` there as the
  * schema it names (`namedSchema`, the walk #746's `isDeclaredProperty`
  * answers from) and then decide as they decide for that schema written in
- * its place.
+ * its place. A keyword written beside the `$ref` is read by the document's
+ * version: with the `$ref` in an OAS 3.1 document, where such a `$ref` is a
+ * schema with a keyword and stays the reference it was, and not at all in
+ * an OAS 3.0 one (review of #777).
  */
 
 /** One directory for every document this file writes, each under a name of its own. */
@@ -507,7 +510,9 @@ function positions(openapi: Version): Record<'written' | 'pointer', Array<[strin
  * nothing but what is written as `additionalProperties`: the component, an
  * alias of it, a chain of aliases, a property and an
  * `additionalProperties` written so for a JSON Pointer to name, and a
- * property written as a `$ref` to it.
+ * property written as a `$ref` to it; an alias and a property that write
+ * a keyword beside their `$ref` to it (`NamedNoted`, `Holder.noted`), and
+ * `Note`, a component that only annotates, to hold such a `$ref` to.
  */
 const naming = (value: unknown): Doc => ({
   Named: value,
@@ -517,22 +522,54 @@ const naming = (value: unknown): Doc => ({
   N3: ref('N2'),
   N4: ref('N3'),
   N5: ref('N4'),
-  Holder: { type: 'object', properties: { held: string, direct: value, byRef: ref('Named') } },
+  NamedNoted: { ...ref('Named'), description: 'Beside.' },
+  Note: { description: 'Beside.' },
+  Holder: {
+    type: 'object',
+    properties: {
+      held: string,
+      direct: value,
+      byRef: ref('Named'),
+      noted: { ...ref('Named'), description: 'Beside.' },
+    },
+  },
   Open: { type: 'object', properties: { id: string }, additionalProperties: value },
 });
 
-/** Every form of a `$ref` that leads to `Named`: what is written, and whether the components come first. */
+/**
+ * Every form of a `$ref` that leads to `Named` with nothing written beside
+ * a `$ref` on the way: what is written, and whether the components come
+ * first.
+ */
 const FORMS: ReadonlyArray<readonly [label: string, written: unknown, first?: boolean]> = [
   ['a `$ref` to the component', ref('Named')],
   ['the same, the components written first', ref('Named'), true],
   ['a `$ref` to an alias of it', ref('NamedAlias')],
   ['the alias, the components written first', ref('NamedAlias'), true],
   ['a chain of six `$ref`s', ref('N5')],
-  ['a `$ref` with a description beside it', { ...ref('Named'), description: 'Beside.' }],
-  ['a `$ref` with a `type` beside it', { ...ref('Named'), type: 'integer' }],
   ['a JSON Pointer to a property written so', at('Holder/properties/direct')],
   ['a JSON Pointer to a property that is a `$ref` to it', at('Holder/properties/byRef')],
   ['a JSON Pointer to an `additionalProperties` written so', at('Open/additionalProperties')],
+];
+
+/**
+ * Every form of a `$ref` that leads to `Named` with a keyword written
+ * beside a `$ref` on the way: beside the `$ref` written as
+ * `additionalProperties`, or beside the `$ref` of an alias or a property
+ * the chain goes through. `pointer` marks the forms that are a JSON
+ * Pointer themselves, which is typed as one where the `$ref` is typed.
+ */
+const BESIDE: ReadonlyArray<readonly [label: string, written: unknown, pointer?: boolean]> = [
+  ['a description beside the `$ref`', { ...ref('Named'), description: 'Beside.' }],
+  ['`deprecated` beside the `$ref`', { ...ref('Named'), deprecated: true }],
+  ['a `type` beside the `$ref`', { ...ref('Named'), type: 'integer' }],
+  ['a `format` beside the `$ref`', { ...ref('Named'), format: 'int32' }],
+  ['an `x-*` key beside the `$ref`', { ...ref('Named'), 'x-internal': true }],
+  ['`$comment` beside the `$ref`', { ...ref('Named'), $comment: 'Beside.' }],
+  ['a `summary` beside the `$ref`', { ...ref('Named'), summary: 'Beside.' }],
+  ['an alias that writes a description beside its `$ref`', ref('NamedNoted')],
+  ['a JSON Pointer to a property that writes a description beside its `$ref`', at('Holder/properties/noted')],
+  ['a JSON Pointer with a description beside it', { ...at('Holder/properties/direct'), description: 'Beside.' }, true],
 ];
 
 // ---------------------------------------------------------------------------
@@ -658,6 +695,44 @@ describe.each(VERSIONS)('#767 `additionalProperties` written as a `$ref`, OpenAP
 
   it('is the `{}` it names at every position, by every form of the `$ref`', async () => {
     await expectReadAsWritten({});
+  }, 120_000);
+
+  it('reads a keyword written beside a `$ref` on the way by the document’s version, at every position', async () => {
+    // OAS 3.1 applies a keyword beside a `$ref` with it, so the `$ref` is a schema with a keyword and stays the
+    // reference it was: it reads as a `$ref` to a component that only annotates does (`Note`), whichever key
+    // stands beside it and whatever the `$ref` leads to. OAS 3.0 reads nothing beside a `$ref`, so there it is
+    // the schema it names, read as that schema written in its place.
+    const later = openapi !== '3.0.3';
+    for (const [value, forms] of [
+      [true, BESIDE],
+      [{}, [BESIDE[0]!, BESIDE[2]!, BESIDE[7]!, BESIDE[9]!]],
+    ] as const) {
+      for (const [position, build] of table) {
+        const expected = await read(withSchemas(build(later ? ref('Note') : value), naming(value)));
+        for (const [form, written_, pointer] of forms) {
+          const label = `${position}: ${form}, to ${JSON.stringify(value)}`;
+          const reading = await read(withSchemas(build(written_), naming(value)));
+          expect(reading.spec, label).toEqual(expected.spec);
+          // A JSON Pointer that is typed is settled, and reported where it lands on no schema, as any pointer is.
+          if (!(later && pointer)) expect(reading.warnings, label).toEqual(expected.warnings);
+          expect(danglingReferences(reading.spec), label).toEqual([]);
+        }
+      }
+    }
+  }, 240_000);
+
+  it('reads a `$ref` to `false` as that `false` whatever is written beside it, in both versions (#746)', async () => {
+    for (const [position, build] of table) {
+      const inline = await read(withSchemas(build(false), naming(false)));
+      for (const written_ of [
+        { ...ref('Named'), description: 'Beside.' },
+        { ...ref('Named'), type: 'integer' },
+        ref('NamedNoted'),
+      ]) {
+        const reading = await read(withSchemas(build(written_), naming(false)));
+        expect(reading.spec, `${position}: ${JSON.stringify(written_)}`).toEqual(inline.spec);
+      }
+    }
   }, 120_000);
 
   it('types every position as the schema written there types it', async () => {
@@ -880,6 +955,118 @@ describe.each(VERSIONS)('#767 `additionalProperties` written as a `$ref`, OpenAP
       }
     }
   }, 120_000);
+});
+
+describe('#767 a keyword written beside the `$ref` (review of #777)', () => {
+  const document = (X: unknown, openapi: Version) => ({
+    openapi,
+    info: { title: 'Repro', version: '1.0.0' },
+    paths: {
+      '/pets/{petId}': {
+        get: {
+          operationId: 'getPet',
+          parameters: [{ name: 'petId', in: 'path', required: true, schema: string }],
+          responses: { '200': { description: 'OK', ...json(ref('Pet')) } },
+        },
+      },
+    },
+    components: {
+      schemas: {
+        Any: true,
+        Empty: {},
+        Never: false,
+        Note: { description: 'Extra keys.' },
+        AnyNoted: { ...ref('Any'), description: 'Extra keys.' },
+        Pet: {
+          type: 'object',
+          properties: {
+            name: string,
+            tags: { type: 'object', patternProperties: { '^x-': string }, additionalProperties: X },
+          },
+          additionalProperties: X,
+        },
+      },
+    },
+  });
+  const noted = { ...ref('Any'), description: 'Extra keys.' };
+  const spellings: ReadonlyArray<readonly [string, unknown]> = [
+    ['{ description }', { description: 'Extra keys.' }],
+    ['{ $ref: Note }', ref('Note')],
+    ['{ $ref: Any, description }', noted],
+    ['{ $ref: AnyNoted }', ref('AnyNoted')],
+    ['{ $ref: Any, deprecated: true }', { ...ref('Any'), deprecated: true }],
+    ['{ $ref: Any, x-internal: true }', { ...ref('Any'), 'x-internal': true }],
+    ['{ $ref: Any, $comment }', { ...ref('Any'), $comment: 'Extra keys.' }],
+    ['{ $ref: Empty, description }', { ...ref('Empty'), description: 'Extra keys.' }],
+    ['{ type: integer }', { type: 'integer' }],
+    ['{ $ref: Any, type: integer }', { ...ref('Any'), type: 'integer' }],
+    ['{ $ref: Any }', ref('Any')],
+    ['{ $ref: Empty }', ref('Empty')],
+    ['{ $ref: Never, description }', { ...ref('Never'), description: 'Extra keys.' }],
+  ];
+
+  it('keeps the catch-all field and the values on OAS 3.1, and is the schema the `$ref` names on OAS 3.0', async () => {
+    const lines: string[] = [];
+    for (const openapi of VERSIONS) {
+      for (const [label, X] of spellings) {
+        const reading = await read(document(X, openapi));
+        expect(reading.warnings, `${openapi} ${label}`).toEqual([]);
+        lines.push(`${openapi} ${label}: ${render(reading.spec)}`);
+      }
+    }
+    // The reviewer's rows. On OAS 3.1.0 every `$ref` with a key beside it reads as `{ description }` and
+    // `{ $ref: Note }` do, as on the base; before the review it read as `{ $ref: Any }` does (`Pet { name?:
+    // string, tags?: map<string> }`). A `type` beside the `$ref` keeps the field too; that the reference is
+    // then typed `unknown`, not `integer`, is the type builder's reading of a `$ref`, on the base and here.
+    // On OAS 3.0.3 nothing beside a `$ref` is read, so each is the `true` or the `{}` it names.
+    expect(lines.join('\n')).toMatchInlineSnapshot(`
+      "3.1.0 { description }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { $ref: Note }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { $ref: Any, description }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { $ref: AnyNoted }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { $ref: Any, deprecated: true }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { $ref: Any, x-internal: true }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { $ref: Any, $comment }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { $ref: Empty, description }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { type: integer }: Pet { name?: string, tags?: map<integer>, additionalProperties?: map<integer> }
+      3.1.0 { $ref: Any, type: integer }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { $ref: Any }: Pet { name?: string, tags?: map<string> }
+      3.1.0 { $ref: Empty }: Pet { name?: string, tags?: map<unknown> }
+      3.1.0 { $ref: Never, description }: Pet { name?: string, tags?: map<string> }
+      3.0.3 { description }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.0.3 { $ref: Note }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.0.3 { $ref: Any, description }: Pet { name?: string, tags?: map<string> }
+      3.0.3 { $ref: AnyNoted }: Pet { name?: string, tags?: map<string> }
+      3.0.3 { $ref: Any, deprecated: true }: Pet { name?: string, tags?: map<string> }
+      3.0.3 { $ref: Any, x-internal: true }: Pet { name?: string, tags?: map<string> }
+      3.0.3 { $ref: Any, $comment }: Pet { name?: string, tags?: map<string> }
+      3.0.3 { $ref: Empty, description }: Pet { name?: string, tags?: map<unknown> }
+      3.0.3 { type: integer }: Pet { name?: string, tags?: map<integer>, additionalProperties?: map<integer> }
+      3.0.3 { $ref: Any, type: integer }: Pet { name?: string, tags?: map<string> }
+      3.0.3 { $ref: Any }: Pet { name?: string, tags?: map<string> }
+      3.0.3 { $ref: Empty }: Pet { name?: string, tags?: map<unknown> }
+      3.0.3 { $ref: Never, description }: Pet { name?: string, tags?: map<string> }"
+    `);
+  });
+
+  it('reports what `oagen diff` reported on the base between the reviewer’s documents', async () => {
+    const annotation = { description: 'Extra keys.' };
+    // OAS 3.1.0: nothing between the `$ref` with a description beside it and the annotation or a `$ref` to it.
+    await expectNoDiff(document(noted, '3.1.0'), document(annotation, '3.1.0'));
+    await expectNoDiff(document(noted, '3.1.0'), document(ref('Note'), '3.1.0'));
+    await expectNoDiff(document(ref('AnyNoted'), '3.1.0'), document(ref('Note'), '3.1.0'));
+    expect(await diffExit(document(noted, '3.1.0'), document(true, '3.1.0'))).toBe(2);
+    expect(await diffExit(document(true, '3.1.0'), document(noted, '3.1.0'))).toBe(2);
+    // OAS 3.0.3: the description beside the `$ref` is not read, so the document is the one that writes `true`.
+    await expectNoDiff(document(noted, '3.0.3'), document(true, '3.0.3'));
+    await expectNoDiff(document(ref('AnyNoted'), '3.0.3'), document(true, '3.0.3'));
+    expect(await diffExit(document(noted, '3.0.3'), document(annotation, '3.0.3'))).toBe(2);
+    // The bare `$ref` and the `$ref` to `false` read alike in both.
+    for (const openapi of VERSIONS) {
+      await expectNoDiff(document(ref('Any'), openapi), document(true, openapi));
+      await expectNoDiff(document({ ...ref('Never'), description: 'Extra keys.' }, openapi), document(false, openapi));
+    }
+  }, 60_000);
 });
 
 describe.each(VERSIONS)('#767 a `$ref` to a schema with a keyword, OpenAPI %s', (openapi) => {
@@ -1229,6 +1416,9 @@ describe('#767 the schema a `$ref` names', () => {
     Pong: ref('Ping'),
     IntoCycle: ref('Ping'),
     Dangling: ref('Missing'),
+    AnyNoted: { ...ref('Any'), description: 'Beside.' },
+    EmptyNoted: { ...ref('Empty'), description: 'Beside.' },
+    NeverNoted: { ...ref('Never'), description: 'Beside.' },
     Holder: {
       type: 'object',
       properties: {
@@ -1237,13 +1427,14 @@ describe('#767 the schema a `$ref` names', () => {
         gone: false,
         text: string,
         byRef: ref('Any'),
+        noted: { ...ref('Any'), description: 'Beside.' },
         again: at('Holder/properties/again'),
       },
       additionalProperties: true,
     },
   }) as unknown as Record<string, SchemaObject>;
 
-  it('is what the document wrote where the `$ref` leads, through any chain, whatever stands beside it', () => {
+  it('is what the document wrote where the `$ref` leads, through any chain', () => {
     expect(namedSchema(ref('Any'), schemas)).toBe(true);
     expect(namedSchema(ref('AnyAlias'), schemas)).toBe(true);
     expect(namedSchema(ref('Empty'), schemas)).toBe(schemas['Empty']);
@@ -1263,9 +1454,11 @@ describe('#767 the schema a `$ref` names', () => {
       expect(namedSchema(ref(name), schemas), name).toBe(value);
     }
     expect(namedSchema(ref('List'), schemas)).toBe(schemas['List']);
-    // Whatever is written beside the `$ref`, as `isDeclaredProperty` reads it.
-    expect(namedSchema({ ...ref('Any'), description: 'Beside.', type: 'string' }, schemas)).toBe(true);
-    expect(namedSchema({ ...ref('Empty'), description: 'Beside.' }, schemas)).toBe(schemas['Empty']);
+    // A `$ref` to `false` is that `false` whatever is written beside it, as `isDeclaredProperty` reads it (#746).
+    expect(namedSchema({ ...ref('Never'), description: 'Beside.', type: 'string' }, schemas)).toBe(false);
+    expect(namedSchema({ ...ref('Never'), description: 'Beside.' }, schemas, 'ignore')).toBe(false);
+    expect(namedSchema(ref('NeverNoted'), schemas)).toBe(false);
+    expect(namedSchema({ ...ref('Zero'), 'x-internal': true }, schemas)).toBe(0);
     // A JSON Pointer to the value it lands on, and on through a `$ref` written there.
     expect(namedSchema(at('Holder/properties/any'), schemas)).toBe(true);
     expect(namedSchema(at('Holder/properties/open'), schemas)).toEqual({});
@@ -1279,6 +1472,60 @@ describe('#767 the schema a `$ref` names', () => {
     expect(namedSchema(ref('N500'), chain)).toBe(true);
     chain['N0'] = written({});
     expect(namedSchema(ref('N500'), chain)).toBe(chain['N0']);
+  });
+
+  it('is the `$ref` as written when a keyword stands beside a `$ref` on the way, where the document reads it', () => {
+    // An OAS 3.1 document, and a caller outside a parse: the keyword applies with the `$ref` (JSON Schema
+    // 2020-12), so what is written is a schema with a keyword, whichever key it is and wherever on the way.
+    const beside: unknown[] = [
+      { ...ref('Any'), description: 'Beside.' },
+      { ...ref('Any'), type: 'integer' },
+      { ...ref('Any'), format: 'int32' },
+      { ...ref('Any'), deprecated: true },
+      { ...ref('Any'), nullable: true },
+      { ...ref('Any'), 'x-internal': true },
+      { ...ref('Any'), $comment: 'Beside.' },
+      { ...ref('Any'), summary: 'Beside.' },
+      { ...ref('Empty'), description: 'Beside.' },
+      { ...ref('AnyAlias'), description: 'Beside.' },
+      { ...ref('Text'), description: 'Beside.' },
+      { ...ref('Number'), description: 'Beside.' },
+      ref('AnyNoted'),
+      ref('EmptyNoted'),
+      at('Holder/properties/noted'),
+      { ...at('Holder/properties/any'), description: 'Beside.' },
+    ];
+    for (const value of beside) {
+      expect(namedSchema(value, schemas), JSON.stringify(value)).toBe(value);
+      expect(namedSchema(value, schemas, 'override'), JSON.stringify(value)).toBe(value);
+    }
+    // An OAS 3.0 document reads nothing beside a `$ref`: the chain is followed whatever stands there.
+    const followed: ReadonlyArray<readonly [unknown, unknown]> = [
+      [{ ...ref('Any'), description: 'Beside.' }, true],
+      [{ ...ref('Any'), type: 'integer' }, true],
+      [{ ...ref('Any'), 'x-internal': true }, true],
+      [{ ...ref('Any'), $comment: 'Beside.' }, true],
+      [{ ...ref('Empty'), description: 'Beside.' }, schemas['Empty']],
+      [{ ...ref('AnyAlias'), description: 'Beside.' }, true],
+      [{ ...ref('Text'), description: 'Beside.' }, string],
+      [ref('AnyNoted'), true],
+      [ref('EmptyNoted'), schemas['Empty']],
+      [at('Holder/properties/noted'), true],
+      [{ ...at('Holder/properties/any'), description: 'Beside.' }, true],
+    ];
+    for (const [value, named] of followed) {
+      expect(namedSchema(value, schemas, 'ignore'), JSON.stringify(value)).toBe(named);
+    }
+    // Nothing but the `$ref`: followed in both. And `false` is `false` in both, whatever stands beside it.
+    for (const siblings of ['override', 'ignore'] as const) {
+      expect(namedSchema(ref('Any'), schemas, siblings)).toBe(true);
+      expect(namedSchema(ref('AnyAlias'), schemas, siblings)).toBe(true);
+      expect(namedSchema(ref('Empty'), schemas, siblings)).toBe(schemas['Empty']);
+      expect(namedSchema({ ...ref('Never'), description: 'Beside.' }, schemas, siblings)).toBe(false);
+      expect(namedSchema({ ...ref('Never'), type: 'integer' }, schemas, siblings)).toBe(false);
+      expect(namedSchema(ref('NeverNoted'), schemas, siblings)).toBe(false);
+      expect(namedSchema({ ...ref('NeverNoted'), 'x-internal': true }, schemas, siblings)).toBe(false);
+    }
   });
 
   it('is the schema itself when it is no `$ref`', () => {
@@ -1331,15 +1578,18 @@ describe('#767 the schema a `$ref` names', () => {
       at('Holder/properties/any'),
       at('Holder/properties/gone'),
       at('Holder/properties/absent'),
+      at('Holder/properties/noted'),
       ...Object.keys(schemas).map(ref),
+      ...Object.keys(schemas).map((name) => ({ ...ref(name), description: 'Beside.' })),
       ref('Missing'),
     ];
     for (const value of values) {
       expect(isDeclaredProperty(value, schemas), JSON.stringify(value)).toBe(Boolean(namedSchema(value, schemas)));
     }
     // #746's answers, unchanged.
-    for (const name of ['Never', 'NeverAlias', 'Zero', 'Blank', 'Nothing']) {
+    for (const name of ['Never', 'NeverAlias', 'Zero', 'Blank', 'Nothing', 'NeverNoted']) {
       expect(isDeclaredProperty(ref(name), schemas), name).toBe(false);
+      expect(isDeclaredProperty({ ...ref(name), description: 'Beside.' }, schemas), name).toBe(false);
     }
     for (const name of [
       'Any',
@@ -1364,13 +1614,17 @@ describe('#767 the schema a `$ref` names', () => {
     ['$ref to true', ref('Any')],
     ['an alias of true', ref('AnyAlias')],
     ['a pointer to true', at('Holder/properties/any')],
+    ['$ref to true, a description beside it', { ...ref('Any'), description: 'Beside.' }],
     ['$ref to true, a type beside it', { ...ref('Any'), type: 'string' }],
+    ['an alias of true that writes a description beside its $ref', ref('AnyNoted')],
     ['{}', {}],
     ['$ref to {}', ref('Empty')],
     ['an alias of {}', ref('EmptyAlias')],
     ['a pointer to {}', at('Holder/properties/open')],
+    ['$ref to {}, a description beside it', { ...ref('Empty'), description: 'Beside.' }],
     ['false', false],
     ['$ref to false', ref('Never')],
+    ['$ref to false, a description beside it', { ...ref('Never'), description: 'Beside.' }],
     ['{ description }', { description: 'Anything.' }],
     ['$ref to { description }', ref('Note')],
     ['{ type: string }', string],
@@ -1405,19 +1659,25 @@ describe('#767 the schema a `$ref` names', () => {
     }
     // On the base every `$ref` here was `additionalProperties`, as written, beside a pattern and alone, a `$ref`
     // to `false` beside a pattern apart (#746). A `$ref` that names nothing, or itself, still is: the bundler
-    // rejects a document that writes one, so only a caller that hands a schema of its own meets it.
+    // rejects a document that writes one, so only a caller that hands a schema of its own meets it. So is a
+    // `$ref` with a keyword beside it, or through an alias that writes one: called outside a parse, the reader
+    // takes the keyword with the `$ref`, as it does in an OAS 3.1 document.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "true: beside a pattern the pattern; alone none (unknown)
       $ref to true: beside a pattern the pattern; alone none (unknown)
       an alias of true: beside a pattern the pattern; alone none (unknown)
       a pointer to true: beside a pattern the pattern; alone none (unknown)
-      $ref to true, a type beside it: beside a pattern the pattern; alone none (unknown)
+      $ref to true, a description beside it: beside a pattern \`additionalProperties\`, as written; alone \`additionalProperties\`, as written
+      $ref to true, a type beside it: beside a pattern \`additionalProperties\`, as written; alone \`additionalProperties\`, as written
+      an alias of true that writes a description beside its $ref: beside a pattern \`additionalProperties\`, as written; alone \`additionalProperties\`, as written
       {}: beside a pattern none (unknown); alone none (unknown)
       $ref to {}: beside a pattern none (unknown); alone none (unknown)
       an alias of {}: beside a pattern none (unknown); alone none (unknown)
       a pointer to {}: beside a pattern none (unknown); alone none (unknown)
+      $ref to {}, a description beside it: beside a pattern \`additionalProperties\`, as written; alone \`additionalProperties\`, as written
       false: beside a pattern the pattern; alone none (unknown)
       $ref to false: beside a pattern the pattern; alone \`additionalProperties\`, as written
+      $ref to false, a description beside it: beside a pattern the pattern; alone \`additionalProperties\`, as written
       { description }: beside a pattern \`additionalProperties\`, as written; alone \`additionalProperties\`, as written
       $ref to { description }: beside a pattern \`additionalProperties\`, as written; alone \`additionalProperties\`, as written
       { type: string }: beside a pattern \`additionalProperties\`, as written; alone \`additionalProperties\`, as written
@@ -1451,7 +1711,9 @@ describe('#767 the schema a `$ref` names', () => {
       );
     }
     // Each `$ref` row is the row of the schema it names, one apart: a `$ref` to `false` in a map with no pattern
-    // is still the value schema (#746), where `false` written there is no schema.
+    // is still the value schema (#746), where `false` written there is no schema. A `$ref` to `true` or `{}`
+    // with a keyword beside it is a schema with a keyword here, as in an OAS 3.1 document: the `{ description }`
+    // row.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "true
         beside \`properties\`: no schema at that pointer
@@ -1469,10 +1731,18 @@ describe('#767 the schema a `$ref` names', () => {
         beside \`properties\`: no schema at that pointer
         beside a pattern: no schema at that pointer; the pattern: a schema
         alone: no schema at that pointer
+      $ref to true, a description beside it
+        beside \`properties\`: a schema
+        beside a pattern: a schema; the pattern: the values are typed from another schema than "patternProperties/^x-"
+        alone: a schema
       $ref to true, a type beside it
-        beside \`properties\`: no schema at that pointer
-        beside a pattern: no schema at that pointer; the pattern: a schema
-        alone: no schema at that pointer
+        beside \`properties\`: a schema
+        beside a pattern: a schema; the pattern: the values are typed from another schema than "patternProperties/^x-"
+        alone: a schema
+      an alias of true that writes a description beside its $ref
+        beside \`properties\`: a schema
+        beside a pattern: a schema; the pattern: the values are typed from another schema than "patternProperties/^x-"
+        alone: a schema
       {}
         beside \`properties\`: the values are typed from another schema than "additionalProperties"
         beside a pattern: a schema; the pattern: the values are typed from another schema than "patternProperties/^x-"
@@ -1489,11 +1759,19 @@ describe('#767 the schema a `$ref` names', () => {
         beside \`properties\`: the values are typed from another schema than "additionalProperties"
         beside a pattern: a schema; the pattern: the values are typed from another schema than "patternProperties/^x-"
         alone: a schema
+      $ref to {}, a description beside it
+        beside \`properties\`: a schema
+        beside a pattern: a schema; the pattern: the values are typed from another schema than "patternProperties/^x-"
+        alone: a schema
       false
         beside \`properties\`: no schema at that pointer
         beside a pattern: no schema at that pointer; the pattern: a schema
         alone: no schema at that pointer
       $ref to false
+        beside \`properties\`: no schema at that pointer
+        beside a pattern: no schema at that pointer; the pattern: a schema
+        alone: a schema
+      $ref to false, a description beside it
         beside \`properties\`: no schema at that pointer
         beside a pattern: no schema at that pointer; the pattern: a schema
         alone: a schema

@@ -204,6 +204,44 @@ describe("#771 the issue's SDKs: a field callers supply, retyped to a new type w
     expect(declared.exitCode).toBe(1);
   });
 
+  it('credits a declared subtype that asks callers for no more, whether it is new or was there before (the review)', async () => {
+    const subtype = 'export interface OwnerWithCode extends Owner { code?: string }\n';
+    // The review's caller: a value written in place, and one held in a variable of the old type.
+    const caller = `import type { Owner } from './src/index';
+import { Pets } from './src/index';
+
+declare const pets: Pets;
+declare const owner: Owner;
+
+void pets.create({ owner: { name: 'Rex' } });
+void pets.create({ owner });
+`;
+    const pair = (oldTypes: string) =>
+      compatDiff(
+        nodeExtractor,
+        { 'tsconfig.json': TSCONFIG, 'src/index.ts': issueSdk(oldTypes, 'Owner'), 'caller.ts': caller },
+        { 'tsconfig.json': TSCONFIG, 'src/index.ts': issueSdk(subtype, 'OwnerWithCode'), 'caller.ts': caller },
+      );
+    // Declared on both sides: the declared-subtype rule, which used to credit
+    // no field callers supply and is now asked what the fork rule is asked.
+    const declared = await pair(subtype);
+    expect(declared.report).toMatchInlineSnapshot(`
+      "Compat report:
+        0 breaking, 1 soft-risk, 0 additive
+
+        Soft-risk:
+          [field_type_changed] CreatePetOptions.owner — Type changed for "CreatePetOptions.owner" from "Owner" to "OwnerWithCode"
+            hint: Field type swap from "Owner" to "OwnerWithCode" narrows to a declared subtype — "OwnerWithCode" extends "Owner", so every value of the new type is still a value of the old one. Code that reads the value continues to work; only code that produces one (a test double, an override) has to supply "OwnerWithCode"."
+    `);
+    expect(declared.exitCode).toBe(0);
+    expect(compile(declared.newRoot, 'caller.ts')).toEqual([]);
+    // New in the candidate: the fork rule, as before.
+    const added = await pair('');
+    expect(lineOf(added.diff, 'CreatePetOptions.owner')).toBe(FORK);
+    expect(added.exitCode).toBe(0);
+    expect(compile(added.newRoot, 'caller.ts')).toEqual([]);
+  });
+
   it('keeps the downgrade on a field callers only read', async () => {
     const sdk = (types: string, owner: string) => `export interface Owner { name: string }
 ${types}export interface Pet { owner: ${owner} }
@@ -257,14 +295,22 @@ export const name = async (): Promise<string> => (await pets.get('1')).owner.nam
 type Why =
   /** The snapshot does not say whether the new type takes the old values, so it is not taken to. */
   | 'cannot tell'
-  /** The declared-subtype rule credits no field callers supply (#750). */
-  | 'declared subtype'
   /** The caller is handed the value (a callback's parameter, a method of a class it subclasses), and still its type counts as one callers build (#750). */
   | 'callback'
   /** The retype also changes when the value may be absent (#765). */
   | 'absence'
   /** An enum's rename: its removal is the breaking line, the values are the same. */
-  | 'enum';
+  | 'enum'
+  /**
+   * A caller that overrides a method of one of the SDK's classes reads what
+   * the method is handed, and #765 does not count that reader: the snapshot
+   * records a class's method the same whether callers call it or implement
+   * it (#766, "Left as is"). Not a rule of #771: the value fits.
+   */
+  | 'override';
+
+/** The reasons for which a row is soft-risk though its caller no longer compiles, each with the caller's diagnostic. */
+const LAXER: Partial<Record<Why, string>> = { enum: 'TS2551', override: 'TS18048' };
 
 interface Row {
   id: string;
@@ -290,6 +336,7 @@ const CREATE = 'create$(options: Opts$): void;';
 const CALL = "client.create$({ owner: { name$: 'Rex' } });";
 const FORK = 'soft-risk, fork hint';
 const RENAME = 'soft-risk, rename hint';
+const SUBTYPE = 'soft-risk, declared-subtype hint';
 
 /** A fork: `Owner$` stays, and `Opts$.owner` moves to `OwnerB$`, which the new side adds. */
 const fork = (id: string, line: string, newOwner: string, over: Partial<Row> = {}): Row => ({
@@ -367,8 +414,8 @@ const ROWS: Row[] = [
       call: CALL,
       symbol: 'Opts$.owner',
       kind: 'supplied',
-      line: 'breaking',
-      ...(i === 1 ? { why: 'declared subtype' as const } : {}),
+      // The declared-subtype rule, asked what the fork rule is asked.
+      line: i === 0 ? 'breaking' : SUBTYPE,
     };
   }),
   fork('type/alias/required', 'breaking', 'export type OwnerB$ = { code: string; name$: string }'),
@@ -553,21 +600,27 @@ const ROWS: Row[] = [
     new: `${OWNER}\n${REQUIRED}\nexport interface Opts$ { owner?: OwnerB$ }`,
     methods: `get$(): Opts$;\n  ${CREATE}`,
   }),
-  // The value is handed back by other roads than a return (#765): a method
-  // of a class the caller subclasses, a call signature of a type a method
-  // takes. The value fits, its reader may find it missing, and the caller's
-  // own code, which reads it, no longer compiles.
-  fork('spelling/made-optional-for-a-subclass', 'breaking', OPTIONAL, {
-    old: `${OWNER}\n${opts('Owner$')}\n${LISTENER}`,
-    new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }\n${LISTENER}`,
-    methods: 'subscribe$(listener: Listener$): void;',
-    call: LISTEN,
-  }),
+  // The value is handed back by another road than a return (#765): a call
+  // signature of a type a method takes. The value fits, its reader may find
+  // it missing, and the caller's handler, which reads it, no longer compiles.
   fork('spelling/made-optional-for-a-call-signature', 'breaking', OPTIONAL, {
     old: `${OWNER}\n${opts('Owner$')}\n${HANDLER}`,
     new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }\n${HANDLER}`,
     methods: `${CREATE}\n  on$(handler: Handler$): void;`,
     call: `${CALL} ${HANDLE}`,
+  }),
+  // The road #765 does not count: a method of a class the caller subclasses
+  // to be called back. What a class's method takes counts as built, whoever
+  // calls it, so the type is one callers only build, its field has no reader
+  // to find it missing, and the question of #771 is the only one asked: the
+  // value fits. The caller's own override reads the field and no longer
+  // compiles, which #766 leaves as it is.
+  fork('spelling/made-optional-for-a-subclass', FORK, OPTIONAL, {
+    old: `${OWNER}\n${opts('Owner$')}\n${LISTENER}`,
+    new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }\n${LISTENER}`,
+    methods: 'subscribe$(listener: Listener$): void;',
+    call: LISTEN,
+    why: 'override',
   }),
   fork('spelling/made-nullable', 'breaking', OPTIONAL, {
     new: `${OWNER}\n${OPTIONAL}\n${opts('OwnerB$ | null')}`,
@@ -640,9 +693,9 @@ const ROWS: Row[] = [
 const numbered = (text: string, row: number) => text.replaceAll('$', String(row));
 
 /** One SDK that holds every row's declarations, and one client class with every row's methods. */
-function matrixSdk(side: 'old' | 'new'): string {
-  const declarations = ROWS.map((row, n) => numbered(row[side], n));
-  const methods = ROWS.map((row, n) => numbered(row.methods, n)).filter(Boolean);
+function matrixSdk(side: 'old' | 'new', rows: Row[] = ROWS): string {
+  const declarations = rows.map((row, n) => numbered(row[side], n));
+  const methods = rows.map((row, n) => numbered(row.methods, n)).filter(Boolean);
   return `${declarations.join('\n')}\n\nexport declare class Client {\n  ${methods.join('\n  ')}\n}\n`;
 }
 
@@ -665,6 +718,35 @@ function without(snapshot: CompatSnapshot, keys: string[], hint = true): CompatS
   };
 }
 
+/**
+ * One SDK pair that holds `rows`, extracted and diffed, with the rows whose
+ * caller no longer compiles against the new SDK (each with its first
+ * diagnostic).
+ */
+async function buildMatrix(rows: Row[]) {
+  const files = (side: 'old' | 'new'): Files => ({
+    'tsconfig.json': TSCONFIG,
+    'src/index.ts': matrixSdk(side, rows),
+    'caller.ts': MATRIX_CALLER,
+  });
+  const oldRoot = writeSdk(files('old'));
+  const newRoot = writeSdk(files('new'));
+  const baseline = apiSurfaceToSnapshot(await nodeExtractor.extract(oldRoot));
+  const candidate = apiSurfaceToSnapshot(await nodeExtractor.extract(newRoot));
+  // Both SDKs compile, and the caller compiles against the one it was written for.
+  for (const root of [oldRoot, newRoot]) expect(compile(root, 'src/index.ts')).toEqual([]);
+  expect(compile(oldRoot, 'caller.ts')).toEqual([]);
+  const broken = new Map<number, string>();
+  for (const { line, code } of compile(newRoot, 'caller.ts')) {
+    if (!broken.has(line - FIRST_CALL_LINE)) broken.set(line - FIRST_CALL_LINE, code);
+  }
+  return { baseline, candidate, diff: diffSnapshots(baseline, candidate), broken };
+}
+
+/** The table as it stands, built once for the two suites that read it. */
+let builtTable: ReturnType<typeof buildMatrix> | undefined;
+const table = () => (builtTable ??= buildMatrix(ROWS));
+
 describe('#771 TypeScript: the retype of a field against tsc --strict, for every new type and every place', () => {
   let baseline: CompatSnapshot;
   let candidate: CompatSnapshot;
@@ -673,23 +755,7 @@ describe('#771 TypeScript: the retype of a field against tsc --strict, for every
   let broken: Map<number, string>;
 
   beforeAll(async () => {
-    const files = (side: 'old' | 'new'): Files => ({
-      'tsconfig.json': TSCONFIG,
-      'src/index.ts': matrixSdk(side),
-      'caller.ts': MATRIX_CALLER,
-    });
-    const oldRoot = writeSdk(files('old'));
-    const newRoot = writeSdk(files('new'));
-    baseline = apiSurfaceToSnapshot(await nodeExtractor.extract(oldRoot));
-    candidate = apiSurfaceToSnapshot(await nodeExtractor.extract(newRoot));
-    diff = diffSnapshots(baseline, candidate);
-    // Both SDKs compile, and the caller compiles against the one it was written for.
-    for (const root of [oldRoot, newRoot]) expect(compile(root, 'src/index.ts')).toEqual([]);
-    expect(compile(oldRoot, 'caller.ts')).toEqual([]);
-    broken = new Map();
-    for (const { line, code } of compile(newRoot, 'caller.ts')) {
-      if (!broken.has(line - FIRST_CALL_LINE)) broken.set(line - FIRST_CALL_LINE, code);
-    }
+    ({ baseline, candidate, diff, broken } = await table());
   }, 60_000);
 
   const rows = ROWS.map((row, n) => [row.id, row, n] as const);
@@ -702,10 +768,11 @@ describe('#771 TypeScript: the retype of a field against tsc --strict, for every
     for (const [id, row, n] of rows) {
       const breaking = row.line === 'breaking';
       if (row.why === undefined) expect(breaking, id).toBe(broken.has(n));
+      // Laxer than the caller, for a reason that is not this rule's: the
+      // enum's own removal is the breaking line, and #765 counts no override.
+      else if (row.why in LAXER) expect([breaking, broken.get(n)], id).toEqual([false, LAXER[row.why]]);
       // Stricter than the caller: breaking, and the caller compiles.
-      else if (row.why !== 'enum') expect([breaking, broken.has(n)], id).toEqual([true, false]);
-      // The one row that is not: the enum's own removal is the breaking line.
-      else expect([breaking, broken.get(n)], id).toEqual([false, 'TS2551']);
+      else expect([breaking, broken.has(n)], id).toEqual([true, false]);
     }
     for (const [, , n] of rows.filter(([, row]) => row.why === 'enum')) {
       const removal = diff.changes.find((change) => change.symbol === `Status${n}`);
@@ -723,7 +790,7 @@ describe('#771 TypeScript: the retype of a field against tsc --strict, for every
   it('counts the rows where the differ is stricter than the caller, by reason', () => {
     const counts: Record<string, number> = {};
     for (const row of ROWS) if (row.why) counts[row.why] = (counts[row.why] ?? 0) + 1;
-    expect(counts).toEqual({ 'cannot tell': 5, 'declared subtype': 1, callback: 2, absence: 2, enum: 1 });
+    expect(counts).toEqual({ 'cannot tell': 5, callback: 2, absence: 2, enum: 1, override: 1 });
     expect(ROWS).toHaveLength(88);
   });
 
@@ -772,6 +839,118 @@ describe('#771 TypeScript: the retype of a field against tsc --strict, for every
     expect(line(unstated as CompatPolicyHints)).toBe('breaking');
     // By what the type requires: the fields of the two interfaces say so as well.
     expect(line({ ...getDefaultPolicy('node'), parameterTypesAreStructural: false })).toBe(FORK);
+  });
+});
+
+describe('#771 TypeScript: a type the snapshot does not take for one callers build', () => {
+  // An interface's method is recorded as a member with a function type, and
+  // the walk that finds the types callers build starts from the parameters of
+  // callables (#750). Where a client only holds the interface, nothing leads
+  // to the options of its method, so their fields are not ones callers supply
+  // as the snapshot has it, and the question is not asked. Left as #750's
+  // walk has it: a required field added to such options is additive as well.
+  const sdk = (types: string, owner: string, client: string) => `export interface Owner { name: string }
+${types}export interface CreatePetOptions { owner: ${owner} }
+export interface PetsApi { create(options: CreatePetOptions): void }
+export declare class Pets {
+  ${client}
+}
+`;
+  const REQUIRED_CODE = 'export interface OwnerWithCode { code: string; name: string }\n';
+  const pair = (client: string, caller: string) =>
+    compatDiff(
+      nodeExtractor,
+      { 'tsconfig.json': TSCONFIG, 'src/index.ts': sdk('', 'Owner', client), 'caller.ts': caller },
+      { 'tsconfig.json': TSCONFIG, 'src/index.ts': sdk(REQUIRED_CODE, 'OwnerWithCode', client), 'caller.ts': caller },
+    );
+  const caller = (statement: string) =>
+    `import { Pets } from './src/index';\ndeclare const pets: Pets;\n${statement}\n`;
+
+  it('is not asked of the options of a method of an interface the client holds', async () => {
+    const held = await pair('readonly api: PetsApi;', caller("pets.api.create({ owner: { name: 'Rex' } });"));
+    expect(lineOf(held.diff, 'CreatePetOptions.owner')).toBe(FORK);
+    expect(compile(held.newRoot, 'caller.ts')).toEqual([{ line: 3, code: 'TS2741' }]);
+  });
+
+  it('is asked once a callable takes the interface: its method is read with the member that holds it', async () => {
+    const taken = await pair(
+      'use(api: PetsApi): void;',
+      caller('pets.use({ create: (options) => void options.owner.name });'),
+    );
+    expect(lineOf(taken.diff, 'CreatePetOptions.owner')).toBe('breaking');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The same new type, declared as a subtype of the old one
+// ---------------------------------------------------------------------------
+
+/** The new types of the table that can be written as `extends Owner$`, each with that spelling. */
+const AS_SUBTYPE: [declared: string, subtype: string][] = [
+  [REQUIRED, 'export interface OwnerB$ extends Owner$ { code: string }'],
+  [OPTIONAL, 'export interface OwnerB$ extends Owner$ { code?: string }'],
+  [SAME, 'export interface OwnerB$ extends Owner$ {}'],
+];
+
+/**
+ * A row with its new type declared as a subtype of `Owner$`: by the new SDK
+ * alone (`added`), or by both (`declared`), where it was there before the
+ * retype. Undefined for a row whose new type is not one of `AS_SUBTYPE`.
+ */
+function asSubtype(row: Row, where: 'added' | 'declared'): Row | undefined {
+  const spelling = AS_SUBTYPE.find(([declared]) => row.new.includes(`${OWNER}\n${declared}\n`));
+  if (spelling === undefined || !row.old.includes(OWNER)) return undefined;
+  const [declared, subtype] = spelling;
+  return {
+    ...row,
+    old: where === 'declared' ? row.old.replace(OWNER, `${OWNER}\n${subtype}`) : row.old,
+    new: row.new.replace(declared, subtype),
+  };
+}
+
+describe('#771 TypeScript: a subtype of the old type is weighed alike, new or declared before', () => {
+  const severityOf = (line: string) => line.split(',')[0];
+  const eligible = ROWS.map((row, n) => [row.id, row, n] as const).filter(
+    ([, row]) => asSubtype(row, 'added') !== undefined,
+  );
+  let plain: Awaited<ReturnType<typeof buildMatrix>>;
+  let added: Awaited<ReturnType<typeof buildMatrix>>;
+  let declared: Awaited<ReturnType<typeof buildMatrix>>;
+
+  beforeAll(async () => {
+    plain = await table();
+    added = await buildMatrix(ROWS.map((row) => asSubtype(row, 'added') ?? row));
+    declared = await buildMatrix(ROWS.map((row) => asSubtype(row, 'declared') ?? row));
+  }, 120_000);
+
+  it('holds for most of the table: every row whose new type adds a required field, an optional one or none', () => {
+    expect(eligible).toHaveLength(56);
+    expect(ROWS).toHaveLength(88);
+    const kinds = new Set(eligible.map(([, row]) => `${row.kind} ${severityOf(row.line)}`));
+    expect([...kinds].sort()).toEqual(['read soft-risk', 'supplied breaking', 'supplied soft-risk']);
+  });
+
+  it.each(eligible)('%s', (_id, row, n) => {
+    const symbol = numbered(row.symbol, n);
+    const lines = { added: lineOf(added.diff, symbol), declared: lineOf(declared.diff, symbol) };
+    // Whether the subtype was there before decides the hint, never the severity:
+    // the fork rule credits a new one, the declared-subtype rule one that is not.
+    expect(lines).toEqual(
+      severityOf(row.line) === 'breaking'
+        ? { added: 'breaking', declared: 'breaking' }
+        : { added: FORK, declared: SUBTYPE },
+    );
+    // The caller is refused by the subtype exactly where the same shape under no declaration refuses it.
+    expect([added.broken.has(n), declared.broken.has(n)]).toEqual([plain.broken.has(n), plain.broken.has(n)]);
+  });
+
+  it('is breaking on a field callers supply exactly when the caller no longer compiles, as the table is', () => {
+    for (const [id, row, n] of eligible) {
+      const breaking = lineOf(declared.diff, numbered(row.symbol, n)) === 'breaking';
+      if (row.why === undefined) expect(breaking, id).toBe(declared.broken.has(n));
+      else if (row.why in LAXER) expect([breaking, declared.broken.get(n)], id).toEqual([false, LAXER[row.why]]);
+      else expect([breaking, declared.broken.has(n)], id).toEqual([true, false]);
+    }
   });
 });
 
@@ -1167,21 +1346,70 @@ class PetsClient:
     expect(await lines(toList)).toEqual([FORK, FORK]);
   });
 
-  it('keeps a Python subclass on a field callers supply as the declared-subtype rule has it', async () => {
+  it('asks a subclass on a field callers supply what the fork of the same model is asked', async () => {
     const subclass = (fields: string) => `class OwnerWithCode(Owner):\n${fields}`;
-    const SUBTYPE = 'soft-risk, declared-subtype hint';
-    // The surface lists `name` under `Owner` only, so the subclass is no fork.
-    expect(await lines(pythonPair(subclass('    code: str\n'), { extractor: pythonModels }))).toEqual([
-      'breaking',
-      SUBTYPE,
+    // Declared by the new SDK alone, or by both: the surface lists `name`
+    // under `Owner` only, so the subclass is no fork, and the declared-subtype
+    // rule weighs it either way.
+    const both = async (fields: string) => {
+      const declared = `${MODEL_OWNER}\n\n${subclass(fields)}`;
+      return [
+        await lines(pythonPair(subclass(fields), { extractor: pythonModels })),
+        await lines(
+          compatDiff(
+            pythonModels,
+            pythonModule(`${declared}\n\n${users('Owner')}`),
+            pythonModule(`${declared}\n\n${users('OwnerWithCode')}`),
+          ),
+        ),
+      ];
+    };
+    expect(await both('    code: str\n')).toEqual([
+      ['breaking', SUBTYPE],
+      ['breaking', SUBTYPE],
     ]);
-    expect(await lines(pythonPair(subclass('    code: str | None = None\n'), { extractor: pythonModels }))).toEqual([
-      'breaking',
-      SUBTYPE,
+    expect(await both('    code: str | None = None\n')).toEqual([
+      [SUBTYPE, SUBTYPE],
+      [SUBTYPE, SUBTYPE],
     ]);
-    // Repeating `name` makes it one, and what it requires then decides.
-    const repeating = subclass('    name: str\n    code: str | None = None\n');
-    expect(await lines(pythonPair(repeating, { extractor: pythonModels }))).toEqual([FORK, FORK]);
+    // Repeating `name` makes the new subclass a fork, and what it requires decides there too.
+    expect(await both('    name: str\n    code: str | None = None\n')).toEqual([
+      [FORK, FORK],
+      [SUBTYPE, SUBTYPE],
+    ]);
+    // An inherited field's own type is not weighed here, for a subclass as for a fork.
+    expect(await both('    name: int\n')).toEqual([
+      [FORK, FORK],
+      [SUBTYPE, SUBTYPE],
+    ]);
+  });
+
+  it('asks a PHP subclass the same', async () => {
+    const php = (owner: string, subclass?: string): Files => ({
+      'lib/Owner.php': phpClass('Owner', ['public readonly string $name']).replace('final class', 'class'),
+      ...(subclass ? { 'lib/OwnerWithCode.php': subclass } : {}),
+      'lib/CreatePetOptions.php': phpClass('CreatePetOptions', [`public readonly ${owner} $owner`]),
+      'lib/Pet.php': phpClass('Pet', ['public readonly string $id', `public readonly ${owner} $keeper`]),
+      'lib/PetsClient.php': PHP_CLIENT,
+    });
+    const both = async (code: string) => {
+      const subclass = phpClass('OwnerWithCode', ['public readonly string $name', code]).replace(
+        'final class OwnerWithCode',
+        'final class OwnerWithCode extends Owner',
+      );
+      return [
+        await lines(compatDiff(phpExtractor, php('Owner'), php('OwnerWithCode', subclass))),
+        await lines(compatDiff(phpExtractor, php('Owner', subclass), php('OwnerWithCode', subclass))),
+      ];
+    };
+    expect(await both('public readonly string $code')).toEqual([
+      ['breaking', FORK],
+      ['breaking', SUBTYPE],
+    ]);
+    expect(await both('public readonly ?string $code = null')).toEqual([
+      [FORK, FORK],
+      [SUBTYPE, SUBTYPE],
+    ]);
   });
 });
 
@@ -1435,6 +1663,41 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
     const plain = model('Owner', { name: 'str', tags: 'List[str]' });
     const respelled = model('OwnerB', { name: 'int', tags: 'list[str] | None' });
     expect(linesOf(forkPair(plain, [...plain, ...respelled]))).toEqual([FORK, FORK]);
+  });
+
+  it('asks a declared subtype on a field callers supply before it is credited, and cannot tell where the fork cannot', () => {
+    // `OwnerB` extends `Owner` and both snapshots declare it: no fork, no rename, the declared-subtype rule alone.
+    const pair = (owner: CompatSymbol[], ownerB: CompatSymbol[], language: LanguageId, policy = {}) =>
+      linesOf(forkPair([...owner, ...ownerB], [...owner, ...ownerB]), language, policy);
+    const sub = (fields: Record<string, string>, extra: Partial<CompatSymbol> = {}) =>
+      model('OwnerB', fields, { extends: ['Owner'], ...extra });
+    for (const language of ALL_LANGUAGE_IDS.filter((id) => id !== 'node')) {
+      // The fields are the subtype's own and the ones it inherits.
+      expect(pair(OLD_OWNER, sub({ code: '?str' }), language), language).toEqual([SUBTYPE, SUBTYPE]);
+      expect(pair(OLD_OWNER, sub({}), language), language).toEqual([SUBTYPE, SUBTYPE]);
+      expect(pair(OLD_OWNER, sub({ code: 'str' }), language), language).toEqual(['breaking', SUBTYPE]);
+      // An inherited field the subtype requires where `Owner` let callers leave it out.
+      const lenient = model('Owner', { name: '?str' });
+      expect(pair(lenient, sub({ name: 'str' }), language), language).toEqual(['breaking', SUBTYPE]);
+      // Where the snapshot does not say what either type requires, the writer's half has no answer.
+      expect(pair(OLD_OWNER, sub({ code: '~str' }), language), language).toEqual(['breaking', SUBTYPE]);
+      expect(pair(model('Owner', { name: '~str' }), sub({ code: '?str' }), language), language).toEqual([
+        'breaking',
+        SUBTYPE,
+      ]);
+    }
+    // No hint in the policy: the question has no answer, and the reader's half is credited as before.
+    const unstated = { parameterTypesAreStructural: undefined };
+    expect(pair(OLD_OWNER, sub({ code: '?str' }), 'python', unstated)).toEqual(['breaking', SUBTYPE]);
+    // By shape, the two types have to say their fields are all a value carries.
+    expect(pair(OLD_OWNER, sub({ code: '?str' }), 'node')).toEqual(['breaking', SUBTYPE]);
+    const whole = { hasUnlistedMembers: false };
+    const shaped = model('Owner', { name: 'str' }, whole);
+    expect(pair(shaped, sub({ code: '?str' }, whole), 'node')).toEqual([SUBTYPE, SUBTYPE]);
+    expect(pair(shaped, sub({ code: 'str' }, whole), 'node')).toEqual(['breaking', SUBTYPE]);
+    // And by shape an inherited field the subtype narrows is refused, where by what the type requires it is not weighed.
+    expect(pair(shaped, sub({ name: '"Rex"' }, whole), 'node')).toEqual(['breaking', SUBTYPE]);
+    expect(pair(OLD_OWNER, sub({ name: 'int' }), 'python')).toEqual([SUBTYPE, SUBTYPE]);
   });
 
   it('reads the two names through the optional spellings, and asks beside what #765 asks of them', () => {
