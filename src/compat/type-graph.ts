@@ -226,7 +226,15 @@ export interface OutputTypes extends ReadonlyMap<string, string> {
  *    Nothing in a type text says which of its names stand where a value is
  *    taken, so every text `inputTypes` walks that may take a value of what
  *    it names (`mayTakeWhatItNames`) is read here too, whole: a callback's
- *    result is counted as read beside its parameters,
+ *    result is counted as read beside its parameters. So are the members a
+ *    type on that way has that no field lists (`unlistedMembers`): the call
+ *    signature of `interface PetHandler { (event: PetEvent): void }` is a
+ *    callback as well,
+ *  - what the methods of a class a callable takes are handed. Such a class is
+ *    one the caller may hand in as a subclass of its own (`subscribe(listener:
+ *    PetListener)`), whose `onPet(event: PetEvent)` is then the caller's code
+ *    reading a `PetEvent`. The snapshot does not say which classes are meant
+ *    to be subclassed, so this holds for every class a parameter leads to,
  *  - and every type none of the above leads to and no callable takes. An
  *    exported type the SDK itself neither takes nor hands out (a webhook's
  *    payload) is read by code the snapshot does not show, and so is every
@@ -234,13 +242,16 @@ export interface OutputTypes extends ReadonlyMap<string, string> {
  *
  * It errs on the side of "read". A type that is here may be one callers only
  * write (a callback's result, the argument of a `Record<string, …>` they
- * pass); a type that is not here is one a callable takes and nothing reads:
- * one callers only build.
+ * pass, the options of a method of a client that another class takes in its
+ * constructor); a type that is not here is one a callable takes and nothing
+ * reads: one callers only build.
  *
  * The same holds as for `inputTypes`: a type may be reached in several parts,
  * a member counts as read when one of them keeps it, each type is walked once
  * for each part no earlier one covers, and a type that is both taken and
- * returned is in both.
+ * returned is in both. One step is this walk's own: from a type it also goes
+ * on through the members no field lists, whose types a reader is handed as
+ * it is the fields' (what a returned `{ (id: string): Pet }` returns).
  */
 export function outputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = declaredTypes(snapshot)): OutputTypes {
   const declares = (name: string): boolean => types.has(name);
@@ -250,16 +261,36 @@ export function outputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = dec
     else if (sym.kind === 'property') handed.push({ name: sym.fqName, texts: [sym.typeRef?.name] });
   }
   // What the walk from the parameters meets that may take a value back out.
-  const taken = reachedFrom(types, parameterTypes(snapshot), (text, origin) => {
-    if (mayTakeWhatItNames(text, declares)) handed.push({ name: origin, texts: [text] });
+  const parameters = parameterTypes(snapshot);
+  const taken = reachedFrom(types, parameters, {
+    onText: (text, origin) => {
+      if (mayTakeWhatItNames(text, declares)) handed.push({ name: origin, texts: [text] });
+    },
   });
+  // And what the methods of a class it leads to are handed: the caller may
+  // be the one that implements them.
+  for (const method of parameters) {
+    if (method.method && method.owner !== undefined && taken.has(method.owner)) handed.push(method);
+  }
+  // A call signature of a type it leads to is a callback too.
+  for (const [name, origin] of taken) {
+    const texts = unlistedMemberTexts(types.get(name));
+    if (texts.length > 0) handed.push({ name: origin, texts });
+  }
   // The types neither walk leads to, each credited to itself. One that an
   // earlier one of them leads to is credited to that one.
-  const ledTo = reachedFrom(types, handed);
+  const ledTo = reachedFrom(types, handed, { unlistedMembers: true });
   for (const name of types.keys()) {
     if (!taken.has(name) && !ledTo.has(name)) handed.push({ name, texts: [], types: [name] });
   }
-  return reachedFrom(types, handed);
+  return reachedFrom(types, handed, { unlistedMembers: true });
+}
+
+/** The texts of the members a type has that no field lists, where its
+ *  symbol records them (`CompatSymbol.unlistedMembers`). */
+function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
+  const texts = type?.symbol?.unlistedMembers;
+  return Array.isArray(texts) ? texts : [];
 }
 
 /** What a walk starts from: the type texts of one callable or property. */
@@ -269,6 +300,10 @@ interface Origin {
   texts: unknown[];
   /** Declared types the walk starts from by their names, each whole. */
   types?: string[];
+  /** The type that owns the callable, and whether it is a method of it
+   *  (not its constructor). */
+  owner?: string;
+  method?: boolean;
 }
 
 /** The parameters of every callable and constructor: where `inputTypes` starts. */
@@ -277,7 +312,12 @@ function parameterTypes(snapshot: CompatSnapshot): Origin[] {
   for (const sym of snapshot.symbols) {
     if (sym.kind !== 'callable' && sym.kind !== 'constructor') continue;
     if (!Array.isArray(sym.parameters)) continue;
-    origins.push({ name: sym.fqName, texts: sym.parameters.map((param) => param?.type?.name) });
+    origins.push({
+      name: sym.fqName,
+      texts: sym.parameters.map((param) => param?.type?.name),
+      ...(typeof sym.ownerFqName === 'string' ? { owner: sym.ownerFqName } : {}),
+      method: sym.kind === 'callable',
+    });
   }
   return origins;
 }
@@ -286,12 +326,16 @@ function parameterTypes(snapshot: CompatSnapshot): Origin[] {
  * The declared types reachable from `origins`, each with the parts it is
  * reached in: the walk `inputTypes` and `outputTypes` share (see the first
  * for its steps). `onText` is told every type text the walk reads, with the
- * origin that led to it.
+ * origin that led to it; `unlistedMembers` makes it go on from a type through
+ * the members no field lists as well.
  */
 function reachedFrom(
   types: DeclaredTypes,
   origins: Origin[],
-  onText?: (text: string, origin: string) => void,
+  {
+    onText,
+    unlistedMembers = false,
+  }: { onText?: (text: string, origin: string) => void; unlistedMembers?: boolean } = {},
 ): InputTypes {
   const reachedBy = new Map<string, string>();
   const reached = new Map<string, Reached[]>();
@@ -336,6 +380,7 @@ function reachedFrom(
       // the ones the part keeps: the object type its text writes in place
       // holds the same members, the ones the part leaves out included.
       reach(type.symbol?.aliasOf, callable, part, isObjectAlias(type));
+      if (unlistedMembers) for (const text of unlistedMemberTexts(type)) reach(text, callable);
     }
   }
 
