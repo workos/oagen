@@ -726,12 +726,328 @@ describe('#752 by shape: one text on both sides is two declarations', () => {
     const older = types({ ...symbolOf, hasUnlistedMembers: undefined }, fieldOf);
     expect(byShape('Options', 'Options | undefined', whole, older)).toBeUndefined();
     expect(byShape('Options', 'Options | undefined', older, whole)).toBeUndefined();
-    // Neither records them: a class, an enum, a type of two older snapshots.
-    // What changes of it is its own lines, and the text is all there is.
-    expect(byShape('Options', 'Options | undefined', older, older)).toBeDefined();
+    // Neither records them: a type of two older snapshots, a class, an enum
+    // without a member. One name is not one type: what it accepts may have
+    // changed with no line to say so (see the next group).
+    expect(byShape('Options', 'Options | undefined', older, older)).toBeUndefined();
     const classes = types(symbol('service_accessor', 'Client'));
-    expect(byShape('Client', 'Client | null', classes, classes)).toBeDefined();
-    expect(byShape('Status', 'Status | null', types(symbol('enum', 'Status')))).toBeDefined();
+    expect(byShape('Client', 'Client | null', classes, classes)).toBeUndefined();
+    expect(byShape('Status', 'Status | null', types(symbol('enum', 'Status')))).toBeUndefined();
+  });
+});
+
+describe('#752 by shape: one name on both sides is one type only where the snapshots can tell', () => {
+  // `interface Options { [key: string]: string }` to an index signature of
+  // `number`, the parameter `Options` to `Options | undefined`: no field of
+  // either differs, and `get({ id: 'x' })` stops compiling. A type both
+  // snapshots declare is the same type when what they record of it is the
+  // same and says all of it; anything less is no answer.
+  const orUndefined = (text: string, candidate: ReturnType<typeof types>, baseline = candidate): boolean =>
+    byShape(text, `${text.includes('=>') ? `(${text})` : text} | undefined`, candidate, baseline) !== undefined;
+  /** `Options` with members no field lists, and the texts recorded for them. */
+  const open = (unlistedMembers: unknown, fields: Record<string, string> = {}, extra: Partial<CompatSymbol> = {}) =>
+    objectType('Options', fields, {
+      hasUnlistedMembers: true,
+      unlistedMembers: unlistedMembers as string[],
+      ...extra,
+    });
+  const STRINGS = types(open(['[key: string]: string']));
+
+  it('reads the members no field lists by the texts recorded for them', () => {
+    const numbers = types(open(['[key: string]: number']));
+    expect(byShape('Options', 'Options | undefined', STRINGS)).toEqual({ rule: 'shape', fields: [] });
+    expect(orUndefined('Options', numbers, STRINGS)).toBe(false);
+    expect(orUndefined('Options', STRINGS, numbers)).toBe(false);
+  });
+
+  it.each<[string, string[], string[]]>([
+    ['a number-keyed index signature retyped', ['[key: number]: string'], ['[key: number]: number']],
+    ['a symbol-keyed one', ['[key: symbol]: string'], ['[key: symbol]: number']],
+    ['a template-keyed one', ['[key: `data-${string}`]: string'], ['[key: `data-${string}`]: number']],
+    ['another kind of key', ['[key: string]: string'], ['[key: number]: string']],
+    ['an index signature made readonly', ['[key: string]: string'], ['readonly [key: string]: string']],
+    ['a call signature retyped', ['(attempt: number): void'], ['(attempt: number): string']],
+    ['a construct signature retyped', ['new (name: string): object'], ['new (name: string): Pet']],
+    ['a signature more', ['(attempt: number): void'], ['(attempt: number): void', '(): void']],
+    ['a signature less', ['[key: string]: string', '(): void'], ['[key: string]: string']],
+    [
+      'two overloads the other way around',
+      ['(a: string): void', '(a: number): void'],
+      ['(a: number): void', '(a: string): void'],
+    ],
+  ])('%s is another type, and the same texts are one', (_, before, after) => {
+    expect(orUndefined('Options', types(open(before)))).toBe(true);
+    expect(orUndefined('Options', types(open(after)), types(open(before)))).toBe(false);
+    expect(orUndefined('Options', types(open(before)), types(open(after)))).toBe(false);
+  });
+
+  it.each<[string, unknown]>([
+    ['no text', undefined],
+    ['an empty list', []],
+    ['a text that is no list', '[key: string]: string'],
+    ['a list that holds something else', ['[key: string]: string', null]],
+    ['a list of something else', [1]],
+    ['an object', { 0: '[key: string]: string' }],
+  ])('does not tell alike a type that has such members and %s for them', (_, recorded) => {
+    const untold = types(open(recorded));
+    expect(orUndefined('Options', untold)).toBe(false);
+    expect(orUndefined('Options', untold, STRINGS)).toBe(false);
+    expect(orUndefined('Options', STRINGS, untold)).toBe(false);
+  });
+
+  it('compares the fields that stand beside them, and what the two say of the fields', () => {
+    const before = types(open(['[key: string]: unknown'], { timeout: '?number' }));
+    expect(orUndefined('Options', before)).toBe(true);
+    const others: Array<Record<string, string>> = [
+      { timeout: '?string' },
+      { timeout: 'number' },
+      { timeout: '?number', more: '?string' },
+      {},
+    ];
+    for (const fields of others) {
+      expect(orUndefined('Options', types(open(['[key: string]: unknown'], fields)), before)).toBe(false);
+    }
+    // The fields are all there is on one side, and not on the other.
+    const closed = types(objectType('Options', { timeout: '?number' }));
+    expect(orUndefined('Options', closed, before)).toBe(false);
+    expect(orUndefined('Options', before, closed)).toBe(false);
+    // `hasUnlistedMembers: false` beside texts: the fields are the record.
+    const contradicted = types(objectType('Options', { timeout: '?number' }, { unlistedMembers: ['(): void'] }));
+    expect(orUndefined('Options', contradicted, closed)).toBe(true);
+  });
+
+  it('reads the types such a text names, and a text cut short as no text', () => {
+    const over = (id: string, text = '[key: string]: Id') => types(open([text]), alias('Id', id));
+    expect(orUndefined('Options', over('string | number'))).toBe(true);
+    expect(orUndefined('Options', over('string'), over('string | number'))).toBe(false);
+    const cut = '(order: "a" | "b" | ... 12 more ... | "z"): void';
+    expect(orUndefined('Options', over('string', cut))).toBe(false);
+  });
+
+  it('reads the name through everything a text is not taken apart at, and everything it is', () => {
+    const outer = (text: string) => [objectType('Outer', { inner: `?${text}` }), alias('Named', `${text} | string`)];
+    const declared = (unlisted: string) => types(open([unlisted]), ...outer('Options'), alias('Wrapped', 'Named[]'));
+    const baseline = declared('[key: string]: string');
+    const changed = declared('[key: string]: number');
+    for (const text of [
+      'Options',
+      'Options[]',
+      'readonly Options[]',
+      'Options[][]',
+      'Promise<Options>',
+      'Set<Options>',
+      'Record<string, Options>',
+      'Map<string, Options>',
+      'Partial<Options>',
+      'Pick<Options, "id">',
+      '[Options, number]',
+      '() => Options',
+      '(options: Options) => void',
+      'Options | string',
+      '{ inner?: Options; }',
+      '{ inner: { deeper: Options[]; }; }',
+      'Outer',
+      'Outer[]',
+      'Named',
+      'Wrapped',
+      'keyof Options',
+      'Options["id"]',
+    ]) {
+      expect([text, orUndefined(text, baseline)]).toEqual([text, true]);
+      expect([text, orUndefined(text, changed, baseline)]).toEqual([text, false]);
+    }
+    // ... and as a field of two types that are compared field by field.
+    const pair = (unlisted: string) =>
+      types(
+        open([unlisted]),
+        objectType('OldOuter', { inner: '?Options' }),
+        objectType('NewOuter', { inner: '?Options', more: '?string' }),
+      );
+    expect(byShape('OldOuter', 'NewOuter', pair('[key: string]: string'))).toBeDefined();
+    expect(
+      byShape('OldOuter', 'NewOuter', pair('[key: string]: number'), pair('[key: string]: string')),
+    ).toBeUndefined();
+  });
+
+  it('compares a type that extends an instantiation by its own record, the entries of its `extends` included', () => {
+    const OWN: Record<string, string> = { name: '?string', timeout: '?number' };
+    const declared = (entry: string, base: Record<string, string>, fields = OWN) =>
+      types(objectType('Options', fields, { extends: [entry] }), objectType('Base', base), objectType('Other', base));
+    const baseline = declared('Partial<Base>', { name: 'string' });
+    expect(orUndefined('Options', baseline)).toBe(true);
+    // Another entry, the type an entry names declared another way, another field.
+    expect(orUndefined('Options', declared('Partial<Other>', { name: 'string' }), baseline)).toBe(false);
+    expect(orUndefined('Options', declared('Partial<Base>', { name: 'number' }), baseline)).toBe(false);
+    expect(orUndefined('Options', declared('Partial<Base>', { name: 'string' }, { name: '?string' }), baseline)).toBe(
+      false,
+    );
+    // A supertype neither snapshot declares is another package's: one type.
+    const elsewhere = types(objectType('Options', { timeout: '?number' }, { extends: ['Elsewhere'] }));
+    expect(orUndefined('Options', elsewhere)).toBe(true);
+    expect(orUndefined('Options', types(objectType('Options', { timeout: '?number' })), elsewhere)).toBe(false);
+  });
+
+  it('still reads a type recorded whole through its `extends`: a field may move to a supertype', () => {
+    const flat = types(objectType('Options', { name: '?string', timeout: '?number' }));
+    const split = types(
+      objectType('Options', { timeout: '?number' }, { extends: ['Base'] }),
+      objectType('Base', { name: '?string' }),
+    );
+    expect(orUndefined('Record<string, Options>', split, flat)).toBe(true);
+    expect(orUndefined('Record<string, Options>', flat, split)).toBe(true);
+  });
+
+  describe('type parameters', () => {
+    const page = (typeParameters: unknown, extra: Partial<CompatSymbol> = {}) =>
+      types(
+        objectType('Page', { first: '?A', second: '?B' }, { typeParameters: typeParameters as string[], ...extra }),
+      );
+    const AB = page(['A', 'B']);
+
+    it('takes an instantiation for one type where both snapshots name the same parameters in the same order', () => {
+      expect(orUndefined('Page<string, number>', AB)).toBe(true);
+      // `Page<A, B>` to `Page<B, A>`: the same fields, and the same text now
+      // hands `string` to `B`.
+      expect(orUndefined('Page<string, number>', page(['B', 'A']), AB)).toBe(false);
+      expect(orUndefined('Page<string, number>', page(['A']), AB)).toBe(false);
+      expect(orUndefined('Page<string, number>', page(['A', 'B', 'C']), AB)).toBe(false);
+      expect(orUndefined('Promise<Page<string, number>[]>', page(['B', 'A']), AB)).toBe(false);
+    });
+
+    it.each<[string, unknown]>([
+      ['no parameters', undefined],
+      ['an empty list', []],
+      ['a name that is no list', 'A'],
+      ['a list of something else', [1, 2]],
+    ])('does not for a type handed type arguments that records %s', (_, recorded) => {
+      expect(orUndefined('Page<string, number>', page(recorded))).toBe(false);
+      expect(orUndefined('Page<string, number>', page(recorded), AB)).toBe(false);
+      expect(orUndefined('Page<string, number>', AB, page(recorded))).toBe(false);
+    });
+
+    it('asks nothing of a type that takes none and is handed none', () => {
+      expect(orUndefined('Record<string, Page>', page(undefined))).toBe(true);
+      // Indexed, not instantiated.
+      expect(orUndefined('Page["first"]', page(undefined))).toBe(true);
+      // One snapshot says it takes some: two declarations.
+      expect(orUndefined('Record<string, Page>', AB, page(undefined))).toBe(false);
+      expect(orUndefined('Record<string, Page>', page(null))).toBe(false);
+    });
+
+    it('reads an object alias that takes type parameters by its text: its fields do not hold a mapped member', () => {
+      const mapped = (value: string) =>
+        types(objectType('Shape', {}, { aliasOf: `{ [K in keyof T]?: ${value}; }`, typeParameters: ['T'] }));
+      expect(orUndefined('Shape<Pet>', mapped('string'))).toBe(true);
+      expect(orUndefined('Shape<Pet>', mapped('number'), mapped('string'))).toBe(false);
+      // One that takes none is read by its fields, whatever its text.
+      const plain = (text: string) => types(objectType('Shape', { name: '?string' }, { aliasOf: text }));
+      expect(orUndefined('Record<string, Shape>', plain('{ name?: string; }'), plain('Named'))).toBe(true);
+    });
+
+    it('reads a type alias recorded by its text with its parameters', () => {
+      const pair = (typeParameters: string[]) => types(symbol('alias', 'Pair', { aliasOf: '[A, B]', typeParameters }));
+      expect(orUndefined('Pair<string, number>', pair(['A', 'B']))).toBe(true);
+      expect(orUndefined('Pair<string, number>', pair(['B', 'A']), pair(['A', 'B']))).toBe(false);
+      expect(orUndefined('Pair<string, number>', types(alias('Pair', '[A, B]')))).toBe(false);
+    });
+  });
+
+  describe('enums', () => {
+    const enumType = (name: string, members: Record<string, unknown>): CompatSymbol[] => [
+      symbol('enum', name),
+      ...Object.entries(members).map(([member, value]) =>
+        symbol('enum_member', `${name}.${member}`, { ownerFqName: name, value: value as string }),
+      ),
+    ];
+    const kind = (members: Record<string, unknown>) => types(enumType('Kind', members));
+    const AB = kind({ A: 'a', B: 'b' });
+
+    it('takes an enum that kept every member with its value, and may have gained one', () => {
+      expect(byShape('Kind', 'Kind | null', AB)).toEqual({ rule: 'shape', fields: [] });
+      expect(orUndefined('Kind', kind({ A: 'a', B: 'b', C: 'c' }), AB)).toBe(true);
+      expect(orUndefined('Kind[]', kind({ A: 'a', B: 'b', C: 'c' }), AB)).toBe(true);
+      // `Kind.B` is a value callers pass.
+      expect(orUndefined('Kind', kind({ A: 'a' }), AB)).toBe(false);
+      expect(orUndefined('Kind', kind({ A: 'a', B: 'c' }), AB)).toBe(false);
+      expect(orUndefined('Kind', kind({ A: 'a', C: 'b' }), AB)).toBe(false);
+      expect(orUndefined('Kind', kind({ A: 'a', B: 1 }), AB)).toBe(false);
+      expect(orUndefined('Kind', kind({ A: 0, B: 1 }), kind({ A: 0, B: 1 }))).toBe(true);
+    });
+
+    it('has to be the same enum inside a text that is not taken apart', () => {
+      expect(orUndefined('Record<string, Kind>', AB)).toBe(true);
+      expect(orUndefined('(kind: Kind) => void', AB)).toBe(true);
+      expect(orUndefined('Record<string, Kind>', kind({ A: 'a', B: 'b', C: 'c' }), AB)).toBe(false);
+      expect(orUndefined('(kind: Kind) => void', kind({ A: 'a', B: 'b', C: 'c' }), AB)).toBe(false);
+      expect(orUndefined('Record<string, Kind>', kind({ A: 'a' }), AB)).toBe(false);
+      // A member's own type names the enum.
+      expect(orUndefined('Kind.A', AB)).toBe(true);
+      expect(orUndefined('Kind.A', kind({ A: 'a' }), AB)).toBe(false);
+    });
+
+    it('is two types under two names, whatever the members', () => {
+      const both = types(enumType('OldKind', { A: 'a' }), enumType('NewKind', { A: 'a', B: 'b' }));
+      expect(byShape('OldKind', 'NewKind', both)).toBeUndefined();
+      expect(byShape('OldKind', 'OldKind | NewKind', both)).toBeDefined();
+    });
+
+    it.each<[string, CompatSymbol[]]>([
+      ['no member', enumType('Kind', {})],
+      ['a member without a value', enumType('Kind', { A: 'a', B: undefined })],
+      ['a member whose value is no text or number', enumType('Kind', { A: 'a', B: { text: 'b' } })],
+      [
+        'a member under another name',
+        [...enumType('Kind', { A: 'a' }), symbol('enum_member', 'B', { ownerFqName: 'Kind', value: 'b' })],
+      ],
+      ['another kind of symbol', [alias('Kind', '"a" | "b"')]],
+      ['a class for its symbol', [symbol('service_accessor', 'Kind')]],
+    ])('does not tell alike an enum and a type with %s', (_, untold) => {
+      expect(orUndefined('Kind', types(untold), AB)).toBe(false);
+      expect(orUndefined('Kind', AB, types(untold))).toBe(false);
+      expect(orUndefined('Record<string, Kind>', types(untold), AB)).toBe(false);
+    });
+
+    it('does not tell alike two enums that record no member', () => {
+      expect(orUndefined('Kind', kind({}))).toBe(false);
+      expect(orUndefined('Record<string, Kind>', kind({}))).toBe(false);
+    });
+  });
+
+  it.each<[string, CompatSymbol[]]>([
+    [
+      'a class',
+      [
+        symbol('service_accessor', 'Options'),
+        symbol('property', 'Options.name', { ownerFqName: 'Options', typeRef: { name: 'string' } }),
+      ],
+    ],
+    ['a type recorded by name only', [symbol('alias', 'Options')]],
+    [
+      'a type no symbol declares, with members that name it',
+      [symbol('field', 'Options.name', { ownerFqName: 'Options', typeRef: { name: 'string' }, optional: true })],
+    ],
+    [
+      'a type that does not say its fields are all there is',
+      objectType('Options', { name: '?string' }, { hasUnlistedMembers: undefined }),
+    ],
+    [
+      'a type with a field of unknown optionality, beside members no field lists',
+      [open(['(): void'])[0], symbol('field', 'Options.name', { ownerFqName: 'Options', typeRef: { name: 'string' } })],
+    ],
+    [
+      'a type whose `extends` holds something else, beside members no field lists',
+      open(['(): void'], {}, { extends: [null] as unknown as string[] }),
+    ],
+  ])('does not take %s for one type because it has one name', (_, declared) => {
+    for (const text of ['Options', 'Options[]', 'Record<string, Options>', '{ inner?: Options; }']) {
+      expect([text, orUndefined(text, types(declared))]).toEqual([text, false]);
+    }
+  });
+
+  it('still takes a name neither snapshot declares for one type', () => {
+    expect(orUndefined('Buffer', NOTHING)).toBe(true);
+    expect(orUndefined('Record<string, Date>', STRINGS)).toBe(true);
+    expect(orUndefined('Elsewhere<string, number>', STRINGS)).toBe(true);
   });
 });
 
