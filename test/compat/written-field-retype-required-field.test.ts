@@ -300,7 +300,17 @@ type Why =
   /** The retype also changes when the value may be absent (#765). */
   | 'absence'
   /** An enum's rename: its removal is the breaking line, the values are the same. */
-  | 'enum';
+  | 'enum'
+  /**
+   * A caller that overrides a method of one of the SDK's classes reads what
+   * the method is handed, and #765 does not count that reader: the snapshot
+   * records a class's method the same whether callers call it or implement
+   * it (#766, "Left as is"). Not a rule of #771: the value fits.
+   */
+  | 'override';
+
+/** The reasons for which a row is soft-risk though its caller no longer compiles, each with the caller's diagnostic. */
+const LAXER: Partial<Record<Why, string>> = { enum: 'TS2551', override: 'TS18048' };
 
 interface Row {
   id: string;
@@ -590,21 +600,27 @@ const ROWS: Row[] = [
     new: `${OWNER}\n${REQUIRED}\nexport interface Opts$ { owner?: OwnerB$ }`,
     methods: `get$(): Opts$;\n  ${CREATE}`,
   }),
-  // The value is handed back by other roads than a return (#765): a method
-  // of a class the caller subclasses, a call signature of a type a method
-  // takes. The value fits, its reader may find it missing, and the caller's
-  // own code, which reads it, no longer compiles.
-  fork('spelling/made-optional-for-a-subclass', 'breaking', OPTIONAL, {
-    old: `${OWNER}\n${opts('Owner$')}\n${LISTENER}`,
-    new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }\n${LISTENER}`,
-    methods: 'subscribe$(listener: Listener$): void;',
-    call: LISTEN,
-  }),
+  // The value is handed back by another road than a return (#765): a call
+  // signature of a type a method takes. The value fits, its reader may find
+  // it missing, and the caller's handler, which reads it, no longer compiles.
   fork('spelling/made-optional-for-a-call-signature', 'breaking', OPTIONAL, {
     old: `${OWNER}\n${opts('Owner$')}\n${HANDLER}`,
     new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }\n${HANDLER}`,
     methods: `${CREATE}\n  on$(handler: Handler$): void;`,
     call: `${CALL} ${HANDLE}`,
+  }),
+  // The road #765 does not count: a method of a class the caller subclasses
+  // to be called back. What a class's method takes counts as built, whoever
+  // calls it, so the type is one callers only build, its field has no reader
+  // to find it missing, and the question of #771 is the only one asked: the
+  // value fits. The caller's own override reads the field and no longer
+  // compiles, which #766 leaves as it is.
+  fork('spelling/made-optional-for-a-subclass', FORK, OPTIONAL, {
+    old: `${OWNER}\n${opts('Owner$')}\n${LISTENER}`,
+    new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }\n${LISTENER}`,
+    methods: 'subscribe$(listener: Listener$): void;',
+    call: LISTEN,
+    why: 'override',
   }),
   fork('spelling/made-nullable', 'breaking', OPTIONAL, {
     new: `${OWNER}\n${OPTIONAL}\n${opts('OwnerB$ | null')}`,
@@ -752,10 +768,11 @@ describe('#771 TypeScript: the retype of a field against tsc --strict, for every
     for (const [id, row, n] of rows) {
       const breaking = row.line === 'breaking';
       if (row.why === undefined) expect(breaking, id).toBe(broken.has(n));
+      // Laxer than the caller, for a reason that is not this rule's: the
+      // enum's own removal is the breaking line, and #765 counts no override.
+      else if (row.why in LAXER) expect([breaking, broken.get(n)], id).toEqual([false, LAXER[row.why]]);
       // Stricter than the caller: breaking, and the caller compiles.
-      else if (row.why !== 'enum') expect([breaking, broken.has(n)], id).toEqual([true, false]);
-      // The one row that is not: the enum's own removal is the breaking line.
-      else expect([breaking, broken.get(n)], id).toEqual([false, 'TS2551']);
+      else expect([breaking, broken.has(n)], id).toEqual([true, false]);
     }
     for (const [, , n] of rows.filter(([, row]) => row.why === 'enum')) {
       const removal = diff.changes.find((change) => change.symbol === `Status${n}`);
@@ -773,7 +790,7 @@ describe('#771 TypeScript: the retype of a field against tsc --strict, for every
   it('counts the rows where the differ is stricter than the caller, by reason', () => {
     const counts: Record<string, number> = {};
     for (const row of ROWS) if (row.why) counts[row.why] = (counts[row.why] ?? 0) + 1;
-    expect(counts).toEqual({ 'cannot tell': 5, callback: 2, absence: 2, enum: 1 });
+    expect(counts).toEqual({ 'cannot tell': 5, callback: 2, absence: 2, enum: 1, override: 1 });
     expect(ROWS).toHaveLength(88);
   });
 
@@ -822,6 +839,45 @@ describe('#771 TypeScript: the retype of a field against tsc --strict, for every
     expect(line(unstated as CompatPolicyHints)).toBe('breaking');
     // By what the type requires: the fields of the two interfaces say so as well.
     expect(line({ ...getDefaultPolicy('node'), parameterTypesAreStructural: false })).toBe(FORK);
+  });
+});
+
+describe('#771 TypeScript: a type the snapshot does not take for one callers build', () => {
+  // An interface's method is recorded as a member with a function type, and
+  // the walk that finds the types callers build starts from the parameters of
+  // callables (#750). Where a client only holds the interface, nothing leads
+  // to the options of its method, so their fields are not ones callers supply
+  // as the snapshot has it, and the question is not asked. Left as #750's
+  // walk has it: a required field added to such options is additive as well.
+  const sdk = (types: string, owner: string, client: string) => `export interface Owner { name: string }
+${types}export interface CreatePetOptions { owner: ${owner} }
+export interface PetsApi { create(options: CreatePetOptions): void }
+export declare class Pets {
+  ${client}
+}
+`;
+  const REQUIRED_CODE = 'export interface OwnerWithCode { code: string; name: string }\n';
+  const pair = (client: string, caller: string) =>
+    compatDiff(
+      nodeExtractor,
+      { 'tsconfig.json': TSCONFIG, 'src/index.ts': sdk('', 'Owner', client), 'caller.ts': caller },
+      { 'tsconfig.json': TSCONFIG, 'src/index.ts': sdk(REQUIRED_CODE, 'OwnerWithCode', client), 'caller.ts': caller },
+    );
+  const caller = (statement: string) =>
+    `import { Pets } from './src/index';\ndeclare const pets: Pets;\n${statement}\n`;
+
+  it('is not asked of the options of a method of an interface the client holds', async () => {
+    const held = await pair('readonly api: PetsApi;', caller("pets.api.create({ owner: { name: 'Rex' } });"));
+    expect(lineOf(held.diff, 'CreatePetOptions.owner')).toBe(FORK);
+    expect(compile(held.newRoot, 'caller.ts')).toEqual([{ line: 3, code: 'TS2741' }]);
+  });
+
+  it('is asked once a callable takes the interface: its method is read with the member that holds it', async () => {
+    const taken = await pair(
+      'use(api: PetsApi): void;',
+      caller('pets.use({ create: (options) => void options.owner.name });'),
+    );
+    expect(lineOf(taken.diff, 'CreatePetOptions.owner')).toBe('breaking');
   });
 });
 
@@ -892,6 +948,7 @@ describe('#771 TypeScript: a subtype of the old type is weighed alike, new or de
     for (const [id, row, n] of eligible) {
       const breaking = lineOf(declared.diff, numbered(row.symbol, n)) === 'breaking';
       if (row.why === undefined) expect(breaking, id).toBe(declared.broken.has(n));
+      else if (row.why in LAXER) expect([breaking, declared.broken.get(n)], id).toEqual([false, LAXER[row.why]]);
       else expect([breaking, declared.broken.has(n)], id).toEqual([true, false]);
     }
   });

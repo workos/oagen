@@ -2486,12 +2486,17 @@ describe('#765 a field that becomes optional as it is retyped, by who reads the 
       if (supplied) refused++;
       else credited.push(row.name);
     }
-    // The two rows nothing builds the type in: a callable takes it in no
-    // parameter, so only who reads it could refuse the downgrade, and that
-    // is what this baseline cannot say. The handler of the first is handed
-    // the value by a call signature, which no walk from a parameter follows.
-    expect(credited).toEqual(['an interface with a call signature', 'a type nothing takes or returns']);
-    expect(refused).toBe(47);
+    // The three rows no callable takes the type in, so that only who reads
+    // it could refuse the downgrade, which is what this baseline cannot say.
+    // The handler of the first is handed the value by a call signature, and
+    // the method of the second is a member of an interface the client holds:
+    // no walk from a parameter leads to either.
+    expect(credited).toEqual([
+      'an interface with a call signature',
+      'only built, by a method of an interface the client holds',
+      'a type nothing takes or returns',
+    ]);
+    expect(refused).toBe(52);
   });
 });
 
