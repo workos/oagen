@@ -360,6 +360,7 @@ describe('#733 `extendsComponent`: a component already is another it reaches thr
     One: all({ oneOf: [ref('Tag')] }, { required: ['label'] }),
     Maybe: all({ anyOf: [ref('Tag'), { type: 'null' }] }, { required: ['label'] }),
     MaybeAlias: { anyOf: [ref('Tag'), { type: 'null' }] },
+    EitherOrNull: { anyOf: [ref('Tag'), ref('Other'), { type: 'null' }] },
     OneOfAlias: { oneOf: [ref('Tag')] },
     NotTag: { type: 'object', properties: { a: string }, not: ref('Tag') },
     HasTag: { type: 'object', properties: { tag: ref('Tag') } },
@@ -419,7 +420,7 @@ describe('#733 `extendsComponent`: a component already is another it reaches thr
   });
 
   it('follows no union but a nullable wrapper (#768), no `not`, no property, no items and no map values', () => {
-    for (const name of ['Either', 'One', 'OneOfAlias', 'NotTag', 'HasTag', 'Tags', 'TagMap']) {
+    for (const name of ['Either', 'EitherOrNull', 'One', 'OneOfAlias', 'NotTag', 'HasTag', 'Tags', 'TagMap']) {
       expect(extended(name, 'Tag'), name).toBe(false);
       expect(extended('Tag', name), name).toBe(false);
     }
@@ -849,12 +850,19 @@ describe('#733 an inline `allOf` of two `$ref`s, one to a component the other al
           ['a nullable alias of the wider', all(ref('Tag'), ref('MaybeAlias')), schemas],
           ['the same under a nullable `type` beside an `allOf`', all(ref('Tag'), ref('LooseMember')), loose],
           ['a nullable `type` beside an `allOf` of the wider', all(ref('Tag'), ref('Loose')), loose],
+          // Two variants that are not `null` are no wrapper, a `null` beside them or not: still the merge.
+          [
+            'the wider under a union of two and `null`',
+            all(ref('Tag'), ref('EitherOrNull')),
+            { ...schemas, EitherOrNull: { anyOf: [ref('Tag'), ref('Other'), { type: 'null' }] } },
+          ],
         ]),
       ).toMatchInlineSnapshot(`
         "the wider under a nullable wrapper: Maybe
         a nullable alias of the wider: MaybeAlias
         the same under a nullable \`type\` beside an \`allOf\`: LooseMember
-        a nullable \`type\` beside an \`allOf\` of the wider: Loose"
+        a nullable \`type\` beside an \`allOf\` of the wider: Loose
+        the wider under a union of two and \`null\`: HolderTag { label?, color, other? }"
       `);
     });
 

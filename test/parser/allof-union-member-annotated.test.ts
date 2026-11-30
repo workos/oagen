@@ -911,13 +911,29 @@ describe.each(['3.1.0', '3.0.3'])(
           `);
           const typeList = openapi === '3.0.3' ? { ...owner, nullable: true } : { ...owner, type: ['object', 'null'] };
           expect(await read({ Reached: typeList })).toBe(union);
-          // A component that is a union of several variants is no wrapper: the walk reads it no more than
-          // it did, and the list is dropped, as on the base.
-          const several = { Reached: { oneOf: [owner, object({ other: str })] } };
-          for (const [label, schema] of rows.slice(1)) {
-            const beside = await reached(several, schema);
-            expect(beside.merged, label).toEqual([]);
+          // A component that is a union of two or more variants that are not `null` is no wrapper, with a
+          // `null` variant beside them or not: the walk reads it no more than it did, and each of the three
+          // spellings drops the list and merges nothing, as on the base.
+          const several: Record<string, Record<string, unknown>> = {
+            'two variants': { Reached: { oneOf: [owner, object({ other: str })] } },
+            'two variants and `null`': { Reached: { oneOf: [owner, object({ other: str }), nullVariant] } },
+          };
+          const unread: string[] = [];
+          for (const [which, schemas] of Object.entries(several)) {
+            for (const [label, schema] of rows) {
+              const beside = await reached(schemas, schema);
+              expect(beside.merged, `${which}, ${label}`).toEqual([]);
+              unread.push(`${which}, ${label}: ${beside.type}`);
+            }
           }
+          expect(unread.join('\n')).toMatchInlineSnapshot(`
+            "two variants, under a union of one: (Reached)
+            two variants, under a nullable wrapper: nullable<Reached>
+            two variants, as the member: Reached
+            two variants and \`null\`, under a union of one: (nullable<Reached>)
+            two variants and \`null\`, under a nullable wrapper: nullable<Reached>
+            two variants and \`null\`, as the member: nullable<Reached>"
+          `);
         });
       });
 

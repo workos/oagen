@@ -869,6 +869,41 @@ describe('#768 components that reach what they wrap many ways are read once', ()
     expect(tagLine(byHand)).toBe('T40');
   });
 
+  it.each(SPELLINGS)('reads the bottom of the tower as often at forty levels as at four (%s)', (spelling) => {
+    // The bound is work, not time: how often the bottom component's `type` is read while the pair is
+    // conjoined. Read once per path to it, that is 2^4 times at four levels, 2^16 at sixteen, and 2^40
+    // at forty, which no machine comes back from.
+    const reads = (height: number): number => {
+      let count = 0;
+      const bottom = Object.defineProperty({ properties: { label: string } }, 'type', {
+        enumerable: true,
+        get: () => {
+          count++;
+          return 'object';
+        },
+      });
+      const schemas: Doc = { T0: bottom };
+      for (let k = 1; k <= height; k++) {
+        const twice = [ref(`T${k - 1}`), ref(`T${k - 1}`)];
+        schemas[`T${k}`] = spelling === 'union' ? { anyOf: [all(...twice), nul] } : listOf('3.1.0', twice);
+      }
+      return within(schemas, () => {
+        // Counted from here: what the extraction of the components read is not the pair's.
+        count = 0;
+        expect(combineDeclarations(anyOfNull('T0') as SchemaObject, at(`T${height}`))).toEqual({
+          allOf: [at('T0'), at(`T${height}`)],
+          type: ['object', 'null'],
+        });
+        return count;
+      });
+    };
+    const low = reads(4);
+    expect(low).toBeGreaterThan(0);
+    // Asked first, so a reading that forgets its answer fails here, at 65,536 reads, not at a timeout.
+    expect(reads(16)).toBeLessThanOrEqual(low * 4);
+    expect(reads(40)).toBeLessThanOrEqual(low * 10);
+  });
+
   it.each(SPELLINGS)('a chain of wrappers, and a lattice of diamonds (%s)', async (spelling) => {
     const wrap = (...members: unknown[]) =>
       spelling === 'union' ? { anyOf: [all(...members), nul] } : listOf('3.1.0', members);
