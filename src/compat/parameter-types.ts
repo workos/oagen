@@ -130,10 +130,11 @@ export function acceptsEveryValue(
  * texts, before a rule credits its retype as the swap of one type's name for
  * another's.
  *
- * Such a field is written as well as read. The fork and rename rules answer
- * for the reader: the new type has every field the old one had. This answers
- * for the writer, by one of two rules, and the policy says which, as it does
- * for a parameter:
+ * Such a field is written as well as read. The fork, rename and
+ * declared-subtype rules answer for the reader: the new type has every field
+ * the old one had, or declares that it is a kind of it. This answers for the
+ * writer, by one of two rules, and the policy says which, as it does for a
+ * parameter:
  *
  *  - **By shape, where parameter types are structural** (`structural: true`;
  *    TypeScript). A caller writes the value in place, as it writes an
