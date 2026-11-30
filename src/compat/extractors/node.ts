@@ -18,7 +18,7 @@ import type {
 import type { CompatSnapshot } from '../ir.js';
 import { apiSurfaceToSnapshot } from '../ir.js';
 import { nodeHints } from '../language-hints.js';
-import { everyNameIn, withoutRepeatedIntersectionMembers } from '../type-names.js';
+import { identifiersIn, withoutRepeatedIntersectionMembers } from '../type-names.js';
 import { sortRecord, overloadsOf } from './shared.js';
 
 export const nodeExtractor: Extractor = {
@@ -991,7 +991,7 @@ function namesUsedInText(text: string): readonly NameUse[] {
   const [statement] = file.statements;
   const isOneType = file.statements.length === 1 && ts.isTypeAliasDeclaration(statement) && hasNoSyntaxError(source);
   if (isOneType) return namesUsedIn(statement.type);
-  return everyNameIn(text).flatMap((name) => NAME_MEANINGS.map((meaning) => ({ name, meaning })));
+  return identifiersIn(text).flatMap((name) => NAME_MEANINGS.map((meaning) => ({ name, meaning })));
 }
 
 /** Whether a source text parses with no error. One the compiler cannot say
@@ -1166,7 +1166,7 @@ function localNamesIn(program: ts.Program, checker: ts.TypeChecker, recorded: Re
       name === 'import' || inScope?.has(name) === true || NAME_MEANINGS.some((meaning) => declared[meaning].has(name));
     const pending: NameUse[] = [];
     for (const text of texts) {
-      if (typeof text === 'string' && everyNameIn(text).some(mayBeLocal)) pending.push(...usesIn(text));
+      if (typeof text === 'string' && identifiersIn(text).some(mayBeLocal)) pending.push(...usesIn(text));
     }
 
     const listed = new Map<string, Set<LocalBinding>>();

@@ -557,10 +557,11 @@ function memberAccepts(oldMember: string, newMember: string, context: ShapeConte
  */
 function readsAlike(text: string, context: ShapeContext, read: Set<string>): boolean {
   if (ELIDED.test(text)) return false;
+  const local = localNamesIn(text, context);
+  if (local === undefined || !local.every((name) => localNameAlike(name, context, read))) return false;
   // The names the text hands type arguments to: `Page` in `Page<Pet>`.
   const withArguments = new Set(namesWithArguments(text, '<').flatMap(everyNameIn));
   for (const name of everyNameIn(text)) {
-    if (!localNameAlike(name, context, read)) return false;
     const reading = withArguments.has(name) ? `${name}<>` : name;
     if (read.has(reading)) continue;
     read.add(reading);
@@ -591,11 +592,47 @@ function localText(names: unknown, name: string): string | null | undefined {
   return typeof text === 'string' && text !== '' ? text : null;
 }
 
+/**
+ * The names a text uses that either of the two symbols it is read under
+ * lists as local; undefined when one of them holds something else than a
+ * list under the key, which says the text uses such names and not which.
+ *
+ * Each listed name is looked for in the text, as a whole word: the lists say
+ * which words are names, in whatever script the SDK writes its identifiers.
+ */
+function localNamesIn(text: string, context: ShapeContext): string[] | undefined {
+  const used = new Set<string>();
+  for (const names of [context.oldNames, context.newNames]) {
+    if (names === undefined) continue;
+    if (typeof names !== 'object' || names === null || Array.isArray(names)) return undefined;
+    for (const name of Object.keys(names)) {
+      if (writesName(text, name)) used.add(name);
+    }
+  }
+  return [...used];
+}
+
+/** A character an identifier may go on with, in any script. */
+const IDENTIFIER_PART = /[\p{ID_Continue}$\u200c\u200d]/u;
+
+/** Whether a text writes `name` as a word of its own: not as a part of a
+ *  longer identifier (`Filter` in `PetFilter`, `T` in `Tag`). */
+function writesName(text: string, name: string): boolean {
+  if (name === '') return false;
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    const end = at + name.length;
+    const startsAWord = at === 0 || !IDENTIFIER_PART.test(text[at - 1]);
+    const endsAWord = end === text.length || !IDENTIFIER_PART.test(text[end]);
+    if (startsAWord && endsAWord) return true;
+  }
+  return false;
+}
+
 /** Whether a text uses a name either of the two symbols it is read under
- *  lists as local. */
+ *  lists as local, or may, for all they say. */
 function namesLocalName(text: string, context: ShapeContext): boolean {
   if (context.oldNames === undefined && context.newNames === undefined) return false;
-  return everyNameIn(text).some((name) => isLocalName(name, context));
+  return localNamesIn(text, context)?.length !== 0;
 }
 
 function isLocalName(name: string, context: ShapeContext): boolean {
@@ -606,7 +643,10 @@ function isLocalName(name: string, context: ShapeContext): boolean {
  *  sides (`localNameAlike`). */
 function localNamesAlike(texts: readonly string[], context: ShapeContext): boolean {
   const read = new Set<string>();
-  return texts.every((text) => everyNameIn(text).every((name) => localNameAlike(name, context, read)));
+  return texts.every((text) => {
+    const local = localNamesIn(text, context);
+    return local !== undefined && local.every((name) => localNameAlike(name, context, read));
+  });
 }
 
 /**

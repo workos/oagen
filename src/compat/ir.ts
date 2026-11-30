@@ -179,7 +179,7 @@ export interface CompatTypeRef {
 import type { ApiSurface, ApiField, ApiParam, LocalNames } from './types.js';
 import { getDefaultPolicy } from './policy.js';
 import { COMPAT_SCHEMA_VERSION } from './schema.js';
-import { everyNameIn } from './type-names.js';
+import { identifiersIn } from './type-names.js';
 
 /**
  * Convert a legacy ApiSurface to a CompatSnapshot.
@@ -437,9 +437,10 @@ function isTextList(value: unknown): value is string[] {
  * before.
  *
  * A surface that holds something else than a list under the key says the
- * texts use such names and not which. Every name they use (`everyNameIn`) is
- * then listed with no text, which is how the differ reads the same value in
- * a snapshot: nothing the texts name is known to be one type in two of them.
+ * texts use such names and not which. Every word they write (`identifiersIn`)
+ * is then listed with no text, which is how the differ reads the same value
+ * in a snapshot: nothing the texts name is known to be one type in two of
+ * them.
  */
 function localNamesEntry(stated: unknown, ...texts: unknown[]): { localNames?: LocalNames } {
   if (stated === undefined) return {};
@@ -449,7 +450,7 @@ function localNamesEntry(stated: unknown, ...texts: unknown[]): { localNames?: L
     : texts
         .flat()
         .filter((text): text is string => typeof text === 'string')
-        .flatMap(everyNameIn)
+        .flatMap(identifiersIn)
         .map((name) => [name, null]);
   return names.length > 0 ? { localNames: Object.fromEntries(names) } : {};
 }
