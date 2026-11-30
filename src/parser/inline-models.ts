@@ -2888,7 +2888,8 @@ export type InlineAllOfReading = 'merged' | 'unwrapped' | 'reference';
  * `NotNull: { not: { type: 'null' } }`, limits, flags, a `title`, an
  * `example`, `{}`, a union of bare limits, a JSON Schema boolean, an alias
  * of one, a wrapper around nothing else — is no second `$ref`: beside a
- * member that names a schema that says what one is (`namesTypedSchema`) it
+ * schema that says what one is (`allOfSaysWhatInstanceIs`: another member,
+ * a `$ref` or written inline, or `wrapper` by a keyword of its own) it
  * only annotates, limits or vetoes `null` for the `allOf`, and the members
  * are read with the keywords it names written in its place
  * (`splicedAllOfMembers`, `referencesReadInPlace`; workos/oagen#731). So
@@ -2903,11 +2904,18 @@ export type InlineAllOfReading = 'merged' | 'unwrapped' | 'reference';
  * there are, and wherever the `allOf` is written. Two `$ref`s that each
  * name a schema that says what an instance is are a merge still, with or
  * without such a `$ref` beside them, and so is a `$ref` beside an inline
- * object member. Where no member names a schema that says what an
- * instance is the `$ref`s stay as written and the `allOf` is read as it
- * was: one `$ref` to such a schema is the reference, typed `unknown` as
- * its component is (#569), alone or beside inline members that are no
- * object, and two are the model with no fields two `$ref`s always were
+ * object member. The schema that says what an instance is may be written
+ * inline as well (workos/oagen#769): with `When: { format: 'date-time',
+ * description: 'When to remind.' }`, `allOf: [{ type: 'string' }, { $ref:
+ * When }]` is `'unwrapped'`, the `string` with that `format` and that text
+ * `allOf: [{ type: 'string' }, { format: 'date-time', description: 'When
+ * to remind.' }]` is, and `{ type: 'string', allOf: [{ $ref: When }] }` is
+ * the same `string`, typed by the keyword beside the `allOf` (each was
+ * `'reference'`, and `unknown`). Where nothing says what an instance is
+ * the `$ref`s stay as written and the `allOf` is read as it was: one
+ * `$ref` to such a schema is the reference, typed `unknown` as its
+ * component is (#569), alone or beside members that only annotate or
+ * limit it, and two are the model with no fields two `$ref`s always were
  * (#715).
  *
  * A `$ref` member to a component another `$ref` member's component already
@@ -2940,8 +2948,9 @@ export type InlineAllOfReading = 'merged' | 'unwrapped' | 'reference';
  * member counts, as it did.
  *
  * `allOfTypesSchema` admits no other shape as an `allOf`. `wrapper` is the
- * schema the `allOf` is written on, for its own `required` and for whether
- * it is a component's own; a site reading bare members passes none.
+ * schema the `allOf` is written on, for its own `required`, for whether
+ * it is a component's own, and for whether it says what an instance is
+ * beside its `allOf`; a site reading bare members passes none.
  * `componentSchemas` resolves the `$ref`; a site handed none reads the
  * document's components (`componentSchemaOf`), so every site decides
  * alike.
@@ -2954,7 +2963,7 @@ export function readInlineAllOf(
   // The members as every reader reads them, the bare `allOf`s among them
   // spliced open (`splicedAllOfMembers`; #675), with the `required` such a
   // member writes read as `wrapper`'s own, which carries it once spliced.
-  const spliced = splicedAllOfMembers(members, componentSchemas);
+  const spliced = splicedAllOfMembers(members, componentSchemas, wrapper);
   const refs = typingReferences(spliced.members, componentSchemas, wrapper);
   return readSplicedAllOf(spliced, refs, wrapper, componentSchemas);
 }
@@ -2982,7 +2991,7 @@ export function readAllOfReference(
   schema: SchemaObject,
   componentSchemas?: Record<string, SchemaObject>,
 ): { reading: InlineAllOfReading; reference: SchemaObject | undefined } {
-  const spliced = splicedAllOfMembers(schema.allOf ?? [], componentSchemas);
+  const spliced = splicedAllOfMembers(schema.allOf ?? [], componentSchemas, schema);
   const refs = typingReferences(spliced.members, componentSchemas, schema);
   const reading = readSplicedAllOf(spliced, refs, schema, componentSchemas);
   return { reading, reference: reading === 'reference' ? refs[0] : undefined };
@@ -3144,8 +3153,8 @@ export function allOfTypingMember(members: readonly SchemaObject[]): SchemaObjec
  * and `allOf: [{ $ref: Owner }, { allOf: [{ description: 'The owner.' }]
  * }]` are documented "The owner.", as `allOf: [{ description: 'The owner.'
  * }, …]` is. And so is the schema a `$ref` member names when it says
- * nothing of what an instance is, beside a member that names a schema
- * that says what one is (`referencesReadInPlace`; #731): `allOf: [{ $ref:
+ * nothing of what an instance is, beside a schema that says what one is
+ * (`referencesReadInPlace`; #731, #769): `allOf: [{ $ref:
  * Owner }, { $ref: Described }]` over `Described: { description: 'Any
  * owner.' }` is documented "Any owner.", the component being no model
  * that could keep its text. Empty for a schema with no `allOf`.
@@ -4377,6 +4386,8 @@ export function saysWhatInstanceIs(schema: SchemaObject, componentSchemas?: Reco
  * `oneOf` that holds no list — the answer is that it says what an
  * instance is, so its `$ref` stays the `$ref` it was and the document
  * parses as it did, whatever a later reader then makes of the schema.
+ * Asked too of a member written inline and of the schema an `allOf` is
+ * written on (`allOfSaysWhatInstanceIs`; #769).
  */
 function typesReadably(schema: SchemaObject): boolean {
   try {
@@ -4390,25 +4401,53 @@ function typesReadably(schema: SchemaObject): boolean {
 let instanceVerdicts = new WeakMap<SchemaObject, boolean>();
 
 /**
- * Whether one of `members`, the members of an `allOf`, names a schema that
- * says what an instance is (`saysWhatInstanceIs`): it is a `$ref` to one,
- * or holds one — as a member of an `allOf` of its own or as a variant of a
- * union it writes, at any depth (`{ allOf: [{ $ref: Owner }] }`, `{ oneOf:
- * [{ $ref: Owner }] }`, `{ anyOf: [{ $ref: Owner }, { type: 'string' }]
- * }`), the places the readers of an `allOf` find the `$ref`s that type it
- * (`splicedAllOfMembers`, `unionReferencesOf`). Beside such a member a
- * `$ref` to a schema that says nothing of what an instance is only
- * annotates the `allOf`, and is read as the keywords written in its place
- * (`referencesReadInPlace`; #731). Where no member names one — the `$ref`
- * alone, beside inline members, or beside another `$ref` like it — the
- * `allOf` is read as it was: the first `$ref` is the reference it is read
- * as, typed `unknown` as its component is (#569), and two are the model
- * with no fields they were (#715).
+ * Whether an `allOf` holds a schema that says what an instance is
+ * (`saysWhatInstanceIs`), however it is written: one of `members`, its
+ * members, is a `$ref` to one (`{ $ref: Owner }`, `{ $ref: Text }` over
+ * `Text: { type: 'string' }`) or says so itself — an inline `{ type:
+ * 'string' }`, an array, an `enum`, a `const`, an object, a union that
+ * types it (`{ oneOf: [{ $ref: Owner }] }`), or a wrapper around any of
+ * them (`{ allOf: [{ type: 'string' }] }`), at any depth — or `owner`, the
+ * schema the `allOf` is written on, says so by a keyword of its own
+ * beside the `allOf` (`saysBesideAllOf`: `{ type: 'string', allOf: [{
+ * $ref: When }] }`). Beside such a schema a `$ref` to a schema that says
+ * nothing of what an instance is only annotates the `allOf`, and is read
+ * as the keywords written in its place (`referencesReadInPlace`; #731):
+ * with `When: { format: 'date-time', description: 'When to remind.' }`,
+ * `allOf: [{ type: 'string' }, { $ref: When }]` is the `string` with that
+ * `format` and that text `allOf: [{ type: 'string' }, { format:
+ * 'date-time', description: 'When to remind.' }]` and `allOf: [{ $ref:
+ * Text }, { $ref: When }]` are (workos/oagen#769: only a `$ref` was asked,
+ * so the member that types the `allOf` written inline left the `$ref`
+ * beside it the reference the `allOf` was read as, `unknown`, its
+ * `format` and text lost, and `oagen diff` between the spellings was
+ * breaking).
+ *
+ * Where nothing says what an instance is — the `$ref` alone, beside
+ * members that only annotate or limit it (`{ description }`, `{
+ * deprecated: true }`, `{ maxProperties: 5 }`), or beside another `$ref`
+ * like it — the `allOf` is read as it was: the first `$ref` is the
+ * reference it is read as, typed `unknown` as its component is (#569),
+ * and two are the model with no fields they were (#715).
+ *
+ * A member written inline, and `owner`, are asked only where every member
+ * and `owner` are schemas the readers can read as written
+ * (`isReadableSchema`): one that writes a keyword as another kind of value
+ * (`{ enum: 5 }`, `{ items: null }`), at any depth, would be read where it
+ * never was, since beside the `$ref` that was the reference no reader read
+ * the other members for a type. Such an `allOf` is asked what every
+ * `allOf` was asked before (#731) — whether a member is a `$ref` to a
+ * schema that says what an instance is, or holds one under an `allOf` or
+ * a union of its own, at any depth — so a document that parsed still
+ * does. An `allOf` that holds no list holds no such schema. A site handed
+ * the members alone passes no `owner`, and they answer for themselves.
  */
-function namesTypedSchema(
+function allOfSaysWhatInstanceIs(
   members: readonly SchemaObject[],
   componentSchemas: Record<string, SchemaObject> | undefined,
+  owner: SchemaObject | undefined,
 ): boolean {
+  if (!Array.isArray(members)) return false;
   const seen = new Set<SchemaObject>();
   const names = (s: SchemaObject): boolean => {
     if (!isSchemaObject(s) || seen.has(s)) return false;
@@ -4417,15 +4456,43 @@ function namesTypedSchema(
     const under = [s.allOf, s.oneOf, s.anyOf].flatMap((list): SchemaObject[] => (Array.isArray(list) ? list : []));
     return under.some(names);
   };
-  // An `allOf` that holds no list names nothing.
-  return Array.isArray(members) && members.some(names);
+  if (members.some(names)) return true;
+  const says = saysBesideAllOf(owner) || members.some((member) => saysWhatInstanceIs(member, componentSchemas));
+  return says && members.every(readsAsWritten) && (owner === undefined || readsAsWritten(owner));
+}
+
+/** `isReadableSchema`, kept per schema: the document owns it, and every reader of an `allOf` asks (`allOfSaysWhatInstanceIs`). */
+function readsAsWritten(schema: SchemaObject): boolean {
+  if (!isSchemaObject(schema)) return isReadableSchema(schema);
+  let readable = readableSchemas.get(schema);
+  if (readable === undefined) readableSchemas.set(schema, (readable = isReadableSchema(schema)));
+  return readable;
+}
+
+/** Whether each schema asked so far is one the readers can read as written (`readsAsWritten`), by the schema. What a schema writes does not turn on the document's components, so the answers are forgotten with the spliced schemas only to be let go of (`resetSplicedSchemas`). */
+let readableSchemas = new WeakMap<SchemaObject, boolean>();
+
+/**
+ * Whether `owner`, the schema an `allOf` is written on, says what an
+ * instance is by a keyword of its own beside the `allOf` (`typesItself`: a
+ * `type`, an `enum`, a `const`, `properties`, `items` that say so, a map,
+ * a union that types it): `{ type: 'string', allOf: [...] }`, `{ enum:
+ * ['a', 'b'], allOf: [...] }`. Its `allOf` is not asked, the members
+ * answering for themselves (`allOfSaysWhatInstanceIs`, which also asks
+ * whether the readers can read it as written). A schema that is a `$ref`
+ * is asked nothing, since nothing beside a `$ref` is read (#618). No
+ * schema says nothing.
+ */
+function saysBesideAllOf(owner: SchemaObject | undefined): boolean {
+  return owner !== undefined && isSchemaObject(owner) && owner.$ref === undefined && typesReadably(owner);
 }
 
 /**
  * What a `$ref` to a schema that says nothing of what an instance is
  * (`saysWhatInstanceIs`) is read as where it only annotates the `allOf` it
- * is a member of — beside a member that names a schema that says what one
- * is (`referencesReadInPlace`): the keywords written in its place. JSON
+ * is a member of — beside a schema that says what one is
+ * (`allOfSaysWhatInstanceIs`, `referencesReadInPlace`): the keywords
+ * written in its place. JSON
  * Schema applies `{ allOf: [{ $ref: Owner }, { $ref: Described }] }` over
  * `Described: { description: 'Any owner.' }` as it applies `{ allOf: [{
  * $ref: Owner }, { description: 'Any owner.' }] }`, but the readers decide
@@ -4513,8 +4580,9 @@ let referencesInPlace = new WeakMap<SchemaObject, readonly SchemaObject[] | null
  * `[{ $ref: Owner }, { description: 'Any owner.' }]`, in whatever position
  * the `$ref` stands and however many there are. `members` itself when it
  * holds no such `$ref`. The first step of the one reading of an `allOf`'s
- * members (`splicedAllOfMembers`, `bareAllOfParts`), taken where a member
- * names a schema that says what an instance is (`namesTypedSchema`), so the
+ * members (`splicedAllOfMembers`, `bareAllOfParts`), taken where the
+ * `allOf` holds a schema that says what an instance is
+ * (`allOfSaysWhatInstanceIs`), so the
  * `$ref` members left are the ones that type the schema, and a reader
  * that asks a member whether it declares a type (`declaresType`), counts
  * the `$ref`s (`readInlineAllOf`), picks the reference
@@ -4564,8 +4632,8 @@ function referencesReadInPlace(
  * parts by it (`conjunctionMembers`), and every reader of an inline
  * `allOf` its members (`splicedAllOfMembers`; workos/oagen#675).
  *
- * Where a member of the `allOf` being read names a schema that says what
- * an instance is (`inPlace`: `namesTypedSchema`, decided once for that
+ * Where the `allOf` being read holds a schema that says what an instance
+ * is (`inPlace`: `allOfSaysWhatInstanceIs`, decided once for that
  * `allOf` and handed down), a `$ref` among the members of a wrapper being
  * opened to a schema that says nothing of it is the keywords written in
  * its place (`referenceReadInPlace`; workos/oagen#731), a wrapper among
@@ -4714,12 +4782,16 @@ function splicesOpen(schema: SchemaObject): boolean {
  * is still one of the objects the `allOf` merges (`composesObjectMember`).
  *
  * A `$ref` member to a schema that says nothing of what an instance is
- * is read as the keywords written in its place, beside a member that
- * names a schema that says what one is (`referencesReadInPlace`;
- * workos/oagen#731), so `{ allOf: [{ $ref: Owner }, { $ref: Described }]
- * }` over `Described: { description: 'Any owner.' }` is `{ allOf: [{ $ref:
- * Owner }, { description: 'Any owner.' }] }` to every reader, and `oagen
- * diff` between those two spellings reports nothing either.
+ * is read as the keywords written in its place, beside a schema that says
+ * what one is (`referencesReadInPlace`; workos/oagen#731) — a member, or
+ * `schema` itself by a keyword beside its `allOf`
+ * (`allOfSaysWhatInstanceIs`; workos/oagen#769) — so `{ allOf: [{ $ref:
+ * Owner }, { $ref: Described }] }` over `Described: { description: 'Any
+ * owner.' }` is `{ allOf: [{ $ref: Owner }, { description: 'Any owner.' }]
+ * }` to every reader, `{ allOf: [{ type: 'string' }, { $ref: Described }]
+ * }` and `{ type: 'string', allOf: [{ $ref: Described }] }` are the same
+ * two with `{ description: 'Any owner.' }` in the `$ref`'s place, and
+ * `oagen diff` between the spellings of each reports nothing either.
  *
  * Returns `schema` itself when nothing splices — no `allOf`, a `$ref`
  * (nothing beside one is read), no member opened or read in place — else a copy that
@@ -4739,7 +4811,7 @@ export function spliceNestedAllOf(schema: SchemaObject): SchemaObject {
   if (schema.$ref !== undefined || schema.allOf === undefined) return schema;
   let spliced = splicedSchemas.get(schema);
   if (spliced === undefined) {
-    const parts = splicedAllOfMembers(schema.allOf);
+    const parts = splicedAllOfMembers(schema.allOf, undefined, schema);
     if (parts.spliced) {
       const required = [...new Set([...(schema.required ?? []), ...parts.required])];
       spliced = derivedCopy({ ...schema, allOf: [...parts.members], ...(required.length > 0 && { required }) }, schema);
@@ -4773,18 +4845,34 @@ export function spliceNestedAllOf(schema: SchemaObject): SchemaObject {
  * that types the `allOf` beside wrappers that only annotate or limit it,
  * which are spliced open around it: `allOf: [{ allOf: [{ $ref: Owner }]
  * }, { allOf: [{ description: 'The owner.' }] }]` is `allOf: [{ allOf: [{
- * $ref: Owner }] }, { description: 'The owner.' }]`. `members` itself
- * when nothing is spliced open.
+ * $ref: Owner }] }, { description: 'The owner.' }]`. A lone wrapper that
+ * says nothing of what an instance is (`saysWhatInstanceIs`) is spliced
+ * open the same way where `owner`, the schema the `allOf` is written on,
+ * says so by a keyword of its own (`saysBesideAllOf`): the schema is typed
+ * by that keyword and the wrapper only annotates or limits it, so `{ type:
+ * 'string', allOf: [{ allOf: [{ format: 'date-time' }] }] }` is `{ type:
+ * 'string', allOf: [{ format: 'date-time' }] }`, the `string` with that
+ * `format` (workos/oagen#769: left as written, the wrapper was the member
+ * the `allOf` was read as, which types nothing, so the schema was
+ * `unknown`, its own `type` lost, while two such wrappers, or one beside
+ * the schema's `properties`, were opened). `members` itself when nothing
+ * is spliced open.
  *
  * Before any of that, a `$ref` member to a schema that says nothing of
  * what an instance is (`saysWhatInstanceIs`: `Described: { description:
  * 'Any owner.' }`, `NotNull: { not: { type: 'null' } }`, an alias of one,
  * a wrapper around nothing else) is read as the keywords written in its
- * place (`referencesReadInPlace`; workos/oagen#731) wherever a member
- * names a schema that says what one is (`namesTypedSchema`): `allOf: [{
+ * place (`referencesReadInPlace`; workos/oagen#731) wherever the `allOf`
+ * holds a schema that says what one is (`allOfSaysWhatInstanceIs`:
+ * another member, a `$ref` to one or one written inline, or `owner`, the
+ * schema the `allOf` is written on, by a keyword of its own;
+ * workos/oagen#769): `allOf: [{
  * $ref: Owner }, { $ref: Described }]` is `allOf: [{ $ref: Owner }, {
  * description: 'Any owner.' }]`, the member the document's own
- * `Described`, and `allOf: [{ $ref: Owner }, { $ref: Limits }]` over
+ * `Described`, `allOf: [{ type: 'string' }, { $ref: Described }]` is
+ * `allOf: [{ type: 'string' }, { description: 'Any owner.' }]`, and so is
+ * `allOf: [{ $ref: Described }]` written beside `type: 'string'`
+ * (`owner`), and `allOf: [{ $ref: Owner }, { $ref: Limits }]` over
  * `Limits: { description: 'The owner.', allOf: [{ minProperties: 1 }] }`
  * is `allOf: [{ $ref: Owner }, { description: 'The owner.' }, {
  * minProperties: 1 }]`, the wrapper opened as one written there is. So
@@ -4797,30 +4885,39 @@ export function spliceNestedAllOf(schema: SchemaObject): SchemaObject {
  * names no model that could keep them. A `$ref` inside a bare `allOf` is
  * read the same way, by what the `allOf` being read names as a whole.
  * `componentSchemas` resolves the `$ref`s; a reader handed none reads the
- * document's components.
+ * document's components. A reader handed the members alone passes no
+ * `owner`, and they answer for themselves.
  */
 export function splicedAllOfMembers(
   members: readonly SchemaObject[],
   componentSchemas?: Record<string, SchemaObject>,
+  owner?: SchemaObject,
 ): {
   members: readonly SchemaObject[];
   required: readonly string[];
   spliced: boolean;
 } {
-  // First, where a member names a schema that says what an instance is,
-  // each `$ref` to a schema that says nothing of it is the keywords
-  // written in its place (`referencesReadInPlace`; #731), so every test
-  // below, and every reader after it, asks them what it asks a member
-  // written inline. Where no member names one the `$ref`s stay as
+  // First, where the `allOf` holds a schema that says what an instance
+  // is — a member, however it is written, or the schema that owns it
+  // (#769) — each `$ref` to a schema that says nothing of it is the
+  // keywords written in its place (`referencesReadInPlace`; #731), so
+  // every test below, and every reader after it, asks them what it asks a
+  // member written inline. Where nothing says so the `$ref`s stay as
   // written: the first is the reference the `allOf` is read as, as before.
   const written = members;
-  const inPlace = namesTypedSchema(written, componentSchemas);
+  const inPlace = allOfSaysWhatInstanceIs(written, componentSchemas, owner);
   if (inPlace) members = referencesReadInPlace(written, componentSchemas);
   const asWritten = { members, required: [], spliced: members !== written };
   if (!members.some((member) => member.allOf !== undefined)) return asWritten;
   // A lone member that declares a type — a wrapper declares one
-  // (`declaresType`) — is the member the `allOf` is read as, as written.
-  if (members.filter(declaresType).length < 2) return asWritten;
+  // (`declaresType`) — is the member the `allOf` is read as, as written:
+  // unless it says nothing of what an instance is and the schema that owns
+  // the `allOf` does (#769). Then the schema is typed by its own keywords
+  // and the wrapper only annotates it, as it does beside a member that
+  // types the `allOf`, and is spliced open below as it is there.
+  const declaring = members.filter(declaresType);
+  const annotates = (member: SchemaObject): boolean => !saysWhatInstanceIs(member, componentSchemas);
+  if (declaring.length < 2 && !(inPlace && saysBesideAllOf(owner) && declaring.every(annotates))) return asWritten;
   const read = members.map((member) => bareAllOfParts([member], splicesIntoAllOf, componentSchemas, inPlace));
   const typing = read.filter((parts) => parts.members.some(declaresType));
   const out: SchemaObject[] = [];
@@ -4871,6 +4968,7 @@ export function resetSplicedSchemas(): void {
   splicedSchemas = new WeakMap();
   unsplicedSchemas = new WeakMap();
   instanceVerdicts = new WeakMap();
+  readableSchemas = new WeakMap();
   referencesInPlace = new WeakMap();
   componentChains = new WeakMap();
   typingReferenceLists = new WeakMap();
@@ -5196,7 +5294,7 @@ let componentChains = new WeakMap<SchemaObject, ComponentChain>();
  * The `$ref` members of an `allOf` that type it, in document order: every
  * `$ref` among `members` — the members as every reader reads them
  * (`splicedAllOfMembers`), so one to a schema that says nothing of what an
- * instance is, beside a member that names one that does, is already the
+ * instance is, beside a schema that does, is already the
  * keywords in its place and none of these (#731) — less each one that adds
  * nothing beside another (workos/oagen#733): a `$ref` to a component an
  * earlier `$ref` names too (`namesOneObject`), and a `$ref` to a component

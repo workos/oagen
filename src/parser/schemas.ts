@@ -595,7 +595,8 @@ function isEnumComponentSchema(schema: SchemaObject): boolean {
  * one it always was, as the same schema inline is.
  */
 function flaggedNullableUnionBranch(schema: SchemaObject): SchemaObject | undefined {
-  if (schema.nullable !== true || (schema.allOf !== undefined && allOfTypesSchema(schema.allOf))) return undefined;
+  if (schema.nullable !== true || (schema.allOf !== undefined && allOfTypesSchema(schema.allOf, schema)))
+    return undefined;
   if (besideUnionsCompose(schema)) return undefined;
   const variants = schema.oneOf ?? schema.anyOf;
   if (variants === undefined || variants.length !== 1 || isNullSchema(variants[0]!)) return undefined;
@@ -708,7 +709,7 @@ function enumNullVetoed(schema: SchemaObject): boolean {
  * and no `properties` of its own.
  */
 function isConstUnionEnumSchema(schema: SchemaObject): boolean {
-  if (schema.allOf !== undefined && allOfTypesSchema(schema.allOf)) return false;
+  if (schema.allOf !== undefined && allOfTypesSchema(schema.allOf, schema)) return false;
   if (Object.keys(schema.properties ?? {}).length > 0) return false;
   return constUnionEnumMembers(schema) !== null;
 }
@@ -1851,7 +1852,7 @@ export function nullableAxisBranch(schema: SchemaObject, variants: readonly Sche
   // one, where the description beside the `oneOf` gave `Pet`
   // always-applying and an alias of the array). The branch keeps the
   // wrapper's own keys, as it did: the members' are not carried onto it.
-  if (schema.allOf && allOfTypesSchema(schema.allOf)) return undefined;
+  if (schema.allOf && allOfTypesSchema(schema.allOf, schema)) return undefined;
   const nonNull = variants.filter((v) => !isNullSchema(v));
   if (nonNull.length !== 1) return undefined;
   if (nonNull.length === variants.length && !unionFlaggedNullable(schema)) return undefined;
@@ -2775,7 +2776,9 @@ function membersNullVote(schema: SchemaObject, path: Set<SchemaObject>): NullVot
  * or only annotates it (`saysWhatInstanceIs`; #731), of the schema the
  * `$ref` names and of what that schema composes, so the `$ref`s read as
  * the keywords in their place are the ones that have no vote on `null`,
- * or cast the veto of a `not` alone.
+ * or cast the veto of a `not` alone — and of what stands beside such a
+ * `$ref`, a member written inline or the schema the `allOf` is written
+ * on (`allOfSaysWhatInstanceIs`; #769).
  */
 export function typesItself(schema: SchemaObject): boolean {
   const { allOf: _allOf, oneOf, anyOf, ...own } = schema;
@@ -4684,7 +4687,7 @@ export type InlineSchemaKind = 'ref' | 'allOf' | 'union' | 'const' | 'enum' | 'a
  */
 export function classifyInlineSchema(schema: SchemaObject): InlineSchemaKind {
   if (schema.$ref) return 'ref';
-  if (schema.allOf && allOfTypesSchema(schema.allOf)) return 'allOf';
+  if (schema.allOf && allOfTypesSchema(schema.allOf, schema)) return 'allOf';
   if (besideUnionsCompose(schema)) return 'allOf';
   const variants = schema.oneOf ?? schema.anyOf;
   if (variants && unionTypesSchema(variants)) return 'union';
@@ -4751,10 +4754,15 @@ const TYPING_KEYWORDS: readonly string[] = [
  * union of two or more alone, so `allOf: [{ oneOf: [{ $ref: Pet }] }, {
  * oneOf: [{ $ref: Owner }] }]` typed nothing and the schema was
  * `unknown`, where the same schema as a component was the model of `name`
- * and `ownerId`).
+ * and `ownerId`). `owner` is the schema the `allOf` is written on: where
+ * it says what an instance is by a keyword of its own, a `$ref` member to
+ * a schema that says nothing of it is the keywords in its place and types
+ * nothing (`allOfSaysWhatInstanceIs`; #769), so `{ type: 'string', allOf:
+ * [{ $ref: When }] }` over `When: { format: 'date-time' }` is typed by its
+ * `type`, as `{ type: 'string', allOf: [{ format: 'date-time' }] }` is.
  */
-function allOfTypesSchema(members: readonly SchemaObject[]): boolean {
-  members = splicedAllOfMembers(members).members;
+function allOfTypesSchema(members: readonly SchemaObject[], owner: SchemaObject | undefined): boolean {
+  members = splicedAllOfMembers(members, undefined, owner).members;
   if (members.some((member) => member.$ref !== undefined || declaresInlineProperties(member))) return true;
   return allOfTypingMember(members) !== undefined || members.some((member) => conjoinsObjectMember(member));
 }
@@ -4954,7 +4962,7 @@ function foldBesideAllOf(schema: SchemaObject): SchemaObject {
  */
 function foldSiblingUnions(schema: SchemaObject): SchemaObject {
   if (schema.$ref) return schema;
-  const typed = schema.allOf !== undefined && allOfTypesSchema(schema.allOf);
+  const typed = schema.allOf !== undefined && allOfTypesSchema(schema.allOf, schema);
   if (!typed && !besideUnionsCompose(schema)) return schema;
   const unions = besideUnionMembers(schema);
   if (unions.length === 0) return schema;
@@ -5093,7 +5101,7 @@ export function besideUnionsCompose(schema: SchemaObject): boolean {
   // A union of string consts is an enum, decided before any composition.
   if (constUnionEnumMembers(schema) !== null) return false;
   const unions = besideUnionMembers(schema);
-  return unions.length === 2 && allOfTypesSchema([...(schema.allOf ?? []), ...unions]);
+  return unions.length === 2 && allOfTypesSchema([...(schema.allOf ?? []), ...unions], schema);
 }
 
 /**
@@ -5189,7 +5197,9 @@ export function allOfComposesComponent(schema: SchemaObject): boolean {
   if (schema.$ref !== undefined) return true;
   // A typing union beside an `allOf` that only annotates or limits the
   // schema, with no properties of its own, is the named union (#613).
-  return allOfTypesSchema(schema.allOf) || hasFoldableProperties(schema) || besideUnionMembers(schema).length === 0;
+  return (
+    allOfTypesSchema(schema.allOf, schema) || hasFoldableProperties(schema) || besideUnionMembers(schema).length === 0
+  );
 }
 
 /**
@@ -5449,7 +5459,7 @@ export function warnOnUnreadUnion(
   parentModelName?: string,
 ): void {
   if (schema.$ref !== undefined || schema.oneOf === undefined || schema.anyOf === undefined) return;
-  if (schema.allOf !== undefined && allOfTypesSchema(schema.allOf)) return;
+  if (schema.allOf !== undefined && allOfTypesSchema(schema.allOf, schema)) return;
   if (besideUnionMembers(schema).length < 2 || besideUnionsCompose(schema)) return;
   if (reportedUnreadUnions.has(schema.anyOf)) return;
   reportedUnreadUnions.add(schema.anyOf);
@@ -8598,11 +8608,14 @@ function isPrimitiveComponentRef(schema: SchemaObject): boolean {
  * leaves because the member it is read as is a `$ref` (`readInlineAllOf`)
  * — that member's answer here. A type list is read
  * as `typesAsUnknown` reads it: one naming a single type without
- * `null` is that type, so the `allOf` beside it is still followed (`Alias:
- * { type: ['string'], allOf: [{ $ref: Anything }] }` is the reference, and
- * `unknown`, as `schemaToTypeRef` types it; #569 review: the list stopped
- * the walk, and a `200` naming `Alias` beside a `201` naming `Pet` kept
- * the pick and exposed `unknown`); an empty list or one naming `null`
+ * `null` is that type, so an `allOf` beside it that types the schema is
+ * still followed, as `schemaToTypeRef` follows it (#569 review: the list
+ * stopped the walk, and a `200` naming such an alias beside a `201`
+ * naming `Pet` kept the pick and exposed `unknown`). `Alias: { type:
+ * ['string'], allOf: [{ $ref: Anything }] }` is no such `allOf` since
+ * #769: beside the `type` the `$ref` is the keywords in its place, and
+ * the alias is the `string` its list says, here and to `schemaToTypeRef`
+ * alike; an empty list or one naming `null`
  * beside a type is `nullable<unknown>` or nullable, never the bare unknown,
  * as `nullable: true` beside a `type` is; one of several types is the
  * union of its per-type copies, each read here in turn, so it is the bare
