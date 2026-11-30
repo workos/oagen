@@ -773,6 +773,27 @@ export declare class PetsClient {
     expect(localNamesOf(written)).toEqual({});
   });
 
+  it("takes an import it cannot follow for another package's, unless it names a path", async () => {
+    // The SDK is read where its dependencies are not installed: `dayjs` is
+    // still not the SDK's own, and a module of the SDK that is missing is.
+    const written = await snapshotOf(
+      nodeSdk(`// @ts-nocheck
+import type { Dayjs } from 'dayjs';
+import type { Gone } from './gone';
+import Moment = require('moment');
+interface Since { at: Dayjs; or: Moment; }
+interface Lost { gone: Gone }
+export declare class PetsClient {
+  list(since: Since, lost: Lost): void;
+}
+`),
+    );
+    expect(localNamesOf(written)).toEqual({
+      'method:PetsClient.list(lost)': { Gone: null, Lost: 'interface Lost {\n    gone: Gone;\n}' },
+      'method:PetsClient.list(since)': { Since: 'interface Since {\n    at: Dayjs;\n    or: Moment;\n}' },
+    });
+  });
+
   it('lists what the SDK adds to a type of another package', async () => {
     const written = await snapshotOf(
       nodeSdk(

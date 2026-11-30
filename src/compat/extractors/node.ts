@@ -1056,13 +1056,13 @@ function localNamesIn(program: ts.Program, checker: ts.TypeChecker, recorded: Re
     !program.isSourceFileDefaultLibrary(file) && !program.isSourceFileFromExternalLibrary(file);
 
   // An import that stands for a declaration of the SDK under another name.
-  // One that cannot be followed is not known to be another package's.
+  // One the checker cannot follow (a package that is not installed where the
+  // SDK is read) is another package's unless it is written as a path.
   const standsForAnotherName = (name: ts.Identifier): boolean => {
     const local = checker.getSymbolAtLocation(name);
-    if (local === undefined) return true;
-    const target = local.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(local) : local;
-    const declarations = target.getDeclarations() ?? [];
-    if (declarations.length === 0) return true;
+    const target = local !== undefined && local.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(local) : local;
+    const declarations = target?.getDeclarations() ?? [];
+    if (declarations.length === 0) return isImportedByPath(name);
     if (declarations.every((declaration) => !isOwn(declaration.getSourceFile()))) return false;
     return declarations.some((declaration) => {
       const written = ts.getNameOfDeclaration(declaration);
@@ -1212,6 +1212,27 @@ function localNamesIn(program: ts.Program, checker: ts.TypeChecker, recorded: Re
         .map(([name, bindings]) => [name, textOf(bindings)]),
     );
   };
+}
+
+/** A module named by where it is: `./filters`, `../models`, `..`, `/abs/x`. */
+const MODULE_PATH = /^(?:\.{1,2}(?:\/|$)|\/)/;
+
+/**
+ * Whether the import that binds `name` names its module by a path
+ * (`./filters`, `../models`), which is a module of the SDK, and not by a
+ * package's name. An `export as namespace` and an `import x = a.b` name no
+ * package either.
+ */
+function isImportedByPath(name: ts.Identifier): boolean {
+  for (let node: ts.Node = name; node !== undefined; node = node.parent) {
+    const specifier = ts.isImportDeclaration(node)
+      ? node.moduleSpecifier
+      : ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)
+        ? node.moduleReference.expression
+        : undefined;
+    if (specifier !== undefined) return !ts.isStringLiteralLike(specifier) || MODULE_PATH.test(specifier.text);
+  }
+  return true;
 }
 
 /** Whether a declaration stands at the top of a module, or of a namespace at
