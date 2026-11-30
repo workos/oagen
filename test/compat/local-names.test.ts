@@ -911,21 +911,31 @@ export declare class PetsClient {
     expect(Object.keys(localNamesOf(written)['method:PetsClient.list(holder)'])).toEqual(['Holder', 'big']);
   }, 60_000);
 
-  it('takes every word of a text the checker cut short for a name', async () => {
+  it('lists every word of a text that does not read as a type, with no text', async () => {
     const letters = [...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'];
     const written = await snapshotOf(
       nodeSdk(`interface Filter { species: string }
-declare const species: string;
+function make() { return class { species = 'dog'; }; }
 export declare class PetsClient {
   list(shape: { ${letters.map((letter) => `${letter}${letter}: Filter`).join('; ')}; species: string }): void;
+  get(made: InstanceType<ReturnType<typeof make>>, kind: ${letters.map((letter) => `'${letter}'`).join(' | ')}): void;
 }
 `),
     );
-    const [parameter] = written.symbols.find((sym) => sym.id === 'method:PetsClient.list')!.parameters!;
-    expect(parameter.type.name).toMatch(/\.\.\. \d+ more \.\.\./);
-    // `species` is a member's name here and a variable's in the SDK: a text
-    // that does not read as a type has every word taken for a use.
-    expect(Object.keys(parameter.localNames!).sort()).toEqual(['Filter', 'species']);
+    const parameter = (callable: string, name: string) =>
+      written.symbols.find((sym) => sym.id === callable)!.parameters!.find((entry) => entry.publicName === name)!;
+    // The checker cut these two short, and has no name for the third. What
+    // each word is, a member's name or a type's, is not told apart.
+    const shape = parameter('method:PetsClient.list', 'shape');
+    expect(shape.type.name).toMatch(/\.\.\. \d+ more \.\.\./);
+    expect(shape.localNames).toMatchObject({ Filter: null, species: null, string: null, more: null, aa: null });
+    expect(parameter('method:PetsClient.get', 'kind').type.name).toMatch(/\.\.\. \d+ more \.\.\./);
+    expect(parameter('method:PetsClient.get', 'kind').localNames).toMatchObject({ a: null, more: null });
+    expect(parameter('method:PetsClient.get', 'made').type.name).toBe('(Anonymous class)');
+    expect(parameter('method:PetsClient.get', 'made').localNames).toEqual({ Anonymous: null, class: null });
+    for (const { localNames } of [shape, parameter('method:PetsClient.get', 'kind')]) {
+      expect(Object.values(localNames!).every((text) => text === null)).toBe(true);
+    }
   });
 
   it('writes the same list on every run, names in order', async () => {
@@ -2373,6 +2383,15 @@ function matrixRows(): Row[] {
       });
     }
 
+    // A type the checker has no name for: it prints `(Anonymous class)`.
+    for (const changed of [true, false]) {
+      row(made, `a class with no name at all, ${changed ? 'changed' : 'unchanged'}`, {
+        old: `function make%() { return class { species: string = 'dog'; }; }\n${client(`list(filter: InstanceType<ReturnType<typeof make%>>): Promise<void>;`)}`,
+        new: `function make%() { return class { species: ${changed ? 'number = 1' : "string = 'dog'"}; }; }\n${client(`list(filter: InstanceType<ReturnType<typeof make%>> | undefined): Promise<void>;`)}`,
+        checks: list([use(`void client.list({ species: 'dog' });`)]),
+      });
+    }
+
     // Identifiers in another script than the one a type's name is looked up by.
     for (const changed of [true, false]) {
       const label = changed ? 'changed' : 'unchanged';
@@ -2739,12 +2758,13 @@ function matrixRows(): Row[] {
       ['| undefined', (type) => `${type} | undefined`],
       ['| null', (type) => `${type} | null`],
     ];
+    let crossed = 1;
     for (const kind of kinds) {
       for (const reach of reaches) {
         if (reach.inExportedTypes && !kind.inExportedTypes) continue;
         for (const changed of [true, false]) {
           // One retype per row: the first for most, the second for every third, so both are met.
-          const [around, retyped] = retypes[rows.length % 3 === 0 ? 1 : 0];
+          const [around, retyped] = retypes[crossed++ % 3 === 0 ? 1 : 0];
           const sdk = (isNew: boolean): string => {
             const declared = kind.declare(isNew && changed);
             const parameter = reach.parameter(kind.type);
@@ -3041,6 +3061,8 @@ describe('#773 against `tsc --strict`: a caller written for the old SDK decides'
       breaking   refused  unexported type, what it names in turn: a variable declared with an unexported type, the type changed
       breaking   compiles unexported type, what it names in turn: a variable given what a function returns, the function unchanged
       soft-risk  compiles unexported type, what it names in turn: a variable declared with an unexported type, the type unchanged
+      breaking   refused  unexported type, what it names in turn: a class with no name at all, changed
+      breaking   compiles unexported type, what it names in turn: a class with no name at all, unchanged
       breaking   refused  unexported type, what it names in turn: an unexported interface named outside ASCII (Größe), changed
       breaking   refused  unexported type, what it names in turn: a type parameter named outside ASCII (Tür), constraint changed
       soft-risk  compiles unexported type, what it names in turn: an unexported interface named outside ASCII (Größe), unchanged

@@ -979,19 +979,19 @@ function isNameOfItsParent(identifier: ts.Identifier): boolean {
 }
 
 /**
- * The names a type text uses. The text is read as TypeScript, so a member's
- * name and a word of a string literal are no use of anything
- * (`{ filter: Filter }` uses `Filter` once). A text that does not read as one
- * type (the checker cuts a long one short: `"a" | "b" | ... 34 more ... | "z"`)
- * has every word taken for a use of every kind.
+ * A type text as TypeScript reads it: the type it writes, with the source it
+ * was read from, or undefined for a text that is not one type. The checker
+ * cuts a long union short (`"a" | "b" | ... 34 more ... | "z"`) and prints a
+ * class with no name as `(Anonymous class)`; neither is a type a reader of
+ * the surface can take apart.
  */
-function namesUsedInText(text: string): readonly NameUse[] {
+function typeWrittenBy(text: string): { source: string; type: ts.TypeNode } | undefined {
   const source = `type _ = ${text}`;
   const file = ts.createSourceFile('text.ts', source, ts.ScriptTarget.Latest, /* setParentNodes */ true);
   const [statement] = file.statements;
-  const isOneType = file.statements.length === 1 && ts.isTypeAliasDeclaration(statement) && hasNoSyntaxError(source);
-  if (isOneType) return namesUsedIn(statement.type);
-  return identifiersIn(text).flatMap((name) => NAME_MEANINGS.map((meaning) => ({ name, meaning })));
+  return file.statements.length === 1 && ts.isTypeAliasDeclaration(statement)
+    ? { source, type: statement.type }
+    : undefined;
 }
 
 /** Whether a source text parses with no error. One the compiler cannot say
@@ -1150,26 +1150,51 @@ function localNamesIn(program: ts.Program, checker: ts.TypeChecker, recorded: Re
     return binding;
   };
 
-  const usesOfText = new Map<string, readonly NameUse[]>();
-  const usesIn = (text: string): readonly NameUse[] => {
+  // Each text is read once. The text is read as TypeScript, so a member's
+  // name and a word of a string literal are no use of anything
+  // (`{ filter: Filter }` uses `Filter` once). Most texts name nothing local:
+  // a text none of whose words may be is parsed, to see that it is a type,
+  // and not checked or walked.
+  const typeOfText = new Map<string, ReturnType<typeof typeWrittenBy> | null>();
+  const usesOfText = new Map<string, readonly NameUse[] | null>();
+  /** The names a text uses; undefined for a text that does not read as one type. */
+  const usesIn = (text: string, mayNameSomethingLocal: boolean): readonly NameUse[] | undefined => {
+    let written = typeOfText.get(text);
+    if (written === undefined) {
+      written = typeWrittenBy(text) ?? null;
+      typeOfText.set(text, written);
+    }
+    if (written === null) return undefined;
+    if (!mayNameSomethingLocal) return [];
     let uses = usesOfText.get(text);
     if (uses === undefined) {
-      uses = namesUsedInText(text);
+      uses = hasNoSyntaxError(written.source) ? namesUsedIn(written.type) : null;
       usesOfText.set(text, uses);
     }
-    return uses;
+    return uses ?? undefined;
   };
 
   return (texts, inScope) => {
-    // Most texts name nothing local, and are not read any further.
     const mayBeLocal = (name: string): boolean =>
       name === 'import' || inScope?.has(name) === true || NAME_MEANINGS.some((meaning) => declared[meaning].has(name));
+    const listed = new Map<string, Set<LocalBinding>>();
+    const list = (name: string, binding: LocalBinding): void => {
+      const ofTheName = listed.get(name);
+      if (ofTheName) ofTheName.add(binding);
+      else listed.set(name, new Set([binding]));
+    };
     const pending: NameUse[] = [];
     for (const text of texts) {
-      if (typeof text === 'string' && identifiersIn(text).some(mayBeLocal)) pending.push(...usesIn(text));
+      if (typeof text !== 'string') continue;
+      const words = identifiersIn(text);
+      const uses = usesIn(text, words.some(mayBeLocal));
+      // A text that does not read as a type says nothing of what its words
+      // are: each is listed with no text, and none is then known to be one
+      // type in two surfaces.
+      if (uses === undefined) for (const word of words) list(word, WITHOUT_TEXT);
+      else pending.push(...uses);
     }
 
-    const listed = new Map<string, Set<LocalBinding>>();
     const asked = new Set<string>();
     for (let next = 0; next < pending.length; next++) {
       const { name, meaning } = pending[next];
@@ -1183,14 +1208,8 @@ function localNamesIn(program: ts.Program, checker: ts.TypeChecker, recorded: Re
               ...((meaning === 'type' && inScope?.get(name)) || []),
               ...(declared[meaning].get(name) ?? []).map(bindingOf),
             ];
-      if (bindings.length === 0) continue;
-      let ofTheName = listed.get(name);
-      if (ofTheName === undefined) {
-        ofTheName = new Set();
-        listed.set(name, ofTheName);
-      }
       for (const binding of bindings) {
-        ofTheName.add(binding);
+        list(name, binding);
         pending.push(...binding.uses);
       }
     }
@@ -1269,12 +1288,16 @@ function listLocalNames(
       list(param, [param.type], typeParameters.get(param));
     }
   }
+  // A member no field lists is recorded as it is written in its type
+  // (`[key: string]: unknown`), which is a type once it stands in one.
+  const asTypes = (members: readonly string[] | undefined): string[] =>
+    (members ?? []).map((member) => `{ ${member} }`);
   for (const iface of Object.values(surface.interfaces)) {
-    list(iface, [...iface.extends, ...(iface.unlistedMembers ?? [])]);
+    list(iface, [...iface.extends, ...asTypes(iface.unlistedMembers)]);
     for (const field of Object.values(iface.fields)) list(field, [field.type, field.resolvedType]);
   }
   for (const alias of Object.values(surface.typeAliases)) {
-    list(alias, [alias.value, ...(alias.extends ?? []), ...(alias.unlistedMembers ?? [])]);
+    list(alias, [alias.value, ...(alias.extends ?? []), ...asTypes(alias.unlistedMembers)]);
     for (const field of Object.values(alias.fields ?? {})) list(field, [field.type, field.resolvedType]);
   }
 }
