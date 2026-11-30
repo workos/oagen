@@ -612,6 +612,19 @@ export interface PlacedType extends TakenType {
    * declares a member of that name another way.
    */
   amid?: Pick<Alternatives, 'types' | 'written'>;
+  /**
+   * Whether the name stands for a value the text's own value holds, and not
+   * for that value itself: an array's or a tuple's element, the type of a
+   * member of an object type written in place, a function's parameter or
+   * result, the argument of a promise, a collection, a `Record` or a `Map`.
+   * `Pet[]` holds `Pet`s and is none. A name alone, a member of a union or
+   * an intersection, the argument of `Readonly`, `Partial`, `Pick` and `Omit`
+   * and a generic the SDK declares are each the value itself, whole or in
+   * part. Whoever knows what the text's value stands with (an alias in an
+   * intersection) may say the same of the names that are that value, and of
+   * no name it holds.
+   */
+  nested?: boolean;
 }
 
 /** The members of an object type written in place, by name
@@ -647,7 +660,8 @@ export interface Alternatives {
  *
  *  - held, as the text itself is: a name alone, the members of a union (each
  *    with what stands `beside` it) and the declared types of an intersection
- *    (each with what it stands `amid`), an array's element and a tuple's, the type
+ *    (each with what it stands `amid`), which are the text's value itself,
+ *    and what that value holds in turn (`nested`): an array's element and a tuple's, the type
  *    of a property or an index signature of an object type written in place,
  *    the result of a function type or a signature, the first argument of a
  *    promise or a collection (`handsBackItsArgument`), every argument of a
@@ -675,6 +689,9 @@ export interface Alternatives {
  *    stands under a part and names no declared type
  *    (`Omit<{ a: Foo; }, "a">`, `Readonly<() => Foo>`): a part is a part of
  *    an object type's members, and this reads no members out of a text;
+ *  - a union under an `Omit` or a `Pick`, written there or through an alias:
+ *    the two take the keys every member has, as one object type, so
+ *    `Omit<Pet | null, "id">` is `{}` and holds no `Pet`;
  *  - a text whose brackets do not pair up.
  *
  * Nor is a text read at all that a type stands for whose members the snapshot
@@ -705,6 +722,14 @@ export function typesPlacedIn(typeText: string, options: TakenTypesOptions = {})
 interface Placer {
   placed: PlacedType[];
   declares: (name: string) => boolean;
+  /** Whether what is read now is held by the value of the text the reading
+   *  started from (`PlacedType.nested`). */
+  nested?: boolean;
+}
+
+/** The same reading, gone on to what the value read so far holds. */
+function within(reader: Placer): Placer {
+  return reader.nested === true ? reader : { placed: reader.placed, declares: reader.declares, nested: true };
 }
 
 /** A union as it is read: its members that are declared types, one list for
@@ -735,13 +760,22 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
   if (UNPLACED.some((mark) => splitTopLevel(trimmed, mark)!.length > 1)) return;
   const members = splitTopLevel(trimmed, '|')!;
   if (members.length > 1) {
+    // `Pick` and `Omit` take the keys every member of a union has, as one
+    // object type that is none of the members: `Omit<Pet | null, "id">` is
+    // `{}`, and holds no `Pet`. (`Partial` and `Readonly` map each member.)
+    if (part.only || part.keys.size > 0) return;
     const together: Union = union ?? { members: [], written: [], opaque: false };
     // Each member is shorter than the text, so this ends.
     for (const member of members) placeAlternative(member, part, taken, reader, together);
     // The outermost union says who stands beside whom: `(A | B) | C` is one.
     if (union === undefined) {
       for (const member of together.members) {
-        const types = together.members.filter((other) => other !== member).flat();
+        // What a member stands amid is part of it, and no alternative to it:
+        // in `(Pet & Tagged) | null` a `Pet` stands beside no `Tagged`.
+        const partners = new Set(member.flatMap((placed) => placed.amid?.types ?? []));
+        const types = together.members
+          .filter((other) => other !== member && !other.some((placed) => partners.has(placed)))
+          .flat();
         if (types.length === 0 && together.written.length === 0 && !together.opaque) continue;
         for (const placed of member) placed.beside = { types, written: together.written, opaque: together.opaque };
       }
@@ -782,8 +816,9 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
   } else if (path === READONLY_WRAPPER) {
     if (written.length === 1) place(written[0], part === WHOLE_TYPE ? EVERY_MEMBER : part, taken, reader, union);
   } else if (part === WHOLE_TYPE) {
-    if (handsBackItsArgument(path)) place(written[0], WHOLE_TYPE, taken, reader);
-    else if (KEYED_HOLDERS.has(path)) for (const argument of written) place(argument, WHOLE_TYPE, taken, reader);
+    const held = within(reader);
+    if (handsBackItsArgument(path)) place(written[0], WHOLE_TYPE, taken, held);
+    else if (KEYED_HOLDERS.has(path)) for (const argument of written) place(argument, WHOLE_TYPE, taken, held);
   }
 }
 
@@ -852,7 +887,7 @@ function isToldByItsKind(text: string): boolean {
  * intersection places nothing.
  */
 function placeIntersection(operands: string[], taken: boolean, reader: Placer, union: Union | undefined): void {
-  const scratch: Placer = { placed: [], declares: reader.declares };
+  const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested };
   const types: Union = { members: [], written: [], opaque: false };
   const written: WrittenMembers[] = [];
   for (const operand of operands) {
@@ -896,7 +931,8 @@ const UNPLACED = [' extends ', ' is ', '->'] as const;
 /** Reads a whole text that is no name and no generic: an array, a tuple or an
  *  object type written in place. Anything else is left out. */
 function placeWritten(text: string, taken: boolean, reader: Placer): void {
-  if (text.endsWith('[]')) return place(text.slice(0, -2), WHOLE_TYPE, taken, reader);
+  if (text.endsWith('[]')) return place(text.slice(0, -2), WHOLE_TYPE, taken, within(reader));
+  // The array or the tuple that follows is the value itself.
   if (text.startsWith('readonly ')) return place(text.slice('readonly '.length), WHOLE_TYPE, taken, reader);
   const content = enclosed(text);
   if (content === undefined) return;
@@ -905,7 +941,7 @@ function placeWritten(text: string, taken: boolean, reader: Placer): void {
       const [label, ...rest] = splitTopLevel(element, ':') ?? [];
       // `name: Foo`, `name?: Foo`, `...Foo[]`, and an optional `Foo?`.
       const type = rest.length > 0 ? element.slice(label.length + 1) : element.trim();
-      place(type.replace(/^\.\.\./, '').replace(/\?$/, ''), WHOLE_TYPE, taken, reader);
+      place(type.replace(/^\.\.\./, '').replace(/\?$/, ''), WHOLE_TYPE, taken, within(reader));
     }
   } else if (text.startsWith('{')) {
     for (const member of splitTopLevel(content, ';') ?? []) placeMember(member, taken, reader);
@@ -920,17 +956,19 @@ function placeMember(member: string, taken: boolean, reader: Placer): void {
   if (head === undefined || rest.length === 0) return;
   const type = member.slice(head.length + 1);
   const name = head.trim().replace(/^readonly\s+/, '');
+  // What a member holds or takes is held by the value the member is one of.
+  const held = within(reader);
   // A key in brackets is an index signature, which holds its type under every
   // key, or a mapped type's, which says what it holds nowhere in this text.
-  if (name.startsWith('[')) return name.includes(' in ') ? undefined : place(type, WHOLE_TYPE, taken, reader);
+  if (name.startsWith('[')) return name.includes(' in ') ? undefined : place(type, WHOLE_TYPE, taken, held);
   const open = name.indexOf('(');
-  if (open === -1) return place(type, WHOLE_TYPE, taken, reader);
+  if (open === -1) return place(type, WHOLE_TYPE, taken, held);
   // A signature with type parameters of its own names types this cannot tell
   // from the SDK's.
   const parameters = name.includes('<') ? undefined : enclosed(name.slice(open));
   if (parameters === undefined) return;
-  placeParameters(parameters, !taken, reader);
-  place(type, WHOLE_TYPE, taken, reader);
+  placeParameters(parameters, !taken, held);
+  place(type, WHOLE_TYPE, taken, held);
 }
 
 /** Reads a function type, `head` being what stands before its arrow: its
@@ -940,8 +978,10 @@ function placeFunction(head: string, result: string, taken: boolean, reader: Pla
   // Anything but a parameter list is a function with type parameters of its own.
   const parameters = list.startsWith('(') ? enclosed(list) : undefined;
   if (parameters === undefined) return;
-  placeParameters(parameters, !taken, reader);
-  place(result, WHOLE_TYPE, taken, reader);
+  // What a function takes and what it returns is no function.
+  const held = within(reader);
+  placeParameters(parameters, !taken, held);
+  place(result, WHOLE_TYPE, taken, held);
 }
 
 /** Reads the type of each parameter of a list: what follows the first colon
@@ -966,7 +1006,13 @@ function placeName(
   union: Union | undefined,
 ): void {
   const names = [...new Set([path, ...path.split(NAME_PATH_SEPARATOR)])].filter((name) => name !== '');
-  const placed = names.map((name) => ({ name, part, taken, ...(args === undefined ? {} : { arguments: args }) }));
+  const placed = names.map((name) => ({
+    name,
+    part,
+    taken,
+    ...(args === undefined ? {} : { arguments: args }),
+    ...(reader.nested === true ? { nested: true } : {}),
+  }));
   reader.placed.push(...placed);
   union?.members.push(placed);
 }

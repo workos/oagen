@@ -342,6 +342,8 @@ const NOT_SAID =
   'what stands beside it in the union does not say which members it has, so a reader may already allow for a missing one';
 const NOT_ALIKE =
   'the type it stands beside gives the holding member another type text, so that member is not followed from either';
+const NOT_DISTRIBUTED =
+  '`Pick` and `Omit` over a union are one object type with the keys every member has, which the walk does not put together';
 const REQUIRED = '`Required` hands out members that are there whatever the type declares, so it is not read at all';
 const NO_STATICS = 'the node extractor records no static member of a class';
 const NOT_A_HOLDER = 'a generic of a library that is not known to hold its argument';
@@ -706,6 +708,103 @@ export declare class Client% { get(): Cat% | Kitten%; }
     also: () => 'export declare class Stamp% { at: string; }\n',
     unseen: NO_OPTIONALITY,
   }),
+  // What an alias stands with is said of the alias's value, and not of what that value holds.
+  pet(
+    'returned in an alias of an array, in an intersection that requires a member of that name',
+    'get(): Pets% & { name: string };',
+    'client.get()[0].name.length;',
+    true,
+    { also: () => 'export type Pets% = Pet%[];\n' },
+  ),
+  pet(
+    'returned in an alias of an array, in a union with a type that may leave the member out',
+    'get(): Pets% | { id?: string; name?: string };',
+    'const all = client.get();\n  if (Array.isArray(all)) all[0].name.length;',
+    true,
+    { also: () => 'export type Pets% = Pet%[];\n' },
+  ),
+  pet(
+    'returned in an alias of a promise, in an intersection that requires a member of that name',
+    'get(): Later% & { name: string };',
+    '(await client.get()).name.length;',
+    true,
+    { also: () => 'export type Later% = Promise<Pet%>;\n' },
+  ),
+  pet(
+    'returned in a generic alias of an array of its argument, in an intersection that requires a member of that name',
+    'get(): Elements%<Pet%> & { name: string };',
+    'client.get()[0].name.length;',
+    true,
+    { also: () => 'export type Elements%<T> = T[];\n' },
+  ),
+  pet(
+    'returned in an alias of a Record, in an intersection with a type that names one key',
+    'get(): ByName% & Rex%;',
+    'client.get().other.name.length;',
+    true,
+    {
+      also: () =>
+        'export type ByName% = Record<string, Pet%>;\nexport interface Rex% { rex: Pet% & { name: string } }\n',
+    },
+  ),
+  pet(
+    'returned through an alias of the type, in an intersection that requires the member',
+    'get(): Same% & { name: string };',
+    'client.get().name.length;',
+    false,
+    { also: () => 'export type Same% = Pet%;\n' },
+  ),
+  pet(
+    'returned through an alias of the type or null, in an intersection that requires the member',
+    'get(): MaybePet% & { name: string };',
+    'client.get().name.length;',
+    false,
+    { also: () => 'export type MaybePet% = Pet% | null;\n' },
+  ),
+  // What a type stands amid is part of it, and no alternative of the union the two stand in.
+  pet(
+    'returned in an intersection with its own Partial, in a union with null',
+    'get(): (Pet% & Partial<Pet%>) | null;',
+    'client.get()?.name.length;',
+    true,
+  ),
+  // `Pick` and `Omit` take the keys every member of a union has, as one object type.
+  pet(
+    'returned under Omit of another member, in a union with null',
+    'get(): Omit<Pet% | null, "id">;',
+    'const one: {} = client.get();\n  void one;',
+    false,
+  ),
+  pet(
+    'returned under Pick of the member, in a union with a type that requires it',
+    'get(): Pick<Pet% | Twin%, "name">;',
+    'client.get().name.length;',
+    true,
+    { also: () => 'export interface Twin% { id: string; name: string }\n', unseen: NOT_DISTRIBUTED },
+  ),
+  // A name the SDK declares for itself (`localNames`) is not the exported type of that name.
+  pet(
+    "handed to a callback as the method's type parameter, which bears the type's name",
+    'on<Pet%>(handler: (event: Pet%) => void): void;',
+    'client.on<string>((event) => event.length);',
+    false,
+  ),
+  pet(
+    "returned as the method's type parameter, which bears the type's name and a parameter takes",
+    'echo<Pet%>(value: Pet%): Pet%;',
+    "client.echo('rex').length;",
+    false,
+  ),
+  {
+    name: "returned in a type one of whose members is a namespace's type of the type's name",
+    source: (side) => `${PET(side)}export declare namespace inner% { interface Pet% { tag: string } }
+export interface Holder% { pet: inner%.Pet% }
+export declare class Client% { get(): Holder%; }
+`,
+    reader: 'client.get().pet.tag.length;',
+    breaks: false,
+    lines: [],
+  },
   pet('returned in a tuple', 'pair(): [Pet%, string];', 'client.pair()[0].name.length;', true),
   pet('returned in an object type written in place', 'get(): { pet: Pet%; };', 'client.get().pet.name.length;', true),
   pet(
@@ -978,6 +1077,17 @@ export declare class Client% { get(): Pet% | Draft%; }
     breaks: true,
     lines: [],
     unseen: NOT_ALIKE,
+  },
+  {
+    name: 'one level down, the holder in an alias of an array amid an object type that declares the holding member again',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; owner: Owner% }
+export type Pets% = Pet%[];
+export declare class Client% { get(): Pets% & { owner: { name: string } }; }
+`,
+    reader: 'client.get()[0].owner.name.length;',
+    breaks: true,
+    lines: ['breaking field_type_changed Owner%.name'],
   },
   {
     name: 'one level down, the holder returned under Required',
@@ -1399,6 +1509,7 @@ describe('#772 the matrix against tsc --strict: one member that becomes optional
       ['returned in a union with a Record', NOT_SAID],
       ['returned in a union with an alias of string literals', NOT_SAID],
       ['returned in an intersection with a class', NO_OPTIONALITY],
+      ['returned under Pick of the member, in a union with a type that requires it', NOT_DISTRIBUTED],
       ['returned by a static method', NO_STATICS],
       ['returned in a generic class', NO_TYPE_PARAMETERS],
       ['returned in a generic of a library', NOT_A_HOLDER],
@@ -1773,6 +1884,8 @@ const WRITTEN: [name: string, write: (type: string) => string][] = [
   ['T & Named', (type) => `${type} & Named%`],
   ['T & Tagged', (type) => `${type} & Tagged%`],
   ['T | Draft', (type) => `${type} | Draft%`],
+  ['(T & Partial<T>) | null', (type) => `(${type} & Partial<${type}>) | null`],
+  ['Omit<T | null, "id">', (type) => `Omit<${type} | null, "id">`],
   ['T | { id?: string; name?: string }', (type) => `${type} | { id?: string; name?: string }`],
   ['T | { id: string; name: string }', (type) => `${type} | { id: string; name: string }`],
   ['T | { id: string; name: string | undefined }', (type) => `${type} | { id: string; name: string | undefined }`],
@@ -1912,6 +2025,8 @@ describe('#772 every place a type text stands, every way it is written: no line 
         ". . . . . . . .  T & Named",
         "R R . R . R . R  T & Tagged",
         ". . . . . . . .  T | Draft",
+        "R R . R . R . R  (T & Partial<T>) | null",
+        ". . . . . . . .  Omit<T | null, "id">",
         ". . . . . . . .  T | { id?: string; name?: string }",
         "R R . R . R . R  T | { id: string; name: string }",
         "m m . m . m . m  T | { id: string; name: string | undefined }",
