@@ -13,9 +13,15 @@ import { formatHumanSummary } from '../../src/compat/report.js';
 import { absentValuesIn, admitSameAbsentValues, bareTypeName } from '../../src/compat/type-names.js';
 import type { AbsentValues } from '../../src/compat/type-names.js';
 import type { Extractor } from '../../src/compat/types.js';
+import { dotnetExtractor } from '../../src/compat/extractors/dotnet.js';
+import { elixirExtractor } from '../../src/compat/extractors/elixir.js';
+import { goExtractor } from '../../src/compat/extractors/go.js';
+import { iosExtractor } from '../../src/compat/extractors/ios.js';
+import { kotlinExtractor } from '../../src/compat/extractors/kotlin.js';
 import { nodeExtractor } from '../../src/compat/extractors/node.js';
 import { phpExtractor } from '../../src/compat/extractors/php.js';
 import { createPythonExtractor, pythonExtractor } from '../../src/compat/extractors/python.js';
+import { rustExtractor } from '../../src/compat/extractors/rust.js';
 
 /**
  * #765: `compat-diff` downgrades a `field_type_changed` or a
@@ -1447,6 +1453,382 @@ describe('#765 Python and PHP: the retype through their extractors', () => {
       'Pet.gainedADefault': 'soft-risk: ?ErrorBody → ?ErrorBodyWithCode',
     });
     expect(code).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Go, Kotlin, C#, Rust, Swift and Elixir, through their extractors
+// ---------------------------------------------------------------------------
+
+type Side = 'old' | 'new';
+
+/** `rows` as the members of one type: each is `[old, new]`, `B` where the body's name goes. */
+const membersOf = (rows: [before: string, after: string][], side: Side, between = '') =>
+  rows
+    .map(([before, after]) =>
+      side === 'old' ? before.replaceAll('B', 'ErrorBody') : after.replaceAll('B', 'ErrorBodyWithCode'),
+    )
+    .join(between);
+
+const GO_FIELDS: [string, string][] = [
+  ['\tPlain B `json:"plain"`\n', '\tPlain B `json:"plain"`\n'],
+  ['\tSame *B `json:"same,omitempty"`\n', '\tSame *B `json:"same,omitempty"`\n'],
+  ['\tMadePointer B `json:"made_pointer"`\n', '\tMadePointer *B `json:"made_pointer,omitempty"`\n'],
+  ['\tNoLongerPointer *B `json:"no_longer_pointer,omitempty"`\n', '\tNoLongerPointer B `json:"no_longer_pointer"`\n'],
+  ['\tGainedOmitempty *B `json:"gained_omitempty"`\n', '\tGainedOmitempty *B `json:"gained_omitempty,omitempty"`\n'],
+  ['\tValueOmitempty B `json:"value_omitempty"`\n', '\tValueOmitempty B `json:"value_omitempty,omitempty"`\n'],
+];
+const goSdk = (side: Side): Record<string, string> => ({
+  'go.mod': 'module github.com/example/petstore\n\ngo 1.21\n',
+  'pkg/pets/client.go': `package pets
+
+import "context"
+
+// Client performs Pet requests.
+type Client struct {
+	APIKey string
+}
+
+// ErrorBody is an error.
+type ErrorBody struct {
+	Message string \`json:"message"\`
+}
+${side === 'new' ? '\n// ErrorBodyWithCode is an error with a code.\ntype ErrorBodyWithCode struct {\n\tMessage string `json:"message"`\n\tCode *string `json:"code,omitempty"`\n}\n' : ''}
+// Pet is a pet.
+type Pet struct {
+	ID string \`json:"id"\`
+${membersOf(GO_FIELDS, side)}}
+
+// GetPet gets a Pet.
+func (c *Client) GetPet(ctx context.Context) (Pet, error) {
+	return Pet{}, nil
+}
+`,
+});
+
+const KOTLIN_FIELDS: [string, string][] = [
+  ['    val plain: B', '    val plain: B'],
+  ['    val same: B?', '    val same: B?'],
+  ['    val madeNullable: B', '    val madeNullable: B? = null'],
+  ['    val noLongerNullable: B? = null', '    val noLongerNullable: B'],
+  ['    val gainedADefault: B?', '    val gainedADefault: B? = null'],
+];
+const kotlinSdk = (side: Side): Record<string, string> => ({
+  'src/main/kotlin/com/petstore/PetsApi.kt': `package com.petstore
+
+data class ErrorBody(
+    val message: String
+)
+${side === 'new' ? '\ndata class ErrorBodyWithCode(\n    val message: String,\n    val code: String? = null\n)\n' : ''}
+data class Pet(
+    val id: String,
+${membersOf(KOTLIN_FIELDS, side, ',\n')}
+)
+
+class PetsApi(private val client: Any) {
+    fun getPet(): Pet {
+        throw NotImplementedError()
+    }
+}
+`,
+});
+
+const DOTNET_FIELDS: [string, string][] = [
+  ['        public B Plain { get; set; }\n', '        public B Plain { get; set; }\n'],
+  ['        public B? Same { get; set; }\n', '        public B? Same { get; set; }\n'],
+  ['        public B MadeNullable { get; set; }\n', '        public B? MadeNullable { get; set; }\n'],
+  ['        public B? NoLongerNullable { get; set; }\n', '        public B NoLongerNullable { get; set; }\n'],
+];
+const dotnetSdk = (side: Side): Record<string, string> => ({
+  'src/Petstore/Pet.cs': `using Newtonsoft.Json;
+
+namespace Petstore
+{
+    public class ErrorBody
+    {
+        [JsonProperty("message")]
+        public string Message { get; set; }
+    }
+${side === 'new' ? '\n    public class ErrorBodyWithCode\n    {\n        [JsonProperty("message")]\n        public string Message { get; set; }\n\n        [JsonProperty("code")]\n        public string? Code { get; set; }\n    }\n' : ''}
+    public class Pet
+    {
+        [JsonProperty("id")]
+        public string Id { get; set; }
+${membersOf(DOTNET_FIELDS, side)}    }
+}
+`,
+  'src/Petstore/PetService.cs': `using System.Threading.Tasks;
+
+namespace Petstore
+{
+    public class PetService
+    {
+        public async Task<Pet> GetPetAsync()
+        {
+            throw new NotImplementedException();
+        }
+    }
+}
+`,
+});
+
+const RUST_FIELDS: [string, string][] = [
+  ['    pub plain: B,\n', '    pub plain: B,\n'],
+  ['    pub same: Option<B>,\n', '    pub same: Option<B>,\n'],
+  ['    pub made_optional: B,\n', '    pub made_optional: Option<B>,\n'],
+  ['    pub no_longer_optional: Option<B>,\n', '    pub no_longer_optional: B,\n'],
+  ['    pub many: Vec<B>,\n', '    pub many: Option<Vec<B>>,\n'],
+  ['    pub sparse: Vec<B>,\n', '    pub sparse: Vec<Option<B>>,\n'],
+];
+const rustSdk = (side: Side): Record<string, string> => ({
+  'src/lib.rs': 'pub mod client;\npub mod models;\n',
+  'src/models.rs': `use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub message: String,
+}
+${side === 'new' ? '\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct ErrorBodyWithCode {\n    pub message: String,\n    pub code: Option<String>,\n}\n' : ''}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pet {
+    pub id: String,
+${membersOf(RUST_FIELDS, side)}}
+`,
+  'src/client.rs': `use crate::models::Pet;
+
+pub struct Petstore {
+    pub api_key: String,
+}
+
+impl Petstore {
+    pub async fn get_pet(&self) -> Result<Pet, PetstoreError> {
+        todo!()
+    }
+}
+`,
+});
+
+const IOS_FIELDS: [string, string][] = [
+  ['    public let plain: B\n', '    public let plain: B\n'],
+  ['    public let same: B?\n', '    public let same: B?\n'],
+  ['    public let madeOptional: B\n', '    public let madeOptional: B?\n'],
+  ['    public let noLongerOptional: B?\n', '    public let noLongerOptional: B\n'],
+];
+const iosSdk = (side: Side): Record<string, string> => ({
+  'Sources/Petstore/Models/Pet.swift': `import Foundation
+
+public struct ErrorBody: Codable, Sendable {
+    public let message: String
+}
+${side === 'new' ? '\npublic struct ErrorBodyWithCode: Codable, Sendable {\n    public let message: String\n    public let code: String?\n}\n' : ''}
+public struct Pet: Codable, Sendable {
+    public let id: String
+${membersOf(IOS_FIELDS, side)}}
+`,
+  'Sources/Petstore/Resources/Pets.swift': `import Foundation
+
+public struct Pets: Sendable {
+    let transport: Transport
+
+    public func getPet() async throws -> Pet {
+        fatalError()
+    }
+}
+`,
+});
+
+const elixirStruct = (module: string, file: string, keys: [key: string, type: string][]) => ({
+  [`lib/petstore/${file}.ex`]: `defmodule Petstore.${module} do
+  @moduledoc false
+
+  @type t :: %__MODULE__{
+${keys.map(([key, type]) => `    ${key}: ${type}`).join(',\n')}
+  }
+
+  defstruct [${keys.map(([key]) => `:${key}`).join(', ')}]
+end
+`,
+});
+const elixirSdk = (side: Side): Record<string, string> => ({
+  ...elixirStruct('ErrorBody', 'error_body', [['message', 'String.t()']]),
+  ...(side === 'new'
+    ? elixirStruct('ErrorBodyWithCode', 'error_body_with_code', [
+        ['message', 'String.t()'],
+        ['code', 'String.t() | nil'],
+      ])
+    : {}),
+  ...elixirStruct('Pet', 'pet', [
+    ['id', 'String.t()'],
+    ['plain', side === 'old' ? 'Petstore.ErrorBody.t()' : 'Petstore.ErrorBodyWithCode.t()'],
+    ['made_nil', side === 'old' ? 'Petstore.ErrorBody.t()' : 'Petstore.ErrorBodyWithCode.t() | nil'],
+  ]),
+});
+
+describe('#765 Go, Kotlin, C#, Rust and Swift: the retype through their extractors', () => {
+  const through = async (extractor: Extractor, sdk: (side: Side) => Record<string, string>) => {
+    const result = await compatDiff(extractor, sdk('old'), sdk('new'));
+    const optional = (snap: CompatSnapshot, name: string) => snap.symbols.find((s) => s.fqName === name)?.optional;
+    return {
+      retyped: result.retyped,
+      exitCode: result.exitCode,
+      optional: (name: string) => [optional(result.baseline, name), optional(result.candidate, name)],
+    };
+  };
+
+  it('Go: a pointer on one side is breaking, and an `omitempty` alone is not', async () => {
+    const { retyped, exitCode: code, optional } = await through(goExtractor, goSdk);
+    expect(retyped).toEqual({
+      'Pet.plain': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'Pet.same': 'soft-risk: *ErrorBody → *ErrorBodyWithCode',
+      'Pet.made_pointer': 'breaking: ErrorBody → *ErrorBodyWithCode',
+      'Pet.no_longer_pointer': 'breaking: *ErrorBody → ErrorBodyWithCode',
+      'Pet.gained_omitempty': 'soft-risk: *ErrorBody → *ErrorBodyWithCode',
+      'Pet.value_omitempty': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+    });
+    expect(code).toBe(1);
+    // The tag is what Go's `optional` records: the value a reader gets is the
+    // struct or the pointer it was, and the pointer is in the type text.
+    expect(optional('Pet.gained_omitempty')).toEqual([false, true]);
+    expect(optional('Pet.value_omitempty')).toEqual([false, true]);
+  });
+
+  it('Kotlin: `X?` on one side is breaking, and a default alone is not', async () => {
+    const { retyped, exitCode: code } = await through(kotlinExtractor, kotlinSdk);
+    expect(retyped).toEqual({
+      'Pet.plain': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'Pet.same': 'soft-risk: ErrorBody? → ErrorBodyWithCode?',
+      'Pet.madeNullable': 'breaking: ErrorBody → ErrorBodyWithCode?',
+      'Pet.noLongerNullable': 'breaking: ErrorBody? → ErrorBodyWithCode',
+      'Pet.gainedADefault': 'soft-risk: ErrorBody? → ErrorBodyWithCode?',
+    });
+    expect(code).toBe(1);
+  });
+
+  it('C#: `X?` on one side is breaking', async () => {
+    const { retyped, exitCode: code } = await through(dotnetExtractor, dotnetSdk);
+    expect(retyped).toEqual({
+      'Pet.Plain': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'Pet.Same': 'soft-risk: ErrorBody? → ErrorBodyWithCode?',
+      'Pet.MadeNullable': 'breaking: ErrorBody → ErrorBodyWithCode?',
+      'Pet.NoLongerNullable': 'breaking: ErrorBody? → ErrorBodyWithCode',
+    });
+    expect(code).toBe(1);
+  });
+
+  it('Rust: `Option<X>` on one side is breaking, around the value and around what a `Vec` holds', async () => {
+    const { retyped, exitCode: code } = await through(rustExtractor, rustSdk);
+    expect(retyped).toEqual({
+      'Pet.plain': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'Pet.same': 'soft-risk: Option<ErrorBody> → Option<ErrorBodyWithCode>',
+      'Pet.made_optional': 'breaking: ErrorBody → Option<ErrorBodyWithCode>',
+      'Pet.no_longer_optional': 'breaking: Option<ErrorBody> → ErrorBodyWithCode',
+      'Pet.many': 'breaking: Vec<ErrorBody> → Option<Vec<ErrorBodyWithCode>>',
+      'Pet.sparse': 'breaking: Vec<ErrorBody> → Vec<Option<ErrorBodyWithCode>>',
+    });
+    expect(code).toBe(1);
+  });
+
+  it('Swift: `X?` on one side is breaking', async () => {
+    const { retyped, exitCode: code } = await through(iosExtractor, iosSdk);
+    expect(retyped).toEqual({
+      'Pet.plain': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'Pet.same': 'soft-risk: ErrorBody? → ErrorBodyWithCode?',
+      'Pet.madeOptional': 'breaking: ErrorBody → ErrorBodyWithCode?',
+      'Pet.noLongerOptional': 'breaking: ErrorBody? → ErrorBodyWithCode',
+    });
+    expect(code).toBe(1);
+  });
+
+  it('Elixir: a key that names a struct as `Mod.t()` is looked up by no rule, optional or not', async () => {
+    const { retyped, optional } = await through(elixirExtractor, elixirSdk);
+    // The extractor takes the `| nil` out of the text and records it as `optional`.
+    expect(retyped).toEqual({
+      'Pet.plain': 'breaking: Petstore.ErrorBody.t() → Petstore.ErrorBodyWithCode.t()',
+      'Pet.made_nil': 'breaking: Petstore.ErrorBody.t() → Petstore.ErrorBodyWithCode.t()',
+    });
+    expect(optional('Pet.made_nil')).toEqual([false, true]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TypeScript members that are optional without a `?` of their own
+// ---------------------------------------------------------------------------
+
+describe('#765 TypeScript: a member that is optional by another road than its own `?`', () => {
+  /** Members that are required in the old SDK and optional, each its own way, in the new one. */
+  const sdk = (side: Side, compilerOptions: object = {}) => {
+    const name = side === 'old' ? 'ErrorBody' : 'ErrorBodyWithCode';
+    const mark = side === 'old' ? '' : '?';
+    return {
+      'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, ...compilerOptions }, include: ['src'] }),
+      'src/index.ts': `export interface ErrorBody { message: string }
+${side === 'new' ? 'export interface ErrorBodyWithCode { code?: string; message: string }\n' : ''}
+export interface Base { inherited: ${name} }
+export interface Pet extends ${side === 'old' ? 'Base' : 'Partial<Base>'} {
+  own: ${name};
+  readonly readOnly${mark}: ${name};
+  explicit${mark}: ${name}${side === 'old' ? '' : ' | undefined'};
+  optionalBoth?: ${name};
+}
+export type PetRecord = ${side === 'old' ? `{ mapped: ${name}; kept: ${name} }` : `Partial<{ mapped: ${name} }> & { kept: ${name} }`};
+export interface Page<T> { data: T[] }
+export type PetPage = { page: Page<${name}>${side === 'old' ? '' : ' | undefined'}; pageSame: Page<${name}> };
+export declare class PetsError extends Error {
+  get accessor(): ${name}${side === 'old' ? '' : ' | undefined'};
+  readonly property${mark}: ${name};
+}
+export declare class PetsClient { getPet(): Pet; getRecord(): PetRecord; getPage(): PetPage; }
+`,
+    };
+  };
+
+  it('reads each as the optional member it is', async () => {
+    const { retyped } = await compatDiff(nodeExtractor, sdk('old'), sdk('new'));
+    expect(retyped).toEqual({
+      // Unchanged in optionality.
+      'Base.inherited': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'Pet.own': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'Pet.optionalBoth': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'PetRecord.kept': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'PetPage.pageSame': 'soft-risk: Page<ErrorBody> → Page<ErrorBodyWithCode>',
+      // Inherited through `Partial<Base>`, a `readonly` member, `?` beside an
+      // `undefined` of its own, a member a mapped type made optional.
+      'Pet.inherited': 'breaking: ErrorBody → ErrorBodyWithCode',
+      'Pet.readOnly': 'breaking: ErrorBody → ErrorBodyWithCode',
+      'Pet.explicit': 'breaking: ErrorBody → ErrorBodyWithCode',
+      'PetRecord.mapped': 'breaking: ErrorBody → ErrorBodyWithCode',
+      // In the type text: under the SDK's own generic, an accessor, a class
+      // property.
+      'PetPage.page': 'breaking: Page<ErrorBody> → Page<ErrorBodyWithCode> | undefined',
+      'PetsError.accessor': 'breaking: ErrorBody → ErrorBodyWithCode | undefined',
+      'PetsError.property': 'breaking: ErrorBody → ErrorBodyWithCode | undefined',
+    });
+  });
+
+  it('under exactOptionalPropertyTypes, but for a class property, whose `?` the snapshot then records nowhere', async () => {
+    const options = { exactOptionalPropertyTypes: true };
+    const { retyped, candidate } = await compatDiff(nodeExtractor, sdk('old', options), sdk('new', options));
+    expect(retyped).toEqual({
+      'Base.inherited': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'Pet.own': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'Pet.optionalBoth': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'PetRecord.kept': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+      'PetPage.pageSame': 'soft-risk: Page<ErrorBody> → Page<ErrorBodyWithCode>',
+      'Pet.inherited': 'breaking: ErrorBody → ErrorBodyWithCode',
+      'Pet.readOnly': 'breaking: ErrorBody → ErrorBodyWithCode',
+      // The explicit `undefined` is part of the member's type under the option.
+      'Pet.explicit': 'breaking: ErrorBody → ErrorBodyWithCode | undefined',
+      'PetRecord.mapped': 'breaking: ErrorBody → ErrorBodyWithCode',
+      'PetPage.page': 'breaking: Page<ErrorBody> → Page<ErrorBodyWithCode> | undefined',
+      'PetsError.accessor': 'breaking: ErrorBody → ErrorBodyWithCode | undefined',
+      // Left as it is: under the option the checker prints `property?: T` as
+      // `T`, and a class's properties carry no `optional`, so nothing in the
+      // snapshot says the property became optional. `property: T` →
+      // `property?: T` is not reported there without the retype either.
+      'PetsError.property': 'soft-risk: ErrorBody → ErrorBodyWithCode',
+    });
+    const property = candidate.symbols.find((entry) => entry.fqName === 'PetsError.property');
+    expect([property?.typeRef?.name, property?.optional]).toEqual(['ErrorBodyWithCode', undefined]);
   });
 });
 
