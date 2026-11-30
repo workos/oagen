@@ -150,7 +150,9 @@ export interface InputTypes extends ReadonlyMap<string, string> {
  * member a part leaves out is not one callers supply, so the walk does not
  * go on through its type; a supertype and what an alias stands for are taken
  * in the part their type is, since `Omit<Child, 'id'>` leaves out the `id`
- * `Child` inherits as well.
+ * `Child` inherits as well. One of the three names is TypeScript's wrapper
+ * unless the snapshot declares a type under it: `Partial<Owner>` in an SDK
+ * with a `Partial` of its own takes `Owner` whole, as any generic does.
  *
  * A type may be reached more than once, in parts that differ, and a member
  * counts as supplied when one of them keeps it: `create(options:
@@ -166,9 +168,12 @@ export function inputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = decl
   const takenBy = new Map<string, string>();
   const reached = new Map<string, Reached[]>();
   const pending: Reached[] = [];
-  const reach = (typeText: unknown, callable: string, part: TypePart = WHOLE_TYPE): void => {
+  // A type the snapshot declares under the name of one of TypeScript's
+  // wrappers is the SDK's own, and is read as any other of its types.
+  const declares = (name: string): boolean => types.has(name);
+  const reach = (typeText: unknown, callable: string, part: TypePart = WHOLE_TYPE, membersRecorded = false): void => {
     if (typeof typeText !== 'string') return;
-    for (const taken of typesTakenIn(typeText, part)) {
+    for (const taken of typesTakenIn(typeText, { part, declares, membersRecorded })) {
       if (!types.has(taken.name)) continue;
       let parts = reached.get(taken.name);
       if (parts === undefined) {
@@ -196,7 +201,10 @@ export function inputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = decl
         if (keepsMember(part, memberName(member))) reach(member.typeRef?.name, callable);
       }
       for (const entry of supertypeEntries(type)) reach(entry, callable, part);
-      reach(type.symbol?.aliasOf, callable, part);
+      // An alias that records its members has just been followed through
+      // the ones the part keeps: the object type its text writes in place
+      // holds the same members, the ones the part leaves out included.
+      reach(type.symbol?.aliasOf, callable, part, isObjectAlias(type));
     }
   }
 

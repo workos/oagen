@@ -311,6 +311,42 @@ export function singleArgumentGeneric(typeText: string): { generic: string; argu
 const NAME_PATH = /\\?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*/y;
 const NAME_PATH_SEPARATOR = /\.|::|\\/;
 
+/**
+ * The names a type text writes with arguments after them: a generic
+ * (`Promise<Foo>`, `list[Foo]`), a wrapper that says "or no value"
+ * (`Optional[Foo]`, `Option<Foo>`, `T.nilable(Foo)`), each as written. An
+ * array's empty brackets are no arguments (`Foo[]`).
+ *
+ * `bareTypeName` reads a name through such a wrapper by what the wrapper's
+ * name means in the language (`OPTIONAL_WRAPPERS`), and `handsBackItsArgument`
+ * by `VALUE_HOLDERS`. Neither holds for a type the SDK declares under the
+ * same name (`class Option<T> { set(value: T): void }`), and a type text does
+ * not say whose it is: this gives the names to ask the snapshot about.
+ */
+export function namesWithArguments(typeText: string): string[] {
+  const names = new Set<string>();
+  let i = 0;
+  while (i < typeText.length) {
+    const char = typeText[i];
+    if (char === '"' || char === "'" || char === '`') {
+      i = stringLiteralEnd(typeText, i) ?? i + 1;
+      continue;
+    }
+    NAME_PATH.lastIndex = i;
+    const path = NAME_PATH.exec(typeText)?.[0];
+    if (path === undefined) {
+      i++;
+      continue;
+    }
+    i += path.length;
+    let open = i;
+    while (typeText[open] === ' ') open++;
+    const closing = typeText[open] === '{' ? undefined : CLOSING_BRACKET.get(typeText[open]);
+    if (closing !== undefined && typeText[open + 1] !== closing) names.add(path);
+  }
+  return [...names];
+}
+
 /** A supertype written as a name and nothing else, with the namespace PHP
  *  may put before it: `Base`, `\Acme\Base`. */
 const SUPERTYPE_NAME = /^\\?[A-Za-z_$][A-Za-z0-9_$]*(?:\\[A-Za-z_$][A-Za-z0-9_$]*)*$/;
@@ -325,7 +361,8 @@ const NOT_A_STRING_LITERAL = /[<>()[\]{}&,]/;
  * `Omit<Foo, 'a'>` is a `Foo` without the members it lists, a
  * `Pick<Foo, 'a'>` a `Foo` with only the ones it lists, and a `Partial<Foo>`
  * a `Foo` none of whose members has to be there. Read by their names, as
- * TypeScript defines them (see `typesTakenIn`).
+ * TypeScript defines them, unless the SDK declares a type of that name
+ * itself (see `typesTakenIn`).
  */
 const WRAPPERS_OF_A_PART = new Set(['Partial', 'Pick', 'Omit']);
 
@@ -389,9 +426,20 @@ export interface TakenType {
  * type anywhere in it, all of it: where a function's result ends is not told
  * apart from where a union's member does.
  *
+ * A type of the SDK's own may bear one of the three names (`export type
+ * Partial<T> = { value: T }` is a `T` in a box, not a `T` with no member
+ * required), and a type text does not say whose `Partial` it names. Where
+ * `declares` says the SDK declares one, the name is that type's: a generic
+ * like any other, whose arguments are read whole.
+ *
  * `part` is the part the text itself is taken in, for a text one type stands
  * for (a supertype's entry, what a type alias stands for) where that type is
- * taken in part: it applies as a wrapper's does.
+ * taken in part: it applies as a wrapper's does. `membersRecorded` says the
+ * type the text stands for records its members, which the caller follows by
+ * the part: an object type the text writes in place holds those same members
+ * and is then not read a second time, whole. One with a key in brackets
+ * (`[key: string]: Foo`) is still read, since that member is none the type
+ * records by a name.
  *
  * It over-approximates on purpose. A property name, a parameter name and a
  * keyword are names too (`{ body: Foo }` gives `body` and `Foo`), and the
@@ -399,18 +447,51 @@ export interface TakenType {
  * out, whole, which is also why a quoted forward reference (`Optional["Foo"]`)
  * is not followed, as `bareTypeName` does not look one up.
  */
-export function typesTakenIn(typeText: string, part: TypePart = WHOLE_TYPE): TakenType[] {
-  const taken: TakenType[] = [];
-  if (part === WHOLE_TYPE) takeWhole(typeText, taken);
-  else takePart(typeText, part, true, taken);
-  return taken;
+export function typesTakenIn(typeText: string, options: TakenTypesOptions = {}): TakenType[] {
+  const reader: Reader = { taken: [], declares: options.declares ?? (() => false) };
+  const part = options.part ?? WHOLE_TYPE;
+  if (part === WHOLE_TYPE) takeWhole(typeText, reader);
+  else takePart(typeText, part, options.membersRecorded === true ? 'recorded' : 'whole', reader);
+  return reader.taken;
+}
+
+/** What `typesTakenIn` is told beside the text. */
+export interface TakenTypesOptions {
+  /** The part the text itself is taken in. Whole when left out. */
+  part?: TypePart;
+  /** Whether the SDK declares a type of this name itself. None, when left out. */
+  declares?: (name: string) => boolean;
+  /** Whether the type the text stands for records its members. Read only
+   *  where the text is taken in a part. */
+  membersRecorded?: boolean;
+}
+
+/** One reading: what it has found, and what it was told of the SDK. */
+interface Reader {
+  taken: TakenType[];
+  declares: (name: string) => boolean;
+}
+
+/**
+ * What becomes of an operand of a text taken in part that names no declared
+ * type at its top: read as any other text (`whole`), not read (`unread`,
+ * under a `Pick`), or read unless it is an object type written in place
+ * whose members the type the text stands for records (`recorded`).
+ */
+type Rest = 'whole' | 'unread' | 'recorded';
+
+/** One of `WRAPPERS_OF_A_PART` as TypeScript defines it: not a type the SDK
+ *  declares under that name. */
+function isWrapperOfAPart(name: string, reader: Reader): boolean {
+  return WRAPPERS_OF_A_PART.has(name) && !reader.declares(name);
 }
 
 /**
  * Every name a type text takes whole (`typesTakenIn`): the names a value of
  * the text is built from with all their members. `Promise<Foo[]> | Bar` gives
  * `Promise`, `Foo` and `Bar`; `Omit<Foo, 'a'> | Bar` and `Partial<Foo> | Bar`
- * give `Bar`, since each takes a part of `Foo`.
+ * give `Bar`, since each takes a part of `Foo`. It is told nothing of the
+ * SDK, so the three wrappers are TypeScript's here.
  */
 export function typeNamesIn(typeText: string): string[] {
   return typesTakenIn(typeText)
@@ -420,7 +501,7 @@ export function typeNamesIn(typeText: string): string[] {
 
 /** Reads a text each name of which is taken whole, but for what stands under
  *  a wrapper of a part. */
-function takeWhole(typeText: string, taken: TakenType[]): void {
+function takeWhole(typeText: string, reader: Reader): void {
   let i = 0;
   while (i < typeText.length) {
     const char = typeText[i];
@@ -435,26 +516,26 @@ function takeWhole(typeText: string, taken: TakenType[]): void {
       continue;
     }
     i += path.length;
-    const end = WRAPPERS_OF_A_PART.has(path) ? typeArgumentsEnd(typeText, i) : undefined;
+    const end = isWrapperOfAPart(path, reader) ? typeArgumentsEnd(typeText, i) : undefined;
     if (end !== undefined) {
       const argument = wrapperArgument(path, typeText.slice(typeText.indexOf('<', i) + 1, end - 1), WHOLE_TYPE);
-      if (argument) takePart(argument.text, argument.part, path !== 'Pick', taken);
+      if (argument) takePart(argument.text, argument.part, path === 'Pick' ? 'unread' : 'whole', reader);
       // Arguments that say no part: an `Omit` is a generic like any other.
       if (argument || path !== 'Omit') {
         i = end;
         continue;
       }
     }
-    takeName(path, WHOLE_TYPE, taken);
+    takeName(path, WHOLE_TYPE, reader.taken);
   }
 }
 
 /**
  * Reads a text that is taken in part: the part goes to each name at the top
- * of the text, and what stands there that is no name is read whole when
- * `elseWhole` says so (see `typesTakenIn`).
+ * of the text, and `rest` says what becomes of what stands there that is no
+ * name (see `typesTakenIn`).
  */
-function takePart(text: string, part: TypePart, elseWhole: boolean, taken: TakenType[]): void {
+function takePart(text: string, part: TypePart, rest: Rest, reader: Reader): void {
   const trimmed = text.trim();
   // A function type's `|` and `&` belong to what it returns, so a text with
   // one in it is not taken apart.
@@ -462,20 +543,32 @@ function takePart(text: string, part: TypePart, elseWhole: boolean, taken: Taken
     const members = splitTopLevel(trimmed, separator);
     if (members === undefined || members.length === 1) continue;
     // Each member is shorter than the text, so this ends.
-    for (const member of members) takePart(member, part, elseWhole, taken);
+    for (const member of members) takePart(member, part, rest, reader);
     return;
   }
   const group = trimmed.startsWith('(') ? enclosed(trimmed) : undefined;
-  if (group !== undefined) return takePart(group, part, elseWhole, taken);
+  if (group !== undefined) return takePart(group, part, rest, reader);
 
   NAME_PATH.lastIndex = 0;
   const path = NAME_PATH.exec(trimmed)?.[0];
-  if (path !== undefined && path === trimmed) return takeName(path, part, taken);
-  if (path !== undefined && WRAPPERS_OF_A_PART.has(path) && typeArgumentsEnd(trimmed, path.length) === trimmed.length) {
+  if (path !== undefined && path === trimmed) return takeName(path, part, reader.taken);
+  if (
+    path !== undefined &&
+    isWrapperOfAPart(path, reader) &&
+    typeArgumentsEnd(trimmed, path.length) === trimmed.length
+  ) {
     const argument = wrapperArgument(path, trimmed.slice(trimmed.indexOf('<') + 1, -1), part);
-    if (argument) return takePart(argument.text, argument.part, elseWhole && path !== 'Pick', taken);
+    // What a `Pick` holds that is no name is not read, whatever stands around it.
+    if (argument) return takePart(argument.text, argument.part, path === 'Pick' ? 'unread' : rest, reader);
   }
-  if (elseWhole) takeWhole(trimmed, taken);
+  if (rest === 'whole' || (rest === 'recorded' && !namesEveryMember(trimmed))) takeWhole(trimmed, reader);
+}
+
+/** Whether a text is an object type written in place whose every member
+ *  stands under a name: `{ a: Foo; b?: Bar; }`, and not one with a key in
+ *  brackets, an index signature or a computed name (`{ [key: string]: Foo; }`). */
+function namesEveryMember(text: string): boolean {
+  return text.startsWith('{') && enclosed(text) !== undefined && !text.includes(']:');
 }
 
 /** Records a name path and each of its segments, once per part. */
