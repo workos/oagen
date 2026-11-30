@@ -17,6 +17,8 @@
  *    alias's members, or its name alone?
  *  - `recordedMembers`: which members does a value of a type have, each
  *    required or not, when the snapshot records them all?
+ *  - `listedMembers`: which members does a caller that builds a type give,
+ *    each required or not, whether or not a value may carry more?
  *
  * Every key read here is one an older snapshot lacks (`extends`, `aliasOf`,
  * `optional`, the members of an alias), so each answer is "no", "not
@@ -313,20 +315,51 @@ export interface RecordedMember {
  * existed. Each type of a chain is read once, so a cycle ends.
  */
 export function recordedMembers(types: TypeLookup, typeName: string): ReadonlyMap<string, RecordedMember> | undefined {
-  const members = ownMembers(types.get(typeName), typeName);
+  return membersWithInherited(types, typeName, ownMembers);
+}
+
+/**
+ * Every member the snapshot lists for `typeName`, by the member's own name
+ * and each required or not, or undefined when it does not say that of each.
+ *
+ * This is `recordedMembers` without its first condition: the type need not
+ * say that its fields are all a value may carry (`hasUnlistedMembers`), which
+ * only the extractor of a language that accepts a value by its shape states.
+ * So it answers for the model, struct and data class of every other
+ * extractor too, and for another question: not which values a type takes,
+ * but what a caller that builds one has to give. A member no field lists (an
+ * index signature) is none a builder has to give.
+ *
+ * Undefined, as there, for a type alias recorded by name only, a class, an
+ * enum, a type with a member whose optionality the extractor could not tell
+ * (a `TypedDict`, a snapshot written before the key), a type that extends an
+ * instantiation or a type the snapshot does not declare.
+ */
+export function listedMembers(types: TypeLookup, typeName: string): ReadonlyMap<string, RecordedMember> | undefined {
+  return membersWithInherited(types, typeName, ownListedMembers);
+}
+
+/** A type's members and, beside them, the ones of the types it extends, each
+ *  type read by `own`: undefined when one of them has no answer. */
+function membersWithInherited(
+  types: TypeLookup,
+  typeName: string,
+  own: (type: DeclaredType | undefined, typeName: string) => Map<string, RecordedMember> | undefined,
+): ReadonlyMap<string, RecordedMember> | undefined {
+  const members = own(types.get(typeName), typeName);
   if (members === undefined) return undefined;
   const inherited = new Map<string, RecordedMember>();
   const seen = new Set<string>([typeName]);
   const pending = [typeName];
   while (pending.length > 0) {
-    // `ownMembers` answered for every type that gets here, so each has an
-    // `extends` list.
+    // `own` answered for every type that gets here, so each has an `extends`
+    // list.
     for (const entry of types.get(pending.pop()!)?.symbol?.extends ?? []) {
       const supertype = typeof entry === 'string' ? supertypeName(entry) : undefined;
       if (supertype === undefined) return undefined;
       if (seen.has(supertype)) continue;
       seen.add(supertype);
-      const supertypeMembers = ownMembers(types.get(supertype), supertype);
+      const supertypeMembers = own(types.get(supertype), supertype);
       if (supertypeMembers === undefined) return undefined;
       for (const [name, member] of supertypeMembers) {
         if (members.has(name)) continue;
@@ -345,13 +378,13 @@ export function recordedMembers(types: TypeLookup, typeName: string): ReadonlyMa
  *  not one whose members are recorded, one of them is not a whole record, or
  *  the snapshot does not say they are all a value may carry. */
 function ownMembers(type: DeclaredType | undefined, typeName: string): Map<string, RecordedMember> | undefined {
-  return type?.symbol?.hasUnlistedMembers === false ? listedMembers(type, typeName) : undefined;
+  return type?.symbol?.hasUnlistedMembers === false ? ownListedMembers(type, typeName) : undefined;
 }
 
 /** The members a type's own symbols list, whether or not a value may carry
  *  more: undefined when the type is not one whose members are recorded or
  *  one of them is not a whole record. */
-function listedMembers(type: DeclaredType | undefined, typeName: string): Map<string, RecordedMember> | undefined {
+function ownListedMembers(type: DeclaredType | undefined, typeName: string): Map<string, RecordedMember> | undefined {
   if (type?.symbol?.kind !== 'alias' || !Array.isArray(type.symbol.extends)) return undefined;
   const members = new Map<string, RecordedMember>();
   for (const member of type.members) {
@@ -409,7 +442,7 @@ export interface OwnRecord {
 export function ownRecord(types: TypeLookup, typeName: string): OwnRecord | undefined {
   const type = types.get(typeName);
   const symbol = type?.symbol;
-  const members = listedMembers(type, typeName);
+  const members = ownListedMembers(type, typeName);
   if (symbol === undefined || members === undefined || !isTextList(symbol.extends)) return undefined;
   if (symbol.hasUnlistedMembers === false) return { members, supertypes: symbol.extends, unlistedMembers: [] };
   if (symbol.hasUnlistedMembers !== true || !isTextList(symbol.unlistedMembers)) return undefined;

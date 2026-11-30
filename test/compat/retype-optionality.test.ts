@@ -848,7 +848,7 @@ describe('#765 a field the snapshot records as newly optional', () => {
   it('keeps the downgrade when the field stops being optional: the differ reports that on its own line where it matters', () => {
     expect(flip(true, false)).toBe('soft-risk');
     // On a type callers build, the field they must now supply is its own breaking line.
-    const taken = (before: Member, after: Member) => {
+    const taken = (before: Member, after: Member, [oldBody, newBody] = [errorBody, errorBodyWithCode]) => {
       const create = (options: string) =>
         sym('Pets.create', 'callable', {
           ownerFqName: 'Pets',
@@ -868,14 +868,14 @@ describe('#765 a field the snapshot records as newly optional', () => {
         });
       const diff = diffSnapshots(
         snapshot('node', [
-          ...errorBody,
+          ...oldBody,
           ...model('Pet', { failure: before }),
           sym('Pets', 'service_accessor'),
           create('Pet'),
         ]),
         snapshot('node', [
-          ...errorBody,
-          ...errorBodyWithCode,
+          ...oldBody,
+          ...newBody,
           ...model('Pet', { failure: after }),
           sym('Pets', 'service_accessor'),
           create('Pet'),
@@ -885,8 +885,22 @@ describe('#765 a field the snapshot records as newly optional', () => {
         .filter((change) => change.symbol === 'Pet.failure')
         .map((change) => `${change.severity} ${change.category}`);
     };
-    expect(taken(member('ErrorBody', true), member('ErrorBodyWithCode', false))).toEqual([
+    // A field callers supply keeps the downgrade only when the new type takes
+    // what they supply for the old one (#771), which the two types have to
+    // record: as the extractor writes them, with a `code` callers may leave out.
+    const whole = { extends: [], hasUnlistedMembers: false };
+    const recorded: [CompatSymbol[], CompatSymbol[]] = [
+      model('ErrorBody', { message: member('string', false) }, whole),
+      model('ErrorBodyWithCode', { code: member('string', true), message: member('string', false) }, whole),
+    ];
+    expect(taken(member('ErrorBody', true), member('ErrorBodyWithCode', false), recorded)).toEqual([
       'soft-risk field_type_changed',
+      'breaking field_requiredness_increased',
+    ]);
+    // As this file's fixtures write them, no field says whether it is
+    // required, so nothing says `ErrorBodyWithCode` takes those values.
+    expect(taken(member('ErrorBody', true), member('ErrorBodyWithCode', false))).toEqual([
+      'breaking field_type_changed',
       'breaking field_requiredness_increased',
     ]);
     expect(taken(member('ErrorBody', false), member('ErrorBodyWithCode', true))).toEqual([
