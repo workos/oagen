@@ -36,9 +36,10 @@ export function diffSpecs(oldSpec: ApiSpec, newSpec: ApiSpec): DiffReport {
   // Both specs seed the index so a model that was request-facing in either one
   // is still judged as request-facing here.
   const directions = buildDirectionIndex(oldSpec, newSpec);
-  // And both seed where the SDK reads each enum closed, so a value an enum
-  // gains is judged by who has to take it in (#762).
-  const read = buildEnumReadIndex(oldSpec, newSpec);
+  // And the baseline seeds where the SDK reads each enum closed, so a value an
+  // enum gains is judged by who has to take it in (#762): only a client built
+  // for the old spec can receive a value it has never seen.
+  const read = buildEnumReadIndex(oldSpec);
   // The documents' default requirements travel along so an operation or
   // webhook is judged by what its requests actually carry, not by whether
   // it declares a list of its own.
@@ -362,10 +363,11 @@ function callbackSiteOf(change: CallbackModified): CallbackSite {
 }
 
 /**
- * `read` (from `buildEnumReadIndex`) lets a value an enum gains be judged by
- * where the enum is used (#762): breaking where the SDK reads the enum
- * closed to it, additive otherwise. Without it every added value is
- * additive, the classification of an enum nothing is known to deliver.
+ * `read` (from `buildEnumReadIndex`, over the old spec) lets a value an enum
+ * gains be judged by where the enum is used (#762): breaking where the SDK
+ * reads the enum closed to it in the old spec, additive otherwise. Without
+ * it every added value is additive, the classification of an enum nothing
+ * is known to deliver.
  */
 function diffEnums(oldEnums: Enum[], newEnums: Enum[], read?: EnumReadIndex): Change[] {
   const changes: Change[] = [];
