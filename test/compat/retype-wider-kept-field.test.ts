@@ -863,6 +863,36 @@ const ROWS: Row[] = [
       `${WRITES}\n  ${READ_KEPT('client.peek$().pet?.kept', 'string | undefined')}`,
     ),
   ),
+  // The same part where the field turns optional as it is retyped (#765's
+  // row): that reader allows for a missing `pet` already, so nothing is
+  // newly missing and the downgrade is kept. It does not allow for another
+  // type of `pet.kept`, which is why the wider row above is refused: the
+  // one question asks for a member that is sure to be there, the other for
+  // a member that is handed back at all.
+  {
+    id: 'line/taken-and-returned/partial/made-optional',
+    old: `${PET}\nexport interface Opts$ { id: string; pet: Pet$ }`,
+    new: `${PET}\n${ADDED}\nexport interface Opts$ { id: string; pet?: PetB$ }`,
+    methods: [
+      'create$(options: Opts$): void;\n  peek$(): Partial<Opts$>;',
+      'create$(options: Opts$): void;\n  peek$(): Partial<Opts$>;',
+    ],
+    read: `${WRITES}\n  ${READ_KEPT('client.peek$().pet?.kept', 'string | undefined')}`,
+    symbol: 'Opts$.pet',
+    line: FORK,
+  },
+  {
+    id: 'line/taken-and-returned/partial/made-optional/wider',
+    old: `${PET}\nexport interface Opts$ { id: string; pet: Pet$ }`,
+    new: `${PET}\n${WIDENED}\nexport interface Opts$ { id: string; pet?: PetB$ }`,
+    methods: [
+      'create$(options: Opts$): void;\n  peek$(): Partial<Opts$>;',
+      'create$(options: Opts$): void;\n  peek$(): Partial<Opts$>;',
+    ],
+    read: `${WRITES}\n  ${READ_KEPT('client.peek$().pet?.kept', 'string | undefined')}`,
+    symbol: 'Opts$.pet',
+    line: 'breaking',
+  },
   ...line(
     'line/taken-and-returned/pick-keeps',
     [FORK, 'breaking'],
@@ -1136,9 +1166,9 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
       rename: 1,
       method: 1,
     });
-    expect(ROWS).toHaveLength(161);
-    expect(ROWS.filter((row) => softRisk(row.line))).toHaveLength(80);
-    expect(broken.size).toBe(73);
+    expect(ROWS).toHaveLength(163);
+    expect(ROWS.filter((row) => softRisk(row.line))).toHaveLength(81);
+    expect(broken.size).toBe(74);
   });
 
   it('gives no hint to a retype it does not downgrade', () => {
@@ -1187,6 +1217,7 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
         "line/taken-and-returned/omit-drops/wider": "breaking",
         "line/taken-and-returned/omit-keeps/added": "breaking",
         "line/taken-and-returned/partial/added": "breaking",
+        "line/taken-and-returned/partial/made-optional": "breaking",
         "line/taken-and-returned/pick-drops/added": "breaking",
         "line/taken-and-returned/pick-drops/wider": "breaking",
         "line/taken-and-returned/pick-keeps/added": "breaking",
@@ -1235,6 +1266,7 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
         "line/taken-and-returned/omit-drops/wider": "breaking",
         "line/taken-and-returned/omit-keeps/added": "breaking",
         "line/taken-and-returned/partial/added": "breaking",
+        "line/taken-and-returned/partial/made-optional": "breaking",
         "line/taken-and-returned/pick-drops/added": "breaking",
         "line/taken-and-returned/pick-drops/wider": "breaking",
         "line/taken-and-returned/pick-keeps/added": "breaking",
@@ -1276,6 +1308,7 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
         "line/taken-and-returned/omit-drops/wider": "breaking",
         "line/taken-and-returned/omit-keeps/added": "breaking",
         "line/taken-and-returned/partial/added": "breaking",
+        "line/taken-and-returned/partial/made-optional": "breaking",
         "line/taken-and-returned/pick-drops/added": "breaking",
         "line/taken-and-returned/pick-drops/wider": "breaking",
         "line/taken-and-returned/pick-keeps/added": "breaking",
