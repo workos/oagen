@@ -15,6 +15,8 @@
  *    constructor takes them, and which of a type's members do they supply?
  *  - `outputTypes`: which types may callers read, because a callable returns
  *    them or a class exposes them, and which of a type's members?
+ *  - `certainOutputTypes`: which of those does the snapshot show them being
+ *    handed, with nothing taken on trust?
  *  - `isObjectAlias`, `isRecordedByNameOnly`: does the snapshot record a type
  *    alias's members, or its name alone?
  *  - `recordedMembers`: which members does a value of a type have, each
@@ -31,8 +33,13 @@ import {
   keepsMember,
   mayTakeWhatItNames,
   supertypeName,
+  typesPlacedIn,
   typesTakenIn,
+  withTypeArguments,
   WHOLE_TYPE,
+  type PlacedType,
+  type TakenType,
+  type TakenTypesOptions,
   type TypePart,
 } from './type-names.js';
 
@@ -250,8 +257,10 @@ export function outputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = dec
     else if (sym.kind === 'property') handed.push({ name: sym.fqName, texts: [sym.typeRef?.name] });
   }
   // What the walk from the parameters meets that may take a value back out.
-  const taken = reachedFrom(types, parameterTypes(snapshot), (text, origin) => {
-    if (mayTakeWhatItNames(text, declares)) handed.push({ name: origin, texts: [text] });
+  const taken = reachedFrom(types, parameterTypes(snapshot), {
+    onText: (text, origin) => {
+      if (mayTakeWhatItNames(text, declares)) handed.push({ name: origin, texts: [text] });
+    },
   });
   // The types neither walk leads to, each credited to itself. One that an
   // earlier one of them leads to is credited to that one.
@@ -262,6 +271,73 @@ export function outputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = dec
   return reachedFrom(types, handed);
 }
 
+/**
+ * The types the snapshot shows callers being handed, with the members of each
+ * they read: `outputTypes` with nothing taken on trust.
+ *
+ * `outputTypes` errs on the side of "read", which is right for a rule that
+ * withholds a downgrade. A rule that reports a break for what a reader finds
+ * needs the reader to be there, so this one errs the other way. It is the
+ * same walk, by the same steps, from fewer places and read more narrowly:
+ *
+ *  - It starts from what a callable returns and from the type of a class's
+ *    property, as `outputTypes` does, and from the parameters of every
+ *    callable and constructor, which callers build. A type nothing takes or
+ *    hands out is not read: the snapshot shows no reader of it.
+ *  - Each text is read for the names it places (`typesPlacedIn`), and not for
+ *    every name it mentions. What a value holds stands on the value's own
+ *    side: handed to callers when they are handed the value, built by them
+ *    when they build it. What a function in the text takes stands on the
+ *    other side. So `on(handler: (event: PetEvent) => void)` hands callers a
+ *    `PetEvent`, `each(build: () => Pet)` hands them none, and the same holds
+ *    for a callback among the members of the options a method takes. A name
+ *    the text does not place (under a generic that is not known to hold its
+ *    argument, in an intersection, in a conditional type) leads nowhere.
+ *  - A generic the SDK declares is followed through its own declaration: its
+ *    type parameters (`typeParameters`) stand for the arguments it is written
+ *    with wherever a member, a supertype or its alias text names them. With
+ *    `Page<T> { data: T[] }` a returned `Page<Pet>` hands callers a `Pet`;
+ *    with `Sink<T> { accept: (value: T) => void }` a returned `Sink<Pet>`
+ *    takes one, and with `type Handler<T> = (event: T) => void` a parameter
+ *    typed `Handler<PetEvent>` hands one out. A type that records no type
+ *    parameters (a class, an older snapshot) or is written with another
+ *    number of arguments is reached itself, and its arguments lead nowhere.
+ *  - A member a type lists itself is read there, and not again off the types
+ *    it extends: `interface NamedPet extends Pet { name: string }` hands out
+ *    a `name` that is there whatever `Pet` says of its own. For the same
+ *    reason an alias that records its members is read through them and not
+ *    through the text it stands for (`Pet & { name: string }`).
+ *  - A member read off a union is not one that is sure to be there
+ *    (`requiredMember`) where another member of the union may leave one of
+ *    that name out: `Pet | Partial<Pet>`, or `Pet | Draft` with a `Draft`
+ *    that declares `name?`. Whoever reads it there allows for a missing one
+ *    already, and the snapshot does not say which two types a reader can
+ *    tell apart.
+ *
+ * Only what is reached on the callers' side is in the answer: a type they
+ * build is walked for the callbacks it may hold, and is not one they are
+ * handed. A type both built and handed is in it. Parts and types that refer
+ * to themselves are read as `inputTypes` reads them.
+ *
+ * So every member in the answer is one a caller can read through the
+ * callable or property it is credited to. It knows the surface only as the
+ * snapshot records it: every callable is taken for one the SDK implements
+ * and its callers call.
+ */
+export function certainOutputTypes(
+  snapshot: CompatSnapshot,
+  types: DeclaredTypes = declaredTypes(snapshot),
+): OutputTypes {
+  const origins: Origin[] = [];
+  for (const sym of snapshot.symbols) {
+    if (sym.kind === 'callable') origins.push({ name: sym.fqName, texts: [sym.returns?.name] });
+    else if (sym.kind === 'property') origins.push({ name: sym.fqName, texts: [sym.typeRef?.name] });
+    const parameters = parametersOf(sym);
+    if (parameters !== undefined) origins.push({ ...parameters, across: true });
+  }
+  return reachedFrom(types, origins, { read: typesPlacedIn, ownMembersFirst: true });
+}
+
 /** What a walk starts from: the type texts of one callable or property. */
 interface Origin {
   /** The `fqName` the types these texts lead to are credited to. */
@@ -269,80 +345,204 @@ interface Origin {
   texts: unknown[];
   /** Declared types the walk starts from by their names, each whole. */
   types?: string[];
+  /** Whether a value of these texts goes the other way than the values the
+   *  walk answers for: a parameter's, in a walk of what callers are handed. */
+  across?: boolean;
 }
 
 /** The parameters of every callable and constructor: where `inputTypes` starts. */
 function parameterTypes(snapshot: CompatSnapshot): Origin[] {
-  const origins: Origin[] = [];
-  for (const sym of snapshot.symbols) {
-    if (sym.kind !== 'callable' && sym.kind !== 'constructor') continue;
-    if (!Array.isArray(sym.parameters)) continue;
-    origins.push({ name: sym.fqName, texts: sym.parameters.map((param) => param?.type?.name) });
-  }
-  return origins;
+  return snapshot.symbols.flatMap((sym) => parametersOf(sym) ?? []);
+}
+
+/** The parameter type texts of a callable or a constructor. */
+function parametersOf(sym: CompatSymbol): Origin | undefined {
+  if (sym.kind !== 'callable' && sym.kind !== 'constructor') return undefined;
+  if (!Array.isArray(sym.parameters)) return undefined;
+  return { name: sym.fqName, texts: sym.parameters.map((param) => param?.type?.name) };
+}
+
+/** What `reachedFrom` may be told beside where it starts. */
+interface Walk {
+  /** Told every type text the walk reads, with the origin that led to it. */
+  onText?: (text: string, origin: string) => void;
+  /**
+   * How a type text is read for the names it leads to. Every name it
+   * mentions, each going the way the text's own value does (`typesTakenIn`),
+   * unless given. A reader may place a name the other way
+   * (`PlacedType.taken`), hand on the arguments a declared type is written
+   * with (`PlacedType.arguments`) and say which names stand beside it in a
+   * union (`PlacedType.beside`).
+   */
+  read?: (text: string, options: TakenTypesOptions) => Array<TakenType & Partial<PlacedType>>;
+  /**
+   * Whether a member a type lists itself is that type's, and not read again
+   * off the types it extends: `interface NamedPet extends Pet { name: string }`
+   * hands out a `name` that is there whatever `Pet` says of its own. A
+   * supertype is then reached in the part the subtype does not list.
+   */
+  ownMembersFirst?: boolean;
 }
 
 /**
+ * How far one walk follows the arguments declared generics are written with:
+ * through this many declarations one after the other, and for this many
+ * instantiations in all. A type that hands itself a larger argument at every
+ * step (`Nest<T> { inner: Nest<T[]> }`) never repeats one, so the walk would
+ * not end on it; past either limit a generic is reached without its
+ * arguments. No SDK's surface comes near them.
+ */
+const MAX_ARGUMENT_DEPTH = 8;
+const MAX_INSTANTIATIONS = 10_000;
+
+/**
  * The declared types reachable from `origins`, each with the parts it is
- * reached in: the walk `inputTypes` and `outputTypes` share (see the first
- * for its steps). `onText` is told every type text the walk reads, with the
- * origin that led to it.
+ * reached in: the walk `inputTypes`, `outputTypes` and `certainOutputTypes`
+ * share (see the first for its steps).
+ *
+ * A value goes one of two ways, to the SDK's callers or from them, and the
+ * answer is for one: the way the origins' values go, unless an origin says
+ * its own go the other (`across`). A reader that places a name the other way
+ * than the text it stands in (`Walk.read`) turns the walk around there, and
+ * a type reached that way is walked on, for what it may turn around again,
+ * without being in the answer. The readers of `inputTypes` and `outputTypes`
+ * turn nothing around, so all they reach is in theirs.
+ *
+ * Where a reader hands on the arguments a type is written with, and the type
+ * records as many type parameters, its own texts are read with each
+ * parameter standing for its argument (`withTypeArguments`). The type is then
+ * walked once for each part and each list of arguments no earlier way covers.
+ * Where it says what stands beside a name in a union, a member of the type
+ * is not sure to be there through that way if one of those may leave a
+ * member of that name out.
  */
 function reachedFrom(
   types: DeclaredTypes,
   origins: Origin[],
-  onText?: (text: string, origin: string) => void,
+  { onText, read = typesTakenIn, ownMembersFirst = false }: Walk = {},
 ): InputTypes {
   const reachedBy = new Map<string, string>();
   const reached = new Map<string, Reached[]>();
+  // The same ways, by the type, the way its values go and the arguments it
+  // is written with: an earlier way covers a later one only among these.
+  const reachedAlike = new Map<string, Reached[]>();
   const pending: Reached[] = [];
+  let instantiationsLeft = MAX_INSTANTIATIONS;
   // A type the snapshot declares under the name of one of TypeScript's
   // wrappers is the SDK's own, and is read as any other of its types.
   const declares = (name: string): boolean => types.has(name);
-  const arrive = (name: string, part: TypePart, callable: string): void => {
-    if (!types.has(name)) return;
-    let parts = reached.get(name);
-    if (parts === undefined) {
-      parts = [];
-      reached.set(name, parts);
-      reachedBy.set(name, callable);
+  const arrive = (
+    name: string,
+    part: TypePart,
+    callable: string,
+    across: boolean,
+    written?: string[],
+    beside: TakenType[] = [],
+    depth = 0,
+  ): void => {
+    const type = types.get(name);
+    if (type === undefined) return;
+    let ways = reached.get(name);
+    if (ways === undefined) {
+      ways = [];
+      reached.set(name, ways);
     }
-    if (parts.some((earlier) => covers(earlier.part, part))) return;
-    const next = { name, part, callable };
-    parts.push(next);
+    // What stands beside the type in a union can only take from what is
+    // read of it, so a way with nothing beside it covers one with something.
+    const besideKey = beside.map(partKey).sort().join(' | ');
+    const alike = (args: string[] | undefined): string => JSON.stringify([name, across, args ?? null]);
+    const covered = (args: string[] | undefined): boolean =>
+      reachedAlike
+        .get(alike(args))
+        ?.some(
+          (earlier) => covers(earlier.part, part) && (earlier.besideKey === '' || earlier.besideKey === besideKey),
+        ) === true;
+    // Arguments are followed where the type says which parameter each is for.
+    const parameters = written === undefined || type.symbol === undefined ? undefined : typeParametersOf(type.symbol);
+    const followed =
+      written !== undefined &&
+      written.length > 0 &&
+      parameters?.length === written.length &&
+      depth <= MAX_ARGUMENT_DEPTH;
+    let args = followed ? written : undefined;
+    if (covered(args)) return;
+    if (args !== undefined && instantiationsLeft-- <= 0) {
+      args = undefined;
+      if (covered(args)) return;
+    }
+    if (!across && !reachedBy.has(name)) reachedBy.set(name, callable);
+    const next = { name, part, callable, across, arguments: args, beside, besideKey, depth };
+    ways.push(next);
+    const same = reachedAlike.get(alike(args));
+    if (same === undefined) reachedAlike.set(alike(args), [next]);
+    else same.push(next);
     pending.push(next);
   };
-  const reach = (typeText: unknown, callable: string, part: TypePart = WHOLE_TYPE, membersRecorded = false): void => {
+  const reach = (
+    typeText: unknown,
+    callable: string,
+    across: boolean,
+    part: TypePart = WHOLE_TYPE,
+    membersRecorded = false,
+    from?: Reached,
+  ): void => {
     if (typeof typeText !== 'string') return;
-    onText?.(typeText, callable);
-    for (const taken of typesTakenIn(typeText, { part, declares, membersRecorded })) {
-      arrive(taken.name, taken.part, callable);
+    // A type parameter of the type the text belongs to stands for its
+    // argument, and what the text then names is one declaration further on.
+    const bound = from?.arguments === undefined ? undefined : typeArgumentsOf(types.get(from.name)!, from.arguments);
+    const text = bound === undefined ? typeText : withTypeArguments(typeText, bound);
+    const depth = bound === undefined ? 0 : from!.depth + 1;
+    onText?.(text, callable);
+    for (const found of read(text, { part, declares, membersRecorded })) {
+      const at = found.taken === true ? !across : across;
+      arrive(found.name, found.part, callable, at, found.arguments, found.beside, depth);
     }
   };
 
   for (const origin of origins) {
-    for (const text of origin.texts) reach(text, origin.name);
-    for (const name of origin.types ?? []) arrive(name, WHOLE_TYPE, origin.name);
+    const across = origin.across === true;
+    for (const text of origin.texts) reach(text, origin.name, across);
+    for (const name of origin.types ?? []) arrive(name, WHOLE_TYPE, origin.name, across);
     // Follow what this origin reaches before the next one starts, so each
     // type is credited to the first one that leads to it.
     while (pending.length > 0) {
-      const { name, part, callable } = pending.shift()!;
+      const way = pending.shift()!;
+      const { name, part, callable, across: at } = way;
       const type = types.get(name)!;
       for (const member of type.members) {
-        if (keepsMember(part, memberName(member))) reach(member.typeRef?.name, callable);
+        if (keepsMember(part, memberName(member))) reach(member.typeRef?.name, callable, at, WHOLE_TYPE, false, way);
       }
-      for (const entry of supertypeEntries(type)) reach(entry, callable, part);
+      const inherited = ownMembersFirst ? without(part, type.members.map(memberName)) : part;
+      for (const entry of supertypeEntries(type)) reach(entry, callable, at, inherited, false, way);
       // An alias that records its members has just been followed through
       // the ones the part keeps: the object type its text writes in place
       // holds the same members, the ones the part leaves out included.
-      reach(type.symbol?.aliasOf, callable, part, isObjectAlias(type));
+      reach(type.symbol?.aliasOf, callable, at, part, isObjectAlias(type), way);
     }
   }
 
+  // Whether a way hands the member with another type beside it that may
+  // leave a member of that name out: whoever reads the member off the union
+  // allows for a missing one already. Asked of the member's name, whatever
+  // type stands beside: the snapshot does not say which two a reader can tell
+  // apart.
+  const mayBeMissingBeside = (way: Reached, name: string): boolean =>
+    way.beside.some(
+      (other) =>
+        keepsMember(other.part, name) &&
+        types
+          .get(other.name)
+          ?.members.some((member) => memberName(member) === name && (other.part.optional || member.optional === true)),
+    );
   const through = (member: CompatSymbol, required: boolean): string | undefined => {
-    const parts = typeof member.ownerFqName === 'string' ? reached.get(member.ownerFqName) : undefined;
+    const ways = typeof member.ownerFqName === 'string' ? reached.get(member.ownerFqName) : undefined;
     const name = memberName(member);
-    return parts?.find(({ part }) => keepsMember(part, name) && !(required && part.optional))?.callable;
+    return ways?.find(
+      (way) =>
+        !way.across &&
+        keepsMember(way.part, name) &&
+        !(required && (way.part.optional || mayBeMissingBeside(way, name))),
+    )?.callable;
   };
   return Object.assign(reachedBy, {
     member: (member: CompatSymbol) => through(member, false),
@@ -356,12 +556,47 @@ interface Reached {
   name: string;
   part: TypePart;
   callable: string;
+  /** Whether a value of the type goes the other way here than the values
+   *  the walk answers for. */
+  across: boolean;
+  /** The arguments the type is written with here, one for each of its type
+   *  parameters; undefined where it is reached without any to follow. */
+  arguments: string[] | undefined;
+  /** The types that stand beside it in a union here, each with its part, and
+   *  the same as one text to tell two ways apart by. */
+  beside: TakenType[];
+  besideKey: string;
+  /** How many declarations its arguments were followed through to get here. */
+  depth: number;
+}
+
+/** Each type parameter of a declared type with the argument it stands for,
+ *  where the type is reached with as many as it records. */
+function typeArgumentsOf(type: DeclaredType, args: string[]): ReadonlyMap<string, string> {
+  const parameters = (type.symbol && typeParametersOf(type.symbol)) ?? [];
+  return new Map(parameters.map((parameter, i) => [parameter, args[i]]));
+}
+
+/** A name and the part of the type it is taken in, as one text. */
+function partKey({ name, part }: TakenType): string {
+  return `${name} ${part.only ? 'only' : 'less'} ${[...part.keys].sort().join(',')}${part.optional ? ' optional' : ''}`;
+}
+
+/** A part less the members of these names: what is left of it once another
+ *  type has said what they are. */
+function without(part: TypePart, members: string[]): TypePart {
+  if (members.length === 0) return part;
+  if (part.only) return { ...part, keys: new Set([...part.keys].filter((key) => !members.includes(key))) };
+  return { ...part, keys: new Set([...part.keys, ...members]) };
 }
 
 /** Whether a part takes every member another does, and requires every member
  *  the other requires: reaching a type in `part` then adds nothing to having
- *  reached it in `earlier`. */
+ *  reached it in `earlier`. A type reached whole is more than its members
+ *  (an alias may stand for a function or an array, which has none), so only
+ *  having reached it whole covers that. */
 function covers(earlier: TypePart, part: TypePart): boolean {
+  if (part === WHOLE_TYPE && earlier !== WHOLE_TYPE) return false;
   if (earlier.optional && !part.optional) return false;
   if (earlier.only) return part.only && [...part.keys].every((key) => earlier.keys.has(key));
   return [...earlier.keys].every((key) => !keepsMember(part, key));

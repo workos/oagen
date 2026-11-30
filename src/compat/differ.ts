@@ -15,6 +15,7 @@ import type { ClassifiedChange, ClassificationResult } from './classify.js';
 import {
   classifySymbolChanges,
   classifyAddedSymbol,
+  classifyFieldMadeOptional,
   classifyFieldRequirednessIncrease,
   summarizeChanges,
 } from './classify.js';
@@ -28,6 +29,7 @@ import {
   typeNamesIn,
 } from './type-names.js';
 import {
+  certainOutputTypes,
   declaredTypes,
   declaresSupertype,
   inputTypes,
@@ -174,22 +176,52 @@ export function diffSnapshots(
     handedTo ??= outputTypes(context?.unscopedBaseline ?? recordedBaseline, wholeBaselineTypes);
     return handedTo.requiredMember(field) === undefined;
   };
+  // What the baseline SDK is seen to hand its callers (`certainOutputTypes`),
+  // read from the whole of it as `handedTo` is, and walked as late. Where
+  // `handedTo` takes a type for read unless it is shown to be built only,
+  // this one holds the types the snapshot shows a reader of.
+  let seenHandedTo: ReturnType<typeof certainOutputTypes> | undefined;
+  // The callable or property through which callers read a field as one that
+  // is there: its type is what a callable returns, the type of a class's
+  // property, what a callback the SDK takes is handed, or a type one of
+  // those is built from, in a part that keeps the field and leaves it as
+  // required as its type declares it (an `Omit<Pet, 'name'>` hands no
+  // `name`, a `Partial<Pet>` none that is sure to be there).
+  const readThrough = (field: CompatSymbol): string | undefined => {
+    seenHandedTo ??= certainOutputTypes(context?.unscopedBaseline ?? recordedBaseline, wholeBaselineTypes);
+    return seenHandedTo.requiredMember(field);
+  };
 
   // Compare each baseline symbol against candidate
   for (const baseSym of baseline.symbols) {
     if (isServiceWrapperConstructor(baseSym, serviceAccessors)) continue;
     const candSym = candById.get(baseSym.id) ?? candByFqName.get(baseSym.fqName);
-    changes.push(...classifySymbolChanges(baseSym, candSym, effectivePolicy, baseline.source.language));
-    // Optional → required, on a type callers build. No other change of
-    // optionality is reported on a line of its own, as before the snapshot
-    // carried it.
+    const symbolChanges = classifySymbolChanges(baseSym, candSym, effectivePolicy, baseline.source.language);
+    changes.push(...symbolChanges);
+    // Optional → required, on a type callers build. On a type they only read
+    // it is not reported: a reader of the field still finds it.
     if (candSym && baseSym.kind === 'field' && baseSym.optional === true) {
       const callable = requiredOfCallers(candSym, baseSym.ownerFqName);
       if (callable !== undefined) changes.push(classifyFieldRequirednessIncrease(candSym, baseSym, callable));
     }
+    // Required → optional, where a field that is left out reads as a value
+    // that is not there. A snapshot that records no optionality for the
+    // field has neither `false` nor `true` here, and says nothing.
     if (leftOutReadsAsAbsent && candSym?.kind === 'field' && baseSym.kind === 'field') {
-      if (baseSym.optional === false && candSym.optional === true && !isOnlyBuilt(baseSym)) {
-        newlyLeftOut.add(baseSym.fqName);
+      if (baseSym.optional === false && candSym.optional === true) {
+        // On a type the baseline's callers are seen to read, the field is
+        // one they may now find missing: `name: string` → `name?: string` on
+        // the `Pet` that `get(): Promise<Pet>` returns breaks
+        // `(await pets.get()).name.length`, as `name: string | undefined`
+        // does. That spelling is a `field_type_changed` by its text, and so
+        // is this one, once: a field that is retyped as well has its line
+        // already. On a type callers only build the change takes nothing
+        // from what they pass, and it is not reported.
+        const handedBy = readThrough(baseSym);
+        if (handedBy !== undefined && !symbolChanges.some((change) => change.category === 'field_type_changed')) {
+          changes.push(classifyFieldMadeOptional(baseSym, candSym, handedBy));
+        }
+        if (handedBy !== undefined || !isOnlyBuilt(baseSym)) newlyLeftOut.add(baseSym.fqName);
       }
     }
   }

@@ -1300,12 +1300,14 @@ describe('#765 the retype against tsc --strict, for every member kind and every 
     );
   });
 
-  it('is stricter than the same change without the retype only for a field that is newly optional', () => {
-    // The differ reports nothing for `failure: X` → `failure?: X` on its own;
-    // the retyped line is the one that says a reader no longer compiles.
+  it('is never stricter than the same change without the retype: a field that is newly optional is reported alone as well (#772)', () => {
+    // Until #772 the differ reported nothing for `failure: X` → `failure?: X`
+    // on its own, and the retyped line was the only one that said a reader no
+    // longer compiles: the retype was stricter than the change alone in the
+    // twelve rows below. They are breaking without the retype now.
     const beyond = retyped.rows.filter((entry, index) => entry.breaking && !alone.rows[index].breaking);
-    expect(beyond.every((entry) => entry.callerBreaks)).toBe(true);
-    expect(beyond.map((entry) => entry.name)).toEqual([
+    expect(beyond.map((entry) => entry.name)).toEqual([]);
+    const newlyOptional = [
       'field `: X` → `?: X`',
       'field `: X` → `?: X | undefined`',
       'field `: X | null` → `?: X | null`',
@@ -1318,7 +1320,14 @@ describe('#765 the retype against tsc --strict, for every member kind and every 
       'built field `: X` → `?: X | undefined`',
       'built field `: X | null` → `?: X | null`',
       'built field `: X | null` → `?: X | null | undefined`',
-    ]);
+    ];
+    for (const name of newlyOptional) {
+      const entry = alone.rows.find((row) => row.name === name)!;
+      expect([entry.lines, entry.callerBreaks], name).toEqual([['breaking field_type_changed'], true]);
+    }
+    // And without the retype, as with it, no line is breaking for a field
+    // that turned optional where the caller compiles: one callers only build.
+    expect(alone.rows.find((row) => row.name === 'only built field `: X` → `?: X`')!.lines).toEqual([]);
   });
 
   it('per member kind: the value made optional, and the value no longer optional', () => {

@@ -62,6 +62,7 @@ export type { ClassifiedChange, ClassificationResult } from './classify.js';
 export {
   classifySymbolChanges,
   classifyAddedSymbol,
+  classifyFieldMadeOptional,
   classifyFieldRequirednessIncrease,
   summarizeChanges,
 } from './classify.js';

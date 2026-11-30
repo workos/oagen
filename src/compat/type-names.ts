@@ -15,7 +15,10 @@
  * names (a callback's parameter) where a plain text only holds them, which
  * is what tells a type callers are handed from one they only build.
  * `typeNamesIn` reads every name a text mentions, for following a type to the
- * types it is built from, and `supertypeName` reads a declared supertype's
+ * types it is built from, `typesPlacedIn` reads the ones whose place the text
+ * shows (held by a value of the text, or taken by a function in it), with
+ * `withTypeArguments` to write a generic's type parameters out as the
+ * arguments they stand for, and `supertypeName` reads a declared supertype's
  * entry. Five more read a parameter's type, to ask whether its new text
  * accepts every value of its old one: `unionMembers` takes a union apart,
  * `objectTypeMembers` an object type written in place and
@@ -547,6 +550,308 @@ export function typeNamesIn(typeText: string): string[] {
     .map(({ name }) => name);
 }
 
+/**
+ * TypeScript's generics a value of which holds a value of every argument
+ * under a key: a `Record<K, Foo>` and a `Map<K, Foo>` hold a `Foo` for whoever
+ * holds them to read. Beside `VALUE_HOLDERS`, and apart from it: those are the
+ * generics a subtype may be read out of as its supertype, which a map that is
+ * written to is not known for. Read by their names, as TypeScript defines
+ * them, unless the SDK declares a type of that name itself.
+ */
+const KEYED_HOLDERS = new Set(['Record', 'Map', 'ReadonlyMap']);
+
+/** TypeScript's `Readonly<Foo>`: a `Foo` whose members are not assigned to. */
+const READONLY_WRAPPER = 'Readonly';
+
+/**
+ * The part a `Readonly` takes of its argument: every member, each as required
+ * as the type declares it. It keeps what `WHOLE_TYPE` keeps and is not that
+ * part: a wrapper of a part maps an object type's members, and a type that
+ * has none to map (a function, an array) is not what stands under it.
+ * `Readonly<() => Pet>` is no function, and hands out no `Pet`.
+ */
+const EVERY_MEMBER: TypePart = { keys: new Set(), only: false, optional: false };
+
+/** A name a type text mentions at a place the text shows: held by a value of
+ *  the text, or taken by a function in it. */
+export interface PlacedType extends TakenType {
+  /**
+   * Whether a value of the text takes a value of this type where it would
+   * hold one: the name stands in a parameter of a function type or of a
+   * signature. A parameter of a function that is itself a parameter is held
+   * again (`(listener: (pet: Pet) => void) => void` takes a listener and,
+   * through it, hands out a `Pet`).
+   */
+  taken: boolean;
+  /**
+   * The arguments the name is written with, each as a text, where the SDK
+   * declares the type itself (`Page<Pet>`). What becomes of them is in that
+   * type's declaration and not in this text, so they are handed on unread.
+   */
+  arguments?: string[];
+  /**
+   * The other names of the union the name stands in, each with its part:
+   * `Pet` and `Partial<Pet>` stand beside each other in `Pet | Partial<Pet>`.
+   * Whoever holds the value holds one or the other, so a member the one
+   * requires is only sure to be there if the other does not carry it as one
+   * that may be missing.
+   */
+  beside?: TakenType[];
+}
+
+/**
+ * The names a type text mentions at a place the text shows, each with the
+ * part of that type it stands for and with whether a value of the text holds
+ * a value of it or takes one.
+ *
+ * `typesTakenIn` reads every name, wherever it stands, which is right for
+ * asking what a type may lead to. This answers what a value of the text is
+ * sure to hand whoever holds it, and so reads only what it can place:
+ *
+ *  - held, as the text itself is: a name alone, the members of a union (each
+ *    with the others `beside` it), an array's element and a tuple's, the type
+ *    of a property or an index signature of an object type written in place,
+ *    the result of a function type or a signature, the first argument of a
+ *    promise or a collection (`handsBackItsArgument`), every argument of a
+ *    `Record` or a `Map`, and the argument of `Readonly`, `Partial`, `Pick`
+ *    and `Omit` in the part those take (see `typesTakenIn`);
+ *  - taken, the other way around: the type of each parameter of a function
+ *    type (`(event: PetEvent) => void`, `new (pet: Pet) => Owner`), of a
+ *    method or a call signature. Whoever is handed the function passes those
+ *    in, and whoever writes it is handed them.
+ *
+ * A name the SDK declares a type under, written with arguments, is placed
+ * with them (`arguments`) and they are not read: `Page<Pet>` holds a `Pet`
+ * only if `Page` holds its parameter, and `Sink<Pet>` takes one. Any other
+ * generic is left out with all it names (`WritableStream<Pet>`,
+ * `Required<Pet>`), and so is everything else this cannot place:
+ *
+ *  - an intersection, whose members may each say another thing of one
+ *    member (`Pet & { name: string }` hands out a `name` that is there
+ *    whatever `Pet` says of its own);
+ *  - a conditional type, a type predicate, an indexed access
+ *    (`Pet["owner"]`), a mapped type's members, a generic function;
+ *  - an `Omit` or a `Pick` whose keys the text does not spell, and what
+ *    stands under a part and names no declared type
+ *    (`Omit<{ a: Foo; }, "a">`, `Readonly<() => Foo>`): a part is a part of
+ *    an object type's members, and this reads no members out of a text;
+ *  - a text whose brackets do not pair up.
+ *
+ * Nor is a text read at all that a type stands for whose members the snapshot
+ * records (`membersRecorded`): those say what a value of it holds, each as
+ * the type gives it, where the text may name a type one of whose members it
+ * goes on to redeclare. What this leaves out it does not guess at, so the
+ * answer may miss a name and never places one where it does not stand.
+ *
+ * The function types and object types read are TypeScript's, as its checker
+ * prints them; another language's arrow (`(Pet) -> Void`) and its generics in
+ * square brackets (`list[Pet]`) are left out.
+ */
+export function typesPlacedIn(typeText: string, options: TakenTypesOptions = {}): PlacedType[] {
+  if (options.membersRecorded === true) return [];
+  const reader: Placer = { placed: [], declares: options.declares ?? (() => false) };
+  place(typeText, options.part ?? WHOLE_TYPE, false, reader);
+  return reader.placed;
+}
+
+/** One reading of `typesPlacedIn`: what it has placed, and what it was told
+ *  of the SDK. */
+interface Placer {
+  placed: PlacedType[];
+  declares: (name: string) => boolean;
+}
+
+/** The members of one union as they are placed: one list for each, since a
+ *  name path is placed with its segments. */
+type Union = PlacedType[][];
+
+/**
+ * Reads a text taken in `part`, a value of which is held or `taken`. `union`
+ * is the union the text is a member of, where it is one: a name at the top
+ * of the text joins it.
+ */
+function place(text: string, part: TypePart, taken: boolean, reader: Placer, union?: Union): void {
+  const trimmed = text.trim();
+  // A function type is an arrow outside every bracket pair, and its `|` and
+  // `&` belong to what it returns.
+  const arrow = splitTopLevel(trimmed, '=>');
+  if (arrow === undefined) return;
+  if (arrow.length > 1) {
+    // A function has no members for a part to choose among.
+    if (part === WHOLE_TYPE) placeFunction(arrow[0], trimmed.slice(arrow[0].length + 2), taken, reader);
+    return;
+  }
+  if (UNPLACED.some((mark) => splitTopLevel(trimmed, mark)!.length > 1)) return;
+  const members = splitTopLevel(trimmed, '|')!;
+  if (members.length > 1) {
+    const together: Union = union ?? [];
+    // Each member is shorter than the text, so this ends.
+    for (const member of members) place(member, part, taken, reader, together);
+    // The outermost union says who stands beside whom: `(A | B) | C` is one.
+    if (union === undefined) {
+      for (const member of together) {
+        const others = together.filter((other) => other !== member).flat();
+        if (others.length > 0) for (const placed of member) placed.beside = others;
+      }
+    }
+    return;
+  }
+  // An intersection's members may each say another thing of one member, and
+  // which of them holds is in none of their names.
+  if (splitTopLevel(trimmed, '&')!.length > 1) return;
+  const group = trimmed.startsWith('(') ? enclosed(trimmed) : undefined;
+  if (group !== undefined) return place(group, part, taken, reader, union);
+
+  NAME_PATH.lastIndex = 0;
+  const path = NAME_PATH.exec(trimmed)?.[0];
+  if (path === undefined) return part === WHOLE_TYPE ? placeWritten(trimmed, taken, reader) : undefined;
+  if (path === trimmed) return placeName(path, part, taken, undefined, reader, union);
+  const content =
+    typeArgumentsEnd(trimmed, path.length) === trimmed.length
+      ? trimmed.slice(trimmed.indexOf('<', path.length) + 1, -1)
+      : undefined;
+  const written = content === undefined ? undefined : splitTopLevel(content, ',');
+  if (content === undefined || written === undefined) {
+    return part === WHOLE_TYPE ? placeWritten(trimmed, taken, reader) : undefined;
+  }
+  // A generic. One the SDK declares is the SDK's, whatever its name means
+  // elsewhere, and the part is a part of it.
+  if ([path, ...path.split(NAME_PATH_SEPARATOR)].some((name) => name !== '' && reader.declares(name))) {
+    return placeName(path, part, taken, written.map(withoutParentheses), reader, union);
+  }
+  if (WRAPPERS_OF_A_PART.has(path)) {
+    const argument = wrapperArgument(path, content, part);
+    if (argument) place(argument.text, argument.part, taken, reader, union);
+  } else if (path === READONLY_WRAPPER) {
+    if (written.length === 1) place(written[0], part === WHOLE_TYPE ? EVERY_MEMBER : part, taken, reader, union);
+  } else if (part === WHOLE_TYPE) {
+    if (handsBackItsArgument(path)) place(written[0], WHOLE_TYPE, taken, reader);
+    else if (KEYED_HOLDERS.has(path)) for (const argument of written) place(argument, WHOLE_TYPE, taken, reader);
+  }
+}
+
+/** A text without the parentheses that span it, however many: `((A | B))`
+ *  is `A | B`. An argument is written in them where it stands for a type
+ *  parameter (`withTypeArguments`), and is the same argument without. */
+function withoutParentheses(text: string): string {
+  const trimmed = text.trim();
+  const group = trimmed.startsWith('(') ? enclosed(trimmed) : undefined;
+  // What is enclosed is shorter than the text, so this ends.
+  return group === undefined ? trimmed : withoutParentheses(group);
+}
+
+/** What `place` reads none of, by what marks it: a conditional type, a type
+ *  predicate, and the arrow other languages write a function type with. */
+const UNPLACED = [' extends ', ' is ', '->'] as const;
+
+/** Reads a whole text that is no name and no generic: an array, a tuple or an
+ *  object type written in place. Anything else is left out. */
+function placeWritten(text: string, taken: boolean, reader: Placer): void {
+  if (text.endsWith('[]')) return place(text.slice(0, -2), WHOLE_TYPE, taken, reader);
+  if (text.startsWith('readonly ')) return place(text.slice('readonly '.length), WHOLE_TYPE, taken, reader);
+  const content = enclosed(text);
+  if (content === undefined) return;
+  if (text.startsWith('[')) {
+    for (const element of splitTopLevel(content, ',') ?? []) {
+      const [label, ...rest] = splitTopLevel(element, ':') ?? [];
+      // `name: Foo`, `name?: Foo`, `...Foo[]`, and an optional `Foo?`.
+      const type = rest.length > 0 ? element.slice(label.length + 1) : element.trim();
+      place(type.replace(/^\.\.\./, '').replace(/\?$/, ''), WHOLE_TYPE, taken, reader);
+    }
+  } else if (text.startsWith('{')) {
+    for (const member of splitTopLevel(content, ';') ?? []) placeMember(member, taken, reader);
+  }
+}
+
+/** Reads one member of an object type written in place: a property or an
+ *  index signature holds its type, a method or a call signature takes its
+ *  parameters and holds its result. */
+function placeMember(member: string, taken: boolean, reader: Placer): void {
+  const [head, ...rest] = splitTopLevel(member, ':') ?? [];
+  if (head === undefined || rest.length === 0) return;
+  const type = member.slice(head.length + 1);
+  const name = head.trim().replace(/^readonly\s+/, '');
+  // A key in brackets is an index signature, which holds its type under every
+  // key, or a mapped type's, which says what it holds nowhere in this text.
+  if (name.startsWith('[')) return name.includes(' in ') ? undefined : place(type, WHOLE_TYPE, taken, reader);
+  const open = name.indexOf('(');
+  if (open === -1) return place(type, WHOLE_TYPE, taken, reader);
+  // A signature with type parameters of its own names types this cannot tell
+  // from the SDK's.
+  const parameters = name.includes('<') ? undefined : enclosed(name.slice(open));
+  if (parameters === undefined) return;
+  placeParameters(parameters, !taken, reader);
+  place(type, WHOLE_TYPE, taken, reader);
+}
+
+/** Reads a function type, `head` being what stands before its arrow: its
+ *  parameters are taken where it is held, and its result is held with it. */
+function placeFunction(head: string, result: string, taken: boolean, reader: Placer): void {
+  const list = head.trim().replace(/^new\s+/, '');
+  // Anything but a parameter list is a function with type parameters of its own.
+  const parameters = list.startsWith('(') ? enclosed(list) : undefined;
+  if (parameters === undefined) return;
+  placeParameters(parameters, !taken, reader);
+  place(result, WHOLE_TYPE, taken, reader);
+}
+
+/** Reads the type of each parameter of a list: what follows the first colon
+ *  after its name. One without a type says nothing. */
+function placeParameters(list: string, taken: boolean, reader: Placer): void {
+  for (const parameter of splitTopLevel(list, ',') ?? []) {
+    const name = splitTopLevel(parameter, ':')?.[0];
+    if (name !== undefined && name.length < parameter.length) {
+      place(parameter.slice(name.length + 1), WHOLE_TYPE, taken, reader);
+    }
+  }
+}
+
+/** Places a name path and each of its segments, as `takeName` records them,
+ *  as one member of the union they stand in. */
+function placeName(
+  path: string,
+  part: TypePart,
+  taken: boolean,
+  args: string[] | undefined,
+  reader: Placer,
+  union: Union | undefined,
+): void {
+  const names = [...new Set([path, ...path.split(NAME_PATH_SEPARATOR)])].filter((name) => name !== '');
+  const placed = names.map((name) => ({ name, part, taken, ...(args === undefined ? {} : { arguments: args }) }));
+  reader.placed.push(...placed);
+  union?.push(placed);
+}
+
+/**
+ * A type text with each type parameter it names replaced by the argument the
+ * parameter is bound to: `T[]` with `T` bound to `Pet | null` is
+ * `(Pet | null)[]`. An argument that is more than a name goes in parentheses,
+ * unless the parameter is the whole text.
+ *
+ * It replaces whole names outside string literals, as `typeNamesIn` reads
+ * them, and knows no more of the text than that: a property or a parameter
+ * that happens to bear a type parameter's name is replaced as well. What
+ * stands for its type is where it was, so `typesPlacedIn` reads the same
+ * names out of the text, or none where it no longer reads as a member.
+ */
+export function withTypeArguments(typeText: string, bound: ReadonlyMap<string, string>): string {
+  const whole = bound.get(typeText.trim());
+  if (whole !== undefined) return whole;
+  let text = '';
+  let i = 0;
+  while (i < typeText.length) {
+    const char = typeText[i];
+    NAME_PATH.lastIndex = i;
+    const quoted = char === '"' || char === "'" || char === '`';
+    const end = quoted ? (stringLiteralEnd(typeText, i) ?? i + 1) : i + (NAME_PATH.exec(typeText)?.[0].length ?? 1);
+    const run = typeText.slice(i, end);
+    const argument = quoted ? undefined : bound.get(run);
+    text += argument === undefined ? run : SUPERTYPE_NAME.test(argument.trim()) ? argument.trim() : `(${argument})`;
+    i = end;
+  }
+  return text;
+}
+
 /** Reads a text each name of which is taken whole, but for what stands under
  *  a wrapper of a part. */
 function takeWhole(typeText: string, reader: Reader): void {
@@ -1063,7 +1368,10 @@ function enclosed(text: string): string | undefined {
  * counts all four kinds and skips the `>` of an arrow (`=>`, `->`). Split at
  * the arrow itself, it says whether a text is a function type.
  */
-function splitTopLevel(text: string, separator: '|' | ',' | '&' | ';' | ':' | '=>' | '->'): string[] | undefined {
+function splitTopLevel(
+  text: string,
+  separator: '|' | ',' | '&' | ';' | ':' | '=>' | '->' | ' extends ' | ' is ',
+): string[] | undefined {
   const parts: string[] = [];
   const expectedClosings: string[] = [];
   let quote: string | undefined;

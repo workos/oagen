@@ -383,11 +383,43 @@ A part is read as a part: a type returned as `Omit<CreatePetOptions, 'owner'>` o
 
 Where the snapshot cannot tell, the field is taken to have a reader and the retype stays `breaking`. A type nothing takes or returns is one of these, as above. So is a type a parameter takes under a generic that is not a promise, a collection, or `Partial`, `Pick` or `Omit` (`Readonly<CreatePetOptions>`, `Record<string, CreatePetOptions>`, the SDK's own `Box<CreatePetOptions>`), and one a callback returns (`each(build: () => CreatePetOptions)`): a text with a function type is read whole, since which of its names are the function's parameters is not told apart.
 
-This is about the `?` alone. Spelled in the type text (`owner: Owner` → `owner: OwnerWithCode | undefined`), the same edit is `breaking` on a type callers only build as on any other: without the retype it is a `field_type_changed` that nothing downgrades, where `owner: Owner` → `owner?: Owner` is not reported at all.
+This is about the `?` alone. Spelled in the type text (`owner: Owner` → `owner: OwnerWithCode | undefined`), the same edit is `breaking` on a type callers only build as on any other: without the retype it is a `field_type_changed` that nothing downgrades, where `owner: Owner` → `owner?: Owner` is not reported at all on such a type.
 
 A field that stops being optional (`failure?: ErrorBody` → `failure: ErrorBodyWithCode`) keeps the downgrade. Code that reads it still compiles, the differ reports nothing for `failure?: ErrorBody` → `failure: ErrorBody` where callers only read the field, and where they build its type the field they must now supply is a breaking `field_requiredness_increased` on its own line.
 
 A baseline written before the snapshot recorded `optional` does not say the field was required. The retype of a field that became optional is reported against it as it was, `soft-risk`, until the baseline is extracted again; a spelling in the type text is read from any baseline.
+
+### A field that becomes optional on a type callers read
+
+Without a retype, `name: string` → `name?: string` on an interface or a type alias changes no type text: the snapshot records it as the field's `optional` going from `false` to `true`. On a type callers read it is a breaking `field_type_changed`, in the category the same edit has when it is written `name: string | undefined` or on a class property:
+
+```
+Compat report:
+  1 breaking, 0 soft-risk, 0 additive
+
+  Breaking:
+    [field_type_changed] Pet.name — Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing
+```
+
+An approval or a policy keyed by `field_type_changed` therefore covers the edit however the SDK spells it. The line carries no hint: nothing about the type's name changed.
+
+Where the rule above asks whether something _may_ read a field, to withhold a downgrade, this one asks whether the snapshot _shows_ a reader, since it adds a breaking line (`certainOutputTypes`; see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)). With `Pet.name` going required → optional:
+
+| `Pet` in the baseline                                                                                                       | Reported | A reader written for the old SDK                     |
+| --------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------- |
+| returned: `Pet`, `Promise<Pet>`, `Pet[]`, `Pet \| null`, `Record<string, Pet>`, `Readonly<Pet>`, `Page<Pet>`                | breaking | `(await pets.get()).name.length` no longer compiles  |
+| the type of a class's property: the client's, a thrown error's                                                              | breaking | `error.pet.name.length` no longer compiles           |
+| what a callback is handed: `on(handler: (event: Pet) => void)`, a callback among the options a method takes                 | breaking | the handler's `event.name.length` no longer compiles |
+| a type one of those holds, at any depth: `Owner.name` under a returned `Pet { owner: Owner }`                               | breaking | `pet.owner.name.length` no longer compiles           |
+| both returned and taken: `update(pet: Pet): Pet`                                                                            | breaking | the reader of the result no longer compiles          |
+| returned only in a part that hands no `name` that is sure to be there: `Partial<Pet>`, `Omit<Pet, 'name'>`, `Required<Pet>` | none     | compiles                                             |
+| only taken: `create(pet: Pet): void`, `each(build: () => Pet)`                                                              | none     | `pets.create({ id, name })` compiles                 |
+| handed out only by the candidate: a method the new SDK adds                                                                 | none     | there is no reader written for the old SDK           |
+| neither taken nor handed out by the SDK; under a generic class or a library's generic (`AsyncGenerator<Pet>`)               | none     | a reader may no longer compile: not seen             |
+
+The last row is what the rule gives up for never reporting a break no reader meets: the snapshot records nothing that shows the reader. So are a member of an intersection written in a type text (`Pet & Tagged`), and a member of one variant of a union that another variant declares optional under the same name, since the snapshot does not say a reader can tell the two apart.
+
+It is read in TypeScript and Elixir, where a field that is left out reads as a value that is not there, and by the candidate's language; a Python default (`name: str` → `name: str = "Rex"`), a PHP or Kotlin default and a Go `omitempty` tag record `optional` going from `false` to `true` as well and hand a reader a value as before. Both snapshots have to record the field's `optional`: against a baseline written before the key existed nothing is reported until the baseline is extracted again. The other direction is as it was: optional → required is a breaking `field_requiredness_increased` on a type callers build and is not reported on one they only read.
 
 ### Example: schema fork
 

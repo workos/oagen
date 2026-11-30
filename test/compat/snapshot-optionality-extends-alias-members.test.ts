@@ -2493,7 +2493,7 @@ export declare class OwnersClient { create(options: Omit<Owner, "ownerId">): Pro
 // ---------------------------------------------------------------------------
 
 describe("#750 an existing field's optionality", () => {
-  it('reports optional → required on a type callers build, and no other change of optionality', async () => {
+  it('reports optional → required on a type callers build, and required → optional on one they are handed (#772)', async () => {
     const flip = (name: string, taken: boolean, before: string, after: string, expected: string[]): NodeCase => ({
       name,
       source: (side) => `export interface Iface% { name: string; ownerId${inNew(side, after, before)}: string }
@@ -2509,7 +2509,10 @@ export declare class Client% { ${taken ? 'put(a: Iface%, b: Alias%): void' : 'ge
       ]),
       flip('required → optional, taken', true, '', '?', []),
       flip('optional → required, returned', false, '?', '', []),
-      flip('required → optional, returned', false, '', '?', []),
+      flip('required → optional, returned', false, '', '?', [
+        'breaking field_type_changed Iface%.ownerId',
+        'breaking field_type_changed Alias%.ownerId',
+      ]),
       flip('unchanged, taken', true, '', '', []),
     ]);
     for (const [name, { expected, actual }] of Object.entries(cases)) expect(actual, name).toEqual(expected);
