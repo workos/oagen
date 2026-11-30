@@ -9,7 +9,7 @@ import type { CompatDiffResult } from '../../src/compat/differ.js';
 import { registerExtractor } from '../../src/compat/extractor-registry.js';
 import { apiSurfaceToSnapshot } from '../../src/compat/ir.js';
 import type { CompatParameter, CompatSnapshot, CompatSymbol } from '../../src/compat/ir.js';
-import { acceptsEveryValue } from '../../src/compat/parameter-types.js';
+import { acceptsEveryValue, takesSuppliedValues } from '../../src/compat/parameter-types.js';
 import { getDefaultPolicy } from '../../src/compat/policy.js';
 import { formatHumanSummary } from '../../src/compat/report.js';
 import { COMPAT_SCHEMA_VERSION } from '../../src/compat/schema.js';
@@ -1475,6 +1475,79 @@ describe('#773 acceptsEveryValue: a listed name is not the type a snapshot decla
     expect(accepts('Options', 'Options | undefined', both(options('string')), narrowed, declared)).toBe(false);
   });
 
+  it('is not weighed by the fields of the type of that name, where the parameter is retyped to another type', () => {
+    // `get<Options extends string>(value: Options)` beside an exported
+    // `interface Options { limit: number }`, retyped with the type parameter
+    // as it was: what takes that interface does not take a string.
+    const declared = types(
+      objectType('Options', { limit: 'number' }),
+      objectType('Wide', { limit: 'number', saved: 'string' }).map((sym) =>
+        sym.fqName === 'Wide.saved' ? { ...sym, optional: true } : sym,
+      ),
+    );
+    const listed = both({ Options: '<Options extends string>' });
+    for (const [oldText, newText] of [
+      ['Options', '{ limit: number; saved?: Options | undefined; }'],
+      ['Options', '{ limit: number; }'],
+      ['Options', 'Wide'],
+      ['Options', 'Wide | undefined'],
+      ['Options[]', 'Wide[]'],
+      ['Promise<Options>', 'Promise<Wide>'],
+      ['{ value: Options; }', '{ value: Wide; }'],
+      // And the other way: what the type parameter takes is not an `Options`.
+      ['Wide', 'Options'],
+      ['{ limit: number; }', 'Options'],
+    ]) {
+      expect([oldText, newText, accepts(oldText, newText, listed, declared)]).toEqual([oldText, newText, false]);
+      // Listed by one side alone, the same.
+      expect(accepts(oldText, newText, { baseline: listed.baseline }, declared)).toBe(false);
+      expect(accepts(oldText, newText, { candidate: listed.candidate }, declared)).toBe(false);
+    }
+    // With no list it is the interface, weighed as before.
+    expect(accepts('Options', 'Wide', {}, declared)).toBe(true);
+    expect(accepts('Options[]', 'Wide[]', {}, declared)).toBe(true);
+    expect(accepts('Options', '{ limit: number; saved?: string; }', {}, declared)).toBe(true);
+  });
+
+  it('is not weighed by the members of the enum of that name', () => {
+    const kind = (...members: string[]) =>
+      types(
+        symbol('enum', 'Kind', { sourceKind: 'generated_enum' }),
+        members.map((member) =>
+          symbol('enum_member', `Kind.${member}`, { ownerFqName: 'Kind', value: member.toLowerCase() }),
+        ),
+      );
+    // An enum that gained a member takes every value it took.
+    expect(accepts('Kind', 'Kind | undefined', {}, kind('A', 'B', 'C'), kind('A', 'B'))).toBe(true);
+    // A type parameter of that name is not the enum, and its list names an
+    // enum that is no longer the one it was.
+    const listed = both({ Kind: '<Kind extends string>' });
+    expect(accepts('Kind', 'Kind | undefined', listed, kind('A', 'B', 'C'), kind('A', 'B'))).toBe(false);
+    expect(accepts('Kind', 'Kind | undefined', listed, kind('A', 'B'))).toBe(true);
+  });
+
+  it('is not the enum of that name where a field callers supply moves to another enum (#771)', () => {
+    const enumOf = (name: string, ...members: string[]) => [
+      symbol('enum', name, { sourceKind: 'generated_enum' }),
+      ...members.map((member) => symbol('enum_member', `${name}.${member}`, { ownerFqName: name, value: member })),
+    ];
+    const declared = types(enumOf('Kind', 'a', 'b'), enumOf('KindB', 'a', 'b', 'c'));
+    const context = { structural: true, baselineTypes: declared, candidateTypes: declared };
+    // Two enums, the new one with every value of the old one: #771's answer.
+    expect(takesSuppliedValues('Kind', 'KindB', context)).toBe(true);
+    expect(takesSuppliedValues('Kind | undefined', 'KindB | undefined', context)).toBe(true);
+    // A field that lists `Kind` names what its module keeps to itself.
+    const listed = { Kind: 'type Kind = "x" | "y";' };
+    for (const localNames of [
+      { baseline: listed, candidate: undefined },
+      { baseline: listed, candidate: listed },
+      { baseline: undefined, candidate: { KindB: null } },
+    ]) {
+      expect(takesSuppliedValues('Kind', 'KindB', { ...context, localNames })).toBe(false);
+      expect(takesSuppliedValues('Kind | undefined', 'KindB | undefined', { ...context, localNames })).toBe(false);
+    }
+  });
+
   it('is not read through as the generic the language has under that name', () => {
     const declared = types(objectType('Narrow', { a: 'string' }), objectType('Wide', { a: 'string | number' }));
     expect(accepts('Promise<Narrow>', 'Promise<Wide>', {}, declared)).toBe(true);
@@ -1922,6 +1995,36 @@ function matrixRows(): Row[] {
         checks: get([use(`void client.get('1');`)]),
       });
     }
+    // The type parameter did not change; the parameter is retyped to what the
+    // exported type of that name would be taken by.
+    const sameName = `export interface Options% { a?: string }\nexport interface Wide% { a?: string; b?: number }\n`;
+    for (const [what, before, after, argument] of [
+      [
+        'an object written in place that has its fields',
+        'value: Options%',
+        'value: { a?: string; saved?: Options% }',
+        `'1'`,
+      ],
+      ['another interface that has its fields', 'value: Options%', 'value: Wide%', `'1'`],
+      ['an array of objects that have its fields', 'values: Options%[]', 'values: { a?: string }[]', `['1']`],
+      [
+        'a promise of an interface that has its fields',
+        'value: Promise<Options%>',
+        'value: Promise<Wide%>',
+        `Promise.resolve('1')`,
+      ],
+    ]) {
+      row(g, `an exported interface, the parameter retyped to ${what}`, {
+        old: `${sameName}${client(`get<Options% extends string>(${before}): void;`)}`,
+        new: `${sameName}${client(`get<Options% extends string>(${after}): void;`)}`,
+        checks: get([use(`void client.get(${argument});`)]),
+      });
+    }
+    row(g, 'an exported interface that has those fields, with no type parameter of that name (control)', {
+      old: `${sameName}${client(`get(value: Options%): void;`)}`,
+      new: `${sameName}${client(`get(value: Wide%): void;`)}`,
+      checks: get([use(`void client.get({ a: '1' });`)]),
+    });
     row(g, "the class's and the method's under one name, the class's constraint changed", {
       old: client(`get<T extends string>(petId: T): Promise<void>;`, '<T extends string>'),
       new: client(`get<T extends string>(petId: T | undefined): Promise<void>;`, '<T extends number>'),
@@ -2935,6 +3038,11 @@ describe('#773 against `tsc --strict`: a caller written for the old SDK decides'
       soft-risk  compiles type parameter under another name: a global generic (Record), constraint unchanged
       breaking   refused  type parameter under another name: a global the differ reads through (Promise), constraint changed
       soft-risk  compiles type parameter under another name: a global the differ reads through (Promise), constraint unchanged
+      breaking   refused  type parameter under another name: an exported interface, the parameter retyped to an object written in place that has its fields
+      breaking   refused  type parameter under another name: an exported interface, the parameter retyped to another interface that has its fields
+      breaking   refused  type parameter under another name: an exported interface, the parameter retyped to an array of objects that have its fields
+      breaking   refused  type parameter under another name: an exported interface, the parameter retyped to a promise of an interface that has its fields
+      soft-risk  compiles type parameter under another name: an exported interface that has those fields, with no type parameter of that name (control)
       breaking   refused  type parameter under another name: the class's and the method's under one name, the class's constraint changed
       breaking   refused  type parameter under another name: a member of a namespace under the name of an exported type, the member changed
       soft-risk  compiles type parameter under another name: a member of a namespace under the name of an exported type, neither changed

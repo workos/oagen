@@ -253,8 +253,9 @@ function requiresNoMore(oldType: string, newType: string, context: ParameterType
  * spelling of the value.
  */
 function enumKeepsEveryValue(oldType: string, newType: string, context: ParameterTypeContext): boolean | undefined {
-  const oldValues = enumValues(context.baselineTypes, oldType);
-  const newValues = enumValues(context.candidateTypes, newType);
+  const { localNames } = context;
+  const oldValues = enumValues(declaredFor(oldType, localNames?.baseline, context.baselineTypes), oldType);
+  const newValues = enumValues(declaredFor(newType, localNames?.candidate, context.candidateTypes), newType);
   if (oldValues === undefined && newValues === undefined) return undefined;
   if (oldValues === undefined || newValues === undefined) return false;
   return [...oldValues].every((value) => newValues.has(value));
@@ -463,9 +464,9 @@ function membersBehindAliases(
   const pending = members.map((text) => ({ text, names }));
   for (let next = 0; next < pending.length; next++) {
     const member = pending[next];
-    const isLocal = localText(member.names, member.text) !== undefined;
-    if (!isLocal && read.has(member.text)) continue;
-    const alias = isLocal ? undefined : aliasText(types, member.text);
+    const declared = declaredFor(member.text, member.names, types);
+    if (declared === types && read.has(member.text)) continue;
+    const alias = aliasText(declared, member.text);
     if (alias === undefined) {
       // One text under one `localNames` is one member.
       const isKept =
@@ -690,6 +691,27 @@ function localNameAlike(name: string, context: ShapeContext, read: Set<string>):
   return readsAlike(oldText, context, read);
 }
 
+/** Declared types that declare nothing. */
+const NO_TYPES: TypeLookup = { get: () => undefined };
+
+/**
+ * Where a name is looked up among a snapshot's declared types: nowhere, when
+ * the symbol its text stands in lists it as local (`names`). Such a name is
+ * the SDK's own without being the type a snapshot declares under it: a type
+ * parameter `Options` has none of the fields of an exported
+ * `interface Options`, is no member of an enum of that name, and does not
+ * stand for what a type alias of that name stands for. Two lists that agree
+ * on the name say it stayed what it was, not that it is that type.
+ *
+ * Every reader that takes a name for a declared type asks here: `fieldsOf`,
+ * `enumAccepts`, `membersBehindAliases` and, for a field callers supply,
+ * `enumKeepsEveryValue`. `declaredAlike` does not: it weighs nothing by the
+ * declaration, and only asks more of a name both snapshots declare.
+ */
+function declaredFor(name: string, names: unknown, types: TypeLookup): TypeLookup {
+  return localText(names, name) === undefined ? types : NO_TYPES;
+}
+
 /** A number for a `localNames` as it stands in its snapshot, the same for
  *  the same one. */
 function scopeOf(names: unknown, context: ShapeContext): number {
@@ -827,8 +849,8 @@ function sameTexts(texts: readonly string[], others: readonly string[] | undefin
  * value is one callers may be passing.
  */
 function enumAccepts(oldMember: string, newMember: string, context: ShapeContext): boolean | undefined {
-  const oldValues = recordedEnumMembers(context.oldTypes, oldMember);
-  const newValues = recordedEnumMembers(context.newTypes, newMember);
+  const oldValues = recordedEnumMembers(declaredFor(oldMember, context.oldNames, context.oldTypes), oldMember);
+  const newValues = recordedEnumMembers(declaredFor(newMember, context.newNames, context.newTypes), newMember);
   if (oldValues === undefined && newValues === undefined) return undefined;
   if (oldMember !== newMember || oldValues === undefined || newValues === undefined) return false;
   return [...oldValues].every(([member, value]) => newValues.get(member) === value);
@@ -981,10 +1003,11 @@ function fieldsTake(
  * Each field carries the `localNames` its type text is read under: a
  * declared field its own symbol's, a field written in place the ones the
  * text around it stands under (`names`), since it is a part of that text.
+ * A name those list as local is no declared type (`declaredFor`).
  */
 function fieldsOf(member: string, types: TypeLookup, names: unknown): ReadonlyMap<string, RecordedMember> | undefined {
   const inPlace = objectTypeMembers(member);
-  if (inPlace === undefined) return recordedMembers(types, member);
+  if (inPlace === undefined) return recordedMembers(declaredFor(member, names, types), member);
   if (names === undefined) return inPlace;
   return new Map([...inPlace].map(([name, field]) => [name, { ...field, localNames: names }]));
 }
