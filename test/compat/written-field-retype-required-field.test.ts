@@ -259,7 +259,7 @@ type Why =
   | 'cannot tell'
   /** The declared-subtype rule credits no field callers supply (#750). */
   | 'declared subtype'
-  /** A callback's parameter type counts as one callers build (#750). */
+  /** The caller is handed the value (a callback's parameter, a method of a class it subclasses), and still its type counts as one callers build (#750). */
   | 'callback'
   /** The retype also changes when the value may be absent (#765). */
   | 'absence'
@@ -323,6 +323,14 @@ const both = (id: string, build: (newOwner: string) => Partial<Row>, why?: Why):
       ...(required && why ? { why } : {}),
     });
   });
+
+/** A class the caller subclasses to be called back, and what a caller wrote to be. */
+const LISTENER = 'export declare abstract class Listener$ {\n  abstract onOpts(event: Opts$): void;\n}';
+const LISTEN =
+  'class Mine$ extends sdk.Listener$ { onOpts(event: sdk.Opts$): void { void event.owner.name$.length; } } client.subscribe$(new Mine$());';
+/** An interface with a call signature, and a handler a caller wrote for it. */
+const HANDLER = 'export interface Handler$ { (event: Opts$): void }';
+const HANDLE = 'client.on$((event) => void event.owner.name$.length);';
 
 const WITH_NOTE = (newOwner: string, owner: string) =>
   `${OWNER}\n${newOwner}${newOwner ? '\n' : ''}export interface Opts$ { owner: ${owner}; note: string }`;
@@ -463,6 +471,36 @@ const ROWS: Row[] = [
     old: `${OWNER}\nexport declare class Opts$ { owner: Owner$ }`,
     new: `${OWNER}\n${newOwner}\nexport declare class Opts$ { owner: OwnerB$ }`,
   })),
+  // A class the caller subclasses to be called back: its method is a
+  // callable that takes the type, so the type counts as one callers build,
+  // though the caller's own method is handed the value.
+  ...both(
+    'site/subclassed-listener',
+    (newOwner) => ({
+      old: `${OWNER}\n${opts('Owner$')}\n${LISTENER}`,
+      new: `${OWNER}\n${newOwner}\n${opts('OwnerB$')}\n${LISTENER}`,
+      methods: 'subscribe$(listener: Listener$): void;',
+      call: LISTEN,
+    }),
+    'callback',
+  ),
+  // An interface with a call signature hands its parameter to the caller's
+  // handler, and no walk from a parameter follows a call signature: the
+  // field is one callers only read.
+  ...both('site/call-signature', (newOwner) => ({
+    old: `${OWNER}\n${opts('Owner$')}\n${HANDLER}`,
+    new: `${OWNER}\n${newOwner}\n${opts('OwnerB$')}\n${HANDLER}`,
+    methods: 'on$(handler: Handler$): void;',
+    call: HANDLE,
+    kind: 'read',
+  })),
+  // The same type, which another method takes as well.
+  ...both('site/call-signature-and-built', (newOwner) => ({
+    old: `${OWNER}\n${opts('Owner$')}\n${HANDLER}`,
+    new: `${OWNER}\n${newOwner}\n${opts('OwnerB$')}\n${HANDLER}`,
+    methods: `${CREATE}\n  on$(handler: Handler$): void;`,
+    call: `${CALL} ${HANDLE}`,
+  })),
 
   // --- What stands around the name -------------------------------------------
   ...both('text/array', (newOwner) => ({
@@ -505,10 +543,31 @@ const ROWS: Row[] = [
   })),
   // The same on a type that is also returned: the value fits, and its reader
   // may find it missing. Soft-risk needs both questions answered "yes".
-  fork('spelling/made-optional-and-returned', 'breaking', OPTIONAL, {
+  fork('spelling/made-optional-and-returned/optional', 'breaking', OPTIONAL, {
     new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }`,
     methods: `get$(): Opts$;\n  ${CREATE}`,
     why: 'absence',
+  }),
+  // With a required `code`, neither question allows it.
+  fork('spelling/made-optional-and-returned/required', 'breaking', REQUIRED, {
+    new: `${OWNER}\n${REQUIRED}\nexport interface Opts$ { owner?: OwnerB$ }`,
+    methods: `get$(): Opts$;\n  ${CREATE}`,
+  }),
+  // The value is handed back by other roads than a return (#765): a method
+  // of a class the caller subclasses, a call signature of a type a method
+  // takes. The value fits, its reader may find it missing, and the caller's
+  // own code, which reads it, no longer compiles.
+  fork('spelling/made-optional-for-a-subclass', 'breaking', OPTIONAL, {
+    old: `${OWNER}\n${opts('Owner$')}\n${LISTENER}`,
+    new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }\n${LISTENER}`,
+    methods: 'subscribe$(listener: Listener$): void;',
+    call: LISTEN,
+  }),
+  fork('spelling/made-optional-for-a-call-signature', 'breaking', OPTIONAL, {
+    old: `${OWNER}\n${opts('Owner$')}\n${HANDLER}`,
+    new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }\n${HANDLER}`,
+    methods: `${CREATE}\n  on$(handler: Handler$): void;`,
+    call: `${CALL} ${HANDLE}`,
   }),
   fork('spelling/made-nullable', 'breaking', OPTIONAL, {
     new: `${OWNER}\n${OPTIONAL}\n${opts('OwnerB$ | null')}`,
@@ -664,8 +723,8 @@ describe('#771 TypeScript: the retype of a field against tsc --strict, for every
   it('counts the rows where the differ is stricter than the caller, by reason', () => {
     const counts: Record<string, number> = {};
     for (const row of ROWS) if (row.why) counts[row.why] = (counts[row.why] ?? 0) + 1;
-    expect(counts).toEqual({ 'cannot tell': 5, 'declared subtype': 1, callback: 1, absence: 2, enum: 1 });
-    expect(ROWS).toHaveLength(79);
+    expect(counts).toEqual({ 'cannot tell': 5, 'declared subtype': 1, callback: 2, absence: 2, enum: 1 });
+    expect(ROWS).toHaveLength(88);
   });
 
   it('gives no hint to a retype it does not downgrade', () => {

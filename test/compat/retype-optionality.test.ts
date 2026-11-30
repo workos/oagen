@@ -2417,23 +2417,25 @@ describe('#765 a field that becomes optional as it is retyped, by who reads the 
   });
 
   it('reads none of it from a baseline that records no optionality', () => {
-    const lines = new Map<string, number>();
+    const credited: string[] = [];
+    let refused = 0;
     for (const { row, againstAnOlderBaseline, supplied } of table) {
       if (!row.sdk('new').includes(ownerEdit('new'))) continue;
       // Such a baseline does not say the field was required, so no field is
-      // read as newly optional. Nor does it say what `Owner` requires of the
-      // callers that build one, so the retype of a field they supply is not
-      // credited against it at all (#771).
+      // read as newly optional, whoever reads it. Nor does it say what
+      // `Owner` requires of the callers that build one, so the retype of a
+      // field they supply is not credited against it at all (#771).
       const line = supplied ? 'breaking field_type_changed' : 'soft-risk field_type_changed';
       expect(againstAnOlderBaseline, row.name).toEqual([line]);
-      lines.set(line, (lines.get(line) ?? 0) + 1);
+      if (supplied) refused++;
+      else credited.push(row.name);
     }
-    expect(Object.fromEntries(lines)).toMatchInlineSnapshot(`
-      {
-        "breaking field_type_changed": 39,
-        "soft-risk field_type_changed": 1,
-      }
-    `);
+    // The two rows nothing builds the type in: a callable takes it in no
+    // parameter, so only who reads it could refuse the downgrade, and that
+    // is what this baseline cannot say. The handler of the first is handed
+    // the value by a call signature, which no walk from a parameter follows.
+    expect(credited).toEqual(['an interface with a call signature', 'a type nothing takes or returns']);
+    expect(refused).toBe(47);
   });
 });
 
