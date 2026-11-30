@@ -441,14 +441,15 @@ export interface EnumValueChange {
    * `value-removed` and `value-changed` are breaking and
    * `value-deprecated-changed` additive, wherever the enum is used.
    * `value-added` is judged by who has to take the value in (#762): breaking
-   * where the SDK reads the enum closed to it in either document — a
+   * where the SDK reads the enum closed to it in the old document — a
    * success, error, `default` or range body, a response header, a paginated
    * list's item, or a webhook's or a callback's payload or parameter, at any
    * depth of field, array, map and nullable the IR carries under one, a
-   * `writeOnly` field apart — since a client built for the old document
+   * `writeOnly` field apart — since a client built for that document
    * receives a value it has never seen, and whether or not a request takes
-   * the enum too; additive when only requests take the enum, when nothing
-   * reaches it, and when every place the SDK reads it is open to the value:
+   * the enum too; additive when only requests take the enum there, when
+   * nothing reaches it, when only the new document returns it, and when
+   * every place the SDK reads it is open to the value:
    * the enum is a variant of a `oneOf`/`anyOf`, inline or a component's own,
    * another variant of which is a primitive that admits the value — a
    * `string` for a string, an `integer` or a `number` for an integer, a

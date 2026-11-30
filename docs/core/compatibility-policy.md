@@ -316,7 +316,7 @@ The lookup reads the name only. A retype that also adds or drops an optional spe
 A schema fork, a rename and a declared subtype are each downgraded for being a change of the type's name and nothing more. A retype that also makes the value optional or nullable is more than that: with `lastError(): ErrorBody` retyped to `ErrorBodyWithCode | undefined`, `client.lastError().message` no longer compiles under `strict`, whatever `ErrorBodyWithCode` holds. So a `field_type_changed` or a `return_type_changed` is downgraded, by any of these rules, only when
 
 - the two type texts say the same of the value being absent, and
-- the field is not one the snapshot records as newly optional.
+- the field is not one the snapshot records as newly optional, on a type something may read.
 
 Otherwise it stays `breaking`, and gets no hint: with the new fields added to `ErrorBody` instead, the value would still have become optional.
 
@@ -360,6 +360,30 @@ A value that may no longer be absent is `breaking` as well, though code that rea
 Nothing else that stands around the two names is compared here: `ErrorBody` → `ErrorBodyWithCode[]` is a schema fork as before.
 
 **What the snapshot records beside the text.** A TypeScript interface's field and an object type alias's member carry their `?` in `optional` and not in their type text (see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)): `failure: ErrorBody` → `failure?: ErrorBodyWithCode` is `ErrorBody` → `ErrorBodyWithCode` in the two texts, with `optional` going from `false` to `true`, and `pet.failure.message` no longer compiles. That retype is `breaking` too, as the last line of the report above. It is read in the languages where a field that was left out is one a reader finds missing with nothing in the field's type to say so: TypeScript, and Elixir, whose extractor takes the `| nil` out of a key's type and records it as the field's optionality. In the other languages `optional` says the field has a default (Python, PHP, Kotlin) or an `omitempty` tag (Go), so a reader gets a value as before, and where the value itself may be missing the type text says so (`Optional[X]`, `?X`, `X?`, `*X`), which is also what C#, Rust and Swift derive `optional` from. So `failure: Optional[ErrorBody]` → `failure: Optional[ErrorBodyWithCode] = None` on a Python model stays `soft-risk`.
+
+**Only a field something may read.** A field that becomes optional is found missing by the code that reads it, and a type callers only build has none: with `create(options: CreatePetOptions): void`, `pets.create({ owner })` compiles as before when `owner: Owner` becomes `owner?: OwnerWithCode`, and a field its builders may now leave out takes nothing from what they pass. So that retype keeps the downgrade:
+
+```
+Compat report:
+  0 breaking, 1 soft-risk, 3 additive
+
+  Soft-risk:
+    [field_type_changed] CreatePetOptions.owner — Type changed for "CreatePetOptions.owner" from "Owner" to "OwnerWithCode"
+      hint: Schema "OwnerWithCode" looks like "Owner" with additional fields. Consider adding the new fields to "Owner" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+```
+
+A type is one callers only build when a callable or a constructor takes it (see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)) and nothing hands it back to them as a member that is there. What hands a type back is read from the baseline, as what takes it is:
+
+- what a callable returns, under whatever holds it: `CreatePetOptions`, `Promise<CreatePetOptions>`, `CreatePetOptions[]`, `Page<CreatePetOptions>`, a union, a type one of whose fields names it, a subtype that inherits the field. `create(options: CreatePetOptions): CreatePetOptions` has readers again (`pets.create({ owner }).owner.name`), and the retype is `breaking`;
+- the type of a class's property: of the client the caller holds, of an error it catches;
+- what a parameter may hand back to the caller. A callback's parameter is read by the caller that writes the callback (`on(handler: (event: PetEvent) => void)`), and so may be the argument of any generic that is not known to only hold it (`Handler<PetEvent>`, `WritableStream<PetEvent>`);
+- a type the SDK neither takes nor hands out, with every type it is built from. An exported type the SDK itself does not use (a webhook's payload) is read by code the snapshot does not show, so a `PetEvent { options: CreatePetOptions }` gives `CreatePetOptions` a reader.
+
+A part is read as a part: a type returned as `Omit<CreatePetOptions, 'owner'>` or `Pick<CreatePetOptions, 'id'>` hands no `owner`, and one returned as `Partial<CreatePetOptions>` hands an `owner` its readers already allow to be missing, so neither gives the field a reader.
+
+Where the snapshot cannot tell, the field is taken to have a reader and the retype stays `breaking`. A type nothing takes or returns is one of these, as above. So is a type a parameter takes under a generic that is not a promise, a collection, or `Partial`, `Pick` or `Omit` (`Readonly<CreatePetOptions>`, `Record<string, CreatePetOptions>`, the SDK's own `Box<CreatePetOptions>`), and one a callback returns (`each(build: () => CreatePetOptions)`): a text with a function type is read whole, since which of its names are the function's parameters is not told apart.
+
+This is about the `?` alone. Spelled in the type text (`owner: Owner` → `owner: OwnerWithCode | undefined`), the same edit is `breaking` on a type callers only build as on any other: without the retype it is a `field_type_changed` that nothing downgrades, where `owner: Owner` → `owner?: Owner` is not reported at all.
 
 A field that stops being optional (`failure?: ErrorBody` → `failure: ErrorBodyWithCode`) keeps the downgrade. Code that reads it still compiles, the differ reports nothing for `failure?: ErrorBody` → `failure: ErrorBody` where callers only read the field, and where they build its type the field they must now supply is a breaking `field_requiredness_increased` on its own line.
 
