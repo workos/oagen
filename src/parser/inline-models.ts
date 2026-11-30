@@ -3403,8 +3403,15 @@ export function resetCombinedDeclarations(): void {
  * `string[]` (workos/oagen#431: the later `items` replaced the earlier
  * whenever they had any keyword, so a member documenting the items made
  * `data` an `unknown[]`); the later's other keywords over the earlier's;
- * and `type: ['array', 'null']` when either admits `null`
- * (`declaresNull`), else `type: 'array'`; two maps, each a `type:
+ * and `type: ['array', 'null']` exactly when both declarations admit
+ * `null`, each asked as written (`schemaAdmitsNull`), else `type:
+ * 'array'`, as for two objects and two maps — `tags: { type: ['array',
+ * 'null'], items: { $ref: Tag } }` beside `tags: { type: 'array', items: {
+ * $ref: Tag } }` is a `Tag[]` in either member order, however the one
+ * declaration writes its `null`, and a `Tag[] | null` only when both write
+ * one (workos/oagen#770: the pair was nullable when either declaration
+ * was, so a nullable array redeclared as a plain one stayed nullable where
+ * the same pair of maps beside it did not); two maps, each a `type:
  * 'object'` that declares no `properties`, which the type builder types
  * `map<…>` when it is declared alone, under a nullable wrapper of any
  * spelling or none (`mapSchemaOf`), conjoin their values as two arrays
@@ -3735,11 +3742,17 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
         : (secondArray.items ?? firstArray.items);
     const { nullable: _firstFlag, ...firstBare } = firstArray;
     const { nullable: _secondFlag, ...secondBare } = secondArray;
+    // `null` exactly when both declarations admit it, each asked as written
+    // (`schemaAdmitsNull`), as two objects, two maps and the conjunction
+    // below ask (workos/oagen#770: the pair was nullable when either
+    // declaration was, so a nullable array redeclared as a plain one stayed
+    // nullable where the same pair of maps beside it did not).
+    const nullable = schemaAdmitsNull(first) && schemaAdmitsNull(second);
     return {
       ...firstBare,
       ...secondBare,
       ...(items !== undefined && { items }),
-      type: declaresNull(first) || declaresNull(second) ? ['array', 'null'] : 'array',
+      type: nullable ? ['array', 'null'] : 'array',
     };
   }
   // Two maps conjoin their values as two arrays conjoin their `items`
