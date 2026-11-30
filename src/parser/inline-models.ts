@@ -56,6 +56,7 @@ import {
   isReadableSchema,
   isDeclaredProperty,
   isSchemaObject,
+  namedSchema,
   nullableAxisBranch,
   unionFlaggedNullable,
   unwrapNullableField,
@@ -3403,8 +3404,15 @@ export function resetCombinedDeclarations(): void {
  * `string[]` (workos/oagen#431: the later `items` replaced the earlier
  * whenever they had any keyword, so a member documenting the items made
  * `data` an `unknown[]`); the later's other keywords over the earlier's;
- * and `type: ['array', 'null']` when either admits `null`
- * (`declaresNull`), else `type: 'array'`; two maps, each a `type:
+ * and `type: ['array', 'null']` exactly when both declarations admit
+ * `null`, each asked as written (`schemaAdmitsNull`), else `type:
+ * 'array'`, as for two objects and two maps — `tags: { type: ['array',
+ * 'null'], items: { $ref: Tag } }` beside `tags: { type: 'array', items: {
+ * $ref: Tag } }` is a `Tag[]` in either member order, however the one
+ * declaration writes its `null`, and a `Tag[] | null` only when both write
+ * one (workos/oagen#770: the pair was nullable when either declaration
+ * was, so a nullable array redeclared as a plain one stayed nullable where
+ * the same pair of maps beside it did not); two maps, each a `type:
  * 'object'` that declares no `properties`, which the type builder types
  * `map<…>` when it is declared alone, under a nullable wrapper of any
  * spelling or none (`mapSchemaOf`), conjoin their values as two arrays
@@ -3735,11 +3743,17 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
         : (secondArray.items ?? firstArray.items);
     const { nullable: _firstFlag, ...firstBare } = firstArray;
     const { nullable: _secondFlag, ...secondBare } = secondArray;
+    // `null` exactly when both declarations admit it, each asked as written
+    // (`schemaAdmitsNull`), as two objects, two maps and the conjunction
+    // below ask (workos/oagen#770: the pair was nullable when either
+    // declaration was, so a nullable array redeclared as a plain one stayed
+    // nullable where the same pair of maps beside it did not).
+    const nullable = schemaAdmitsNull(first) && schemaAdmitsNull(second);
     return {
       ...firstBare,
       ...secondBare,
       ...(items !== undefined && { items }),
-      type: declaresNull(first) || declaresNull(second) ? ['array', 'null'] : 'array',
+      type: nullable ? ['array', 'null'] : 'array',
     };
   }
   // Two maps conjoin their values as two arrays conjoin their `items`
@@ -3894,11 +3908,11 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
  * `patternProperties: { '^x-': … }`, under two patterns that differ, or
  * under one keyword each: either way each side says what every value is,
  * as it does alone. A map that declares no values — none written,
- * `additionalProperties: true` or `{}` (`mapValueSchema`), or values that
- * are `false` or a `$ref` that leads to it, which declare nothing
- * (`isDeclaredProperty`; #746) — takes the other's, as an array with no
- * `items` takes the other's `items`; two that declare none are a map of
- * `unknown`, as each is.
+ * `additionalProperties: true` or `{}`, or a `$ref` that leads to either
+ * (`mapValueSchema`; #767), or values that are `false` or a `$ref` that
+ * leads to it, which declare nothing (`isDeclaredProperty`; #746) — takes
+ * the other's, as an array with no `items` takes the other's `items`; two
+ * that declare none are a map of `unknown`, as each is.
  *
  * The conjunction is one map: `type: ['object', 'null']` exactly when both
  * declarations admit `null`, each asked as written (`schemaAdmitsNull`),
@@ -3962,9 +3976,10 @@ function conjoinMapDeclarations(first: SchemaObject, second: SchemaObject): Sche
  * two maps (`conjoinMapDeclarations`): the one the type builder types them
  * from (`mapValueSchema`), when it declares any (`isDeclaredProperty`).
  * `undefined` for a map that writes none, for `additionalProperties: true`
- * or `{}`, which admit any value, and for values written `false` or as a
- * `$ref` that leads to it (#746), which say what no value is and leave
- * nothing to conjoin: alone, each of these is a map of `unknown`.
+ * or `{}`, which admit any value, written there or as a `$ref` that leads
+ * to either (#767), and for values written `false` or as a `$ref` that
+ * leads to it (#746), which say what no value is and leave nothing to
+ * conjoin: alone, each of these is a map of `unknown`.
  */
 function declaredMapValues(map: SchemaObject): SchemaObject | undefined {
   const values = mapValueSchema(map);
@@ -6383,7 +6398,7 @@ function buildMergedModel(name: string, merged: MergedAllOf, componentSchemas?: 
  *
  * `additionalProperties: false` allows no member but the patterns', so the
  * values are the first pattern's, and so they are under a `$ref` that
- * leads to that `false` (`isDeclaredProperty`; #746: the `$ref` is an
+ * leads to that `false` (`namedSchema`; #746: the `$ref` is an
  * object, so it was the value schema, `unknown`, and `{ patternProperties:
  * { '^x-': { type: 'string' } }, additionalProperties: { $ref: Never } }`
  * was `map<unknown>` where `additionalProperties: false` leaves
@@ -6391,18 +6406,32 @@ function buildMergedModel(name: string, merged: MergedAllOf, componentSchemas?: 
  * the value schema it was, read for a type: `unknown`, as `false` there
  * leaves the values. `componentSchemas` is the map the `$ref` is resolved
  * in, the document's own when none is handed.
+ *
+ * Every `$ref` there is read so: `additionalProperties` says what the
+ * schema it names says (`namedSchema`), and the precedence above is the
+ * named schema's (#767: a `$ref` has a key, so one to `true` or to `{}`
+ * was the value schema, and `{ patternProperties: { '^x-': { type:
+ * 'string' } }, additionalProperties: { $ref: Any } }` over `Any: true`
+ * was `map<unknown>` where `additionalProperties: true` leaves
+ * `map<string>`). A `$ref` to `true` leaves the values to the first
+ * pattern, as `true` does; a `$ref` to `{}` types them `unknown` on its
+ * own, as `{}` does; and a `$ref` to a schema with a keyword — a typed
+ * component, one that only annotates (`{ description }`) — is the value
+ * schema, the reference itself, typed as any `$ref` is.
  */
 export function mapValueSchema(
   schema: SchemaObject,
   componentSchemas?: Record<string, SchemaObject>,
 ): SchemaObject | null {
   const additional = schema.additionalProperties;
-  const patterns = schema.patternProperties ? Object.values(schema.patternProperties) : [];
-  const leftToPatterns = patterns.length > 0 && !isDeclaredProperty(additional, componentSchemas);
-  if (additional && typeof additional === 'object' && !leftToPatterns) {
-    return Object.keys(additional).length > 0 ? additional : null;
+  const named = namedSchema(additional, componentSchemas);
+  if (named && typeof named === 'object') {
+    return Object.keys(named).length > 0 ? (additional as SchemaObject) : null;
   }
-  return patterns[0] ?? null;
+  const patterns = schema.patternProperties ? Object.values(schema.patternProperties) : [];
+  // A boolean types no value. With no pattern to type them either, a `$ref`
+  // that leads to `false` is the value schema it was (#746).
+  return patterns[0] ?? (!named && isSchemaObject(additional) ? additional : null);
 }
 
 /**

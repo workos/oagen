@@ -520,14 +520,24 @@ describe('parseSpec — pagination envelope fields', () => {
       expect(withoutLimits(limited)).toEqual(withoutLimits(bare));
     });
 
-    it('merges with a second allOf declaration of data as the arrays the two wrap, null kept', async () => {
+    it('merges with a second allOf declaration of data as the arrays the two wrap, null kept when both admit it', async () => {
       const wrapped = { allOf: [{ type: ['array', 'null'], items: pet }] };
       const limits = { type: 'array', minItems: 1 };
+      const nullableLimits = { type: ['array', 'null'], minItems: 1 };
       const metadata = { list_metadata: { type: 'object', properties: { after: { type: 'string' } } } };
-      for (const [first, second] of [
-        [wrapped, limits],
-        [limits, wrapped],
-      ]) {
+      // The second declaration's limit is the array's (#545).
+      const limited: TypeRef = { ...pets, constraints: { minItems: 1 } };
+      const cases: Array<[unknown, unknown, TypeRef]> = [
+        // A `null` declared inside the `allOf` is the declaration's own: beside a declaration that
+        // admits it too, the merged array keeps it, in either order.
+        [wrapped, nullableLimits, { kind: 'nullable', inner: limited }],
+        [nullableLimits, wrapped, { kind: 'nullable', inner: limited }],
+        // Beside one typed `array`, which admits none, the merged array admits none (#770: it was
+        // `Pet[] | null` for the one declaration's sake).
+        [wrapped, limits, limited],
+        [limits, wrapped, limited],
+      ];
+      for (const [first, second, response] of cases) {
         const ir = await parseList({
           allOf: [
             { type: 'object', properties: { data: first, ...metadata } },
@@ -536,8 +546,8 @@ describe('parseSpec — pagination envelope fields', () => {
         });
         const [op] = ir.services.flatMap((s) => s.operations);
         expect(op.pagination?.dataPath).toBe('data');
-        // The second declaration's limit is the array's (#545).
-        expect(op.response).toEqual({ kind: 'nullable', inner: { ...pets, constraints: { minItems: 1 } } });
+        expect(op.pagination?.itemType).toEqual({ kind: 'model', name: 'Pet' });
+        expect(op.response).toEqual(response);
       }
     });
 

@@ -137,6 +137,7 @@ import {
   isDeclaredProperty,
   isNullSchema,
   modelReferenceIdentity,
+  namedSchema,
   OWN_MODEL,
   referenceTypesAsUnknown,
   resolveSchemaName,
@@ -556,6 +557,14 @@ export interface PointerStep {
  * (#746: the `$ref` spelling was a schema here, and the site was typed
  * from the field the model then had, or from the values the `$ref` then
  * typed).
+ *
+ * An `additionalProperties` step is read by what the schema written there
+ * names (`namedSchema`), as `extractModel` and `mapValueSchema` read it
+ * (#767): a `$ref` to `true` leads to no schema, as `true` written there
+ * leads to none, and a `$ref` to `{}` is read as `{}` is — beside named
+ * properties the values are typed from no schema of the model, and in a
+ * map they are `unknown` — so the pointer ends where the same pointer to
+ * the inline spelling ends, with the same report.
  */
 export function pointerSteps(
   component: SchemaObject,
@@ -587,13 +596,16 @@ export function pointerSteps(
         const named = Object.keys(node.properties ?? {}).length > 0;
         if (keyword === 'patternProperties' && named)
           return { problem: `a schema with named properties types no "${keyword}/${name}" values` };
-        // A `$ref` that names `false` is the `false` it names where
-        // `additionalProperties: false` means something (`isDeclaredProperty`;
-        // #746): beside named properties, where it gives the model no
-        // catch-all field, and beside a pattern, which then types the values
-        // (`mapValueSchema`). No schema to read the values from, as `false`
-        // written there is none.
-        if (keyword === 'additionalProperties' && !isDeclaredProperty(next, schemas) && (named || represented !== next))
+        // `additionalProperties` written as a `$ref` says what the schema it
+        // names says (`namedSchema`), and a `$ref` that names a boolean is that
+        // boolean wherever the values are not typed from the reference
+        // (`mapValueSchema`): beside named properties, where neither `false`
+        // nor `true` gives the model a catch-all field, beside a pattern,
+        // which then types the values, and for `true` in a map with no
+        // pattern (#746, #767). No schema to read the values from, as the
+        // boolean written there is none.
+        const says = keyword === 'additionalProperties' ? namedSchema(next, schemas) : next;
+        if (!(says && typeof says === 'object') && (named || represented !== next))
           return { problem: 'no schema at that pointer' };
         if (represented !== next && !(keyword === 'additionalProperties' && represented === null && !named))
           return {

@@ -27,9 +27,16 @@ import {
   namesWithArguments,
   typeNamesIn,
 } from './type-names.js';
-import { declaredTypes, declaresSupertype, inputTypes, isObjectAlias, isRecordedByNameOnly } from './type-graph.js';
+import {
+  declaredTypes,
+  declaresSupertype,
+  inputTypes,
+  isObjectAlias,
+  isRecordedByNameOnly,
+  outputTypes,
+} from './type-graph.js';
 import type { DeclaredTypes } from './type-graph.js';
-import { acceptsEveryValue } from './parameter-types.js';
+import { acceptsEveryValue, takesSuppliedValues } from './parameter-types.js';
 import type { LocalNamesOfBoth, ParameterTypeAcceptance, ParameterTypeContext } from './parameter-types.js';
 
 export {
@@ -150,9 +157,23 @@ export function diffSnapshots(
   // The fields a reader may newly find missing with nothing in their type
   // text to say so (see `retypeKeepsAbsence`): required in the baseline and
   // optional in the candidate, where the candidate's language reads a field
-  // that was left out as a value that is not there.
+  // that was left out as a value that is not there, and something may read
+  // the field at all.
   const newlyLeftOut = new Set<string>();
   const leftOutReadsAsAbsent = OPTIONAL_FIELDS_READ_AS_ABSENT.has(recordedCandidate.source?.language);
+  // What the baseline SDK hands its callers, read from the whole of it as
+  // `takenBy` is: the readers that exist today read what it returns. Walked
+  // only when a field turns optional.
+  let handedTo: ReturnType<typeof outputTypes> | undefined;
+  // A field of a type callers only build: one they supply (`takenBy`), and
+  // nothing hands back to them as a member that is there (`outputTypes`). It
+  // has no reader to find it missing, and a field its builders may now leave
+  // out takes nothing from what they pass.
+  const isOnlyBuilt = (field: CompatSymbol): boolean => {
+    if (takenBy.member(field) === undefined) return false;
+    handedTo ??= outputTypes(context?.unscopedBaseline ?? recordedBaseline, wholeBaselineTypes);
+    return handedTo.requiredMember(field) === undefined;
+  };
 
   // What the two parameters of each retype list as the SDK's own names, for
   // the pass that weighs the retype: a change names its callable by `fqName`,
@@ -180,7 +201,9 @@ export function diffSnapshots(
       if (callable !== undefined) changes.push(classifyFieldRequirednessIncrease(candSym, baseSym, callable));
     }
     if (leftOutReadsAsAbsent && candSym?.kind === 'field' && baseSym.kind === 'field') {
-      if (baseSym.optional === false && candSym.optional === true) newlyLeftOut.add(baseSym.fqName);
+      if (baseSym.optional === false && candSym.optional === true && !isOnlyBuilt(baseSym)) {
+        newlyLeftOut.add(baseSym.fqName);
+      }
     }
   }
 
@@ -203,12 +226,30 @@ export function diffSnapshots(
     }
   }
 
+  // What the two snapshots say of the types a retype names. The old type is
+  // read from the whole baseline: a field the scope leaves out of the
+  // comparison is still one callers pass.
+  const retypedTypes: ParameterTypeContext = {
+    structural: (effectivePolicy as Partial<CompatPolicyHints> | null | undefined)?.parameterTypesAreStructural,
+    baselineTypes: wholeBaselineTypes,
+    candidateTypes,
+  };
+  // The baseline fields callers supply, to tell them from the ones they only
+  // read (see `retypeTakesSuppliedValues`): a field of a type a callable
+  // takes, in a part of it that keeps the field.
+  const suppliedFields = new Set<string>();
+  for (const sym of baseline.symbols) {
+    if ((sym.kind === 'field' || sym.kind === 'property') && takenBy.member(sym) !== undefined)
+      suppliedFields.add(sym.fqName);
+  }
+  const supplied: SuppliedFields = { fields: suppliedFields, types: retypedTypes, verdicts: new Map() };
+
   // Post-pass: attach spec-level remediation hints when recognized upstream
   // patterns are detected. Currently flags the "schema fork" antipattern —
   // a path's response type was redirected to a brand-new schema whose field
   // set is a superset of the prior schema, which forces a breaking SDK
   // signature change instead of an additive field on the existing schema.
-  detectForkedSchemas(changes, baseline, candidate, newlyLeftOut);
+  detectForkedSchemas(changes, baseline, candidate, newlyLeftOut, supplied);
 
   // Post-pass: detect type and enum *renames* — cases where a baseline
   // symbol disappears and a structurally-equivalent symbol takes its place
@@ -238,7 +279,7 @@ export function diffSnapshots(
     baseline,
     candidate,
     candidateTypes,
-    takenBy,
+    supplied,
     newlyLeftOut,
   );
 
@@ -246,17 +287,7 @@ export function diffSnapshots(
   // callers pass today. It reads the two type texts and what the snapshots
   // record about the types they name, and nothing of the renames above: a
   // parameter's old and new type are not a rename the other passes may use.
-  // The old type is read from the whole baseline: a field the scope leaves
-  // out of the comparison is still one callers pass.
-  creditAcceptedParameterTypes(
-    changes,
-    {
-      structural: (effectivePolicy as Partial<CompatPolicyHints> | null | undefined)?.parameterTypesAreStructural,
-      baselineTypes: wholeBaselineTypes,
-      candidateTypes,
-    },
-    retypedParameterNames,
-  );
+  creditAcceptedParameterTypes(changes, retypedTypes, retypedParameterNames);
 
   return {
     changes,
@@ -294,7 +325,10 @@ const OPTIONAL_FIELDS_READ_AS_ABSENT: ReadonlySet<LanguageId | undefined> = new 
  *    do not, and
  *  - the field is not one a reader may newly find missing with nothing in
  *    either text to say so (`newlyLeftOut`): `failure: ErrorBody` →
- *    `failure?: ErrorBodyWithCode` on a TypeScript interface.
+ *    `failure?: ErrorBodyWithCode` on a TypeScript interface. Only a field
+ *    something may read is: one of a type callers only build (a callable
+ *    takes it, and nothing hands it back to them) has no reader, and
+ *    `create({ owner })` compiles as before when `owner` may be left out.
  *
  * A retype that changes either is more than a change of name. Code that
  * reads the value may no longer compile (`pet.failure.message` under
@@ -313,6 +347,56 @@ function retypeKeepsAbsence(change: ClassifiedChange, newlyLeftOut: ReadonlySet<
     return admitSameAbsentValues(change.old.returnType ?? '', change.new.returnType ?? '');
   }
   return admitSameAbsentValues(change.old.type ?? '', change.new.type ?? '') && !newlyLeftOut.has(change.symbol);
+}
+
+/** The fields callers supply, and what is read to weigh a retype of one. */
+interface SuppliedFields {
+  /** The baseline fields callers supply (`fqName`): each field of a type a
+   *  callable takes, in a part of it that keeps the field. A type both taken
+   *  and returned counts as taken. */
+  fields: ReadonlySet<string>;
+  /** What the two snapshots say of the types a retype names, and the rule
+   *  the policy asks for. */
+  types: ParameterTypeContext;
+  /** The answer for each pair of type texts asked so far: a renamed type is
+   *  the type of many fields, and each is asked by two passes. */
+  verdicts: Map<string, boolean>;
+}
+
+/**
+ * Whether a retyped field still takes what callers supply for it: the second
+ * question every rule asks before it credits a `field_type_changed` as the
+ * swap of one type's name for another's, beside `retypeKeepsAbsence`.
+ *
+ * Each of those rules answers for code that reads the value: the new type
+ * has every field of the old one (a schema fork, a rename), or says it is a
+ * kind of it (a declared subtype). A field of a type a callable takes is
+ * written too, and a new type's own fields say nothing of what it asks of a
+ * writer. With `CreatePetOptions.owner: Owner` retyped to a new
+ * `OwnerWithCode { code: string; name: string }`, a reader of `owner.name`
+ * still compiles and `pets.create({ owner: { name: 'Rex' } })` does not.
+ *
+ * So on a field callers supply, the new type has to take what they supply
+ * for the old one (`takesSuppliedValues`): by its shape where the language
+ * accepts a value by its shape, and elsewhere by requiring no field the old
+ * type did not require. A new type that only adds optional fields keeps the
+ * downgrade; one that adds a required field, makes an optional one required,
+ * or does not record which of its fields are required, does not, and is not
+ * credited as a change of name.
+ *
+ * A field callers only read is not asked (a field of a type no callable
+ * takes, or of a part that leaves the field out: `Omit<Options, 'owner'>`),
+ * and neither is a return.
+ */
+function retypeTakesSuppliedValues(change: ClassifiedChange, supplied: SuppliedFields): boolean {
+  if (change.category !== 'field_type_changed' || !supplied.fields.has(change.symbol)) return true;
+  const pair = JSON.stringify([change.old.type, change.new.type]);
+  let verdict = supplied.verdicts.get(pair);
+  if (verdict === undefined) {
+    verdict = takesSuppliedValues(change.old.type, change.new.type, supplied.types);
+    supplied.verdicts.set(pair, verdict);
+  }
+  return verdict;
 }
 
 /**
@@ -356,6 +440,11 @@ function comparableSymbols(snapshot: CompatSnapshot, types: DeclaredTypes, other
  *     (`retypeKeepsAbsence`): `ErrorBody` → `ErrorBodyWithCode | undefined`
  *     would break its readers with the fields added to `ErrorBody` as well,
  *     so the hint has nothing to offer there.
+ *  5. On a field callers supply, `NewType` takes what they supply for
+ *     `OldType` (`retypeTakesSuppliedValues`): a `NewType` with a required
+ *     field `OldType` lacks breaks them, and the hint would tell the spec
+ *     author to add that required field to `OldType` instead, which breaks
+ *     them the same.
  *
  * Mutates `changes` in place: sets `remediation` on the matching change.
  * Leaves the original category and severity alone — this is just a hint.
@@ -369,6 +458,7 @@ function detectForkedSchemas(
   baseline: CompatSnapshot,
   candidate: CompatSnapshot,
   newlyLeftOut: ReadonlySet<string>,
+  supplied: SuppliedFields,
 ): void {
   // Build name → field-name set maps from each snapshot. A "type" here is any
   // symbol that owns field/property children (alias, service_accessor, enum).
@@ -419,6 +509,10 @@ function detectForkedSchemas(
       }
     }
     if (!isSuperset) continue;
+
+    // On a field callers supply, the new type also has to take what they
+    // supply for the old one.
+    if (!retypeTakesSuppliedValues(change, supplied)) continue;
 
     change.remediation =
       `Schema "${newTypeBare}" looks like "${oldTypeBare}" with additional fields. ` +
@@ -740,7 +834,9 @@ function detectEnumRenames(
  *
  * A `*_type_changed` is downgraded for being a change of the type's name and
  * nothing more, so none of the three is, by any of these rules, when it also
- * changes when the value may be absent (`retypeKeepsAbsence`).
+ * changes when the value may be absent (`retypeKeepsAbsence`), or when it is
+ * the retype of a field callers supply to a type that no longer takes what
+ * they supply (`retypeTakesSuppliedValues`).
  *
  * Each cascaded change gets a remediation pointing at the parent rename
  * so the reviewer can find the explanation in the report.
@@ -752,18 +848,9 @@ function cascadeRenameDowngrades(
   baseline: CompatSnapshot,
   candidate: CompatSnapshot,
   candidateTypes: DeclaredTypes,
-  takenBy: ReturnType<typeof inputTypes>,
+  supplied: SuppliedFields,
   newlyLeftOut: ReadonlySet<string>,
 ): void {
-  // The baseline fields callers write, to tell them from the ones they only
-  // read (see the `field_type_changed` branch): a field of a type a callable
-  // takes, in a part of it that keeps the field.
-  const writtenFields = new Set<string>();
-  for (const sym of baseline.symbols) {
-    if ((sym.kind === 'field' || sym.kind === 'property') && takenBy.member(sym) !== undefined)
-      writtenFields.add(sym.fqName);
-  }
-
   // Lazy-built field-set maps for the structural-equivalence fallback used
   // by `*_type_changed`. Both maps are needed even when no renames were
   // recorded — the structural test handles cases where both old and new
@@ -898,6 +985,9 @@ function cascadeRenameDowngrades(
       const oldT = bareTypeName(change.old.type ?? '');
       const newT = bareTypeName(change.new.type ?? '');
       if (!retypeKeepsAbsence(change, newlyLeftOut)) continue;
+      // A field callers supply, whose new type no longer takes what they
+      // supply: more than the swap of names every rule below credits.
+      if (!retypeTakesSuppliedValues(change, supplied)) continue;
       const renamedTo = typeRenames.get(oldT) ?? enumRenames.get(oldT);
       if (renamedTo === newT) {
         change.severity = 'soft-risk';
@@ -912,12 +1002,14 @@ function cascadeRenameDowngrades(
             `every field on "${oldT}" still exists on "${newT}".`;
         }
       } else if (
-        !writtenFields.has(change.symbol) &&
+        !supplied.fields.has(change.symbol) &&
         narrowsToDeclaredSubtype(change.old.type, change.new.type, oldT, newT)
       ) {
         // A field callers supply when they build its type is one they
         // write: the subtype may ask for more than the value they pass
-        // today, so that retype keeps its severity. Anywhere else the field
+        // today, so that retype keeps its severity. It keeps it where the
+        // subtype asks for no more as well: a declaration says what a
+        // reader gets, not what a writer may give. Anywhere else the field
         // is read, and a subtype's value is still one of the old type.
         change.severity = 'soft-risk';
         change.remediation ??= declaredSubtypeRemediation('Field type', oldT, newT);
