@@ -19,7 +19,7 @@ import {
   summarizeChanges,
 } from './classify.js';
 import { NAMED_TYPE_RE, typeExistsInSurface } from './language-hints.js';
-import { bareTypeName, genericWrapperOf, handsBackItsArgument, typeNamesIn } from './type-names.js';
+import { bareTypeName, genericWrapperOf, handsBackItsArgument, namesWithArguments, typeNamesIn } from './type-names.js';
 import { declaredTypes, declaresSupertype, inputTypes, isObjectAlias, isRecordedByNameOnly } from './type-graph.js';
 import type { DeclaredTypes } from './type-graph.js';
 
@@ -694,7 +694,9 @@ function cascadeRenameDowngrades(
    * its argument. So the name is read through a generic only when it is one
    * known to hand its argument back, a promise or a collection
    * (`handsBackItsArgument`), and the SDK declares no type of that name: a
-   * `Sequence<T>` of its own is as unknown as its `Sink<T>`.
+   * `Sequence<T>` of its own is as unknown as its `Sink<T>`. The same goes
+   * for a wrapper the name is read through as "or no value": `Option<T>` is
+   * Rust's until the SDK declares an `Option<T>` that takes a `T`.
    */
   const narrowsToDeclaredSubtype = (
     oldText: string | undefined,
@@ -705,10 +707,9 @@ function cascadeRenameDowngrades(
     if (oldText === undefined || newText === undefined || oldT === '' || newT === '') return false;
     if (oldText.split(oldT).join('\0') !== newText.split(newT).join('\0')) return false;
     const generic = genericWrapperOf(newText);
-    if (generic !== undefined) {
-      if (!handsBackItsArgument(generic)) return false;
-      if (typeNamesIn(generic).some((name) => candidateTypes.has(name))) return false;
-    }
+    if (generic !== undefined && !handsBackItsArgument(generic)) return false;
+    const ofTheSdk = (wrapper: string): boolean => typeNamesIn(wrapper).some((name) => candidateTypes.has(name));
+    if (namesWithArguments(newText).some(ofTheSdk)) return false;
     return declaresSupertype(candidateTypes, newT, oldT);
   };
 

@@ -13,6 +13,7 @@ import {
   genericWrapperOf,
   handsBackItsArgument,
   keepsMember,
+  namesWithArguments,
   supertypeName,
   typeNamesIn,
   typesTakenIn,
@@ -209,7 +210,7 @@ const partOf = ({ name, part }: TakenType): string => {
   const members = part.only ? ` only(${keys})` : part.keys.size > 0 ? ` without(${keys})` : '';
   return `${name}${part.optional ? ' optional' : ''}${members}`;
 };
-const taken = (text: string, part?: TypePart) => typesTakenIn(text, part).map(partOf);
+const taken = (text: string, part?: TypePart) => typesTakenIn(text, { part }).map(partOf);
 const without = (...keys: string[]): TypePart => ({ keys: new Set(keys), only: false, optional: false });
 
 describe('#750 typesTakenIn (#759 review: the part of a type an Omit, a Pick or a Partial takes)', () => {
@@ -341,6 +342,92 @@ describe('#750 typesTakenIn (#759 review: the part of a type an Omit, a Pick or 
     expect(taken('', without('a'))).toEqual([]);
   });
 
+  it("reads one of the three names as the SDK's own type where the SDK declares it", () => {
+    const declaring =
+      (...declared: string[]) =>
+      (text: string, part?: TypePart) =>
+        typesTakenIn(text, { part, declares: (name) => declared.includes(name) }).map(partOf);
+    // `export type Partial<T> = { value: T }`: a `T` in a box, read as any generic is.
+    expect(declaring('Partial')('Partial<Foo>')).toEqual(['Partial', 'Foo']);
+    expect(declaring('Pick')('Pick<Foo, "a">')).toEqual(['Pick', 'Foo']);
+    expect(declaring('Omit')('Omit<Foo, "a">')).toEqual(['Omit', 'Foo']);
+    expect(declaring('Partial')('Promise<Partial<Foo>[]> | Bar')).toEqual(['Promise', 'Partial', 'Foo', 'Bar']);
+    // Only the name the SDK declares: the other two stay TypeScript's.
+    expect(declaring('Partial')('Omit<Foo, "a"> | Partial<Bar>')).toEqual(['Foo without(a)', 'Partial', 'Bar']);
+    expect(declaring('Omit')('Partial<Foo> | Pick<Bar, "a">')).toEqual(['Foo optional', 'Bar only(a)']);
+    // Under a wrapper that is TypeScript's, the SDK's type is no declared type by name: read whole.
+    expect(declaring('Partial')('Omit<Partial<Foo>, "a">')).toEqual(['Partial', 'Foo']);
+    expect(declaring('Omit')('Partial<Omit<Foo, "a">>')).toEqual(['Omit', 'Foo']);
+    expect(declaring('Partial')('Pick<Partial<Foo>, "a">')).toEqual([]);
+    // ... and in a text that is itself taken in part.
+    expect(declaring('Partial')('Partial<Base>', without('a'))).toEqual(['Partial', 'Base']);
+    expect(declaring('Omit')('Base & Omit<Other, "b">', without('a'))).toEqual(['Base without(a)', 'Omit', 'Other']);
+    // A name that is merely like one of the three is asked nothing.
+    expect(declaring('PartialFoo', 'ns')('Partial<Foo> | ns.Omit<Bar, "a">')).toEqual([
+      'Foo optional',
+      'ns.Omit',
+      'ns',
+      'Omit',
+      'Bar',
+    ]);
+    // Told nothing of the SDK, the three are TypeScript's.
+    expect(taken('Partial<Foo>')).toEqual(['Foo optional']);
+    expect(typeNamesIn('Partial<Foo>')).toEqual([]);
+  });
+
+  it('does not read again, whole, the object type a text writes in place for a type that records its members', () => {
+    const recorded = (text: string, part: TypePart = without('address')) =>
+      typesTakenIn(text, { part, membersRecorded: true }).map(partOf);
+    // `type Options = { name: string; address: Address }`, taken as `Omit<Options, 'address'>`:
+    // the alias's members say what the part keeps, and the text holds them all.
+    expect(recorded('{ name: string; address: Address; }')).toEqual([]);
+    expect(taken('{ name: string; address: Address; }', without('address'))).toEqual([
+      'name',
+      'string',
+      'address',
+      'Address',
+    ]);
+    // The types the text names at its top are taken in the part, as ever.
+    expect(recorded('Named & { address: Address; }')).toEqual(['Named without(address)']);
+    expect(recorded('Omit<Owner, "ownerId"> & { note?: Note | undefined; }')).toEqual([
+      'Owner without(address,ownerId)',
+    ]);
+    expect(recorded('(Named | Other) & { address: Address; }')).toEqual([
+      'Named without(address)',
+      'Other without(address)',
+    ]);
+    // An object type under a wrapper in that text holds the type's members too.
+    expect(recorded('Omit<{ a: Foo; x: Bar; }, "x"> & Named')).toEqual(['Named without(address)']);
+    expect(recorded('Partial<{ a: Foo; }>')).toEqual([]);
+    // What a `Pick` holds that is no declared type by name is not read, here as anywhere.
+    expect(recorded('Pick<Page<Foo>, "a"> & Named')).toEqual(['Named without(address)']);
+    expect(recorded('Omit<Pick<{ a: Foo; }, "a">, "x">')).toEqual([]);
+    // A key in brackets is a member the type records under no name: the text is still read.
+    expect(recorded('{ [key: string]: string | Address; name: string; }')).toEqual([
+      'key',
+      'string',
+      'Address',
+      'name',
+    ]);
+    expect(recorded('Named & { [key: string]: Address; }')).toEqual([
+      'Named without(address)',
+      'key',
+      'string',
+      'Address',
+    ]);
+    // What a generic does with its argument is recorded nowhere: it is read as before.
+    expect(recorded('Page<Address>')).toEqual(['Page', 'Address']);
+    expect(recorded('Record<string, Address> & { name: string; }')).toEqual(['Record', 'string', 'Address']);
+    expect(recorded('Address[]')).toEqual(['Address']);
+    // Taken whole, a text is read whole, whatever its type records.
+    expect(typesTakenIn('{ name: string; address: Address; }', { membersRecorded: true }).map(partOf)).toEqual([
+      'name',
+      'string',
+      'address',
+      'Address',
+    ]);
+  });
+
   it('says which members a part keeps', () => {
     const [{ part: omitted }] = typesTakenIn('Omit<Foo, "a">');
     const [{ part: picked }] = typesTakenIn('Pick<Foo, "a">');
@@ -375,6 +462,34 @@ describe('#750 typesTakenIn (#759 review: the part of a type an Omit, a Pick or 
         text,
       ).toEqual(typeNamesIn(text));
     }
+  });
+});
+
+describe('#750 namesWithArguments', () => {
+  it.each<[string, string[]]>([
+    ['Promise<Foo>', ['Promise']],
+    ['Option<Foo>', ['Option']],
+    ['Optional[Foo]', ['Optional']],
+    ['T.nilable(Foo)', ['T.nilable']],
+    ['models.Page[Foo] | None', ['models.Page']],
+    ['Promise<Sequence<Foo>[]>', ['Promise', 'Sequence']],
+    ['Nullable <Foo>', ['Nullable']],
+    ['Record<string, Option<Foo>>', ['Record', 'Option']],
+    // no arguments: a plain name, an array, an optional spelling without a wrapper
+    ['Foo', []],
+    ['Foo[]', []],
+    ['Foo[][] | null', []],
+    ['?Foo', []],
+    ['\\Acme\\Foo', []],
+    ['Foo.t()', []],
+    // not a name with arguments: a tuple, an object type, a function type, a string literal
+    ['[Foo, Bar]', []],
+    ['{ body: Foo; }', []],
+    ['(body: Foo) => Bar', []],
+    ["'Option' | Foo", []],
+    ['', []],
+  ])('%j → %j', (text, expected) => {
+    expect(namesWithArguments(text)).toEqual(expected);
   });
 });
 
@@ -890,6 +1005,94 @@ describe('#750 inputTypes', () => {
       expect(() => taken.member(member), JSON.stringify(odd)).not.toThrow();
       expect(() => taken.requiredMember({ ...member, ownerFqName: odd as never }), JSON.stringify(odd)).not.toThrow();
     }
+  });
+
+  it('follows an alias that records its members through the members a part keeps, not through its text again', () => {
+    // `type Options = { name: string; address: Address }`, as the extractor records it.
+    const options = [
+      type('Options', { extends: [], aliasOf: '{ name: string; address: Address; }' }),
+      field('Options', 'name', 'string'),
+      field('Options', 'address', 'Address'),
+      type('Address', { extends: [] }),
+    ];
+    const through = (parameter: string, ...declared: CompatSymbol[]) =>
+      [...inputTypes(snapshot(callable('C.create', parameter), ...declared)).keys()].sort();
+    expect(through('Omit<Options, "address">', ...options)).toEqual(['Options']);
+    expect(through('Pick<Options, "name">', ...options)).toEqual(['Options']);
+    expect(through('Omit<Omit<Options, "x">, "address">', ...options)).toEqual(['Options']);
+    expect(through('Partial<Omit<Options, "address">>', ...options)).toEqual(['Options']);
+    // The member's type is reached where the part keeps the member, and where the alias is taken whole.
+    expect(through('Omit<Options, "name">', ...options)).toEqual(['Address', 'Options']);
+    expect(through('Pick<Options, "address">', ...options)).toEqual(['Address', 'Options']);
+    expect(through('Partial<Options>', ...options)).toEqual(['Address', 'Options']);
+    expect(through('Options', ...options)).toEqual(['Address', 'Options']);
+    expect(through('Omit<Options, "address"> | Options', ...options)).toEqual(['Address', 'Options']);
+
+    // `type Options = Named & { address: Address }`: the named part is taken in the part too.
+    const intersection = [
+      type('Options', { extends: ['Named'], aliasOf: 'Named & { address: Address; }' }),
+      field('Options', 'name', 'string'),
+      field('Options', 'address', 'Address'),
+      type('Named', { extends: [] }),
+      field('Named', 'name', 'Label'),
+      type('Label', { extends: [] }),
+      type('Address', { extends: [] }),
+    ];
+    expect(through('Omit<Options, "address">', ...intersection)).toEqual(['Label', 'Named', 'Options']);
+    expect(through('Omit<Options, "name">', ...intersection)).toEqual(['Address', 'Named', 'Options']);
+
+    // An alias the snapshot records by name alone says nothing but its text: `Options | Other`
+    // gives each the part, and an array's element is taken whole.
+    const either = [type('Either', { aliasOf: 'Options | Other' }), type('Other', { extends: [] }), ...options];
+    expect(through('Omit<Either, "address">', ...either)).toEqual(['Either', 'Options', 'Other']);
+    const list = [type('List', { aliasOf: 'Options[]' }), ...options];
+    expect(through('Omit<List, "length">', ...list)).toEqual(['Address', 'List', 'Options']);
+
+    // A member under a key in brackets is none the alias records by a name: the text is read.
+    const bag = [
+      type('Bag', { extends: [], aliasOf: '{ [key: string]: string | Address; name: string; }' }),
+      field('Bag', 'name', 'string'),
+      type('Address', { extends: [] }),
+    ];
+    expect(through('Omit<Bag, "name">', ...bag)).toEqual(['Address', 'Bag']);
+  });
+
+  it("takes a type of the SDK's own named Partial, Pick or Omit for what the SDK declares", () => {
+    const owner = [type('Owner', { extends: [] })];
+    const supplied = (parameter: string, ...declared: CompatSymbol[]) => {
+      const taken = inputTypes(snapshot(callable('C.send', parameter), ...owner, ...declared));
+      return [taken.has('Owner'), taken.requiredMember(field('Owner', 'ownerId', 'string')) ?? null];
+    };
+    // TypeScript's, where the snapshot declares none.
+    expect(supplied('Partial<Owner>')).toEqual([true, null]);
+    expect(supplied('Pick<Owner, "name">')).toEqual([true, null]);
+    expect(supplied('Omit<Owner, "ownerId">')).toEqual([true, null]);
+    // `export type Partial<T> = { value: T }`, a class, an interface: a generic of the SDK's,
+    // whose argument is taken whole.
+    const boxAlias = type('Partial', { extends: [], aliasOf: '{ value: T; }' });
+    expect(supplied('Partial<Owner>', boxAlias, field('Partial', 'value', 'T'))).toEqual([true, 'C.send']);
+    expect(supplied('Partial<Owner>', symbol('service_accessor', 'Partial'))).toEqual([true, 'C.send']);
+    expect(supplied('Pick<Owner, "name">', type('Pick', { extends: [] }))).toEqual([true, 'C.send']);
+    expect(supplied('Omit<Owner, "ownerId">', type('Omit', { aliasOf: 'Pick<T, Exclude<keyof T, K>>' }))).toEqual([
+      true,
+      'C.send',
+    ]);
+    // Through a field of the parameter's type, a supertype's entry and what an alias stands for.
+    expect(
+      supplied('Options', boxAlias, type('Options', { extends: [] }), field('Options', 'owner', 'Partial<Owner>')),
+    ).toEqual([true, 'C.send']);
+    expect(supplied('Omit<Options, "x">', boxAlias, type('Options', { extends: ['Partial<Owner>'] }))).toEqual([
+      true,
+      'C.send',
+    ]);
+    expect(supplied('Omit<Options, "x">', boxAlias, type('Options', { aliasOf: 'Partial<Owner>' }))).toEqual([
+      true,
+      'C.send',
+    ]);
+    // Declaring one of the names leaves the other two TypeScript's.
+    expect(supplied('Omit<Owner, "ownerId">', boxAlias)).toEqual([true, null]);
+    // The declared type is itself one callers build.
+    expect(inputTypes(snapshot(callable('C.send', 'Partial<Owner>'), ...owner, boxAlias)).has('Partial')).toBe(true);
   });
 
   it('ends on types that reach each other in parts', () => {

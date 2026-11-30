@@ -1683,6 +1683,28 @@ const WITHOUT_ALIAS = 'export type Without%<T> = Omit<T, "ownerId">;\n';
 const WITH_ADDRESS = `client.create({ name: 'Rex', address: { street: 'Main' } });`;
 const WITH_BODY = `client.create({ name: 'Rex', body: { message: 'm' } });`;
 
+const ONLY_ADDRESS = `client.create({ address: { street: 'Main' } });`;
+const OPTIONS_ALIAS = 'export type Options% = { name: string; address: Address% };\n';
+const INSTANTIATED = 'what a generic does with its argument is recorded nowhere, so an instantiation is read whole';
+
+/** `Address%` gains a required `zip`; `declarations` lead `param` to it, or not. */
+const addressVia = (
+  name: string,
+  declarations: string,
+  param: string,
+  call: string,
+  reported: string[],
+  extra: { more?: string; differs?: string } = {},
+): PartRow => ({
+  name,
+  sdk: (side) =>
+    `export interface Address% { street: string${inNew(side, '; zip: string')} }
+${declarations}${partClient(`options: ${param}`, extra.more)}`,
+  call,
+  reported,
+  ...(extra.differs === undefined ? {} : { differs: extra.differs }),
+});
+
 const PART_ROWS: PartRow[] = [
   // --- the review's case, and its neighbors ---
   taking('Omit: the field it lists is added (the review finding)', OMITTED, []),
@@ -1981,22 +2003,281 @@ export declare class Client% { get(id: string): Promise<Owner%>; }
     reported: ['breaking field_type_changed Owner%.body'],
     differs: 'a retype of a field is reported whoever reads or writes it, as before the snapshot told the two apart',
   },
+
+  // --- a type alias of an object shape, taken in part: its members say what the part keeps ---
+  addressVia('alias: Omit leaves the member out', OPTIONS_ALIAS, 'Omit<Options%, "address">', REX, []),
+  addressVia('alias: Omit keeps the member', OPTIONS_ALIAS, 'Omit<Options%, "name">', ONLY_ADDRESS, [ZIP]),
+  addressVia('alias: Pick does not list the member', OPTIONS_ALIAS, 'Pick<Options%, "name">', REX, []),
+  addressVia('alias: Pick lists the member', OPTIONS_ALIAS, 'Pick<Options%, "address">', ONLY_ADDRESS, [ZIP]),
+  addressVia('alias: Partial', OPTIONS_ALIAS, 'Partial<Options%>', ONLY_ADDRESS, [ZIP]),
+  addressVia('alias: the whole type (control)', OPTIONS_ALIAS, 'Options%', WITH_ADDRESS, [ZIP]),
+  addressVia(
+    'alias: Omit leaves the member out, another method takes its type',
+    OPTIONS_ALIAS,
+    'Omit<Options%, "address">',
+    `${REX} client.move({ street: 'Main' });`,
+    [ZIP],
+    { more: ' move(address: Address%): Promise<void>;' },
+  ),
+  addressVia(
+    'alias: Omit<Omit<…>> leaves the member out',
+    OPTIONS_ALIAS,
+    'Omit<Omit<Options%, "x">, "address">',
+    REX,
+    [],
+  ),
+  addressVia(
+    'alias: Partial<Omit<…>> leaves the member out',
+    OPTIONS_ALIAS,
+    'Partial<Omit<Options%, "address">>',
+    REX,
+    [],
+  ),
+  addressVia(
+    'alias: Omit<Options & Extra> leaves the member out',
+    `${OPTIONS_ALIAS}${EXTRA}`,
+    'Omit<Options% & Extra%, "address">',
+    REX,
+    [],
+  ),
+  addressVia(
+    'intersection alias: Omit leaves out the member written in place',
+    'export interface Named% { name: string }\nexport type Options% = Named% & { address: Address% };\n',
+    'Omit<Options%, "address">',
+    REX,
+    [],
+  ),
+  addressVia(
+    'intersection alias: Omit leaves out the member of the named part',
+    'export interface Located% { address: Address% }\nexport type Options% = Located% & { name: string };\n',
+    'Omit<Options%, "address">',
+    REX,
+    [],
+  ),
+  addressVia(
+    'intersection alias: Omit keeps the member written in place',
+    'export interface Named% { name: string }\nexport type Options% = Named% & { address: Address% };\n',
+    'Omit<Options%, "name">',
+    ONLY_ADDRESS,
+    [ZIP],
+  ),
+  addressVia(
+    'alias of an alias: Omit leaves the member out',
+    `${OPTIONS_ALIAS}export type Opts% = Options%;\n`,
+    'Omit<Opts%, "address">',
+    REX,
+    [],
+  ),
+  addressVia(
+    'alias of a union of aliases: Omit leaves the member out',
+    `${OPTIONS_ALIAS}export type Other% = { name: string; note?: string };\nexport type Either% = Options% | Other%;\n`,
+    'Omit<Either%, "address">',
+    REX,
+    [],
+  ),
+  addressVia(
+    'alias of a generic instantiation: Omit leaves the member out',
+    `${PAGE}export type Options% = Page%<Address%>;\n`,
+    'Omit<Options%, "items">',
+    `client.create({});`,
+    [ZIP],
+    { differs: INSTANTIATED },
+  ),
+  addressVia(
+    'alias of a generic instantiation: Omit keeps the member',
+    `${PAGE}export type Options% = Page%<Address%>;\n`,
+    'Omit<Options%, "next">',
+    `client.create({ items: [{ street: 'Main' }] });`,
+    [ZIP],
+  ),
+  addressVia(
+    'alias of a mapped type: Omit leaves the member out',
+    'export type Options% = Readonly<{ name: string; address: Address% }>;\n',
+    'Omit<Options%, "address">',
+    REX,
+    [ZIP],
+    { differs: WRITTEN_IN_PLACE },
+  ),
+  addressVia(
+    'interface extends an instantiation: Omit leaves the inherited member out',
+    'export interface Box%<T> { value: T }\nexport interface Options% extends Box%<Address%> { name: string }\n',
+    'Omit<Options%, "value">',
+    REX,
+    [ZIP],
+    { differs: INSTANTIATED },
+  ),
+  addressVia(
+    'interface extends an instantiation: Omit keeps the inherited member',
+    'export interface Box%<T> { value: T }\nexport interface Options% extends Box%<Address%> { name: string }\n',
+    'Omit<Options%, "name">',
+    `client.create({ value: { street: 'Main' } });`,
+    [ZIP],
+  ),
+  addressVia(
+    'interface extends a named type: Omit leaves the inherited member out',
+    'export interface Located% { address: Address% }\nexport interface Options% extends Located% { name: string }\n',
+    'Omit<Options%, "address">',
+    REX,
+    [],
+  ),
+  // members a type records under no name: an index signature
+  addressVia(
+    'index signature: an alias, the whole type',
+    'export type Bag% = { [key: string]: Address% };\n',
+    'Bag%',
+    `client.create({ home: { street: 'Main' } });`,
+    [ZIP],
+  ),
+  addressVia(
+    'index signature: an alias, in part',
+    'export type Bag% = { name: string; [key: string]: string | Address% };\n',
+    'Omit<Bag%, "name">',
+    `client.create({ home: { street: 'Main' } });`,
+    [ZIP],
+  ),
+  addressVia(
+    'index signature: an interface, the whole type',
+    'export interface Bag% { [key: string]: Address% }\n',
+    'Bag%',
+    `client.create({ home: { street: 'Main' } });`,
+    [],
+    { differs: "an interface's index signature is no field the surface records, in a part or out of one" },
+  ),
 ];
 
 /**
- * Every row in one SDK pair: what the report says of each row, and what
+ * Rows whose SDK declares a type of its own under a name the readers know as
+ * the language's: `Partial`, `Pick`, `Omit`, and a wrapper read as "or no
+ * value". The name cannot be told apart per row, so each row is an SDK pair
+ * of its own.
+ */
+const declaredOwner = (
+  name: string,
+  declarations: string,
+  param: string,
+  call: string,
+  reported: string[],
+): PartRow => ({
+  name,
+  sdk: (side) => `${partOwner(side)}${declarations}${partClient(`options: ${param}`)}`,
+  call,
+  reported,
+});
+/** `Holder%.body` retyped from `wrap(ErrorBody%)` to `wrap(Detailed%)`, which extends it and requires more. */
+const wrappedRetype = (
+  name: string,
+  declarations: string,
+  wrap: (type: string) => string,
+  call: string,
+  severity: string,
+  differs?: string,
+): PartRow => ({
+  name,
+  sdk: (side) =>
+    `export interface ErrorBody% { message: string }
+export interface Detailed% extends ErrorBody% { details: string }
+${declarations}export declare class Holder% { body: ${wrap(side === 'new' ? 'Detailed%' : 'ErrorBody%')}; }
+export declare class Client% { holder(): Holder%; }
+`,
+  call,
+  reported: [`${severity} field_type_changed Holder%.body`],
+  ...(differs === undefined ? {} : { differs }),
+});
+const BOXED = `client.create({ value: { name: 'Rex' } });`;
+const SDK_PARTIAL = 'export type Partial<T> = { value: T };\n';
+const THE_SDKS_OWN =
+  "the SDK's own type under the name is read as any generic of the SDK's, not compared with the language's";
+
+const DECLARED_ROWS: PartRow[] = [
+  declaredOwner('the SDK declares Partial<T> = { value: T }', SDK_PARTIAL, 'Partial<Owner%>', BOXED, [OWNER_ID]),
+  declaredOwner(
+    'the SDK declares a class Partial<T>',
+    'export declare class Partial<T> { value: T; }\n',
+    'Partial<Owner%>',
+    BOXED,
+    [OWNER_ID],
+  ),
+  declaredOwner(
+    'the SDK declares Pick<T, K> = { item: T; key: K }',
+    'export type Pick<T, K extends string> = { item: T; key: K };\n',
+    'Pick<Owner%, "name">',
+    `client.create({ item: { name: 'Rex' }, key: 'name' });`,
+    [OWNER_ID],
+  ),
+  declaredOwner(
+    'the SDK declares Omit<T, K> = { item: T; without: K }',
+    'export type Omit<T, K extends string> = { item: T; without: K };\n',
+    OMITTED,
+    `client.create({ item: { name: 'Rex' }, without: 'ownerId' });`,
+    [OWNER_ID],
+  ),
+  {
+    ...declaredOwner(
+      'the SDK declares Omit as TypeScript defines it',
+      'export type Omit<T, K extends keyof any> = Pick<T, Exclude<keyof T, K>>;\n',
+      OMITTED,
+      REX,
+      [OWNER_ID],
+    ),
+    differs: THE_SDKS_OWN,
+  },
+  declaredOwner("the SDK's Partial under TypeScript's Omit", SDK_PARTIAL, 'Omit<Partial<Owner%>, "x">', BOXED, [
+    OWNER_ID,
+  ]),
+  declaredOwner(
+    "the SDK's Partial in a field of the parameter's type",
+    `${SDK_PARTIAL}export interface Options% { owner: Partial<Owner%> }\n`,
+    'Options%',
+    `client.create({ owner: { value: { name: 'Rex' } } });`,
+    [OWNER_ID],
+  ),
+  declaredOwner('no Partial of its own (control)', '', 'Partial<Owner%>', REX, []),
+  // a retype to a declared subtype, read through a wrapper that says "or no value"
+  wrappedRetype(
+    'retype to a subtype under Option<T>, a class of the SDK that takes a T',
+    'export declare class Option<T> { get(): T; set(value: T): void; }\n',
+    (type) => `Option<${type}>`,
+    `client.holder().body.set({ message: 'm' });`,
+    'breaking',
+  ),
+  wrappedRetype(
+    'retype to a subtype under Nullable<T> = T | null, an alias of the SDK',
+    'export type Nullable<T> = T | null;\n',
+    (type) => `Nullable<${type}>`,
+    `void client.holder().body?.message;`,
+    'breaking',
+    THE_SDKS_OWN,
+  ),
+  wrappedRetype(
+    'retype to a subtype under Sequence<T>, a class of the SDK that takes a T',
+    'export declare class Sequence<T> { push(value: T): void; }\n',
+    (type) => `Sequence<${type}>`,
+    `client.holder().body.push({ message: 'm' });`,
+    'breaking',
+  ),
+  wrappedRetype(
+    'retype to a subtype under T | null (control)',
+    '',
+    (type) => `${type} | null`,
+    `void client.holder().body?.message;`,
+    'soft-risk',
+  ),
+];
+
+/**
+ * The rows in one SDK pair: what the report says of each row, and what
  * `tsc --strict` says of each row's call against the SDK before and after
  * (a file of calls beside the SDK, which the SDK does not export).
  */
-async function buildPartTable() {
+async function buildPartTable(rows: PartRow[]) {
   const suffix = (index: number) => `_${index}`;
   const files = (side: Side): Record<string, string> => ({
     'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, include: ['src'] }),
-    'src/index.ts': PART_ROWS.map((row, index) => row.sdk(side).replaceAll('%', suffix(index))).join('\n'),
+    'src/index.ts': rows.map((row, index) => row.sdk(side).replaceAll('%', suffix(index))).join('\n'),
     // One line per row, so a diagnostic's line is its row; the import is line 0.
     'src/calls.ts': [
       "import * as sdk from './index.js';",
-      ...PART_ROWS.map(
+      ...rows.map(
         (row, index) =>
           `{ const client = null! as sdk.Client${suffix(index)}; void client; ${row.call.replaceAll('%', suffix(index))} }`,
       ),
@@ -2030,12 +2311,16 @@ async function buildPartTable() {
   const reported = lines(diff);
   return {
     sdkDiagnostics: compiled.old.sdkDiagnostics + compiled.new.sdkDiagnostics,
-    rows: PART_ROWS.map((row, index) => {
-      const own = reported.filter((line) =>
-        line
-          .split(' ')[2]
-          .split('.')
-          .some((segment) => segment.endsWith(suffix(index))),
+    rows: rows.map((row, index) => {
+      // A row alone in its SDK owns every line, the ones about a type whose
+      // name it could not mark as its own included.
+      const own = reported.filter(
+        (line) =>
+          rows.length === 1 ||
+          line
+            .split(' ')[2]
+            .split('.')
+            .some((segment) => segment.endsWith(suffix(index))),
       );
       return {
         row,
@@ -2052,8 +2337,13 @@ async function buildPartTable() {
 describe('#750 a part of a type a parameter takes: Omit, Pick, Partial (the review of #759)', () => {
   let table: Awaited<ReturnType<typeof buildPartTable>>;
   beforeAll(async () => {
-    table = await buildPartTable();
-  }, 60_000);
+    const shared = await buildPartTable(PART_ROWS);
+    const apart = await Promise.all(DECLARED_ROWS.map((row) => buildPartTable([row])));
+    table = {
+      sdkDiagnostics: shared.sdkDiagnostics + apart.reduce((sum, one) => sum + one.sdkDiagnostics, 0),
+      rows: [...shared.rows, ...apart.flatMap((one) => one.rows)],
+    };
+  }, 120_000);
 
   it("reads the review's case as the addition it is: the parameter takes the type without that field", async () => {
     const owners = (added: string) => (side: Side) =>
@@ -2085,11 +2375,61 @@ export declare class OwnersClient { create(options: Omit<Owner, "ownerId">): Pro
     `);
   });
 
+  it('does not bring back, through the text of an alias, a member the parameter leaves out', async () => {
+    // The alias records its members and the text it stands for; the part is told by the members.
+    const options = (param: string) => (side: Side) =>
+      `export interface Address { street: string${inNew(side, '; zip: string')} }
+export type Options = { name: string; address: Address };
+export declare class OwnersClient { create(options: ${param}): Promise<void>; }
+`;
+    const left = await nodeDiff(options('Omit<Options, "address">'));
+    expect(left.baseline.symbols.find((sym) => sym.fqName === 'Options')?.aliasOf).toBe(
+      '{ name: string; address: Address; }',
+    );
+    expect(left.lines).toEqual(['additive symbol_added Address.zip']);
+    expect(left.exitCode).toBe(0);
+
+    // A part that keeps the member still leads to its type.
+    const kept = await nodeDiff(options('Omit<Options, "name">'));
+    expect(kept.exitCode).toBe(1);
+    expect(kept.report).toMatchInlineSnapshot(`
+      "Compat report:
+        1 breaking, 0 soft-risk, 0 additive
+
+        Breaking:
+          [field_requiredness_increased] Address.zip — Required field "zip" added to "Address", which callers of "OwnersClient.create" pass in"
+    `);
+  });
+
+  it("takes a Partial the SDK declares for the SDK's type, not for TypeScript's", async () => {
+    const boxed = (declaration: string) => (side: Side) =>
+      `export interface Owner { name: string${inNew(side, '; ownerId: string')} }
+${declaration}export declare class OwnersClient { send(options: Partial<Owner>): Promise<void>; }
+`;
+    // `send({ value: { name: 'Rex' } })` no longer type-checks: the box holds a whole Owner.
+    const declared = await nodeDiff(boxed('export type Partial<T> = { value: T };\n'));
+    expect(declared.exitCode).toBe(1);
+    expect(declared.report).toMatchInlineSnapshot(`
+      "Compat report:
+        1 breaking, 0 soft-risk, 0 additive
+
+        Breaking:
+          [field_requiredness_increased] Owner.ownerId — Required field "ownerId" added to "Owner", which callers of "OwnersClient.send" pass in"
+    `);
+
+    // TypeScript's own, where the SDK declares none: no member of Owner is required.
+    const builtIn = await nodeDiff(boxed(''));
+    expect(builtIn.lines).toEqual(['additive symbol_added Owner.ownerId']);
+    expect(builtIn.exitCode).toBe(0);
+  });
+
   it('builds the table from SDKs and calls that type-check before the change', () => {
     expect(table.sdkDiagnostics).toBe(0);
     expect(table.rows.filter((entry) => !entry.compiledBefore).map((entry) => entry.row.name)).toEqual([]);
-    expect(new Set(PART_ROWS.map((row) => row.name)).size).toBe(PART_ROWS.length);
-    expect(PART_ROWS.length).toBeGreaterThanOrEqual(80);
+    const names = [...PART_ROWS, ...DECLARED_ROWS].map((row) => row.name);
+    expect(new Set(names).size).toBe(names.length);
+    expect(table.rows.map((entry) => entry.row.name)).toEqual(names);
+    expect(names.length).toBeGreaterThanOrEqual(118);
   });
 
   it('reports each row as pinned', () => {
@@ -2111,10 +2451,16 @@ export declare class OwnersClient { create(options: Omit<Owner, "ownerId">): Pro
       "alias: a generic alias of the SDK's that wraps Omit",
       'Partial | whole, one parameter',
       'retype to an unrelated type: the field an Omit lists',
+      'alias of a generic instantiation: Omit leaves the member out',
+      'alias of a mapped type: Omit leaves the member out',
+      'interface extends an instantiation: Omit leaves the inherited member out',
+      'the SDK declares Omit as TypeScript defines it',
+      'retype to a subtype under Nullable<T> = T | null, an alias of the SDK',
     ]);
     expect(differing.filter((entry) => !entry.reportsBreak).map((entry) => entry.row.name)).toEqual([
       'written in place: Pick lists the member',
       'Pick: keys through an alias of a union, lists the member',
+      'index signature: an interface, the whole type',
     ]);
   });
 
