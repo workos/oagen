@@ -258,6 +258,95 @@ describe('#765 outputTypes: the types callers may read', () => {
     expect(part.member(field('Pet', 'owner', 'Owner'))).toBeUndefined();
   });
 
+  it('does not read what the methods of a class take, whoever takes the class: an override is not told from a call', () => {
+    const listener = [
+      symbol('service_accessor', 'PetListener'),
+      method('PetListener.onPet', 'void', 'Pet'),
+      symbol('constructor', 'PetListener.constructor', {
+        ownerFqName: 'PetListener',
+        parameters: method('x.y', undefined, 'ListenerOptions').parameters,
+      }),
+      type('ListenerOptions'),
+    ];
+    // Nothing takes the listener: its method is one callers call, with a `Pet` they build.
+    const called = read(...listener);
+    expect([called.has('Pet'), called.get('PetListener')]).toEqual([false, 'PetListener']);
+    // `subscribe(listener: PetListener)`: a caller's subclass would read the `Pet` its `onPet` is
+    // handed, and so would a subclass of a client that a resource class is constructed with. The
+    // snapshot records the two alike, so neither counts: what a method takes is built.
+    for (const parameter of ['PetListener', '{ listener: PetListener; }', 'PetListener[]', '() => PetListener']) {
+      const subscribed = read(...listener, method('Pets.subscribe', 'void', parameter));
+      expect([subscribed.has('Pet'), subscribed.has('ListenerOptions')], parameter).toEqual([false, false]);
+    }
+    const constructedWith = read(
+      ...listener,
+      symbol('constructor', 'Pets.constructor', {
+        ownerFqName: 'Pets',
+        parameters: method('x.y', undefined, 'PetListener').parameters,
+      }),
+      property('PetListener', 'pets', 'Pets'),
+    );
+    expect(constructedWith.has('Pet')).toBe(false);
+    // An interface's method is a member with a function type: the caller writes it, and reads the `Pet`.
+    const implemented = read(
+      type('PetObserver', { extends: [] }),
+      field('PetObserver', 'onPet', '(event: Pet) => void'),
+      method('Pets.subscribe', 'void', 'PetObserver'),
+      method('Pets.create', 'void', 'Pet'),
+    );
+    expect(implemented.get('Pet')).toBe('Pets.subscribe');
+    expect(implemented.requiredMember(field('Pet', 'name', 'string'))).toBe('Pets.subscribe');
+  });
+
+  it('reads the members no field lists: a call signature is a callback, and a returned one hands out its result', () => {
+    const handler = type('PetHandler', {
+      extends: [],
+      hasUnlistedMembers: true,
+      unlistedMembers: ['(event: Pet): void'],
+    });
+    // `on(handler: PetHandler)`, and `create(pet: Pet)` beside it: the handler is handed a `Pet`.
+    const taken = read(handler, method('Pets.on', 'void', 'PetHandler'), method('Pets.create', 'void', 'Pet'));
+    expect(taken.get('Pet')).toBe('Pets.on');
+    expect(read(method('Pets.create', 'void', 'Pet')).has('Pet')).toBe(false);
+    // An index signature is no callback: its values are more members the caller supplies, unless
+    // they are callbacks themselves.
+    const keyed = (value: string) =>
+      read(
+        type('PetsByName', { extends: [], hasUnlistedMembers: true, unlistedMembers: [`[name: string]: ${value}`] }),
+        method('Pets.createAll', 'void', 'PetsByName'),
+        method('Pets.create', 'void', 'Pet'),
+      );
+    expect(keyed('Pet').has('Pet')).toBe(false);
+    expect(keyed('(event: Pet) => void').get('Pet')).toBe('Pets.createAll');
+    // Returned, its values are handed out as a field's are.
+    const index = type('PetsByName', {
+      extends: [],
+      hasUnlistedMembers: true,
+      unlistedMembers: ['[name: string]: Pet'],
+    });
+    expect(read(index, method('Pets.all', 'PetsByName'), method('Pets.create', 'void', 'Pet')).get('Pet')).toBe(
+      'Pets.all',
+    );
+    // A returned type that is called: what it returns is handed out.
+    const factory = type('PetFactory', {
+      extends: [],
+      hasUnlistedMembers: true,
+      unlistedMembers: ['(id: string): Owner'],
+    });
+    const returned = read(factory, method('Pets.factory', 'PetFactory'), method('Pets.create', 'void', 'Owner'));
+    expect(returned.get('Owner')).toBe('Pets.factory');
+    // Members the symbol has no text for, or something that is no list of texts, lead nowhere.
+    for (const unlistedMembers of [undefined, null, 'Pet', 5, {}, [5, null, ['Pet']]]) {
+      const odd = type('PetHandler', {
+        extends: [],
+        hasUnlistedMembers: true,
+        unlistedMembers: unlistedMembers as never,
+      });
+      const handed = read(odd, method('Pets.on', 'void', 'PetHandler'), method('Pets.create', 'void', 'Pet'));
+      expect(handed.has('Pet'), JSON.stringify(unlistedMembers)).toBe(false);
+    }
+  });
+
   it('reads a generic the SDK declares itself as one that may take its argument, a `Promise` of its own included', () => {
     const own = type('Promise', { aliasOf: '(value: T) => void' });
     expect(read(own, method('Pets.create', 'void', 'Promise<Pet>')).get('Pet')).toBe('Pets.create');

@@ -500,7 +500,7 @@ export interface TakenType {
  */
 export function typesTakenIn(typeText: string, options: TakenTypesOptions = {}): TakenType[] {
   const reader: Reader = { taken: [], declares: options.declares ?? (() => false) };
-  const part = options.part ?? WHOLE_TYPE;
+  const part = options.member === true ? WHOLE_TYPE : (options.part ?? WHOLE_TYPE);
   if (part === WHOLE_TYPE) takeWhole(typeText, reader);
   else takePart(typeText, part, options.membersRecorded === true ? 'recorded' : 'whole', reader);
   return reader.taken;
@@ -515,6 +515,14 @@ export interface TakenTypesOptions {
   /** Whether the type the text stands for records its members. Read only
    *  where the text is taken in a part. */
   membersRecorded?: boolean;
+  /**
+   * Whether the text is one member of an object type and no type text of its
+   * own: an index signature (`[key: string]: Foo`) or a call or construct
+   * signature (`(id: string): Foo`), as a snapshot records the members no
+   * field lists. `typesTakenIn` reads every name of it, whatever the part
+   * its type is taken in; `typesPlacedIn` reads it as the member it is.
+   */
+  member?: boolean;
 }
 
 /** One reading: what it has found, and what it was told of the SDK. */
@@ -640,8 +648,10 @@ export interface PlacedType extends TakenType {
  * Nor is a text read at all that a type stands for whose members the snapshot
  * records (`membersRecorded`): those say what a value of it holds, each as
  * the type gives it, where the text may name a type one of whose members it
- * goes on to redeclare. What this leaves out it does not guess at, so the
- * answer may miss a name and never places one where it does not stand.
+ * goes on to redeclare. A member no field lists (`member`) is read as one
+ * member of an object type written in place is, where its type is taken
+ * whole. What this leaves out it does not guess at, so the answer may miss a
+ * name and never places one where it does not stand.
  *
  * The function types and object types read are TypeScript's, as its checker
  * prints them; another language's arrow (`(Pet) -> Void`) and its generics in
@@ -650,7 +660,11 @@ export interface PlacedType extends TakenType {
 export function typesPlacedIn(typeText: string, options: TakenTypesOptions = {}): PlacedType[] {
   if (options.membersRecorded === true) return [];
   const reader: Placer = { placed: [], declares: options.declares ?? (() => false) };
-  place(typeText, options.part ?? WHOLE_TYPE, false, reader);
+  const part = options.part ?? WHOLE_TYPE;
+  // A member no field lists is a member of the type taken whole: a part maps
+  // a type's named members, and a function under one is no function.
+  if (options.member !== true) place(typeText, part, false, reader);
+  else if (part === WHOLE_TYPE) placeMember(typeText, false, reader);
   return reader.placed;
 }
 
