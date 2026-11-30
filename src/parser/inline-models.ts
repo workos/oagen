@@ -4303,32 +4303,73 @@ function conjunctionType(first: SchemaObject, second: SchemaObject, nullable: bo
  * `oneOf`/`anyOf`'s the names any variant admits, when every variant says
  * something. A schema met again on the path being read (`path`) says
  * nothing through the loop.
+ *
+ * Each schema is read once per document (`admittedNames`) where its answer
+ * turned on no schema met again: with no loop under it, what a schema
+ * admits does not depend on the path it was reached by, so a component
+ * many members name is read for the first of them and answered for the
+ * rest. `T1: { allOf: [{ $ref: T0 }, { $ref: T0 }] }`, `T2` the same over
+ * `T1`, and so on, read `T0` twice per level, a million times for the
+ * twentieth component and without end for the fortieth — and so does the
+ * same tower with each level under a nullable `oneOf`/`anyOf`, which a
+ * property redeclared as a `$ref` to its top now reaches
+ * (workos/oagen#768: such a `$ref` described no object, the pair kept the
+ * first, and this was never asked of it). An answer read through a loop
+ * depends on where the loop was entered, and is read anew each time, as
+ * it was.
  */
 function admittedTypeNames(schema: SchemaObject, path: Set<SchemaObject> = new Set()): string[] | undefined {
-  if (path.has(schema)) return undefined;
+  return typeNamesRead(schema, path).names;
+}
+
+/** `admittedTypeNames`, with whether the answer turned on no schema met again on the path (`settled`), which is when it is kept. */
+function typeNamesRead(schema: SchemaObject, path: Set<SchemaObject>): AdmittedNames {
+  const kept = isSchemaObject(schema) ? admittedNames.get(schema) : undefined;
+  if (kept !== undefined) return kept;
+  if (path.has(schema)) return { names: undefined, settled: false };
   path.add(schema);
+  let settled = true;
+  const read = (under: SchemaObject): string[] | undefined => {
+    const answer = typeNamesRead(under, path);
+    settled &&= answer.settled;
+    return answer.names;
+  };
+  let names: string[] | undefined;
   try {
     if (schema.$ref !== undefined) {
       const target = componentSchemaOf(schema.$ref);
-      return target === undefined ? undefined : admittedTypeNames(target, path);
+      names = target === undefined ? undefined : read(target);
+    } else {
+      const said: string[][] = [];
+      if (schema.type !== undefined) {
+        said.push((Array.isArray(schema.type) ? schema.type : [schema.type]).filter((name) => name !== 'null'));
+      }
+      for (const member of schema.allOf ?? []) {
+        const admitted = read(member);
+        if (admitted !== undefined) said.push(admitted);
+      }
+      const variants = (schema.oneOf ?? schema.anyOf)?.map((variant) => read(variant));
+      if (variants !== undefined && variants.length > 0 && variants.every((admitted) => admitted !== undefined)) {
+        said.push([...new Set(variants.flatMap((admitted) => admitted ?? []))]);
+      }
+      names = said.length === 0 ? undefined : said.reduce((held, added) => namesBothAdmit(held, added));
     }
-    const said: string[][] = [];
-    if (schema.type !== undefined) {
-      said.push((Array.isArray(schema.type) ? schema.type : [schema.type]).filter((name) => name !== 'null'));
-    }
-    for (const member of schema.allOf ?? []) {
-      const names = admittedTypeNames(member, path);
-      if (names !== undefined) said.push(names);
-    }
-    const variants = (schema.oneOf ?? schema.anyOf)?.map((variant) => admittedTypeNames(variant, path));
-    if (variants !== undefined && variants.length > 0 && variants.every((names) => names !== undefined)) {
-      said.push([...new Set(variants.flatMap((names) => names ?? []))]);
-    }
-    return said.length === 0 ? undefined : said.reduce((held, added) => namesBothAdmit(held, added));
   } finally {
     path.delete(schema);
   }
+  const answer: AdmittedNames = { names, settled };
+  if (settled && isSchemaObject(schema)) admittedNames.set(schema, answer);
+  return answer;
 }
+
+/** What `typeNamesRead` answers: the names a schema admits, and whether no schema met again on the path decided them. */
+interface AdmittedNames {
+  names: string[] | undefined;
+  settled: boolean;
+}
+
+/** What each schema read so far admits (`admittedTypeNames`), by the schema, where no loop decided it. The answer follows a `$ref` to the document's components, so it is forgotten with the spliced schemas (`resetSplicedSchemas`). */
+let admittedNames = new WeakMap<SchemaObject, AdmittedNames>();
 
 /**
  * The parts a declaration brings to a conjunction
@@ -5116,6 +5157,7 @@ export function resetSplicedSchemas(): void {
   referencesInPlace = new WeakMap();
   componentChains = new WeakMap();
   typingReferenceLists = new WeakMap();
+  admittedNames = new WeakMap();
 }
 
 /** The schema each spliced copy was made from (`spliceNestedAllOf`), its `allOf` as it stood before any member was opened. Forgotten with the copies (`resetSplicedSchemas`). */

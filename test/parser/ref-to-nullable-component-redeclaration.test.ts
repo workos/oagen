@@ -490,6 +490,28 @@ describe('#768 a property redeclared as a `$ref` to a nullable union component',
     `);
   });
 
+  it('through an alias or a JSON Pointer, is the document that declares the property once, to `oagen diff`', async () => {
+    for (const openapi of VERSIONS) {
+      const { N, NT } = components(openapi, 'union');
+      const reached: Record<string, { declaration: unknown; schemas: Doc }> = {
+        'an alias': { declaration: ref('NAlias'), schemas: { ...tags, N, NT, NAlias: ref('N') } },
+        'an `allOf` alias': { declaration: ref('NAlias'), schemas: { ...tags, N, NT, NAlias: all(ref('N')) } },
+        'a JSON Pointer': {
+          declaration: pointer('Holder/properties/maybe'),
+          schemas: { ...tags, NT, Holder: { type: 'object', properties: { maybe: N } } },
+        },
+      };
+      for (const [label, { declaration, schemas }] of Object.entries(reached)) {
+        const first = union(openapi, 'Tag');
+        await expectNoDiff(
+          redeclared(openapi, first, declaration, { schemas }),
+          direct(openapi, declaration, { pet: first, schemas }),
+          `${openapi}, ${label}`,
+        );
+      }
+    }
+  });
+
   it('wherever the redeclaration stands, whatever the order of the components, and with three declarations', async () => {
     for (const openapi of VERSIONS) {
       const partners = partnersOf(openapi);
@@ -543,7 +565,7 @@ describe('#768 a property redeclared as a `$ref` to a nullable union component',
     }
   });
 
-  it('at every site a property is redeclared', async () => {
+  it.each(VERSIONS)('at every site a property is redeclared (OpenAPI %s)', async (openapi) => {
     type Site = (openapi: Version, schemas: Doc, first: unknown, second: unknown) => unknown;
     const pair = (first: unknown, second: unknown) =>
       all({ type: 'object', properties: { name: string, tag: first } }, { properties: { tag: second } });
@@ -604,21 +626,19 @@ describe('#768 a property redeclared as a `$ref` to a nullable union component',
         ),
       ].join('\n');
     const issueRows: string[] = [];
-    for (const openapi of VERSIONS) {
-      const partners = partnersOf(openapi);
-      for (const [site, build] of Object.entries(sites)) {
-        for (const label of CORE) {
-          for (const order of ['first', 'second'] as const) {
-            const [a, b] = order === 'first' ? [partners[label], ref('N')] : [ref('N'), partners[label]];
-            const read = async (spelling: Spelling) => await parse(build(openapi, components(openapi, spelling), a, b));
-            const [asUnion, asList] = [await read('union'), await read('list')];
-            expect(whole(asUnion), `${openapi}, ${site}, beside ${label}, declared ${order}`).toBe(whole(asList));
-            if (openapi === '3.1.0' && label === CORE[0] && order === 'first') {
-              const typed = whole(asUnion)
-                .split('\n')
-                .filter((line) => / N \| null|\(N \| null\)|<N \| null>/.test(line));
-              issueRows.push(`${site}: ${typed.join(' / ')}`);
-            }
+    const partners = partnersOf(openapi);
+    for (const [site, build] of Object.entries(sites)) {
+      for (const label of CORE) {
+        for (const order of ['first', 'second'] as const) {
+          const [a, b] = order === 'first' ? [partners[label], ref('N')] : [ref('N'), partners[label]];
+          const read = async (spelling: Spelling) => await parse(build(openapi, components(openapi, spelling), a, b));
+          const [asUnion, asList] = [await read('union'), await read('list')];
+          expect(whole(asUnion), `${site}, beside ${label}, declared ${order}`).toBe(whole(asList));
+          if (label === CORE[0] && order === 'first') {
+            const typed = whole(asUnion)
+              .split('\n')
+              .filter((line) => / N \| null|\(N \| null\)|<N \| null>/.test(line));
+            issueRows.push(`${site}: ${typed.join(' / ')}`);
           }
         }
       }
@@ -832,6 +852,42 @@ describe('#768 a component the walks do not follow, and a pair that does not mov
   });
 });
 
+describe('#768 components that reach what they wrap many ways are read once', () => {
+  // A property redeclared as a `$ref` to the top of such a tower is conjoined now, so the step asks
+  // what the `$ref` admits (`admittedTypeNames`) where it never did. That reading keeps its answer per
+  // schema: it read the bottom twice per level, which the type-list spelling of the same tower, always
+  // conjoined, did not come back from at forty levels.
+  it.each(SPELLINGS)('a tower in which each component names the one before twice (%s)', async (spelling) => {
+    const schemas: Doc = { T0: Tag };
+    for (let k = 1; k <= 40; k++) {
+      const twice = [ref(`T${k - 1}`), ref(`T${k - 1}`)];
+      schemas[`T${k}`] = spelling === 'union' ? { anyOf: [all(...twice), nul] } : listOf('3.1.0', twice);
+    }
+    const narrowed = await parse(redeclared('3.1.0', anyOfNull('T0'), ref('T40'), { schemas }));
+    expect(tagLine(narrowed)).toBe('T40 | null');
+    const byHand = await parse(direct('3.1.0', all(ref('T0'), ref('T40')), { pet: ref('T0'), schemas }));
+    expect(tagLine(byHand)).toBe('T40');
+  });
+
+  it.each(SPELLINGS)('a chain of wrappers, and a lattice of diamonds (%s)', async (spelling) => {
+    const wrap = (...members: unknown[]) =>
+      spelling === 'union' ? { anyOf: [all(...members), nul] } : listOf('3.1.0', members);
+    const chain: Doc = { T0: Tag };
+    for (let k = 1; k <= 60; k++) chain[`T${k}`] = wrap(ref(`T${k - 1}`));
+    expect(tagLine(await parse(redeclared('3.1.0', anyOfNull('T0'), ref('T60'), { schemas: chain })))).toBe(
+      'T60 | null',
+    );
+    const lattice: Doc = { T0: Tag, U0: Tag };
+    for (let k = 1; k <= 25; k++) {
+      lattice[`T${k}`] = wrap(ref(`T${k - 1}`), ref(`U${k - 1}`));
+      lattice[`U${k}`] = wrap(ref(`T${k - 1}`), ref(`U${k - 1}`));
+    }
+    expect(tagLine(await parse(redeclared('3.1.0', anyOfNull('T0'), ref('T25'), { schemas: lattice })))).toBe(
+      'T25 | null',
+    );
+  });
+});
+
 describe('#768 an inline `allOf` that names a nullable union component, written by hand', () => {
   // The readers type the conjunction of two declarations as they type the same `allOf` written by hand,
   // so what they learn the hand-written `allOf` shows too: a `$ref` to a component the nullable union
@@ -899,64 +955,65 @@ describe('#768 an inline `allOf` that names a nullable union component, written 
     `);
   });
 
-  it('wherever it is written: array items, map values, a body, a component', async () => {
-    type Site = (openapi: Version, schemas: Doc, schema: unknown) => unknown;
-    const sites: Record<string, Site> = {
-      'array items': (openapi, schemas, schema) => direct(openapi, arr(schema), { schemas }),
-      'map values': (openapi, schemas, schema) =>
-        direct(openapi, { type: 'object', additionalProperties: schema }, { schemas }),
-      'a response body': (openapi, schemas, schema) => document(openapi, get('/pets', 'listPets', schema), schemas),
-      'a request body': (openapi, schemas, schema) =>
-        document(
-          openapi,
-          {
-            '/pets': {
-              post: {
-                operationId: 'createPet',
-                requestBody: json(schema),
-                responses: { '204': { description: 'Done' } },
+  it.each(VERSIONS)(
+    'wherever it is written: array items, map values, a body, a component (OpenAPI %s)',
+    async (openapi) => {
+      type Site = (openapi: Version, schemas: Doc, schema: unknown) => unknown;
+      const sites: Record<string, Site> = {
+        'array items': (openapi, schemas, schema) => direct(openapi, arr(schema), { schemas }),
+        'map values': (openapi, schemas, schema) =>
+          direct(openapi, { type: 'object', additionalProperties: schema }, { schemas }),
+        'a response body': (openapi, schemas, schema) => document(openapi, get('/pets', 'listPets', schema), schemas),
+        'a request body': (openapi, schemas, schema) =>
+          document(
+            openapi,
+            {
+              '/pets': {
+                post: {
+                  operationId: 'createPet',
+                  requestBody: json(schema),
+                  responses: { '204': { description: 'Done' } },
+                },
               },
             },
-          },
-          schemas,
-        ),
-      'a component': (openapi, schemas, schema) =>
-        document(openapi, get('/pets', 'listPets', ref('Made')), { ...schemas, Made: schema }),
-      'a component that extends it': (openapi, schemas, schema) =>
-        document(openapi, get('/pets', 'listPets', ref('Sub')), {
-          ...schemas,
-          Made: schema,
-          Sub: all(ref('Made'), { properties: { sub: string } }),
-        }),
-    };
-    const whole = (spec: ApiSpec): string =>
-      [
-        ...spec.models.filter((m) => !['N', 'Nt'].includes(m.name)).map((m) => `${m.name} { ${fieldsOf(m)} }`),
-        ...spec.services.flatMap((service) =>
-          service.operations.map(
-            (op) => `${op.name}: ${op.requestBody ? `${typeOf(op.requestBody)} -> ` : ''}${typeOf(op.response)}`,
+            schemas,
           ),
-        ),
-      ].join('\n');
-    for (const openapi of VERSIONS) {
+        'a component': (openapi, schemas, schema) =>
+          document(openapi, get('/pets', 'listPets', ref('Made')), { ...schemas, Made: schema }),
+        'a component that extends it': (openapi, schemas, schema) =>
+          document(openapi, get('/pets', 'listPets', ref('Sub')), {
+            ...schemas,
+            Made: schema,
+            Sub: all(ref('Made'), { properties: { sub: string } }),
+          }),
+      };
+      const whole = (spec: ApiSpec): string =>
+        [
+          ...spec.models.filter((m) => !['N', 'Nt'].includes(m.name)).map((m) => `${m.name} { ${fieldsOf(m)} }`),
+          ...spec.services.flatMap((service) =>
+            service.operations.map(
+              (op) => `${op.name}: ${op.requestBody ? `${typeOf(op.requestBody)} -> ` : ''}${typeOf(op.response)}`,
+            ),
+          ),
+        ].join('\n');
       for (const [shape, schema] of Object.entries(shapes(openapi))) {
         for (const [site, build] of Object.entries(sites)) {
           const read = async (spelling: Spelling) =>
             whole(await parse(build(openapi, components(openapi, spelling), schema)));
-          expect(await read('union'), `${openapi}, ${shape}, ${site}`).toBe(await read('list'));
+          expect(await read('union'), `${shape}, ${site}`).toBe(await read('list'));
         }
       }
-    }
-    // A response body written `allOf: [Tag, N]` is the reference, and the `required` list a model.
-    const body = async (schema: unknown) => {
-      const spec = await parse(document('3.1.0', get('/pets', 'listPets', schema), components('3.1.0', 'union')));
-      return whole(spec).split('\n').slice(4).join(' / ');
-    };
-    expect(await body(all(ref('Tag'), ref('N')))).toMatchInlineSnapshot(`"listPets: N"`);
-    expect(await body({ ...all(ref('N')), required: ['label'] })).toMatchInlineSnapshot(
-      `"ListPetsResponse { label: string, color: string } / listPets: ListPetsResponse | null"`,
-    );
-  });
+      // A response body written `allOf: [Tag, N]` is the reference, and the `required` list a model.
+      const body = async (schema: unknown) => {
+        const spec = await parse(document(openapi, get('/pets', 'listPets', schema), components(openapi, 'union')));
+        return whole(spec).split('\n').slice(4).join(' / ');
+      };
+      expect(await body(all(ref('Tag'), ref('N')))).toMatchInlineSnapshot(`"listPets: N"`);
+      expect(await body({ ...all(ref('N')), required: ['label'] })).toMatchInlineSnapshot(
+        `"ListPetsResponse { label: string, color: string } / listPets: ListPetsResponse | null"`,
+      );
+    },
+  );
 
   it('a component composed of the `$ref` keeps the model it was, every `$ref` among its `bases`', async () => {
     // A component's own `allOf` composes its model and is read as it was (#733): no member is left out.
