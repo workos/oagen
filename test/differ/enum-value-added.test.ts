@@ -1388,6 +1388,32 @@ describe('#762 buildEnumReadIndex and readsClosed', () => {
     expect(kinds(returning({ kind: 'model', name: 'Tree' }, [tree]))).toEqual([3, 2.5]);
   });
 
+  it('classifies an enum that gains 50,000 values at once in one pass over them', () => {
+    // Read once per enum, not once per added name: a scan of every value for
+    // each of them took 13 seconds here (Greptile, #763).
+    const moods = (count: number): Enum => ({
+      name: 'Mood',
+      values: Array.from({ length: count }, (_, at) => ({ name: `V_${at}`, value: `v_${at}` })),
+    });
+    const added = (operation: Operation) => {
+      const [change] = diffSpecs(spec([operation], [], [moods(2)]), spec([operation], [], [moods(50_002)])).changes;
+      if (change.kind !== 'enum-modified') throw new Error(`expected enum-modified, got ${change.kind}`);
+      return change.valueChanges.reduce<Record<string, number>>(
+        (counts, { kind, classification }) => ({
+          ...counts,
+          [`${kind} ${classification}`]: 1 + (counts[`${kind} ${classification}`] ?? 0),
+        }),
+        {},
+      );
+    };
+
+    expect(added(op({ requestBody: mood }))).toEqual({ 'value-added additive': 50_000 });
+    expect(added(op({ response: mood }))).toEqual({ 'value-added breaking': 50_000 });
+    expect(added(op({ response: { kind: 'union', variants: [mood, string] } }))).toEqual({
+      'value-added additive': 50_000,
+    });
+  });
+
   it('classifies through diffSpecs on hand-built IR, and leaves a spec without operations additive', () => {
     const moods = (...values: string[]): Enum => ({
       name: 'Mood',

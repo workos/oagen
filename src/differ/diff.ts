@@ -416,15 +416,18 @@ function diffEnumValues(oldEnum: Enum, newEnum: Enum, read?: EnumReadIndex): Enu
   const oldByName = new Map(oldEnum.values.map((v) => [v.name, v]));
   const newByName = new Map(newEnum.values.map((v) => [v.name, v]));
 
+  // The names the SDK reads closed, read once for the enum. Two values can
+  // share one name (`2` beside `'2'`), and an entry stands for each of them,
+  // so a name is closed when any value under it is, whichever the document
+  // lists last.
+  const closed = new Set<string>();
+  for (const { name, value } of newEnum.values) {
+    if (readsClosed(read, newEnum.name, value)) closed.add(name);
+  }
+
   for (const [name] of newByName) {
     if (!oldByName.has(name)) {
-      // Two values can share one name (`2` beside `'2'`). The entry stands
-      // for each of them, so it is breaking when any is, whichever the
-      // document lists last.
-      const closed = newEnum.values.some(
-        (candidate) => candidate.name === name && readsClosed(read, newEnum.name, candidate.value),
-      );
-      changes.push(classifyEnumValueAdded(name, closed));
+      changes.push(classifyEnumValueAdded(name, closed.has(name)));
     }
   }
 
