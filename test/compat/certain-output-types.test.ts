@@ -598,6 +598,41 @@ describe('#772 certainOutputTypes: the types the snapshot shows callers being ha
     expect(then.requiredMember(NAME)).toBe('Pets.maker');
   });
 
+  it('reads the members no field lists as members, where their type is reached whole', () => {
+    const byId = type('PetsById', { hasUnlistedMembers: true, unlistedMembers: ['[id: string]: Pet'] });
+    const fetcher = type('PetFetcher', { hasUnlistedMembers: true, unlistedMembers: ['(id: Owner): Promise<Pet>'] });
+    const maker = type('PetMaker', { hasUnlistedMembers: true, unlistedMembers: ['new (owner: Owner): Pet'] });
+    // An index signature holds its type; a signature hands out its result and takes its parameters.
+    expect(seen(byId, method('Pets.all', 'PetsById')).requiredMember(NAME)).toBe('Pets.all');
+    for (const callable of [fetcher, maker]) {
+      const returned = seen(callable, method('Pets.get', callable.fqName));
+      expect([returned.requiredMember(NAME), returned.get('Owner')]).toEqual(['Pets.get', 'Pets.get']);
+      // Taken, it is a callback: what it is handed is read, what it returns is built.
+      const taken = certainOutputTypes(
+        snapshot(client, type('Pet'), NAME, ...owner, callable, method('Pets.on', 'void', callable.fqName)),
+      );
+      expect([taken.has('Pet'), taken.get('Owner')], callable.fqName).toEqual([false, 'Pets.on']);
+    }
+    expect(seen(byId, method('Pets.put', 'void', 'PetsById')).has('Pet')).toBe(false);
+    // Under a part there is no signature left to call, and the walk does not say which keys an index keeps.
+    for (const returns of ['Readonly<PetFetcher>', 'Partial<PetFetcher>', 'Omit<PetsById, "a">']) {
+      const handed = seen(byId, fetcher, method('Pets.get', returns));
+      expect(handed.has('Pet'), returns).toBe(false);
+    }
+    // A generic's parameter stands for its argument there as well.
+    const page = type('Dictionary', {
+      typeParameters: ['T'],
+      hasUnlistedMembers: true,
+      unlistedMembers: ['[key: string]: T'],
+    });
+    expect(seen(page, method('Pets.all', 'Dictionary<Pet>')).requiredMember(NAME)).toBe('Pets.all');
+    // A text that is no member, and one that is none this reads.
+    for (const text of ['Pet', '<U>(value: U): Pet', '[K in Keys]: Pet', '', 5, null]) {
+      const odd = type('Odd', { hasUnlistedMembers: true, unlistedMembers: [text as never] });
+      expect(seen(odd, method('Pets.get', 'Odd')).has('Pet'), JSON.stringify(text)).toBe(false);
+    }
+  });
+
   describe('a generic the SDK declares', () => {
     const page = [
       type('Page', { typeParameters: ['T'] }),

@@ -456,6 +456,27 @@ export declare class Client% { get(): Pet%; }
   pet('returned in a Record', 'all(): Record<string, Pet%>;', "client.all()['a'].name.length;", true),
   pet('returned in a Map', 'all(): Map<string, Pet%>;', "client.all().get('a')!.name.length;", true),
   pet('returned under an index signature', 'all(): { [id: string]: Pet% };', "client.all()['a'].name.length;", true),
+  pet('returned in an interface with an index signature', 'all(): PetsById%;', "client.all()['a'].name.length;", true, {
+    also: () => 'export interface PetsById% { [id: string]: Pet% }\n',
+  }),
+  pet(
+    'returned by an interface with a call signature',
+    'fetcher(): PetFetcher%;',
+    "client.fetcher()('1').name.length;",
+    true,
+    {
+      also: () => 'export interface PetFetcher% { (id: string): Pet%; label: string }\n',
+    },
+  ),
+  pet(
+    'taken by an interface with a call signature a method returns',
+    'saver(): PetSaver%;',
+    `client.saver()(${REX});`,
+    false,
+    {
+      also: () => 'export interface PetSaver% { (pet: Pet%): void; label: string }\n',
+    },
+  ),
   pet('returned or null', 'find(): Pet% | null;', 'client.find()!.name.length;', true),
   pet(
     'returned or undefined, in a promise',
@@ -811,6 +832,15 @@ export declare class Client% { handle(): Handle%; }
     true,
     {
       also: () => 'export type Handler%<T> = (event: T) => void;\n',
+    },
+  ),
+  pet(
+    'the parameter of a callback, an interface with a call signature',
+    'on(handler: PetHandler%): void;',
+    'client.on((event) => { event.name.length; });',
+    true,
+    {
+      also: () => 'export interface PetHandler% { (event: Pet%): void }\n',
     },
   ),
   // What the caller's callback returns, and what it is handed to call, the caller builds.
