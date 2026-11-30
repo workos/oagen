@@ -1081,8 +1081,8 @@ function localNamesIn(program: ts.Program, checker: ts.TypeChecker, recorded: Re
       // A class with no name is printed by the variable it is assigned to,
       // and `export default class { … }` as `default`.
       const name = node.name ?? (ts.isVariableDeclaration(node.parent) ? node.parent.name : undefined);
-      if (name === undefined) declare('default', ['type', 'value']);
-      else if (ts.isIdentifier(name)) declare(name.text, ['type', 'value']);
+      if (name !== undefined && ts.isIdentifier(name)) declare(name.text, ['type', 'value']);
+      else if (name === undefined && ts.isClassDeclaration(node)) declare('default', ['type', 'value']);
     } else if (ts.isModuleDeclaration(node)) {
       const isNamespace = ts.isIdentifier(node.name) && (node.flags & ts.NodeFlags.GlobalAugmentation) === 0;
       if (isNamespace) declare(node.name.text, ['namespace', 'value']);
