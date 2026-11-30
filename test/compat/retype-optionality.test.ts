@@ -354,7 +354,8 @@ const SPELLINGS: Spelled[] = [
   ...whole(['None', 'NotRequired'], ['NotRequired[X | None]', 'NotRequired[Optional[X]]']),
   // PHP: `?X` is `X|null`, and `null` in any case.
   ...whole(['null'], ['?X', 'X|NULL', 'null|X']),
-  ...whole(['null'], ['?\\Acme\\X', '\\Acme\\X|null'], '\\Acme\\X'),
+  spelled('\\Acme\\X', {}, '\\Acme\\X'),
+  ...whole(['null'], ['?\\Acme\\X', '\\Acme\\X|null', 'null|\\Acme\\X'], '\\Acme\\X'),
   // Elixir and Sorbet.
   ...whole(['nil'], ['X | nil', 'nil | X', 'T.nilable(X)']),
   // Kotlin, Swift, C#, Rust: a trailing `?` and the wrappers that stand for one.
@@ -448,6 +449,7 @@ describe('#765 admitSameAbsentValues: two texts say the same of the value being 
     }
     expect(wrong).toEqual([]);
     // The table says something each way.
+    expect(SPELLINGS.length).toBe(74);
     const pairs = SPELLINGS.flatMap((before) => SPELLINGS.map((after) => sameValues(before.absent, after.absent)));
     expect(pairs.filter(Boolean).length).toBeGreaterThan(300);
     expect(pairs.filter((same) => !same).length).toBeGreaterThan(3000);
