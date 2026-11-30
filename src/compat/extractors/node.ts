@@ -858,9 +858,6 @@ function recordUnderItsName(symbol: ts.Symbol, isKind: (node: ts.Node) => boolea
  *
  * A JavaScript declaration takes its type parameters from a comment
  * (`@template T`), which is no list to print: each has no text.
- *
- * Inside a class `this` is in scope as well, and stands for the class, or
- * for whichever class extends it. It is listed with no text, as a class is.
  */
 function typeParametersInScope(from: readonly (ts.Node | undefined)[]): TypeParametersInScope {
   const inScope = new Map<string, LocalBinding[]>();
@@ -868,7 +865,6 @@ function typeParametersInScope(from: readonly (ts.Node | undefined)[]): TypePara
   for (const start of from) {
     for (let node = start; node !== undefined && !seen.has(node); node = node.parent) {
       seen.add(node);
-      if (ts.isClassLike(node)) inScope.set('this', [WITHOUT_TEXT]);
       if (!takesTypeParameters(node)) continue;
       const declared = ts.getEffectiveTypeParameterDeclarations(node);
       if (declared.length === 0) continue;
@@ -922,8 +918,7 @@ function typeParameterOwner(node: ts.Node): string {
  * declaration itself is no use of it.
  *
  * `import("./filters").Filter` names a module by its path. No name stands for
- * that, so it is told as a use of `import`, which nothing declares. The type
- * `this` is a use of `this`, which a class has in scope.
+ * that, so it is told as a use of `import`, which nothing declares.
  *
  * Nothing is left out for being declared inside (`<V>(value: V) => void`): a
  * reader of the text meets `V` as it meets any other name.
@@ -960,8 +955,6 @@ function namesUsedIn(root: ts.Node): NameUse[] {
     } else if (ts.isImportTypeNode(node)) {
       uses.push({ name: 'import', meaning: 'value' });
       pending.push(...(node.typeArguments ?? []));
-    } else if (ts.isThisTypeNode(node)) {
-      uses.push({ name: 'this', meaning: 'type' });
     } else if (ts.isIdentifier(node)) {
       if (!isNameOfItsParent(node)) uses.push({ name: node.text, meaning: 'value' });
     } else {
