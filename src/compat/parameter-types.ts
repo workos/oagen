@@ -908,6 +908,10 @@ interface ReadMember {
    *  text (`resolvedType`). */
   resolved: unknown;
   optional: unknown;
+  /** Whether the member is a class's property. Its optionality is recorded
+   *  nowhere: its type text says when it may be missing (`p?: T` is recorded
+   *  as `T | undefined`). */
+  ofClass: boolean;
 }
 
 /** What a reader finds where an optional member was left out, in the one
@@ -970,7 +974,7 @@ function membersRead(
   const written = writtenInPlace ? objectTypeMembers(typeText) : undefined;
   if (written !== undefined) {
     for (const [name, { type, optional }] of written) {
-      members.set(name, { typed: true, text: type, resolved: undefined, optional });
+      members.set(name, { typed: true, text: type, resolved: undefined, optional, ofClass: false });
     }
     return members.size > 0 ? members : undefined;
   }
@@ -986,6 +990,7 @@ function membersRead(
       text: typeof typeRef === 'object' && typeRef !== null ? (typeRef as { name?: unknown }).name : undefined,
       resolved: symbol.resolvedType,
       optional: symbol.optional,
+      ofClass: symbol.kind === 'property',
     });
   }
   return members.size > 0 ? members : undefined;
@@ -1022,16 +1027,19 @@ function keepsUnlistedMembers(oldType: string, newType: string, context: ReadTyp
  * A field is newly missing when the old type required it and the new one
  * lets its builder leave it out, where a reader then finds no value
  * (`leftOutReadsAsAbsent`). Optionality is read only where both snapshots
- * record the field's as `true` or `false`: a baseline written before the key
- * does not say its field was required. Read by shape, leaving a member out
- * comes to one more member of its union (`LEFT_OUT`), on either side: `name:
- * string` → `name?: string` hands back an `undefined` nothing took, `name:
- * string | undefined` → `name?: string` and `name?: string` → `name: string |
- * undefined` hand back what there was. Read by name there is no union to add
- * it to, so a field that is newly left out is refused as it stands.
+ * say the field's: as `true` or `false`, or for a class's property in its
+ * type text, where it is all there is to say. A field that records none (one
+ * of a baseline written before the key) does not say it was required. Read
+ * by shape, leaving a member out comes to one more member of its union
+ * (`LEFT_OUT`), on either side: `name: string` → `name?: string` hands back
+ * an `undefined` nothing took, `name: string | undefined` → `name?: string`
+ * and `name?: string` → `name: string | undefined` hand back what there was.
+ * Read by name there is no union to add it to, so a field that is newly left
+ * out is refused as it stands.
  */
 function memberHandsBack(oldMember: ReadMember, newMember: ReadMember, walk: ReadWalk): boolean {
-  const recorded = typeof oldMember.optional === 'boolean' && typeof newMember.optional === 'boolean';
+  const says = (member: ReadMember): boolean => typeof member.optional === 'boolean' || member.ofClass;
+  const recorded = says(oldMember) && says(newMember);
   const leftOut = (member: ReadMember): boolean =>
     walk.context.leftOutReadsAsAbsent && recorded && member.optional === true;
   const newlyLeftOut = leftOut(newMember) && !leftOut(oldMember);
