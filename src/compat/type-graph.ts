@@ -229,14 +229,11 @@ export interface OutputTypes extends ReadonlyMap<string, string> {
  *    taken, so every text `inputTypes` walks that may take a value of what
  *    it names (`mayTakeWhatItNames`) is read here too, whole: a callback's
  *    result is counted as read beside its parameters. So are the members a
- *    type on that way has that no field lists (`unlistedMembers`): the call
- *    signature of `interface PetHandler { (event: PetEvent): void }` is a
- *    callback as well,
- *  - what the methods of a class a callable takes are handed. Such a class is
- *    one the caller may hand in as a subclass of its own (`subscribe(listener:
- *    PetListener)`), whose `onPet(event: PetEvent)` is then the caller's code
- *    reading a `PetEvent`. The snapshot does not say which classes are meant
- *    to be subclassed, so this holds for every class a parameter leads to,
+ *    type on that way has that no field lists (`unlistedMembers`), where
+ *    their text may take a value the same way: the call signature of
+ *    `interface PetHandler { (event: PetEvent): void }` is a callback as
+ *    well, and an index signature (`[name: string]: Pet`) is one more member
+ *    the caller supplies,
  *  - and every type none of the above leads to and no callable takes. An
  *    exported type the SDK itself neither takes nor hands out (a webhook's
  *    payload) is read by code the snapshot does not show, and so is every
@@ -244,9 +241,20 @@ export interface OutputTypes extends ReadonlyMap<string, string> {
  *
  * It errs on the side of "read". A type that is here may be one callers only
  * write (a callback's result, the argument of a `Record<string, …>` they
- * pass, the options of a method of a client that another class takes in its
- * constructor); a type that is not here is one a callable takes and nothing
- * reads: one callers only build.
+ * pass); a type that is not here is one a callable takes and nothing reads:
+ * one callers only build.
+ *
+ * One reader it does not count: a caller that writes a method of one of the
+ * SDK's classes itself, and reads there what the method is handed (a listener
+ * written as a subclass of `abstract class PetListener`, a test double of the
+ * client, a property with a function type that the caller assigns). A class's
+ * method is recorded the same whether callers call it or write it, with no
+ * `abstract` and none of the class's supertypes, and a class the SDK takes is
+ * as often one of its own that it holds (the client a resource class is
+ * constructed with) as one the caller writes. So what a method takes counts
+ * as built, whoever takes its class. An interface's method is another matter:
+ * it is a member with a function type, which the caller writes where a
+ * parameter takes the interface, and is read as any callback is.
  *
  * The same holds as for `inputTypes`: a type may be reached in several parts,
  * a member counts as read when one of them keeps it, each type is walked once
@@ -263,20 +271,17 @@ export function outputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = dec
     else if (sym.kind === 'property') handed.push({ name: sym.fqName, texts: [sym.typeRef?.name] });
   }
   // What the walk from the parameters meets that may take a value back out.
-  const parameters = parameterTypes(snapshot);
-  const taken = reachedFrom(types, parameters, {
+  const taken = reachedFrom(types, parameterTypes(snapshot), {
     onText: (text, origin) => {
       if (mayTakeWhatItNames(text, declares)) handed.push({ name: origin, texts: [text] });
     },
   });
-  // And what the methods of a class it leads to are handed: the caller may
-  // be the one that implements them.
-  for (const method of parameters) {
-    if (method.method && method.owner !== undefined && taken.has(method.owner)) handed.push(method);
-  }
-  // A call signature of a type it leads to is a callback too.
+  // A call signature of a type it leads to is a callback too. An index
+  // signature is not: its values are more members the caller supplies.
   for (const [name, origin] of taken) {
-    const texts = unlistedMemberTexts(types.get(name));
+    const texts = unlistedMemberTexts(types.get(name)).filter(
+      (text) => typeof text === 'string' && mayTakeWhatItNames(text, declares),
+    );
     if (texts.length > 0) handed.push({ name: origin, texts });
   }
   // The types neither walk leads to, each credited to itself. One that an
@@ -302,10 +307,6 @@ interface Origin {
   texts: unknown[];
   /** Declared types the walk starts from by their names, each whole. */
   types?: string[];
-  /** The type that owns the callable, and whether it is a method of it
-   *  (not its constructor). */
-  owner?: string;
-  method?: boolean;
 }
 
 /** The parameters of every callable and constructor: where `inputTypes` starts. */
@@ -314,12 +315,7 @@ function parameterTypes(snapshot: CompatSnapshot): Origin[] {
   for (const sym of snapshot.symbols) {
     if (sym.kind !== 'callable' && sym.kind !== 'constructor') continue;
     if (!Array.isArray(sym.parameters)) continue;
-    origins.push({
-      name: sym.fqName,
-      texts: sym.parameters.map((param) => param?.type?.name),
-      ...(typeof sym.ownerFqName === 'string' ? { owner: sym.ownerFqName } : {}),
-      method: sym.kind === 'callable',
-    });
+    origins.push({ name: sym.fqName, texts: sym.parameters.map((param) => param?.type?.name) });
   }
   return origins;
 }

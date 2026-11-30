@@ -444,6 +444,13 @@ interface SuppliedFields {
  * or does not record which of its fields are required, does not, and is not
  * credited as a change of name.
  *
+ * The declared-subtype rule is asked it as the other two are. Its
+ * declaration says what a reader gets and nothing of what a writer may give,
+ * so it used to credit no field callers supply; with the writer's half
+ * answered here, a subtype that asks callers for no more (`interface
+ * OwnerWithCode extends Owner { code?: string }`) is credited on such a
+ * field whether the candidate adds it or the baseline had it.
+ *
  * A field callers only read is not asked (a field of a type no callable
  * takes, or of a part that leaves the field out: `Omit<Options, 'owner'>`),
  * and neither is a return.
@@ -982,8 +989,10 @@ function detectEnumRenames(
  *
  *   - Downgrades a `return_type_changed` / `field_type_changed` to a type
  *     the candidate declares as a subtype of the old one (`declaresSupertype`)
- *     — every value of the new type is a value of the old. For a position
- *     callers read only: a return, and a field of a type no callable takes.
+ *     — every value of the new type is a value of the old, which is what
+ *     code that reads the value needs. A field callers supply is written
+ *     too, and is credited when the subtype also takes what they supply
+ *     (`retypeTakesSuppliedValues`), as a fork or a rename of it is.
  *
  * A `*_type_changed` is downgraded for being a change of the type's name and
  * nothing more, so none of the three is, by any of these rules, when it also
@@ -1166,16 +1175,10 @@ function cascadeRenameDowngrades(
             `Field type swap from "${oldT}" to "${newT}" is structurally equivalent — ` +
             `every field on "${oldT}" still exists on "${newT}".`;
         }
-      } else if (
-        !supplied.fields.has(change.symbol) &&
-        narrowsToDeclaredSubtype(change.old.type, change.new.type, oldT, newT)
-      ) {
-        // A field callers supply when they build its type is one they
-        // write: the subtype may ask for more than the value they pass
-        // today, so that retype keeps its severity. It keeps it where the
-        // subtype asks for no more as well: a declaration says what a
-        // reader gets, not what a writer may give. Anywhere else the field
-        // is read, and a subtype's value is still one of the old type.
+      } else if (narrowsToDeclaredSubtype(change.old.type, change.new.type, oldT, newT)) {
+        // A subtype's value is still one of the old type for a reader, and on
+        // a field callers supply `retypeTakesSuppliedValues` has already asked
+        // whether the subtype takes what they pass.
         change.severity = 'soft-risk';
         change.remediation ??= declaredSubtypeRemediation('Field type', oldT, newT);
       }

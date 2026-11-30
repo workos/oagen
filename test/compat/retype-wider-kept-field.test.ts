@@ -352,9 +352,13 @@ type Why =
   /** The retype also changes when the value may be absent (#765). */
   | 'absence'
   /** The rename rule, which this leaves as it was: the old type's removal is
-   *  the breaking line of the report. The one reason a line is soft-risk
-   *  while its reader no longer compiles. */
-  | 'rename';
+   *  the breaking line of the report. A line that is soft-risk while its
+   *  reader no longer compiles. */
+  | 'rename'
+  /** A class's method is no field: the fork rule compares the properties of
+   *  two classes and none of their methods, as before. The other line that
+   *  is soft-risk while its reader no longer compiles. */
+  | 'method';
 
 interface Row {
   id: string;
@@ -600,6 +604,20 @@ const ROWS: Row[] = [
     'export declare class OwnerB$ { name?: string }',
   ]),
   named('named/class-to-interface', FORK, ['export declare class Owner$ { name: string }', OWNER_MORE]),
+  // A class's property records no optionality: its type text says when it may be missing.
+  named('named/class-to-interface/optional', 'breaking', [
+    'export declare class Owner$ { name: string }',
+    'export interface OwnerB$ { name?: string }',
+  ]),
+  named('named/class-to-interface/optional-both', FORK, [
+    'export declare class Owner$ { name?: string }',
+    'export interface OwnerB$ { name?: string }',
+  ]),
+  named('named/interface-to-class/optional', 'breaking', [OWNER, 'export declare class OwnerB$ { name?: string }']),
+  named('named/interface-to-class/optional-both', FORK, [
+    'export interface Owner$ { name?: string }',
+    'export declare class OwnerB$ { name?: string }',
+  ]),
   // An index signature a reader reads any key through.
   named('named/index-kept', FORK, [
     'export interface Owner$ { name: string; [key: string]: string }',
@@ -913,6 +931,33 @@ const ROWS: Row[] = [
     symbol: 'Client.get$',
     line: 'breaking',
   })),
+  // The old type is a class, whose properties record no optionality.
+  ...(
+    [
+      ['new/interface-for-class', 'kept: string', FORK],
+      ['new/interface-for-class/optional', 'kept?: string', 'breaking'],
+      ['new/interface-for-class/wider', 'kept: string | number', 'breaking'],
+    ] as const
+  ).map(([id, keptAs, expected]): Row => ({
+    id,
+    old: 'export declare class Pet$ { id: string; kept: string }',
+    new: `export declare class Pet$ { id: string; kept: string }\nexport interface PetB$ { id: string; ${keptAs} }`,
+    methods: PROMISED,
+    read: READ_KEPT('(await client.get$()).kept'),
+    symbol: 'Client.get$',
+    line: expected,
+  })),
+  // A class's method is a callable of its own, which the fork rule never read.
+  {
+    id: 'new/class/method-dropped',
+    old: 'export declare class Pet$ { id: string; kept: string; describe(): string; }',
+    new: 'export declare class Pet$ { id: string; kept: string; describe(): string; }\nexport declare class PetB$ { id: string; kept: string; }',
+    methods: PROMISED,
+    read: READ_KEPT('(await client.get$()).describe()'),
+    symbol: 'Client.get$',
+    line: FORK,
+    why: 'method',
+  },
   // No fork either: a swap to a type that was there already.
   {
     id: 'new/existing',
@@ -1057,9 +1102,10 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
     expect(lineOf(diff, numbered(row.symbol, n))).toBe(row.line);
   });
 
-  it('is soft-risk only where the reader still compiles, but for the rename it leaves as it was', () => {
+  it('is soft-risk only where the reader still compiles, but for the rename and the class method it leaves as they were', () => {
     for (const [id, row, n] of rows) {
       if (row.why === 'rename') expect([softRisk(row.line), broken.get(n)], id).toEqual([true, 'TS2322']);
+      else if (row.why === 'method') expect([softRisk(row.line), broken.get(n)], id).toEqual([true, 'TS2339']);
       else if (softRisk(row.line)) expect(broken.get(n), id).toBeUndefined();
     }
     // The rename's own breaking line: the old type is gone.
@@ -1080,10 +1126,19 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
   it('counts the rows where the two disagree, by reason', () => {
     const counts: Record<string, number> = {};
     for (const row of ROWS) if (row.why) counts[row.why] = (counts[row.why] ?? 0) + 1;
-    expect(counts).toEqual({ word: 2, generic: 3, function: 2, undeclared: 1, around: 1, existing: 1, rename: 1 });
-    expect(ROWS).toHaveLength(153);
-    expect(ROWS.filter((row) => softRisk(row.line))).toHaveLength(76);
-    expect(broken.size).toBe(68);
+    expect(counts).toEqual({
+      word: 2,
+      generic: 3,
+      function: 2,
+      undeclared: 1,
+      around: 1,
+      existing: 1,
+      rename: 1,
+      method: 1,
+    });
+    expect(ROWS).toHaveLength(161);
+    expect(ROWS.filter((row) => softRisk(row.line))).toHaveLength(80);
+    expect(broken.size).toBe(73);
   });
 
   it('gives no hint to a retype it does not downgrade', () => {
@@ -1135,6 +1190,7 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
         "line/taken-and-returned/pick-drops/added": "breaking",
         "line/taken-and-returned/pick-drops/wider": "breaking",
         "line/taken-and-returned/pick-keeps/added": "breaking",
+        "named/interface-to-class/optional-both": "breaking",
         "named/optional": "soft-risk, fork hint",
         "three-questions/0: pet: PetB; code?: string; kept: string": "breaking",
       }
@@ -1182,6 +1238,8 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
         "line/taken-and-returned/pick-drops/added": "breaking",
         "line/taken-and-returned/pick-drops/wider": "breaking",
         "line/taken-and-returned/pick-keeps/added": "breaking",
+        "named/class-to-interface/optional-both": "breaking",
+        "named/interface-to-class/optional-both": "breaking",
         "named/narrower": "breaking",
         "named/nullable-removed": "breaking",
         "three-questions/0: pet: PetB; code?: string; kept: string": "breaking",
@@ -1189,7 +1247,7 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
     `);
     // Still soft-risk only where the reader compiles.
     for (const [id, row, n] of rows) {
-      if (row.why !== 'rename' && softRisk(lineOf(against, numbered(row.symbol, n)))) {
+      if (row.why !== 'rename' && row.why !== 'method' && softRisk(lineOf(against, numbered(row.symbol, n)))) {
         expect(broken.get(n), id).toBeUndefined();
       }
     }
@@ -1221,7 +1279,9 @@ describe('#774 TypeScript: a schema fork against tsc --strict, for every kept fi
         "line/taken-and-returned/pick-drops/added": "breaking",
         "line/taken-and-returned/pick-drops/wider": "breaking",
         "line/taken-and-returned/pick-keeps/added": "breaking",
+        "named/class-to-interface/optional": "soft-risk, fork hint",
         "named/optional": "soft-risk, fork hint",
+        "new/interface-for-class/optional": "soft-risk, fork hint",
         "three-questions/0: pet: PetB; code?: string; kept: string": "breaking",
       }
     `);
@@ -1912,6 +1972,33 @@ describe('#774 keepsWhatWasRead', () => {
     // Optionality one side does not record says nothing.
     expect(pair('~string', '?string')).toBe(true);
     expect(pair('string', '~string')).toBe(true);
+  });
+
+  it("reads a class property's optionality from its type text, which is all that records it", () => {
+    const interfaceOf = (owner: string, text: string) => model(owner, { name: text });
+    const classOf = (owner: string, text: string) => [
+      sym(owner, 'service_accessor'),
+      sym(`${owner}.name`, 'property', { ownerFqName: owner, typeRef: { name: text } }),
+    ];
+    const ask = (oldSymbols: CompatSymbol[], newSymbols: CompatSymbol[], over: Partial<ReadTypeContext> = {}) =>
+      keepsWhatWasRead('Pet', 'PetB', context(oldSymbols, newSymbols, over));
+    // `class Pet { name: string }` → `interface PetB { name?: string }`.
+    expect(ask(classOf('Pet', 'string'), interfaceOf('PetB', '?string'))).toBe(false);
+    expect(ask(classOf('Pet', 'string | undefined'), interfaceOf('PetB', '?string'))).toBe(true);
+    expect(ask(classOf('Pet', 'string'), interfaceOf('PetB', 'string'))).toBe(true);
+    // The other way around: the class's text says it.
+    expect(ask(interfaceOf('Pet', 'string'), classOf('PetB', 'string | undefined'))).toBe(false);
+    expect(ask(interfaceOf('Pet', '?string'), classOf('PetB', 'string | undefined'))).toBe(true);
+    expect(ask(interfaceOf('Pet', '?string'), classOf('PetB', 'string'))).toBe(true);
+    expect(ask(classOf('Pet', 'string | undefined'), classOf('PetB', 'string'))).toBe(true);
+    expect(ask(classOf('Pet', 'string'), classOf('PetB', 'string | undefined'))).toBe(false);
+    // A field that records no optionality is no class property: it says nothing.
+    expect(ask(interfaceOf('Pet', '~string'), interfaceOf('PetB', '?string'))).toBe(true);
+    // By name there is no text to read it from: newly left out is refused as it stands.
+    expect(ask(classOf('Pet', 'string | undefined'), interfaceOf('PetB', '?string'), { structural: false })).toBe(
+      false,
+    );
+    expect(ask(classOf('Pet', 'string'), interfaceOf('PetB', '?string'), { leftOutReadsAsAbsent: false })).toBe(true);
   });
 
   it('compares two fields by their resolved texts when both snapshots record their optionality', () => {

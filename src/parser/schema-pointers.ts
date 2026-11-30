@@ -564,7 +564,9 @@ export interface PointerStep {
  * leads to none, and a `$ref` to `{}` is read as `{}` is — beside named
  * properties the values are typed from no schema of the model, and in a
  * map they are `unknown` — so the pointer ends where the same pointer to
- * the inline spelling ends, with the same report.
+ * the inline spelling ends, with the same report. A `$ref` with a keyword
+ * beside it, in an OAS 3.1 document, is a schema with a keyword
+ * (`namedSchema`): the step stands, and the values are the reference's.
  */
 export function pointerSteps(
   component: SchemaObject,
