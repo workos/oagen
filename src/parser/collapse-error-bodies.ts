@@ -123,7 +123,25 @@
  * materialized them, with every error-only model they reach or are reached
  * from, and says so in a warning that prints both shapes with their types;
  * the fold then runs again without them, since a freed name may now suit
- * another group. A name a model component and an enum component both hold
+ * another group. One group is left that way without the warning (#778):
+ * one that differs from the group of inline bodies holding its name only
+ * in the components the bodies extend — the two name bases at the same
+ * places, themselves and in every error body nested under them, and not
+ * the same components at every one of those places
+ * (`ModelKeys.differInComponentsAlone`). `allOf: [{ $ref: ValidationError
+ * }, { properties: { code } }]` beside `allOf: [{ $ref: PetError }, {
+ * properties: { code } }]` are two shapes the document means: `ErrorBody`
+ * is the body on `PetError`, the other keeps
+ * `CreatePetError400`, each with its base, as they were while the warning
+ * was printed, and the warning's remedy — `give the two the same shape,
+ * or rename one` — fits neither, since the two are not to be one shape
+ * and neither has a name to change. The warning stays where the two
+ * differ in anything else; where they differ in something their author
+ * may not have meant — a body that names a base where the other names
+ * none, and two that name the same components at every place in another
+ * order; and where a component schema holds the name, whatever it
+ * extends, since a component can be renamed. A name a model component
+ * and an enum component both hold
  * — the document's own clash, two keys that resolve to one name (`Size: {
  * type: 'object', properties }` beside `Sizes: { type: 'string', enum }`,
  * both `Size`; #668), which `extractSchemas` keeps both of, since each
@@ -355,7 +373,16 @@ interface NamingContext {
  * with every group folded, or — when a shared name is taken by something of
  * another shape, or an inline enum's name by anything else (#612) — the
  * names of the models to leave as they are, so the caller can try again
- * without them.
+ * without them. Every group left is announced with what holds its name
+ * and a remedy (`leave`, `leaveEnum`), but one (#778): a group of inline
+ * bodies whose name another such group holds, the two differing only in
+ * the components they extend (`ModelKeys.differInComponentsAlone`), is
+ * left with its models as the parser built them and nothing said, since
+ * no edit the warning asks for is one its author means to make — `allOf:
+ * [{ $ref: ValidationError }, { properties: { code } }]` beside `allOf:
+ * [{ $ref: PetError }, { properties: { code } }]` parses without a
+ * warning, as `CreatePetError400` on `ValidationError` and `ErrorBody` on
+ * `PetError`, the models it gave with the warning.
  */
 function fold(
   errorOnly: ReadonlySet<string>,
@@ -446,6 +473,7 @@ function fold(
   }
   for (const e of existingEnums) holders.set(e.name, `enum "${e.name}"`);
   const canonical = new Map<string, string>(); // group key → shared name
+  const takers = new Map<string, Model>(); // shared name → the first member of the group that took it
   const absorbed = new Set<string>(); // group keys folded onto a component of their shape
   const seeds = new Set<string>(); // the models of the groups left as they are
   // The deprecated bodies, and the deprecated fields, a live component
@@ -453,12 +481,21 @@ function fold(
   // cannot take — a model's, or an inline enum's (#612) — makes the pass
   // run again (`frozen`), and the same bodies fold again then.
   const deprecatedFolds: Array<{ name: string; field?: string; deprecated: string[] }> = [];
-  // Mark `left` as the models of a group left as it is, and say so.
-  const leaving = (left: readonly Model[]): string => {
+  // Mark `left` as the models of a group left as it is: the caller runs
+  // the fold again without them.
+  const setAside = (left: readonly Model[]): void => {
     for (const member of left) seeds.add(member.name);
+  };
+  // The same, said: how a warning names the models it leaves.
+  const leaving = (left: readonly Model[]): string => {
+    setAside(left);
     const list = left.map((member) => `"${member.name}"`).join(', ');
     return left.length === 1 ? `model ${list} as it is` : `models ${list} as they are`;
   };
+  // Leave a group whose shared name `holder` holds, and say so, with what
+  // would take its bodies: every group the fold leaves is told this way
+  // but the one `claim` sets aside without a word, whose difference from
+  // its holder is the components the two extend (#778).
   const leave = (
     name: string,
     holder: string,
@@ -479,6 +516,7 @@ function fold(
     const taken = holders.get(name);
     if (taken === undefined) {
       holders.set(name, `the shared error body "${name}" ${shapeOf(members[0])}`);
+      takers.set(name, members[0]);
       canonical.set(key, name);
       return;
     }
@@ -537,6 +575,19 @@ function fold(
         alike.why.deprecates = [...new Set([...alike.why.deprecates, ...why.deprecates])].sort();
       }
       for (const { left: alike, why } of told.values()) leave(name, holder, alike, remediesFor(name, why));
+      return;
+    }
+    // Two groups of inline bodies that differ only in the components they
+    // extend (`ModelKeys.differInComponentsAlone`) are two shapes the
+    // document means, not a clash its author can resolve: neither remedy
+    // applies, since the two are not to be given one shape and neither has
+    // a name to change. The group is left as any group whose name is
+    // taken, its models as the parser built them, and nothing is said
+    // (#778). A component that holds the name is told above, whatever it
+    // extends: a component has a name to change.
+    const taker = takers.get(name);
+    if (taker !== undefined && keys.differInComponentsAlone(taker.name, members[0].name)) {
+      setAside(members);
       return;
     }
     leave(name, holder, members);
@@ -793,15 +844,31 @@ function namedFields(model: Model): Field[] {
 const byFieldName = (a: Field, b: Field): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 /**
+ * How a key spells the bases a body names (`ModelKeys`): nothing for a body
+ * that names none, whichever spelling reads it.
+ */
+type BasesSpelling = (bases: readonly string[]) => string;
+
+/** Every base, in order: what a body folds by (`ModelKeys.of`; #755). */
+const EACH_IN_ORDER: BasesSpelling = (bases) => (bases.length > 0 ? `<${JSON.stringify(bases)}` : '');
+
+/** That the body names a base, whichever it is (`ModelKeys.differInComponentsAlone`; #778). */
+const THAT_SOME: BasesSpelling = (bases) => (bases.length > 0 ? '<' : '');
+
+/** Every base, whatever the order they are named in (`ModelKeys.differInComponentsAlone`; #778). */
+const EACH_IN_ANY_ORDER: BasesSpelling = (bases) =>
+  bases.length > 0 ? `<${JSON.stringify([...new Set(bases)].sort())}` : '';
+
+/**
  * The shape of an error-only model, independent of its name, its optional
  * fields, its documentation, its flags and limits (its own `deprecated`
  * and its fields' included, #629), its `x-` extensions and the values its
  * string fields are pinned to — with the bases it names (`of`; #755).
- * Memoized per model; a cycle among error bodies reads as the name on the
- * cycle.
+ * Memoized per model and per spelling of the bases (`BasesSpelling`); a
+ * cycle among error bodies reads as the name on the cycle.
  */
 class ModelKeys {
-  private readonly keys = new Map<string, string>();
+  private readonly keys = new Map<BasesSpelling, Map<string, string>>();
   private readonly visiting = new Set<string>();
 
   constructor(
@@ -817,8 +884,12 @@ class ModelKeys {
    * had, its shape alone.
    */
   of(name: string): string {
-    const bases = basesOf(this.byName.get(name)!);
-    return `${this.shape(name)}${bases.length > 0 ? `<${JSON.stringify(bases)}` : ''}`;
+    return this.spelled(name, EACH_IN_ORDER);
+  }
+
+  /** A body's shape (`shape`) and the bases it names, each spelled as `bases` spells them — its own, and those of every error body nested under it. */
+  private spelled(name: string, bases: BasesSpelling): string {
+    return `${this.shape(name, bases)}${bases(basesOf(this.byName.get(name)!))}`;
   }
 
   /**
@@ -833,12 +904,44 @@ class ModelKeys {
    */
   holds(name: string, member: Model): boolean {
     const key = this.of(member.name);
-    return basesOf(member).length > 0 ? this.of(name) === key : this.shape(name) === key;
+    return basesOf(member).length > 0 ? this.of(name) === key : this.shape(name, EACH_IN_ORDER) === key;
   }
 
-  /** A model's key apart from the bases it names (`of`). */
-  private shape(name: string): string {
-    const cached = this.keys.get(name);
+  /**
+   * Whether the bodies `a` and `b`, whose keys differ, differ only in the
+   * components they extend (#778). Two things have to hold, each read on
+   * the body with every error body nested under it, at any depth, as the
+   * key reads the bases. The two name bases at the same places, and are
+   * the same in everything else the key reads: their keys agree once a
+   * base is spelled as the mere fact that one is named (`THAT_SOME`). And
+   * they do not name the same components at every place: their keys
+   * differ even with each place's bases in one order
+   * (`EACH_IN_ANY_ORDER`). Such two are two shapes the document means,
+   * which no edit their author means to make turns into one: `allOf: [{
+   * $ref: ValidationError }, { properties: { code } }]` beside `allOf: [{
+   * $ref: PetError }, { properties: { code } }]`; `[PetError]` beside
+   * `[PetError, Retryable]`; `{ message, detail }` whose `detail` extends
+   * `Retryable` beside one whose `detail` extends `Limited`. Two kinds of
+   * pair differ in their bases and are not such, since either may be a
+   * slip that writing the two alike mends: one that names a base at a
+   * place where the other names none (a plain `{ message, code? }` beside
+   * the body on `PetError`), which fails the first test, and two that
+   * name the same components at every place, somewhere in another order
+   * (`[PetError, Retryable]` beside `[Retryable, PetError]`), which fail
+   * the second. Two that name one place's components in another order
+   * and other components at another place pass both: no order makes them
+   * one shape.
+   */
+  differInComponentsAlone(a: string, b: string): boolean {
+    const alike = (bases: BasesSpelling): boolean => this.spelled(a, bases) === this.spelled(b, bases);
+    return alike(THAT_SOME) && !alike(EACH_IN_ANY_ORDER);
+  }
+
+  /** A model's key apart from the bases it names itself (`spelled`); those of an error body nested under it are spelled as `bases` spells them. */
+  private shape(name: string, bases: BasesSpelling): string {
+    let keys = this.keys.get(bases);
+    if (keys === undefined) this.keys.set(bases, (keys = new Map()));
+    const cached = keys.get(name);
     if (cached !== undefined) return cached;
     if (this.visiting.has(name)) return `cycle:${name}`;
     this.visiting.add(name);
@@ -848,19 +951,19 @@ class ModelKeys {
     const fields = namedFields(model)
       .map(
         (field) =>
-          `${field.name}${field.required ? '!' : '?'}${field.domainName === undefined ? '' : `~${field.domainName}`}=${this.type(field.type, true)}`,
+          `${field.name}${field.required ? '!' : '?'}${field.domainName === undefined ? '' : `~${field.domainName}`}=${this.type(field.type, true, bases)}`,
       )
       .sort()
       .join('|');
     const own = stableJson({
       typeParams: model.typeParams,
       compositionKind: model.compositionKind,
-      variants: model.variants?.map((variant) => this.type(variant, false)).sort(),
-      discriminator: model.discriminator && this.discriminator(model.discriminator),
+      variants: model.variants?.map((variant) => this.type(variant, false, bases)).sort(),
+      discriminator: model.discriminator && this.discriminator(model.discriminator, bases),
     });
     const key = `${fields}#${own}`;
     this.visiting.delete(name);
-    this.keys.set(name, key);
+    keys.set(name, key);
     return key;
   }
 
@@ -872,9 +975,11 @@ class ModelKeys {
    * `E["a","b"]`), since nothing combines values there, so two bodies that
    * list different codes in an array stay two models. An inline enum's
    * values are read sorted (`sortedEnumValues`), as the name spells them,
-   * so reordering its entries moves no body.
+   * so reordering its entries moves no body. A nested error body's bases
+   * are spelled as `bases` spells them: in order, unless
+   * `differInComponentsAlone` asks.
    */
-  type(type: TypeRef, direct: boolean): string {
+  type(type: TypeRef, direct: boolean, bases: BasesSpelling = EACH_IN_ORDER): string {
     switch (type.kind) {
       case 'literal':
         return direct && typeof type.value === 'string' ? 'S' : `L${JSON.stringify(type.value)}`;
@@ -884,25 +989,31 @@ class ModelKeys {
       case 'primitive':
         return direct && type.type === 'string' && !type.format ? 'S' : `P:${type.type}:${type.format ?? ''}`;
       case 'model':
-        return this.errorOnly.has(type.name) ? `M{${this.of(type.name)}}` : `R:${type.name}`;
+        return this.errorOnly.has(type.name) ? `M{${this.spelled(type.name, bases)}}` : `R:${type.name}`;
       case 'array':
-        return `A[${this.type(type.items, false)}]`;
+        return `A[${this.type(type.items, false, bases)}]`;
       case 'nullable':
-        return `N(${this.type(type.inner, direct)})`;
+        return `N(${this.type(type.inner, direct, bases)})`;
       case 'union': {
-        const variants = type.variants.map((variant) => this.type(variant, false)).sort();
-        const discriminator = type.discriminator ? this.discriminator(type.discriminator) : '';
+        const variants = type.variants.map((variant) => this.type(variant, false, bases)).sort();
+        const discriminator = type.discriminator ? this.discriminator(type.discriminator, bases) : '';
         return `U${type.compositionKind ?? ''}${discriminator}(${variants.join(',')})`;
       }
       case 'map':
-        return `Map(${type.keyType ? this.type(type.keyType, false) : ''};${this.type(type.valueType, false)})`;
+        return `Map(${type.keyType ? this.type(type.keyType, false, bases) : ''};${this.type(type.valueType, false, bases)})`;
     }
   }
 
   /** A discriminator's property and every mapping entry, the target read as the variants are. */
-  private discriminator(discriminator: { property: string; mapping: Record<string, string> }): string {
+  private discriminator(
+    discriminator: { property: string; mapping: Record<string, string> },
+    bases: BasesSpelling,
+  ): string {
     const entries = Object.entries(discriminator.mapping)
-      .map(([value, target]) => `${value}=${this.errorOnly.has(target) ? `M{${this.of(target)}}` : `R:${target}`}`)
+      .map(
+        ([value, target]) =>
+          `${value}=${this.errorOnly.has(target) ? `M{${this.spelled(target, bases)}}` : `R:${target}`}`,
+      )
       .sort();
     return `@${discriminator.property}{${entries.join(',')}}`;
   }

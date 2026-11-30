@@ -1203,9 +1203,8 @@ describe('#755 the bases of an inline `allOf`', () => {
             'GetPetError400 bases [PetError] { message ← PetError, code? }',
             'ErrorBody bases [PetError, Retryable] { message ← PetError, retryAfter? ← Retryable, code? }',
           ],
-          warnings: [
-            '[oagen] Warning: The shared error body extends PetError { message: string, code?: string } would be named "ErrorBody", which the shared error body "ErrorBody" extends PetError, Retryable { message: string, retryAfter?: integer, code?: string } already holds — keeping model "GetPetError400" as it is; give the two the same shape, or rename one',
-          ],
+          // Nothing is said of two that differ only in the components they extend (#778).
+          warnings: [],
         });
         warn.mockClear();
         expect(
