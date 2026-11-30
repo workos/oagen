@@ -671,15 +671,22 @@ export type ObjectKeyword = object;
     ['Primitive', 'string'],
     ['LiteralUnion', '"a" | "b"'],
     ['TemplateLiteral', '`x-${string}`'],
-    ['Conditional', 'T extends string ? Owner : Tagged'],
-    ['OverTypeParameter', 'T & { tag: string; }'],
+    // An alias that takes type parameters names them (#752); nothing else of
+    // its record differs.
+    ['Conditional', 'T extends string ? Owner : Tagged', ['T']],
+    ['OverTypeParameter', 'T & { tag: string; }', ['T']],
     ['Branded', 'string & { __brand: true; }'],
     ['IntersectionWithUnion', 'Owner & ({ a: string; } | { b: string; })'],
     ['KeyOf', 'keyof Owner'],
     ['Indexed', 'string'],
     ['ObjectKeyword', 'object'],
-  ])('records %s by name and value', (name, value) => {
-    expect(extracted.typeAliases[name]).toEqual({ name, value, sourceFile: 'src/index.ts' });
+  ])('records %s by name and value', (name, value, typeParameters?: string[]) => {
+    expect(extracted.typeAliases[name]).toEqual({
+      name,
+      value,
+      sourceFile: 'src/index.ts',
+      ...(typeParameters ? { typeParameters } : {}),
+    });
   });
 
   it("records an alias's value as it always has, with or without members", () => {

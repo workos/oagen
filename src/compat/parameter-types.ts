@@ -25,15 +25,19 @@
  *
  * Where a snapshot does not say, the answer is no. A policy that does not
  * state the hint, a type the snapshot does not declare, a type whose members
- * it does not record whole, a field of unknown optionality and a type text
- * the extractor cut short all leave the retype as it was reported.
+ * it does not record whole, a field of unknown optionality, a type text the
+ * extractor cut short and a name the two snapshots declare without recording
+ * enough to tell the declarations alike all leave the retype as it was
+ * reported.
  */
 
+import type { CompatSymbol } from './ir.js';
 import type { DeclaredTypes, RecordedMember, TypeLookup } from './type-graph.js';
-import { declaresSupertype, recordedMembers } from './type-graph.js';
+import { declaresSupertype, ownRecord, recordedEnumMembers, recordedMembers, typeParametersOf } from './type-graph.js';
 import {
   everyNameIn,
   handsBackItsArgument,
+  namesWithArguments,
   objectTypeMembers,
   singleArgumentGeneric,
   soleTypeName,
@@ -278,7 +282,8 @@ function membersBehindAliases(members: readonly string[] | undefined, types: Typ
  *  - an array, or a generic that hands its argument back, of a type that
  *    accepts the old one's (`holderAccepts`);
  *  - an object type that keeps the old one's fields (`fieldsAccept`), each
- *    of the two a declared type or written in place.
+ *    of the two a declared type or written in place;
+ *  - an enum that keeps the old one's members (`enumAccepts`).
  *
  * That holds for two members of one text as well: the same name may stand
  * for two declarations (`Options` that lost a field, `Id[]` over an alias
@@ -287,9 +292,9 @@ function membersBehindAliases(members: readonly string[] | undefined, types: Typ
  * not derive out of its comparison.
  *
  * Anything else is accepted as the same text only, and only when that text
- * stands for one type on both sides (`readsAlike`): a primitive, a literal, a
- * class, any other generic (`Record<string, Old>`), a tuple, a function type.
- * So a literal is not accepted by the primitive that would take it (`'asc'` →
+ * stands for one type on both sides (`readsAlike`): a primitive, a literal,
+ * any other generic (`Record<string, Old>`), a tuple, a function type. So a
+ * literal is not accepted by the primitive that would take it (`'asc'` →
  * `string`).
  *
  * A text the extractor cut short (`ELIDED`) is not the type: two of them
@@ -311,6 +316,7 @@ function memberAccepts(oldMember: string, newMember: string, context: ShapeConte
   const verdict =
     holderAccepts(oldMember, newMember, context) ??
     fieldsAccept(oldMember, newMember, context) ??
+    enumAccepts(oldMember, newMember, context) ??
     (oldMember === newMember && readsAlike(oldMember, context, new Set()));
   context.open.delete(pair);
   // What was settled on the strength of this pair holding does not stand
@@ -332,49 +338,141 @@ function memberAccepts(oldMember: string, newMember: string, context: ShapeConte
  * Whether a text that is the same on both sides stands for one type on both:
  * every type it depends on (`everyNameIn`: an argument of `Partial<…>` and
  * the type a template literal is built with included) that a snapshot
- * declares is declared alike in the two.
- *
- *  - A type alias recorded by its text stands for the same text, and that
- *    text reads alike in turn.
- *  - A type whose fields are recorded whole has the same fields, each with
- *    the same optionality and the same type text, which reads alike in turn.
- *  - A type one side declares and the other does not is not one type.
- *
- * Anything else a snapshot declares (a class, an enum, a type recorded by
- * name only) is taken for one type: nothing more is recorded of it here, and
- * what changes of it is reported on its own lines. Each name is read once, so
- * a type that mentions itself ends.
+ * declares is declared alike in the two (`declaredAlike`). A text cut short
+ * (`ELIDED`) is not known to. Each name is read once, so a type that mentions
+ * itself ends.
  */
 function readsAlike(text: string, context: ShapeContext, read: Set<string>): boolean {
+  if (ELIDED.test(text)) return false;
+  // The names the text hands type arguments to: `Page` in `Page<Pet>`.
+  const withArguments = new Set(namesWithArguments(text, '<').flatMap(everyNameIn));
   for (const name of everyNameIn(text)) {
-    if (read.has(name)) continue;
-    read.add(name);
-    const oldType = context.oldTypes.get(name);
-    const newType = context.newTypes.get(name);
-    if (oldType === undefined && newType === undefined) continue;
-    if (oldType === undefined || newType === undefined) return false;
-
-    const oldAlias = aliasText(context.oldTypes, name);
-    const newAlias = aliasText(context.newTypes, name);
-    if (oldAlias !== undefined || newAlias !== undefined) {
-      if (oldAlias === undefined || newAlias === undefined || oldAlias.trim() !== newAlias.trim()) return false;
-      if (!readsAlike(oldAlias, context, read)) return false;
-      continue;
-    }
-
-    const oldFields = recordedMembers(context.oldTypes, name);
-    const newFields = recordedMembers(context.newTypes, name);
-    if (oldFields === undefined && newFields === undefined) continue;
-    if (oldFields === undefined || newFields === undefined || oldFields.size !== newFields.size) return false;
-    for (const [fieldName, oldField] of oldFields) {
-      const newField = newFields.get(fieldName);
-      if (newField === undefined || newField.optional !== oldField.optional) return false;
-      // Two texts cut short may read alike and differ in what was left out.
-      if (ELIDED.test(oldField.type) || newField.type.trim() !== oldField.type.trim()) return false;
-      if (!readsAlike(oldField.type, context, read)) return false;
-    }
+    const reading = withArguments.has(name) ? `${name}<>` : name;
+    if (read.has(reading)) continue;
+    read.add(reading);
+    if (!declaredAlike(name, withArguments.has(name), context, read)) return false;
   }
   return true;
+}
+
+/**
+ * Whether the two snapshots declare one type under `name`.
+ *
+ * A name neither declares is one type: a primitive, a type of another
+ * package. A name one declares and the other does not is not. A name both
+ * declare is one type when what the snapshots record of it is the same and
+ * says all of it:
+ *
+ *  - Its type parameters, by name and in order. A type the text hands type
+ *    arguments to (`withArguments`) has to record some: without them nothing
+ *    says which parameter takes which argument.
+ *  - An enum: its members, each with its value.
+ *  - A type alias recorded by its text: the text, which reads alike in turn.
+ *    So is an object alias that takes type parameters, since what
+ *    `{ [K in keyof T]?: string }` comes to is in none of its fields.
+ *  - Any other object type: its fields, each with the same optionality and
+ *    the same type text, which reads alike in turn. They are read through
+ *    `extends` where both snapshots record the type whole
+ *    (`recordedMembers`), so a field may move to a supertype. Where one does
+ *    not, the type's own record is compared (`ownRecord`): its fields, the
+ *    entries of its `extends` and the texts of the members no field lists,
+ *    each reading alike in turn.
+ *
+ * Nothing else is taken for one type because it has one name: a class (its
+ * properties carry no optionality and its private members are not in the
+ * snapshot), a type recorded by name only, a type with members no field
+ * lists and no text for them, a type of a snapshot written before these keys.
+ * What such a type accepts may have changed with no line of the report to
+ * say so: `interface Options { [key: string]: string }` to an index signature
+ * of `number` is two types, and no field of either differs.
+ */
+function declaredAlike(name: string, withArguments: boolean, context: ShapeContext, read: Set<string>): boolean {
+  const oldType = context.oldTypes.get(name);
+  const newType = context.newTypes.get(name);
+  if (oldType === undefined && newType === undefined) return true;
+  const oldSymbol = oldType?.symbol;
+  const newSymbol = newType?.symbol;
+  if (oldSymbol === undefined || newSymbol === undefined) return false;
+
+  const parameters = typeParametersOf(oldSymbol);
+  if (parameters === undefined || !sameTexts(parameters, typeParametersOf(newSymbol))) return false;
+  if (withArguments && parameters.length === 0) return false;
+
+  if (oldSymbol.kind === 'enum' || newSymbol.kind === 'enum') {
+    const oldValues = recordedEnumMembers(context.oldTypes, name);
+    const newValues = recordedEnumMembers(context.newTypes, name);
+    if (oldValues === undefined || newValues === undefined || oldValues.size !== newValues.size) return false;
+    return [...oldValues].every(([member, value]) => newValues.get(member) === value);
+  }
+
+  const oldText = comparedText(oldSymbol, parameters.length > 0);
+  const newText = comparedText(newSymbol, parameters.length > 0);
+  if (oldText !== undefined || newText !== undefined) {
+    if (oldText === undefined || newText === undefined || oldText.trim() !== newText.trim()) return false;
+    return readsAlike(oldText, context, read);
+  }
+
+  const oldFields = recordedMembers(context.oldTypes, name);
+  const newFields = recordedMembers(context.newTypes, name);
+  if (oldFields !== undefined && newFields !== undefined) return fieldsReadAlike(oldFields, newFields, context, read);
+
+  const oldRecord = ownRecord(context.oldTypes, name);
+  const newRecord = ownRecord(context.newTypes, name);
+  if (oldRecord === undefined || newRecord === undefined) return false;
+  if (!sameTexts(oldRecord.supertypes, newRecord.supertypes)) return false;
+  if (!sameTexts(oldRecord.unlistedMembers, newRecord.unlistedMembers)) return false;
+  if (!fieldsReadAlike(oldRecord.members, newRecord.members, context, read)) return false;
+  return [...oldRecord.supertypes, ...oldRecord.unlistedMembers].every((text) => readsAlike(text, context, read));
+}
+
+/** The text a declared type is compared by: what a type alias recorded by
+ *  its text stands for (`aliasText`), and what an object alias stands for
+ *  when it takes type parameters. */
+function comparedText(symbol: CompatSymbol, takesTypeParameters: boolean): string | undefined {
+  if (symbol.kind !== 'alias' || typeof symbol.aliasOf !== 'string') return undefined;
+  return symbol.extends === undefined || takesTypeParameters ? symbol.aliasOf : undefined;
+}
+
+/** Whether two types have the same fields: each with the same optionality
+ *  and the same type text, which stands for one type on both sides. */
+function fieldsReadAlike(
+  oldFields: ReadonlyMap<string, RecordedMember>,
+  newFields: ReadonlyMap<string, RecordedMember>,
+  context: ShapeContext,
+  read: Set<string>,
+): boolean {
+  if (oldFields.size !== newFields.size) return false;
+  for (const [fieldName, oldField] of oldFields) {
+    const newField = newFields.get(fieldName);
+    if (newField === undefined || newField.optional !== oldField.optional) return false;
+    if (newField.type.trim() !== oldField.type.trim()) return false;
+    // Two texts cut short may read alike and differ in what was left out,
+    // which `readsAlike` refuses.
+    if (!readsAlike(oldField.type, context, read)) return false;
+  }
+  return true;
+}
+
+function sameTexts(texts: readonly string[], others: readonly string[] | undefined): boolean {
+  return others !== undefined && texts.length === others.length && texts.every((text, index) => text === others[index]);
+}
+
+/**
+ * Two enums, weighed by their members; undefined when neither name is an
+ * enum whose members a snapshot records.
+ *
+ * The new enum takes every value of the old one when it is the same enum, by
+ * its name, and has each of the old one's members with the value it had: an
+ * enum may gain a member. Two enums of different names are two types
+ * whatever their members, and a member that is gone or stands for another
+ * value is one callers may be passing.
+ */
+function enumAccepts(oldMember: string, newMember: string, context: ShapeContext): boolean | undefined {
+  const oldValues = recordedEnumMembers(context.oldTypes, oldMember);
+  const newValues = recordedEnumMembers(context.newTypes, newMember);
+  if (oldValues === undefined && newValues === undefined) return undefined;
+  if (oldMember !== newMember || oldValues === undefined || newValues === undefined) return false;
+  return [...oldValues].every(([member, value]) => newValues.get(member) === value);
 }
 
 /**

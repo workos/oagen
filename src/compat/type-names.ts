@@ -322,8 +322,12 @@ const NAME_PATH_SEPARATOR = /\.|::|\\/;
  * by `VALUE_HOLDERS`. Neither holds for a type the SDK declares under the
  * same name (`class Option<T> { set(value: T): void }`), and a type text does
  * not say whose it is: this gives the names to ask the snapshot about.
+ *
+ * `openings` are the brackets an argument list may open with. Square ones
+ * also follow a type that is indexed (`Options["timeout"]`), so a caller that
+ * reads TypeScript's type arguments alone asks for `<`.
  */
-export function namesWithArguments(typeText: string): string[] {
+export function namesWithArguments(typeText: string, openings = '<[('): string[] {
   const names = new Set<string>();
   let i = 0;
   while (i < typeText.length) {
@@ -341,7 +345,7 @@ export function namesWithArguments(typeText: string): string[] {
     i += path.length;
     let open = i;
     while (typeText[open] === ' ') open++;
-    const closing = typeText[open] === '{' ? undefined : CLOSING_BRACKET.get(typeText[open]);
+    const closing = openings.includes(typeText[open] ?? ' ') ? CLOSING_BRACKET.get(typeText[open]) : undefined;
     if (closing !== undefined && typeText[open + 1] !== closing) names.add(path);
   }
   return [...names];

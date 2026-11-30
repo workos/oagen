@@ -35,16 +35,16 @@ interface ApiSurface {
 
 Each sub-type captures a different kind of public symbol:
 
-| Type           | Fields                                                                                        | What it captures                                                                  |
-| -------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `ApiClass`     | `name`, `sourceFile?`, `methods`, `properties`, `constructorParams`                           | Public classes with their methods and properties                                  |
-| `ApiMethod`    | `name`, `params`, `returnType`, `async`                                                       | Method signatures (methods is `Record<string, ApiMethod[]>` to support overloads) |
-| `ApiParam`     | `name`, `type`, `optional`                                                                    | Method and constructor parameters                                                 |
-| `ApiProperty`  | `name`, `type`, `readonly`                                                                    | Class properties                                                                  |
-| `ApiInterface` | `name`, `sourceFile?`, `fields`, `extends`, `fieldOptionalityUnknown?`, `hasUnlistedMembers?` | Interface declarations, model classes                                             |
-| `ApiField`     | `name`, `type`, `optional`, `resolvedType?`                                                   | Interface fields                                                                  |
-| `ApiTypeAlias` | `name`, `sourceFile?`, `value`, `fields?`, `extends?`, `hasUnlistedMembers?`                  | Type alias declarations                                                           |
-| `ApiEnum`      | `name`, `sourceFile?`, `members`                                                              | Enum declarations with member values                                              |
+| Type           | Fields                                                                                                                               | What it captures                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| `ApiClass`     | `name`, `sourceFile?`, `methods`, `properties`, `constructorParams`                                                                  | Public classes with their methods and properties                                  |
+| `ApiMethod`    | `name`, `params`, `returnType`, `async`                                                                                              | Method signatures (methods is `Record<string, ApiMethod[]>` to support overloads) |
+| `ApiParam`     | `name`, `type`, `optional`                                                                                                           | Method and constructor parameters                                                 |
+| `ApiProperty`  | `name`, `type`, `readonly`                                                                                                           | Class properties                                                                  |
+| `ApiInterface` | `name`, `sourceFile?`, `fields`, `extends`, `fieldOptionalityUnknown?`, `hasUnlistedMembers?`, `unlistedMembers?`, `typeParameters?` | Interface declarations, model classes                                             |
+| `ApiField`     | `name`, `type`, `optional`, `resolvedType?`                                                                                          | Interface fields                                                                  |
+| `ApiTypeAlias` | `name`, `sourceFile?`, `value`, `fields?`, `extends?`, `hasUnlistedMembers?`, `unlistedMembers?`, `typeParameters?`                  | Type alias declarations                                                           |
+| `ApiEnum`      | `name`, `sourceFile?`, `members`                                                                                                     | Enum declarations with member values                                              |
 
 The `exports` field maps file paths to their exported symbol names, capturing the barrel export structure.
 
@@ -61,6 +61,8 @@ The `exports` field maps file paths to their exported symbol names, capturing th
    - `ApiInterface.extends` lists the supertypes the declaration names, as written; a field or return retyped to a type that names the old one there is reported as soft-risk. Leave it `[]` when the extractor reads none.
    - `ApiTypeAlias.fields` and `extends` are for an alias that names an object shape, when the extractor can resolve its members (the `nodeExtractor` does, with the type checker). Leave both out otherwise: an alias without `fields` is recorded by name, and nothing is concluded about its members.
    - `hasUnlistedMembers`, on an interface and on an alias with `fields`, says whether a value of the type may carry members `fields` does not list: an index signature (`[key: string]: unknown`), a call or a construct signature. Write `false` only when the extractor looked and the fields are all there is (the `nodeExtractor` asks the type checker); a parameter retyped between two such types is then weighed field by field where the language's parameter types are structural. Leave it out when the extractor does not look: the fields are then not taken for the whole type.
+   - `unlistedMembers`, beside `hasUnlistedMembers: true`, lists those members as texts, one per index, call and construct signature in the order the type has them (`[key: string]: unknown`, `(attempt: number): void`). Write it only when the texts say every member `fields` leaves out, and print them the same way on every run (the `nodeExtractor` takes the type checker's text, with `key` for an index signature's parameter). Two declarations of one type are told alike by them; without the key a type with such members is never taken for the same type in two snapshots.
+   - `typeParameters`, on an interface and on any alias, names the type parameters the declaration takes, in order, without constraint or default (`['T', 'Cursor']`). Leave it out for a type that takes none, and when the extractor does not read them: a type handed type arguments (`Page<Pet>`) is then not taken for the same type in two snapshots.
 
 5. **Handle missing infrastructure gracefully** — If the language's type system files are missing (e.g., no `tsconfig.json`, no `.pyi` stubs), throw a descriptive error rather than returning an empty surface.
 
