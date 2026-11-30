@@ -13,11 +13,12 @@ import type {
   ApiField,
   ApiTypeAlias,
   ApiEnum,
+  LocalNames,
 } from '../types.js';
 import type { CompatSnapshot } from '../ir.js';
 import { apiSurfaceToSnapshot } from '../ir.js';
 import { nodeHints } from '../language-hints.js';
-import { withoutRepeatedIntersectionMembers } from '../type-names.js';
+import { identifiersIn, withoutRepeatedIntersectionMembers } from '../type-names.js';
 import { sortRecord, overloadsOf } from './shared.js';
 
 export const nodeExtractor: Extractor = {
@@ -65,6 +66,16 @@ export const nodeExtractor: Extractor = {
     const typeAliases: Record<string, ApiTypeAlias> = {};
     const enums: Record<string, ApiEnum> = {};
 
+    // What `localNames` is told from, once every type is extracted: the
+    // declarations the surface records, and the type parameters in scope
+    // where each parameter is declared.
+    const recorded = new Set<ts.Node>();
+    const typeParameters: TypeParametersOfParameters = new Map();
+    const classOf = (symbol: ts.Symbol): ApiClass => {
+      recordUnderItsName(symbol, ts.isClassDeclaration, recorded);
+      return extractClass(symbol, checker, typeParameters);
+    };
+
     for (const sym of exportedSymbols) {
       const resolved = resolveAlias(sym, checker);
       const declarations = resolved.getDeclarations();
@@ -74,19 +85,24 @@ export const nodeExtractor: Extractor = {
       const sourceFile = relative(sdkPath, decl.getSourceFile().fileName);
 
       if (ts.isClassDeclaration(decl)) {
-        classes[resolved.name] = { ...extractClass(resolved, checker), sourceFile };
+        classes[resolved.name] = { ...classOf(resolved), sourceFile };
       } else if (ts.isInterfaceDeclaration(decl)) {
+        recordUnderItsName(resolved, ts.isInterfaceDeclaration, recorded);
         interfaces[resolved.name] = { ...extractInterface(resolved, checker, parsedConfig.options), sourceFile };
       } else if (ts.isTypeAliasDeclaration(decl)) {
+        recordUnderItsName(resolved, ts.isTypeAliasDeclaration, recorded);
         typeAliases[resolved.name] = { ...extractTypeAlias(resolved, checker, parsedConfig.options), sourceFile };
       } else if (ts.isEnumDeclaration(decl)) {
+        recordUnderItsName(resolved, ts.isEnumDeclaration, recorded);
         enums[resolved.name] = { ...extractEnum(resolved, checker), sourceFile };
       }
     }
 
     // Follow property types on extracted classes to discover resource classes
     // (e.g., Client.widgets: Widgets → extract Widgets)
-    followPropertyTypeClasses(exportedSymbols, checker, classes, sdkPath);
+    followPropertyTypeClasses(exportedSymbols, checker, classes, sdkPath, classOf);
+
+    listLocalNames({ classes, interfaces, typeAliases }, localNamesIn(program, checker, recorded), typeParameters);
 
     const exports = buildExportMap(entrySourceFile, checker, sdkPath, program);
 
@@ -108,6 +124,7 @@ function followPropertyTypeClasses(
   checker: ts.TypeChecker,
   classes: Record<string, ApiClass>,
   sdkPath: string,
+  classOf: (symbol: ts.Symbol) => ApiClass,
 ): void {
   // Build initial set of class symbols from exports
   const classSymbols = new Map<string, ts.Symbol>();
@@ -154,7 +171,7 @@ function followPropertyTypeClasses(
       // Found a class referenced by property type — extract it
       visited.add(propName);
       const sourceFile = relative(sdkPath, propSymDecls[0].getSourceFile().fileName);
-      classes[propName] = { ...extractClass(propSymbol, checker), sourceFile };
+      classes[propName] = { ...classOf(propSymbol), sourceFile };
       toVisit.push(propSymbol);
     }
   }
@@ -213,7 +230,7 @@ function resolveAlias(sym: ts.Symbol, checker: ts.TypeChecker): ts.Symbol {
   return sym;
 }
 
-function extractClass(sym: ts.Symbol, checker: ts.TypeChecker): ApiClass {
+function extractClass(sym: ts.Symbol, checker: ts.TypeChecker, typeParameters: TypeParametersOfParameters): ApiClass {
   const type = checker.getDeclaredTypeOfSymbol(sym);
   const methods: Record<string, ApiMethod[]> = {};
   const properties: Record<string, ApiProperty> = {};
@@ -245,15 +262,18 @@ function extractClass(sym: ts.Symbol, checker: ts.TypeChecker): ApiClass {
         }
         for (const member of decl.members) {
           if (ts.isConstructorDeclaration(member)) {
+            const inScope = typeParametersInScope([member]);
             for (const param of member.parameters) {
               const { name: paramName, isDestructured } = extractParameterInfo(param, param.name.getText());
               const paramType = param.type ? checker.typeToString(checker.getTypeFromTypeNode(param.type)) : 'any';
-              constructorParams.push({
+              const constructorParam: ApiParam = {
                 name: paramName,
                 type: paramType,
                 optional: !!param.questionToken || !!param.initializer,
                 passingStyle: isDestructured ? 'options_object' : 'positional',
-              });
+              };
+              constructorParams.push(constructorParam);
+              typeParameters.set(constructorParam, inScope);
             }
           }
         }
@@ -282,9 +302,14 @@ function extractClass(sym: ts.Symbol, checker: ts.TypeChecker): ApiClass {
       const overloads = overloadsOf(methods, prop.name);
       // Extract ALL overloads, not just the first
       for (const sig of callSignatures) {
+        // A parameter's type may name a type parameter of the signature or of
+        // the class the method is read on, whichever class declares it.
+        const inScope = typeParametersInScope([sig.getDeclaration(), ...(declarations ?? [])]);
+        const params = sig.getParameters().map((p) => extractParam(p, checker));
+        for (const param of params) typeParameters.set(param, inScope);
         overloads.push({
           name: prop.name,
-          params: sig.getParameters().map((p) => extractParam(p, checker)),
+          params,
           returnType: checker.typeToString(sig.getReturnType()),
           async: checker.typeToString(sig.getReturnType()).startsWith('Promise<'),
         });
@@ -734,4 +759,545 @@ function buildExportMap(
 
 function stripUndefined(typeStr: string): string {
   return typeStr.replace(/\s*\|\s*undefined$/, '').replace(/^undefined\s*\|\s*/, '');
+}
+
+// ---------------------------------------------------------------------------
+// Local names: what a type text names that the surface does not record
+// ---------------------------------------------------------------------------
+//
+// The checker prints a type by its name, and a surface holds that text. For a
+// type the entry point exports, the surface also holds the declaration, under
+// the same name. A text may as well name what the SDK declares and the surface
+// leaves out: a type parameter of the method or of its class, an interface a
+// module keeps to itself, a member of a namespace. Nothing then says that the
+// same text in the next release stands for the same type.
+//
+// So each carrier of a type text lists those names (`localNames`), each with
+// the text of what it stands for where one says all of it.
+//
+// A name is listed by what the SDK's own sources declare under it, not by
+// what the checker resolved the text from: the text is all a reader of the
+// surface has, and one name may stand for several declarations (an interface
+// two modules each keep to themselves, a member of two namespaces, which the
+// checker prints without its namespace). Every one of them is listed under the
+// name, so a text that reads the same stands for the same types only when
+// none of them changed.
+
+/** How a text uses a name: as a type, as the namespace a qualified name
+ *  starts with (`Models` in `Models.Pet`), or as a value (`typeof defaults`,
+ *  a computed key). A declaration answers only for the uses it can stand for:
+ *  an interface is no value, a variable no type. */
+type NameMeaning = 'type' | 'namespace' | 'value';
+
+const NAME_MEANINGS: readonly NameMeaning[] = ['type', 'namespace', 'value'];
+
+interface NameUse {
+  name: string;
+  meaning: NameMeaning;
+}
+
+/** One thing a name stands for in the SDK's own sources. */
+interface LocalBinding {
+  /** What it is, as a text two surfaces can compare. Undefined when no text
+   *  the extractor has says all of it. */
+  text?: string;
+  /** The names that text uses in turn. */
+  uses: readonly NameUse[];
+}
+
+const WITHOUT_TEXT: LocalBinding = { uses: [] };
+
+/** The type parameters in scope where a parameter is declared, by name. */
+type TypeParametersInScope = ReadonlyMap<string, readonly LocalBinding[]>;
+
+/** The same for each parameter the extractor recorded. */
+type TypeParametersOfParameters = Map<ApiParam, TypeParametersInScope>;
+
+/** The local names a carrier's type texts use (`LocalNames`); undefined when
+ *  they use none. */
+type LocalNamesReader = (
+  texts: readonly (string | undefined)[],
+  inScope?: TypeParametersInScope,
+) => LocalNames | undefined;
+
+/** Prints a declaration as two surfaces can compare it: without comments,
+ *  and laid out the same however the source is. */
+const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
+
+/**
+ * Note the declarations of `symbol` the surface records under the symbol's
+ * name: the ones of the kind it was read as (`isKind`) that are written with
+ * that name. A class merged with a namespace is recorded as the class, and
+ * `export default interface Pet` under `default`, though every text says
+ * `Pet`: neither the namespace nor that `Pet` is in the surface.
+ */
+function recordUnderItsName(symbol: ts.Symbol, isKind: (node: ts.Node) => boolean, recorded: Set<ts.Node>): void {
+  for (const declaration of symbol.getDeclarations() ?? []) {
+    const name = ts.getNameOfDeclaration(declaration);
+    if (isKind(declaration) && name !== undefined && ts.isIdentifier(name) && name.text === symbol.name) {
+      recorded.add(declaration);
+    }
+  }
+}
+
+/**
+ * The type parameters in scope at each of `from`: the ones the node itself
+ * declares and the ones each node around it does, by name.
+ *
+ * Each stands for the whole list that declares it, with the kind of
+ * declaration in front where it is not a signature's: `<T extends string, U = T>`
+ * for a method's, `class <T extends string>` for a class's. A caller depends
+ * on all of it. `get<'a'>(…)` and `PetsClient<'a'>` stop compiling when the
+ * constraint narrows, when the parameters trade places and when one is added
+ * without a default, and a `T` that moved from the class to the method is no
+ * longer chosen where the client is built.
+ *
+ * A name several of them declare (a method's `T` under a class's `T`, a
+ * class's `T` beside the `T` of the class a method is inherited from) lists
+ * them all: the text does not say which one it means.
+ *
+ * A JavaScript declaration takes its type parameters from a comment
+ * (`@template T`), which is no list to print: each has no text.
+ */
+function typeParametersInScope(from: readonly (ts.Node | undefined)[]): TypeParametersInScope {
+  const inScope = new Map<string, LocalBinding[]>();
+  const seen = new Set<ts.Node>();
+  for (const start of from) {
+    for (let node = start; node !== undefined && !seen.has(node); node = node.parent) {
+      seen.add(node);
+      if (!takesTypeParameters(node)) continue;
+      const declared = ts.getEffectiveTypeParameterDeclarations(node);
+      if (declared.length === 0) continue;
+      const written = node.typeParameters;
+      const binding =
+        written === undefined
+          ? WITHOUT_TEXT
+          : {
+              text: `${typeParameterOwner(node)}${printer.printList(ts.ListFormat.TypeParameters, written, node.getSourceFile())}`,
+              uses: written.flatMap(namesUsedIn),
+            };
+      for (const parameter of declared) {
+        const bindings = inScope.get(parameter.name.text);
+        if (bindings) bindings.push(binding);
+        else inScope.set(parameter.name.text, [binding]);
+      }
+    }
+  }
+  return inScope;
+}
+
+/** A declaration that may take type parameters: a class, an interface, a
+ *  type alias, and anything with a signature. */
+function takesTypeParameters(
+  node: ts.Node,
+): node is ts.SignatureDeclaration | ts.ClassLikeDeclaration | ts.InterfaceDeclaration | ts.TypeAliasDeclaration {
+  return (
+    ts.isFunctionLike(node) ||
+    ts.isClassLike(node) ||
+    ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node)
+  );
+}
+
+/** What stands before a type-parameter list in its text: the kind of the
+ *  declaration, for one whose type arguments are not chosen call by call. */
+function typeParameterOwner(node: ts.Node): string {
+  if (ts.isClassLike(node)) return 'class ';
+  if (ts.isInterfaceDeclaration(node)) return 'interface ';
+  if (ts.isTypeAliasDeclaration(node)) return 'type ';
+  if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) return 'function ';
+  return '';
+}
+
+/**
+ * The names a type or a declaration uses, each with how it is used: the name
+ * a type reference starts with (`Filter`, `Models` in `Models.Pet`), the one
+ * a `typeof` or an `extends` clause does, and any other identifier that is
+ * not the name of what stands around it (a computed key `[tag]`, an enum
+ * member's initializer). The name of a member, of a parameter or of the
+ * declaration itself is no use of it.
+ *
+ * `import("./filters").Filter` names a module by its path. No name stands for
+ * that, so it is told as a use of `import`, which nothing declares.
+ *
+ * Nothing is left out for being declared inside (`<V>(value: V) => void`): a
+ * reader of the text meets `V` as it meets any other name.
+ */
+function namesUsedIn(root: ts.Node): NameUse[] {
+  const uses: NameUse[] = [];
+  // The nodes still to read, in no order that matters: a declaration may be
+  // deeper than a call stack is (a long chain of `+`).
+  const pending: ts.Node[] = [root];
+  const start = (name: ts.Node, meaning: NameMeaning): void => {
+    let first = name;
+    let qualified = false;
+    while (ts.isQualifiedName(first) || ts.isPropertyAccessExpression(first)) {
+      first = ts.isQualifiedName(first) ? first.left : first.expression;
+      qualified = true;
+    }
+    if (ts.isIdentifier(first)) {
+      uses.push({ name: first.text, meaning: qualified && meaning === 'type' ? 'namespace' : meaning });
+    } else {
+      pending.push(first);
+    }
+  };
+  while (pending.length > 0) {
+    const node = pending.pop()!;
+    if (ts.isTypeReferenceNode(node)) {
+      start(node.typeName, 'type');
+      pending.push(...(node.typeArguments ?? []));
+    } else if (ts.isExpressionWithTypeArguments(node)) {
+      start(node.expression, 'type');
+      pending.push(...(node.typeArguments ?? []));
+    } else if (ts.isTypeQueryNode(node)) {
+      start(node.exprName, 'value');
+      pending.push(...(node.typeArguments ?? []));
+    } else if (ts.isImportTypeNode(node)) {
+      uses.push({ name: 'import', meaning: 'value' });
+      pending.push(...(node.typeArguments ?? []));
+    } else if (ts.isIdentifier(node)) {
+      if (!isNameOfItsParent(node)) uses.push({ name: node.text, meaning: 'value' });
+    } else {
+      ts.forEachChild(node, (child) => {
+        pending.push(child);
+      });
+    }
+  }
+  return uses;
+}
+
+/** Whether an identifier names what stands around it and uses nothing: a
+ *  declaration, a member, a parameter, the member a `.` reads, the parameter a
+ *  type predicate is about. `{ limit }` in a value names a member and uses
+ *  the variable at once. */
+function isNameOfItsParent(identifier: ts.Identifier): boolean {
+  const parent = identifier.parent as ts.Node & { name?: ts.Node };
+  if (parent === undefined || ts.isShorthandPropertyAssignment(parent)) return false;
+  if (parent.name === identifier) return true;
+  if (ts.isQualifiedName(parent)) return parent.right === identifier;
+  return ts.isTypePredicateNode(parent) && parent.parameterName === identifier;
+}
+
+/**
+ * A type text as TypeScript reads it: the type it writes, with the source it
+ * was read from, or undefined for a text that is not one type. The checker
+ * cuts a long union short (`"a" | "b" | ... 34 more ... | "z"`) and prints a
+ * class with no name as `(Anonymous class)`; neither is a type a reader of
+ * the surface can take apart.
+ */
+function typeWrittenBy(text: string): { source: string; type: ts.TypeNode } | undefined {
+  const source = `type _ = ${text}`;
+  const file = ts.createSourceFile('text.ts', source, ts.ScriptTarget.Latest, /* setParentNodes */ true);
+  const [statement] = file.statements;
+  return file.statements.length === 1 && ts.isTypeAliasDeclaration(statement)
+    ? { source, type: statement.type }
+    : undefined;
+}
+
+/** Whether a source text parses with no error. One the compiler cannot say
+ *  that of is not known to. */
+function hasNoSyntaxError(source: string): boolean {
+  try {
+    return ts.transpileModule(source, { reportDiagnostics: true }).diagnostics?.length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A reader of the local names type texts use, over the SDK's own sources.
+ *
+ * What a name stands for is every declaration under that name in a source
+ * file of the SDK (not the language's library, not another package's) that
+ * the surface does not record under it (`recorded`):
+ *
+ *  - an interface, a type alias, an enum and a variable, with the
+ *    declaration as its text when it stands at the top of a module or of a
+ *    namespace. One inside a function may use what is in scope there, which
+ *    its text alone does not say. A variable is what a `typeof` names, and
+ *    its statement says its type: by the annotation, or by the value it is
+ *    given, whose own names are followed in turn
+ *    (`export const Kind = { A: 'a' } as const` under
+ *    `type Kind = (typeof Kind)[keyof typeof Kind]`);
+ *  - a class, a namespace and a function, with no text: a class's is not
+ *    compared (a snapshot never takes two classes of one name for one type),
+ *    a namespace is as much as it holds, and what a function returns may be
+ *    in its body. A class written without a name is known by the variable it
+ *    is assigned to (`const Pet = class { … }`), as the checker prints it;
+ *  - an import under another name than the SDK declaration it stands for
+ *    (`import { Species as S }`, a default import, `import * as filters`),
+ *    with no text: the name then says nothing of what to compare;
+ *  - in a JavaScript file, where a function may be a class and a comment
+ *    declares a type: a function and a variable as a type too, and a
+ *    `@typedef` or a `@callback`, each with no text.
+ *
+ * A type parameter is told by scope instead, where a parameter is declared
+ * (`inScope`): the same `T` is another one on the next method.
+ *
+ * The names a listed text uses are listed in turn, so that a reader can
+ * follow it: `interface Filter { species: Species }` lists `Species` beside
+ * `Filter` where the surface does not record it.
+ */
+function localNamesIn(program: ts.Program, checker: ts.TypeChecker, recorded: ReadonlySet<ts.Node>): LocalNamesReader {
+  // A declaration the name stands for, or undefined for one with no text.
+  const declared: Record<NameMeaning, Map<string, (ts.Node | undefined)[]>> = {
+    type: new Map(),
+    namespace: new Map(),
+    value: new Map(),
+  };
+  const declare = (name: string, meanings: readonly NameMeaning[], written?: ts.Node): void => {
+    for (const meaning of meanings) {
+      const bindings = declared[meaning].get(name);
+      if (bindings) bindings.push(written);
+      else declared[meaning].set(name, [written]);
+    }
+  };
+  const isOwn = (file: ts.SourceFile): boolean =>
+    !program.isSourceFileDefaultLibrary(file) && !program.isSourceFileFromExternalLibrary(file);
+
+  // An import that stands for a declaration of the SDK under another name.
+  // One the checker cannot follow (a package that is not installed where the
+  // SDK is read) is another package's unless it is written as a path.
+  const standsForAnotherName = (name: ts.Identifier): boolean => {
+    const local = checker.getSymbolAtLocation(name);
+    const target = local !== undefined && local.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(local) : local;
+    const declarations = target?.getDeclarations() ?? [];
+    if (declarations.length === 0) return isImportedByPath(name);
+    if (declarations.every((declaration) => !isOwn(declaration.getSourceFile()))) return false;
+    return declarations.some((declaration) => {
+      const written = ts.getNameOfDeclaration(declaration);
+      return written === undefined || !ts.isIdentifier(written) || written.text !== name.text;
+    });
+  };
+
+  const read = (node: ts.Node, isJavaScript: boolean): void => {
+    if (recorded.has(node)) {
+      // Recorded under this name: what is inside it may still declare more.
+    } else if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
+      declare(node.name.text, ['type'], node);
+    } else if (ts.isEnumDeclaration(node)) {
+      declare(node.name.text, NAME_MEANINGS, node);
+    } else if (ts.isClassLike(node)) {
+      // A class with no name is printed by the variable it is assigned to,
+      // and `export default class { … }` as `default`.
+      const name = node.name ?? (ts.isVariableDeclaration(node.parent) ? node.parent.name : undefined);
+      if (name !== undefined && ts.isIdentifier(name)) declare(name.text, ['type', 'value']);
+      else if (name === undefined && ts.isClassDeclaration(node)) declare('default', ['type', 'value']);
+    } else if (ts.isModuleDeclaration(node)) {
+      const isNamespace = ts.isIdentifier(node.name) && (node.flags & ts.NodeFlags.GlobalAugmentation) === 0;
+      if (isNamespace) declare(node.name.text, ['namespace', 'value']);
+    } else if (
+      ts.isVariableDeclaration(node) ||
+      ts.isBindingElement(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node)
+    ) {
+      // A variable's text is its whole statement: `const`, and what it is
+      // given, decide its type.
+      const statement = ts.isVariableDeclaration(node) ? node.parent.parent : undefined;
+      const written = statement !== undefined && ts.isVariableStatement(statement) ? statement : undefined;
+      if (node.name && ts.isIdentifier(node.name)) {
+        declare(node.name.text, isJavaScript ? ['type', 'value'] : ['value'], written);
+      }
+    } else if (
+      ts.isImportSpecifier(node) ||
+      ts.isImportClause(node) ||
+      ts.isNamespaceImport(node) ||
+      ts.isImportEqualsDeclaration(node) ||
+      ts.isNamespaceExportDeclaration(node)
+    ) {
+      if (node.name && standsForAnotherName(node.name)) declare(node.name.text, NAME_MEANINGS);
+    }
+  };
+  for (const file of program.getSourceFiles()) {
+    if (!isOwn(file)) continue;
+    const isJavaScript = (file.flags & ts.NodeFlags.JavaScriptFile) !== 0;
+    // Every node of the file, in no order that matters: a source file may be
+    // deeper than a call stack is.
+    const pending: ts.Node[] = [file];
+    while (pending.length > 0) {
+      const node = pending.pop()!;
+      read(node, isJavaScript);
+      ts.forEachChild(node, (child) => {
+        pending.push(child);
+      });
+    }
+    if (!isJavaScript) continue;
+    // A type a comment declares is no node of the file's statements: it is
+    // asked of the checker, as one of the types in scope in the file.
+    for (const symbol of checker.getSymbolsInScope(file, ts.SymbolFlags.Type)) {
+      const isDeclaredHere = symbol
+        .getDeclarations()
+        ?.some(
+          (declaration) =>
+            declaration.getSourceFile() === file &&
+            (ts.isJSDocTypedefTag(declaration) || ts.isJSDocCallbackTag(declaration)),
+        );
+      if (isDeclaredHere) declare(symbol.name, ['type']);
+    }
+  }
+
+  // Each declaration is printed and read once, when a text first names it.
+  const written = new Map<ts.Node, LocalBinding>();
+  const bindingOf = (declaration: ts.Node | undefined): LocalBinding => {
+    if (declaration === undefined || !isAtTheTopOfAModule(declaration)) return WITHOUT_TEXT;
+    let binding = written.get(declaration);
+    if (binding === undefined) {
+      const text = printer.printNode(ts.EmitHint.Unspecified, declaration, declaration.getSourceFile());
+      binding = { text, uses: namesUsedIn(declaration) };
+      written.set(declaration, binding);
+    }
+    return binding;
+  };
+
+  // Each text is read once. The text is read as TypeScript, so a member's
+  // name and a word of a string literal are no use of anything
+  // (`{ filter: Filter }` uses `Filter` once). Most texts name nothing local:
+  // a text none of whose words may be is parsed, to see that it is a type,
+  // and not checked or walked.
+  const typeOfText = new Map<string, ReturnType<typeof typeWrittenBy> | null>();
+  const usesOfText = new Map<string, readonly NameUse[] | null>();
+  /** The names a text uses; undefined for a text that does not read as one type. */
+  const usesIn = (text: string, mayNameSomethingLocal: boolean): readonly NameUse[] | undefined => {
+    let written = typeOfText.get(text);
+    if (written === undefined) {
+      written = typeWrittenBy(text) ?? null;
+      typeOfText.set(text, written);
+    }
+    if (written === null) return undefined;
+    if (!mayNameSomethingLocal) return [];
+    let uses = usesOfText.get(text);
+    if (uses === undefined) {
+      uses = hasNoSyntaxError(written.source) ? namesUsedIn(written.type) : null;
+      usesOfText.set(text, uses);
+    }
+    return uses ?? undefined;
+  };
+
+  return (texts, inScope) => {
+    const mayBeLocal = (name: string): boolean =>
+      name === 'import' || inScope?.has(name) === true || NAME_MEANINGS.some((meaning) => declared[meaning].has(name));
+    const listed = new Map<string, Set<LocalBinding>>();
+    const list = (name: string, binding: LocalBinding): void => {
+      const ofTheName = listed.get(name);
+      if (ofTheName) ofTheName.add(binding);
+      else listed.set(name, new Set([binding]));
+    };
+    const pending: NameUse[] = [];
+    for (const text of texts) {
+      if (typeof text !== 'string') continue;
+      const words = identifiersIn(text);
+      const uses = usesIn(text, words.some(mayBeLocal));
+      // A text that does not read as a type says nothing of what its words
+      // are: each is listed with no text, and none is then known to be one
+      // type in two surfaces.
+      if (uses === undefined) for (const word of words) list(word, WITHOUT_TEXT);
+      else pending.push(...uses);
+    }
+
+    const asked = new Set<string>();
+    for (let next = 0; next < pending.length; next++) {
+      const { name, meaning } = pending[next];
+      const use = `${meaning} ${name}`;
+      if (asked.has(use)) continue;
+      asked.add(use);
+      const bindings =
+        name === 'import'
+          ? [WITHOUT_TEXT]
+          : [
+              ...((meaning === 'type' && inScope?.get(name)) || []),
+              ...(declared[meaning].get(name) ?? []).map(bindingOf),
+            ];
+      for (const binding of bindings) {
+        list(name, binding);
+        pending.push(...binding.uses);
+      }
+    }
+    if (listed.size === 0) return undefined;
+
+    // One text for a name, whatever order its declarations were met in; none
+    // when one of them has none.
+    const textOf = (bindings: ReadonlySet<LocalBinding>): string | null => {
+      const texts = new Set<string>();
+      for (const binding of bindings) {
+        if (binding.text === undefined) return null;
+        texts.add(binding.text);
+      }
+      return [...texts].sort().join('\n');
+    };
+    return Object.fromEntries(
+      [...listed]
+        .sort(([one], [other]) => (one < other ? -1 : one > other ? 1 : 0))
+        .map(([name, bindings]) => [name, textOf(bindings)]),
+    );
+  };
+}
+
+/** A module named by where it is: `./filters`, `../models`, `..`, `/abs/x`. */
+const MODULE_PATH = /^(?:\.{1,2}(?:\/|$)|\/)/;
+
+/**
+ * Whether the import that binds `name` names its module by a path
+ * (`./filters`, `../models`), which is a module of the SDK, and not by a
+ * package's name. An `export as namespace` and an `import x = a.b` name no
+ * package either.
+ */
+function isImportedByPath(name: ts.Identifier): boolean {
+  for (let node: ts.Node = name; node !== undefined; node = node.parent) {
+    const specifier = ts.isImportDeclaration(node)
+      ? node.moduleSpecifier
+      : ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)
+        ? node.moduleReference.expression
+        : undefined;
+    if (specifier !== undefined) return !ts.isStringLiteralLike(specifier) || MODULE_PATH.test(specifier.text);
+  }
+  return true;
+}
+
+/** Whether a declaration stands at the top of a module, or of a namespace at
+ *  the top of one: where nothing is in scope that its text does not name. */
+function isAtTheTopOfAModule(declaration: ts.Node): boolean {
+  for (let parent = declaration.parent; parent !== undefined; parent = parent.parent) {
+    if (ts.isSourceFile(parent)) return true;
+    if (!ts.isModuleBlock(parent) && !ts.isModuleDeclaration(parent)) return false;
+  }
+  return false;
+}
+
+/**
+ * Write `localNames` on every carrier of a type text the differ reads a name
+ * out of: a parameter, a field, and an interface or a type alias for the
+ * texts it holds itself. Left out where the texts use no local name.
+ */
+function listLocalNames(
+  surface: Pick<ApiSurface, 'classes' | 'interfaces' | 'typeAliases'>,
+  namesIn: LocalNamesReader,
+  typeParameters: TypeParametersOfParameters,
+): void {
+  const list = (
+    carrier: { localNames?: LocalNames },
+    texts: readonly (string | undefined)[],
+    inScope?: TypeParametersInScope,
+  ): void => {
+    const names = namesIn(texts, inScope);
+    if (names !== undefined) carrier.localNames = names;
+  };
+  for (const cls of Object.values(surface.classes)) {
+    const methods = Object.values(cls.methods).flat();
+    for (const param of [...cls.constructorParams, ...methods.flatMap((method) => method.params)]) {
+      list(param, [param.type], typeParameters.get(param));
+    }
+  }
+  // A member no field lists is recorded as it is written in its type
+  // (`[key: string]: unknown`), which is a type once it stands in one.
+  const asTypes = (members: readonly string[] | undefined): string[] =>
+    (members ?? []).map((member) => `{ ${member} }`);
+  for (const iface of Object.values(surface.interfaces)) {
+    list(iface, [...iface.extends, ...asTypes(iface.unlistedMembers)]);
+    for (const field of Object.values(iface.fields)) list(field, [field.type, field.resolvedType]);
+  }
+  for (const alias of Object.values(surface.typeAliases)) {
+    list(alias, [alias.value, ...(alias.extends ?? []), ...asTypes(alias.unlistedMembers)]);
+    for (const field of Object.values(alias.fields ?? {})) list(field, [field.type, field.resolvedType]);
+  }
 }

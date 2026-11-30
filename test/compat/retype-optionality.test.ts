@@ -10,6 +10,7 @@ import { apiSurfaceToSnapshot } from '../../src/compat/ir.js';
 import type { CompatSnapshot, CompatSymbol, LanguageId } from '../../src/compat/ir.js';
 import { ALL_LANGUAGE_IDS, getDefaultPolicy } from '../../src/compat/policy.js';
 import { formatHumanSummary } from '../../src/compat/report.js';
+import { inputTypes } from '../../src/compat/type-graph.js';
 import { absentValuesIn, admitSameAbsentValues, bareTypeName } from '../../src/compat/type-names.js';
 import type { AbsentValues } from '../../src/compat/type-names.js';
 import type { Extractor } from '../../src/compat/types.js';
@@ -858,6 +859,18 @@ describe('#765 a field the snapshot records as newly optional', () => {
     ]);
   });
 
+  // `Pet.failure` is a field callers supply here, and its retype is credited
+  // only when the new type takes what they supply for the old one (#771). So
+  // the two types record what the extractor records of them, with a `code`
+  // callers may leave out: the file's other fixtures state no optionality.
+  const whole = { extends: [], hasUnlistedMembers: false };
+  const builtBody = model('ErrorBody', { message: member('string', false) }, whole);
+  const builtBodyWithCode = model(
+    'ErrorBodyWithCode',
+    { code: member('string', true), message: member('string', false) },
+    whole,
+  );
+
   /** `Pet.failure`'s lines when `Pets.create` takes a `Pet` and returns `returns`. */
   const taken = (before: Member, after: Member, returns = 'void') => {
     const create = (options: string) =>
@@ -879,14 +892,14 @@ describe('#765 a field the snapshot records as newly optional', () => {
       });
     const diff = diffSnapshots(
       snapshot('node', [
-        ...errorBody,
+        ...builtBody,
         ...model('Pet', { failure: before }),
         sym('Pets', 'service_accessor'),
         create('Pet'),
       ]),
       snapshot('node', [
-        ...errorBody,
-        ...errorBodyWithCode,
+        ...builtBody,
+        ...builtBodyWithCode,
         ...model('Pet', { failure: after }),
         sym('Pets', 'service_accessor'),
         create('Pet'),
@@ -2381,6 +2394,11 @@ async function buildUseTable() {
   const linesOf = (diff: CompatDiffResult, symbol: string) =>
     diff.changes.filter((change) => change.symbol === symbol).map((change) => `${change.severity} ${change.category}`);
   const olderBaseline = diffSnapshots(withoutOptionality(result.baseline), result.candidate);
+  // The fields callers supply: the ones of a type a callable takes, in a part that keeps them.
+  const takenBy = inputTypes(result.baseline);
+  const supplied = new Set(
+    result.baseline.symbols.filter((symbol) => takenBy.member(symbol) !== undefined).map((symbol) => symbol.fqName),
+  );
   return USE_ROWS.map((row, index) => {
     const symbol = of(row.field ?? 'CreatePetOptions%.owner', index);
     const reported = linesOf(result.diff, symbol);
@@ -2392,6 +2410,7 @@ async function buildUseTable() {
       compiledBefore: !before.has(index),
       breaksAfter: after.has(index),
       againstAnOlderBaseline: linesOf(olderBaseline, symbol),
+      supplied: supplied.has(symbol),
     };
   });
 }
@@ -2463,10 +2482,30 @@ describe('#765 a field that becomes optional as it is retyped, by who reads the 
   });
 
   it('reads none of it from a baseline that records no optionality', () => {
-    for (const { row, againstAnOlderBaseline } of table) {
+    const credited: string[] = [];
+    let refused = 0;
+    for (const { row, againstAnOlderBaseline, supplied } of table) {
       if (!row.sdk('new').includes(ownerEdit('new'))) continue;
-      expect(againstAnOlderBaseline, row.name).toEqual(['soft-risk field_type_changed']);
+      // Such a baseline does not say the field was required, so no field is
+      // read as newly optional, whoever reads it. Nor does it say what
+      // `Owner` requires of the callers that build one, so the retype of a
+      // field they supply is not credited against it at all (#771).
+      const line = supplied ? 'breaking field_type_changed' : 'soft-risk field_type_changed';
+      expect(againstAnOlderBaseline, row.name).toEqual([line]);
+      if (supplied) refused++;
+      else credited.push(row.name);
     }
+    // The three rows no callable takes the type in, so that only who reads
+    // it could refuse the downgrade, which is what this baseline cannot say.
+    // The handler of the first is handed the value by a call signature, and
+    // the method of the second is a member of an interface the client holds:
+    // no walk from a parameter leads to either.
+    expect(credited).toEqual([
+      'an interface with a call signature',
+      'only built, by a method of an interface the client holds',
+      'a type nothing takes or returns',
+    ]);
+    expect(refused).toBe(52);
   });
 });
 

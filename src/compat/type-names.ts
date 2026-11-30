@@ -1076,6 +1076,20 @@ export function everyNameIn(typeText: string): string[] {
   return [...names];
 }
 
+/** An identifier, in any script a language may write one in. */
+const IDENTIFIER = /[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*/gu;
+
+/**
+ * Every identifier a type text writes, each once: `Größe` and `string` in
+ * `Größe | string`, the words of a string literal included. `everyNameIn`
+ * reads the names a text may look up in a snapshot, with their paths, by the
+ * letters the extractors' languages write a type's name in; this reads what
+ * a TypeScript source may call anything.
+ */
+export function identifiersIn(typeText: string): string[] {
+  return [...new Set(typeText.match(IDENTIFIER) ?? [])];
+}
+
 /** The index after the `<…>` that opens at `start` (spaces before it
  *  allowed), or undefined when no argument list opens there or it never
  *  closes. */

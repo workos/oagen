@@ -9,6 +9,7 @@ export type {
   ApiField,
   ApiTypeAlias,
   ApiEnum,
+  LocalNames,
   Extractor,
   LanguageHints,
   MethodOverlay,

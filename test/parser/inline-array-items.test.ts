@@ -1370,14 +1370,15 @@ describe('review round 1', () => {
         { type: 'object', properties: { data: second } },
       ],
     });
-    const petList: TypeRef = {
-      kind: 'nullable',
-      inner: { kind: 'array', items: { kind: 'model', name: 'ListPetsItem' } },
-    };
+    // The merged array admits `null` exactly when both declarations do (#770: it admitted it when
+    // either did, so each row below with one nullable side was `ListPetsItem[] | null`).
+    const petList: TypeRef = { kind: 'array', items: { kind: 'model', name: 'ListPetsItem' } };
     const limitedPetList: TypeRef = {
-      kind: 'nullable',
-      inner: { kind: 'array', items: { kind: 'model', name: 'ListPetsItem' }, constraints: { minItems: 1 } },
+      kind: 'array',
+      items: { kind: 'model', name: 'ListPetsItem' },
+      constraints: { minItems: 1 },
     };
+    const orNull = (inner: TypeRef): TypeRef => ({ kind: 'nullable', inner });
     const cases: Array<[string, SchemaObject, SchemaObject, TypeRef]> = [
       // Nullable first: the later `items: pet` narrows the earlier `items: {}`.
       ['nullable first', nullable({}), plain(pet), petList],
@@ -1385,15 +1386,14 @@ describe('review round 1', () => {
       ['nullable last', plain(pet), nullable({}), petList],
       // A later declaration that narrows conjoins with the earlier whichever side
       // is nullable: two inline object items merge their properties (#431).
-      [
-        'nullable last, narrowed',
-        plain(pet),
-        nullable(note),
-        { ...petList, inner: { kind: 'array', items: { kind: 'model', name: 'ListPetsItem' } } },
-      ],
+      ['nullable last, narrowed', plain(pet), nullable(note), petList],
       // Limits alone never change the items; the array carries them (#545).
       ['limits only', nullable(pet), plain(undefined, { minItems: 1 }), limitedPetList],
       ['typed limits only', plain(pet), { type: ['array', 'null'], minItems: 1 }, limitedPetList],
+      // Both sides nullable, in one spelling or two: the `null` stays, the items read the same way.
+      ['both nullable', nullable({}), nullable(pet), orNull(petList)],
+      ['both nullable, narrowed', nullable(pet), nullable(note), orNull(petList)],
+      ['both nullable, limits only', nullable(pet), { type: ['array', 'null'], minItems: 1 }, orNull(limitedPetList)],
     ];
     for (const [label, first, second, response] of cases) {
       const result = classifyAndExtractResponse(envelope(first, second), 'ListPetsResponse');
@@ -1401,7 +1401,7 @@ describe('review round 1', () => {
       expect(result.response, label).toEqual(response);
       expect(result.itemType, label).toEqual({ kind: 'model', name: 'ListPetsItem' });
       const fields = result.inlineModels.find((m) => m.name === 'ListPetsItem')?.fields.map((f) => f.name);
-      expect(fields, label).toEqual(label === 'nullable last, narrowed' ? ['name', 'text'] : ['name']);
+      expect(fields, label).toEqual(label.endsWith('narrowed') ? ['name', 'text'] : ['name']);
     }
     // Neither side nullable: a plain array, the later items winning.
     const plainResult = classifyAndExtractResponse(envelope(plain({}), plain(pet)), 'ListPetsResponse');
@@ -1824,22 +1824,35 @@ describe('(3) a nullable array is the array it is, however the null is written',
   });
 
   it('keeps the items of a nullable data array when a later allOf branch only constrains it', () => {
-    const result = classifyAndExtractResponse(
-      {
-        allOf: [
-          obj({ data: spellings.oneOfAlone, list_metadata: obj({ after: str }) }),
-          { type: 'object', properties: { data: { type: 'array', minItems: 1 } }, required: ['data'] },
-        ],
-      },
-      'ListPetsResponse',
-    );
+    const constrainedBy = (data: SchemaObject) =>
+      classifyAndExtractResponse(
+        {
+          allOf: [
+            obj({ data: spellings.oneOfAlone, list_metadata: obj({ after: str }) }),
+            { type: 'object', properties: { data }, required: ['data'] },
+          ],
+        },
+        'ListPetsResponse',
+      );
+    const result = constrainedBy({ type: 'array', minItems: 1 });
     expect(result.isPaginated).toBe(true);
-    // The later branch's limit is the array's (#545).
-    expect(result.response).toEqual({
-      kind: 'nullable',
-      inner: { kind: 'array', items: { kind: 'model', name: 'ListPetsItem' }, constraints: { minItems: 1 } },
-    });
+    // The later branch's limit is the array's (#545). The branch is typed `array`, which admits no
+    // `null`, so the merged array admits none (#770: it was nullable for the first branch's sake).
+    const limited: TypeRef = {
+      kind: 'array',
+      items: { kind: 'model', name: 'ListPetsItem' },
+      constraints: { minItems: 1 },
+    };
+    expect(result.response).toEqual(limited);
     expect(result.itemType).toEqual({ kind: 'model', name: 'ListPetsItem' });
+    // A branch that admits `null` too leaves the array its `null`, and one that declares no type
+    // only constrains the array, whatever it admits.
+    for (const data of [{ type: ['array', 'null'], minItems: 1 }, { minItems: 1 }] as SchemaObject[]) {
+      const kept = constrainedBy(data);
+      expect(kept.isPaginated).toBe(true);
+      expect(kept.response).toEqual({ kind: 'nullable', inner: limited });
+      expect(kept.itemType).toEqual({ kind: 'model', name: 'ListPetsItem' });
+    }
   });
 
   it('types the items of every array response body as `<Op>Item`, as a list envelope does', () => {

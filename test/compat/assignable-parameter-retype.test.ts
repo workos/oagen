@@ -2933,10 +2933,15 @@ export declare class PetsClient {
     ]);
   });
 
-  it('leaves a field of a type callers build as #750 weighs it', async () => {
-    // The same retype one level down is a `field_type_changed`, not a parameter's.
-    const sdk = (type: string) => `export interface RequestOptions { timeout?: number }
-export interface RetryRequestOptions extends RequestOptions { maxRetries?: number }
+  it('leaves a field of a type callers build to its own rule, which asks the same of it since #771', async () => {
+    // The same retype one level down is a `field_type_changed`, not a
+    // parameter's: the declared-subtype rule credits it, on a field callers
+    // supply only when the subtype takes what they pass for the old type.
+    const sdk = (
+      type: string,
+      maxRetries = 'maxRetries?: number',
+    ) => `export interface RequestOptions { timeout?: number }
+export interface RetryRequestOptions extends RequestOptions { ${maxRetries} }
 export interface CreatePetOptions { name: string; request?: ${type} }
 export declare class PetsClient { create(options: CreatePetOptions): Promise<string>; }
 `;
@@ -2945,7 +2950,16 @@ export declare class PetsClient { create(options: CreatePetOptions): Promise<str
       nodeSdk(sdk('RequestOptions')),
       nodeSdk(sdk('RetryRequestOptions')),
     );
-    expect(lines(diff)).toEqual(['breaking field_type_changed CreatePetOptions.request']);
+    expect(lines(diff)).toEqual(['soft-risk field_type_changed CreatePetOptions.request']);
+    expect(diff.changes[0].remediation).toContain('narrows to a declared subtype');
+    // A subtype that requires more is breaking there, as it is for the parameter.
+    const required = 'maxRetries: number';
+    const requiring = await compatDiff(
+      nodeExtractor,
+      nodeSdk(sdk('RequestOptions', required)),
+      nodeSdk(sdk('RetryRequestOptions', required)),
+    );
+    expect(lines(requiring.diff)).toEqual(['breaking field_type_changed CreatePetOptions.request']);
   });
 
   it('leaves every other parameter change as it was', async () => {
