@@ -77,8 +77,8 @@ async function compatDiff(extractor: Extractor, oldFiles: Record<string, string>
 }
 
 /** `tsc --strict --noEmit` on one file: the line of each diagnostic. */
-function compile(file: string): number[] {
-  const program = ts.createProgram([file], { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022 });
+function compile(file: string, options: ts.CompilerOptions = {}): number[] {
+  const program = ts.createProgram([file], { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, ...options });
   const source = program.getSourceFile(file)!;
   return program
     .getSemanticDiagnostics(source)
@@ -206,6 +206,28 @@ describe("#772 the issue's SDKs: a field of a returned type that becomes optiona
         remediation: undefined,
         conceptualChangeId: 'chg_field_type_changed_pet.name',
       });
+    }
+  });
+
+  it('reports the same under exactOptionalPropertyTypes, where an optional member is printed without `undefined`', async () => {
+    const exact = { exactOptionalPropertyTypes: true };
+    const sdk = (declaration: string) => ({
+      'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, ...exact }, include: ['src'] }),
+      'src/index.ts': `${declaration}\n${PETS_CLIENT}`,
+      'reader.ts': ISSUE_READER,
+    });
+    const required = 'export interface Pet { id: string; name: string }';
+    for (const optional of [
+      'export interface Pet { id: string; name?: string }',
+      // Under the option this `undefined` is one the SDK wrote, and the classifier compares it.
+      'export interface Pet { id: string; name?: string | undefined }',
+      'export type Pet = { id: string; name?: string };',
+    ]) {
+      const before = optional.startsWith('export type') ? ISSUE_PAIRS.alias[0] : required;
+      const result = await compatDiff(nodeExtractor, sdk(before), sdk(optional));
+      expect(result.lines, optional).toEqual(['breaking field_type_changed Pet.name']);
+      expect(compile(join(result.oldRoot, 'reader.ts'), exact), optional).toEqual([]);
+      expect(compile(join(result.newRoot, 'reader.ts'), exact), optional).toEqual([5]);
     }
   });
 
