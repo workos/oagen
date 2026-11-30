@@ -65,21 +65,24 @@ export function directionOf(index: DirectionIndex | undefined, modelName: string
 export type EnumReadIndex = ReadonlyMap<string, number>;
 
 /**
- * Where the SDK reads each enum of `specs`, and whether closed (#762): the
- * enum's sibling of `buildDirectionIndex`, built from the same response-side
- * seeds (`seedsOf`) and by the same walk (`reach`). The SDK reads what a
- * response returns — a success, error, `default` or range body under any
- * media type the IR types, a response header, a paginated list's items and
- * envelope — and what a webhook or a callback delivers, its payload and its
- * parameters; under each, the walk follows what the IR carries: a model's
- * fields, an array's items, a map's values, a nullable wrapper, a union's
- * variants and the models a discriminator names.
+ * Where the SDK reads each enum of `baseline`, and whether closed (#762):
+ * the enum's sibling of `buildDirectionIndex`, built from the same
+ * response-side seeds (`seedsOf`) and by the same walk (`reach`). The SDK
+ * reads what a response returns — a success, error, `default` or range body
+ * under any media type the IR types, a response header, a paginated list's
+ * items and envelope — and what a webhook or a callback delivers, its
+ * payload and its parameters; under each, the walk follows what the IR
+ * carries: a model's fields, an array's items, a map's values, a nullable
+ * wrapper, a union's variants and the models a discriminator names.
  *
- * Two things part it from a model's direction. A field marked `writeOnly`
- * is not followed (`isRead`): no response carries it, so the enum behind it
- * is one a caller sends. And each document's seeds are walked through that
- * document's own models, so a field one document's model gains or loses is
- * followed in the document that has it.
+ * Two things part it from a model's direction. It is read from the
+ * baseline alone, where `buildDirectionIndex` takes both specs: only a
+ * client built for the old spec can receive a value it has never seen, so
+ * an enum the candidate starts returning, or closes, in the release that
+ * adds a value is not read closed by anyone who could meet that value
+ * unprepared (the closing is a change of its own). And a field marked
+ * `writeOnly` is not followed (`isRead`): no response carries it, so the
+ * enum behind it is one a caller sends.
  *
  * A reference is closed to a value unless the enum sits in a union another
  * alternative of which is a primitive that admits the value
@@ -87,32 +90,21 @@ export type EnumReadIndex = ReadonlyMap<string, number>;
  * every value, and `kind: { anyOf: [{ enum: ['cat', 'dog'] }, { type:
  * 'string' }] }` open to every string. One closed reference is enough: an
  * enum read open in one place and closed in another is closed.
- *
- * Pass both the baseline and the candidate spec, as to
- * `buildDirectionIndex`: an enum read closed in either one is read closed
- * for the whole diff, so a value that arrives in the release that starts
- * returning the enum, or that closes it, is judged as read.
  */
-export function buildEnumReadIndex(...specs: ApiSpec[]): EnumReadIndex {
-  const index = new Map<string, number>();
-  for (const spec of specs) {
-    for (const [name, closed] of reach(seedsOf(spec, isRead).response, modelsByName([spec]), isRead).enums) {
-      index.set(name, (index.get(name) ?? NO_KIND) | closed);
-    }
-  }
-  return index;
+export function buildEnumReadIndex(baseline: ApiSpec): EnumReadIndex {
+  return reach(seedsOf(baseline, isRead).response, modelsByName([baseline]), isRead).enums;
 }
 
 /**
  * Whether the SDK reads `enumName` closed to `value` (#762): at least one
  * reference to the enum on the side the SDK reads — in a response, or in a
- * webhook's or a callback's payload or parameters — in either document the
- * index was built from, admits `value` only as a member of the enum. A
- * client built for the old document then receives a value it has never
- * seen, and the type a regenerated SDK reads that reference as gains a
- * member, so adding `value` is breaking. `false` when every such reference
- * sits beside a primitive that admits `value` already, when only requests
- * take the enum, when nothing reaches it, and without an index.
+ * webhook's or a callback's payload or parameters — in the document the
+ * index was built from, the baseline, admits `value` only as a member of
+ * the enum. A client built for that document then receives a value it has
+ * never seen, and the type a regenerated SDK reads that reference as gains
+ * a member, so adding `value` is breaking. `false` when every such
+ * reference sits beside a primitive that admits `value` already, when only
+ * requests take the enum, when nothing reaches it, and without an index.
  */
 export function readsClosed(index: EnumReadIndex | undefined, enumName: string, value: string | number): boolean {
   return ((index?.get(enumName) ?? NO_KIND) & valueKind(value)) !== NO_KIND;

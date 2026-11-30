@@ -498,9 +498,16 @@ const ROWS: Row[] = [
     old: `${OWNER}\nexport interface Opts$ { owner?: Owner$ }`,
     new: `${OWNER}\n${newOwner}\nexport interface Opts$ { owner?: OwnerB$ }`,
   })),
-  // The value fits and the absence changed: soft-risk needs both questions answered "yes".
-  fork('spelling/made-optional', 'breaking', OPTIONAL, {
+  // A field that turns optional, on a type callers only build: nothing reads
+  // it to find it missing (#765), so the new type alone decides.
+  ...both('spelling/made-optional', (newOwner) => ({
+    new: `${OWNER}\n${newOwner}\nexport interface Opts$ { owner?: OwnerB$ }`,
+  })),
+  // The same on a type that is also returned: the value fits, and its reader
+  // may find it missing. Soft-risk needs both questions answered "yes".
+  fork('spelling/made-optional-and-returned', 'breaking', OPTIONAL, {
     new: `${OWNER}\n${OPTIONAL}\nexport interface Opts$ { owner?: OwnerB$ }`,
+    methods: `get$(): Opts$;\n  ${CREATE}`,
     why: 'absence',
   }),
   fork('spelling/made-nullable', 'breaking', OPTIONAL, {
@@ -658,7 +665,7 @@ describe('#771 TypeScript: the retype of a field against tsc --strict, for every
     const counts: Record<string, number> = {};
     for (const row of ROWS) if (row.why) counts[row.why] = (counts[row.why] ?? 0) + 1;
     expect(counts).toEqual({ 'cannot tell': 5, 'declared subtype': 1, callback: 1, absence: 2, enum: 1 });
-    expect(ROWS).toHaveLength(77);
+    expect(ROWS).toHaveLength(79);
   });
 
   it('gives no hint to a retype it does not downgrade', () => {
