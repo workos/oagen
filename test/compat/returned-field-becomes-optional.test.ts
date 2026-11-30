@@ -91,6 +91,8 @@ const nodeSdk = (source: string, more: Record<string, string> = {}): Record<stri
   'src/index.ts': source,
   ...more,
 });
+/** The time a test that builds several TypeScript programs may take on a loaded machine. */
+const PROGRAMS = 120_000;
 type Side = 'old' | 'new';
 /** `text` in the new SDK, `otherwise` in the old one. */
 const inNew = (side: Side, text: string, otherwise = '') => (side === 'new' ? text : otherwise);
@@ -145,113 +147,137 @@ function issueDiff(pair: string): ReturnType<typeof compatDiff> {
 }
 
 describe("#772 the issue's SDKs: a field of a returned type that becomes optional", () => {
-  it('reports the interface field as a breaking field_type_changed, and compat-diff exits 1', async () => {
-    const result = await issueDiff('interface');
-    expect(result.report).toMatchInlineSnapshot(`
+  it(
+    'reports the interface field as a breaking field_type_changed, and compat-diff exits 1',
+    async () => {
+      const result = await issueDiff('interface');
+      expect(result.report).toMatchInlineSnapshot(`
       "Compat report:
         1 breaking, 0 soft-risk, 0 additive
 
         Breaking:
           [field_type_changed] Pet.name — Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing"
     `);
-    expect(result.exitCode).toBe(1);
-    // The snapshots record the change as the field's optionality, with one type text.
-    const name = (snapshot: CompatSnapshot) => snapshot.symbols.find((sym) => sym.fqName === 'Pet.name')!;
-    expect([name(result.baseline).optional, name(result.candidate).optional]).toEqual([false, true]);
-    expect([name(result.baseline).typeRef, name(result.candidate).typeRef]).toEqual([
-      { name: 'string' },
-      { name: 'string' },
-    ]);
-    // And the reader written for the old SDK no longer compiles.
-    expect(compile(join(result.oldRoot, 'reader.ts'))).toEqual([]);
-    expect(compile(join(result.newRoot, 'reader.ts'))).toEqual([5]);
-  });
+      expect(result.exitCode).toBe(1);
+      // The snapshots record the change as the field's optionality, with one type text.
+      const name = (snapshot: CompatSnapshot) => snapshot.symbols.find((sym) => sym.fqName === 'Pet.name')!;
+      expect([name(result.baseline).optional, name(result.candidate).optional]).toEqual([false, true]);
+      expect([name(result.baseline).typeRef, name(result.candidate).typeRef]).toEqual([
+        { name: 'string' },
+        { name: 'string' },
+      ]);
+      // And the reader written for the old SDK no longer compiles.
+      expect(compile(join(result.oldRoot, 'reader.ts'))).toEqual([]);
+      expect(compile(join(result.newRoot, 'reader.ts'))).toEqual([5]);
+    },
+    PROGRAMS,
+  );
 
-  it('reports the type alias member the same way', async () => {
-    const result = await issueDiff('alias');
-    expect(result.lines).toEqual(['breaking field_type_changed Pet.name']);
-    expect(result.exitCode).toBe(1);
-    expect(compile(join(result.newRoot, 'reader.ts'))).toEqual([5]);
-  });
+  it(
+    'reports the type alias member the same way',
+    async () => {
+      const result = await issueDiff('alias');
+      expect(result.lines).toEqual(['breaking field_type_changed Pet.name']);
+      expect(result.exitCode).toBe(1);
+      expect(compile(join(result.newRoot, 'reader.ts'))).toEqual([5]);
+    },
+    PROGRAMS,
+  );
 
-  it('gives one line in one category for the edit, however the SDK spells it', async () => {
-    for (const pair of Object.keys(ISSUE_PAIRS)) {
-      const result = await issueDiff(pair);
-      expect(result.lines, pair).toEqual(['breaking field_type_changed Pet.name']);
-      expect(result.exitCode, pair).toBe(1);
-      expect(result.diff.summary, pair).toEqual({ breaking: 1, softRisk: 0, additive: 0 });
-      expect(compile(join(result.oldRoot, 'reader.ts')), pair).toEqual([]);
-      expect(compile(join(result.newRoot, 'reader.ts')), pair).toEqual([5]);
-    }
-  });
+  it(
+    'gives one line in one category for the edit, however the SDK spells it',
+    async () => {
+      for (const pair of Object.keys(ISSUE_PAIRS)) {
+        const result = await issueDiff(pair);
+        expect(result.lines, pair).toEqual(['breaking field_type_changed Pet.name']);
+        expect(result.exitCode, pair).toBe(1);
+        expect(result.diff.summary, pair).toEqual({ breaking: 1, softRisk: 0, additive: 0 });
+        expect(compile(join(result.oldRoot, 'reader.ts')), pair).toEqual([]);
+        expect(compile(join(result.newRoot, 'reader.ts')), pair).toEqual([5]);
+      }
+    },
+    PROGRAMS,
+  );
 
-  it('says what changed where the two type texts are one, and leaves the other spellings as they were', async () => {
-    const change = async (pair: string) => {
-      const [{ old, new: now, message, remediation, conceptualChangeId }] = (await issueDiff(pair)).diff.changes;
-      return { old, new: now, message, remediation, conceptualChangeId };
-    };
-    expect(await change('interface')).toEqual({
-      old: { type: 'string', required: 'true' },
-      new: { type: 'string', required: 'false', handedBy: 'PetsClient.get' },
-      message:
-        'Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing',
-      remediation: undefined,
-      conceptualChangeId: 'chg_field_type_changed_pet.name',
-    });
-    for (const pair of ['interface-undefined', 'alias-undefined', 'class']) {
-      expect(await change(pair), pair).toEqual({
-        old: { type: 'string' },
-        new: { type: 'string | undefined' },
-        message: 'Type changed for "Pet.name" from "string" to "string | undefined"',
+  it(
+    'says what changed where the two type texts are one, and leaves the other spellings as they were',
+    async () => {
+      const change = async (pair: string) => {
+        const [{ old, new: now, message, remediation, conceptualChangeId }] = (await issueDiff(pair)).diff.changes;
+        return { old, new: now, message, remediation, conceptualChangeId };
+      };
+      expect(await change('interface')).toEqual({
+        old: { type: 'string', required: 'true' },
+        new: { type: 'string', required: 'false', handedBy: 'PetsClient.get' },
+        message:
+          'Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing',
         remediation: undefined,
         conceptualChangeId: 'chg_field_type_changed_pet.name',
       });
-    }
-  });
-
-  it('reports the same under exactOptionalPropertyTypes, where an optional member is printed without `undefined`', async () => {
-    const exact = { exactOptionalPropertyTypes: true };
-    const sdk = (declaration: string) => ({
-      'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, ...exact }, include: ['src'] }),
-      'src/index.ts': `${declaration}\n${PETS_CLIENT}`,
-      'reader.ts': ISSUE_READER,
-    });
-    const required = 'export interface Pet { id: string; name: string }';
-    for (const optional of [
-      'export interface Pet { id: string; name?: string }',
-      // Under the option this `undefined` is one the SDK wrote, and the classifier compares it.
-      'export interface Pet { id: string; name?: string | undefined }',
-      'export type Pet = { id: string; name?: string };',
-    ]) {
-      const before = optional.startsWith('export type') ? ISSUE_PAIRS.alias[0] : required;
-      const result = await compatDiff(nodeExtractor, sdk(before), sdk(optional));
-      expect(result.lines, optional).toEqual(['breaking field_type_changed Pet.name']);
-      expect(compile(join(result.oldRoot, 'reader.ts'), exact), optional).toEqual([]);
-      expect(compile(join(result.newRoot, 'reader.ts'), exact), optional).toEqual([5]);
-    }
-  });
-
-  it('writes the line into the machine-readable report as any other', async () => {
-    const { diff } = await issueDiff('interface');
-    expect(generateReport(diff, 'node')).toEqual({
-      schemaVersion: '1',
-      language: 'node',
-      summary: { breaking: 1, softRisk: 0, additive: 0 },
-      changes: [
-        {
-          severity: 'breaking',
-          category: 'field_type_changed',
-          symbol: 'Pet.name',
+      for (const pair of ['interface-undefined', 'alias-undefined', 'class']) {
+        expect(await change(pair), pair).toEqual({
+          old: { type: 'string' },
+          new: { type: 'string | undefined' },
+          message: 'Type changed for "Pet.name" from "string" to "string | undefined"',
+          remediation: undefined,
           conceptualChangeId: 'chg_field_type_changed_pet.name',
-          provenance: 'unknown',
-          old: { type: 'string', required: 'true' },
-          new: { type: 'string', required: 'false', handedBy: 'PetsClient.get' },
-          message:
-            'Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing',
-        },
-      ],
-    });
-  });
+        });
+      }
+    },
+    PROGRAMS,
+  );
+
+  it(
+    'reports the same under exactOptionalPropertyTypes, where an optional member is printed without `undefined`',
+    async () => {
+      const exact = { exactOptionalPropertyTypes: true };
+      const sdk = (declaration: string) => ({
+        'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, ...exact }, include: ['src'] }),
+        'src/index.ts': `${declaration}\n${PETS_CLIENT}`,
+        'reader.ts': ISSUE_READER,
+      });
+      const required = 'export interface Pet { id: string; name: string }';
+      for (const optional of [
+        'export interface Pet { id: string; name?: string }',
+        // Under the option this `undefined` is one the SDK wrote, and the classifier compares it.
+        'export interface Pet { id: string; name?: string | undefined }',
+        'export type Pet = { id: string; name?: string };',
+      ]) {
+        const before = optional.startsWith('export type') ? ISSUE_PAIRS.alias[0] : required;
+        const result = await compatDiff(nodeExtractor, sdk(before), sdk(optional));
+        expect(result.lines, optional).toEqual(['breaking field_type_changed Pet.name']);
+        expect(compile(join(result.oldRoot, 'reader.ts'), exact), optional).toEqual([]);
+        expect(compile(join(result.newRoot, 'reader.ts'), exact), optional).toEqual([5]);
+      }
+    },
+    PROGRAMS,
+  );
+
+  it(
+    'writes the line into the machine-readable report as any other',
+    async () => {
+      const { diff } = await issueDiff('interface');
+      expect(generateReport(diff, 'node')).toEqual({
+        schemaVersion: '1',
+        language: 'node',
+        summary: { breaking: 1, softRisk: 0, additive: 0 },
+        changes: [
+          {
+            severity: 'breaking',
+            category: 'field_type_changed',
+            symbol: 'Pet.name',
+            conceptualChangeId: 'chg_field_type_changed_pet.name',
+            provenance: 'unknown',
+            old: { type: 'string', required: 'true' },
+            new: { type: 'string', required: 'false', handedBy: 'PetsClient.get' },
+            message:
+              'Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing',
+          },
+        ],
+      });
+    },
+    PROGRAMS,
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -1206,73 +1232,97 @@ describe('#772 the matrix against tsc --strict: one member that becomes optional
 // ---------------------------------------------------------------------------
 
 describe('#772 beside the other rules', () => {
-  it('gives one line, not two, for a field that is retyped as it becomes optional (#765)', async () => {
-    const sdk = (side: Side) =>
-      nodeSdk(`export interface ErrorBody { message: string }
+  it(
+    'gives one line, not two, for a field that is retyped as it becomes optional (#765)',
+    async () => {
+      const sdk = (side: Side) =>
+        nodeSdk(`export interface ErrorBody { message: string }
 ${inNew(side, 'export interface ErrorBodyWithCode { code?: string; message: string }\n')}export interface Pet { failure${inNew(side, '?: ErrorBodyWithCode', ': ErrorBody')}; detail${inNew(side, '?')}: ErrorBody }
 export declare class PetsClient { get(): Pet; }
 `);
-    const { diff, lines: reported } = await compatDiff(nodeExtractor, sdk('old'), sdk('new'));
-    expect(reported).toEqual(['breaking field_type_changed Pet.detail', 'breaking field_type_changed Pet.failure']);
-    // The retyped one is the classifier's line, with its two texts and no hint.
-    const failure = diff.changes.find((change) => change.symbol === 'Pet.failure')!;
-    expect([failure.old, failure.new, failure.remediation]).toEqual([
-      { type: 'ErrorBody' },
-      { type: 'ErrorBodyWithCode' },
-      undefined,
-    ]);
-  });
+      const { diff, lines: reported } = await compatDiff(nodeExtractor, sdk('old'), sdk('new'));
+      expect(reported).toEqual(['breaking field_type_changed Pet.detail', 'breaking field_type_changed Pet.failure']);
+      // The retyped one is the classifier's line, with its two texts and no hint.
+      const failure = diff.changes.find((change) => change.symbol === 'Pet.failure')!;
+      expect([failure.old, failure.new, failure.remediation]).toEqual([
+        { type: 'ErrorBody' },
+        { type: 'ErrorBodyWithCode' },
+        undefined,
+      ]);
+    },
+    PROGRAMS,
+  );
 
-  it('keeps `field_requiredness_increased` as it is, and reports nothing for the reverse edit on a returned type', async () => {
-    const sdk = (side: Side) =>
-      nodeSdk(`export interface Pet { id: string; name${inNew(side, '', '?')}: string }
+  it(
+    'keeps `field_requiredness_increased` as it is, and reports nothing for the reverse edit on a returned type',
+    async () => {
+      const sdk = (side: Side) =>
+        nodeSdk(`export interface Pet { id: string; name${inNew(side, '', '?')}: string }
 export interface CreatePetOptions { name${inNew(side, '', '?')}: string }
 export declare class PetsClient { get(): Pet; create(options: CreatePetOptions): void; }
 `);
-    expect((await compatDiff(nodeExtractor, sdk('old'), sdk('new'))).lines).toEqual([
-      'breaking field_requiredness_increased CreatePetOptions.name',
-    ]);
-  });
+      expect((await compatDiff(nodeExtractor, sdk('old'), sdk('new'))).lines).toEqual([
+        'breaking field_requiredness_increased CreatePetOptions.name',
+      ]);
+    },
+    PROGRAMS,
+  );
 
-  it('reports a type that is both taken and returned once, in each direction of the edit', async () => {
-    const sdk = (before: string, after: string) => (side: Side) =>
-      nodeSdk(`export interface Pet { id: string; name${inNew(side, after, before)}: string }
+  it(
+    'reports a type that is both taken and returned once, in each direction of the edit',
+    async () => {
+      const sdk = (before: string, after: string) => (side: Side) =>
+        nodeSdk(`export interface Pet { id: string; name${inNew(side, after, before)}: string }
 export declare class PetsClient { update(pet: Pet): Pet; }
 `);
-    const toOptional = sdk('', '?');
-    const toRequired = sdk('?', '');
-    expect((await compatDiff(nodeExtractor, toOptional('old'), toOptional('new'))).lines).toEqual([
-      'breaking field_type_changed Pet.name',
-    ]);
-    expect((await compatDiff(nodeExtractor, toRequired('old'), toRequired('new'))).lines).toEqual([
-      'breaking field_requiredness_increased Pet.name',
-    ]);
-  });
+      const toOptional = sdk('', '?');
+      const toRequired = sdk('?', '');
+      expect((await compatDiff(nodeExtractor, toOptional('old'), toOptional('new'))).lines).toEqual([
+        'breaking field_type_changed Pet.name',
+      ]);
+      expect((await compatDiff(nodeExtractor, toRequired('old'), toRequired('new'))).lines).toEqual([
+        'breaking field_requiredness_increased Pet.name',
+      ]);
+    },
+    PROGRAMS,
+  );
 
-  it('is covered by an approval of the category, as the other spellings are', async () => {
-    const approval = { symbol: 'Pet.name', category: 'field_type_changed' as const, reason: 'Names are optional now.' };
-    for (const pair of Object.keys(ISSUE_PAIRS)) {
-      const { diff } = await issueDiff(pair);
-      expect(unapprovedChanges(diff.changes, [approval], 'node'), pair).toEqual([]);
-    }
-  });
+  it(
+    'is covered by an approval of the category, as the other spellings are',
+    async () => {
+      const approval = {
+        symbol: 'Pet.name',
+        category: 'field_type_changed' as const,
+        reason: 'Names are optional now.',
+      };
+      for (const pair of Object.keys(ISSUE_PAIRS)) {
+        const { diff } = await issueDiff(pair);
+        expect(unapprovedChanges(diff.changes, [approval], 'node'), pair).toEqual([]);
+      }
+    },
+    PROGRAMS,
+  );
 
-  it('reads who reads from the whole baseline where the compared one is a part of it', async () => {
-    const sdk = (side: Side) =>
-      nodeSdk(`export interface Pet { id: string; name${inNew(side, '?')}: string }
+  it(
+    'reads who reads from the whole baseline where the compared one is a part of it',
+    async () => {
+      const sdk = (side: Side) =>
+        nodeSdk(`export interface Pet { id: string; name${inNew(side, '?')}: string }
 export declare class PetsClient { get(): Pet; }
 `);
-    const { baseline, candidate } = await compatDiff(nodeExtractor, sdk('old'), sdk('new'));
-    // The scope `oagen verify` compares may leave the method out and keep the type.
-    const scoped = { ...baseline, symbols: baseline.symbols.filter((sym) => sym.kind !== 'callable') };
-    expect(lines(diffSnapshots(scoped, candidate))).toEqual([]);
-    expect(lines(diffSnapshots(scoped, candidate, undefined, { unscopedBaseline: baseline }))).toEqual([
-      'breaking field_type_changed Pet.name',
-    ]);
-    // A type the scope leaves out is outside the check, whoever returns it.
-    const without = { ...baseline, symbols: baseline.symbols.filter((sym) => !sym.fqName.startsWith('Pet.')) };
-    expect(lines(diffSnapshots(without, candidate, undefined, { unscopedBaseline: baseline }))).toEqual([]);
-  });
+      const { baseline, candidate } = await compatDiff(nodeExtractor, sdk('old'), sdk('new'));
+      // The scope `oagen verify` compares may leave the method out and keep the type.
+      const scoped = { ...baseline, symbols: baseline.symbols.filter((sym) => sym.kind !== 'callable') };
+      expect(lines(diffSnapshots(scoped, candidate))).toEqual([]);
+      expect(lines(diffSnapshots(scoped, candidate, undefined, { unscopedBaseline: baseline }))).toEqual([
+        'breaking field_type_changed Pet.name',
+      ]);
+      // A type the scope leaves out is outside the check, whoever returns it.
+      const without = { ...baseline, symbols: baseline.symbols.filter((sym) => !sym.fqName.startsWith('Pet.')) };
+      expect(lines(diffSnapshots(without, candidate, undefined, { unscopedBaseline: baseline }))).toEqual([]);
+    },
+    PROGRAMS,
+  );
 });
 
 // ---------------------------------------------------------------------------
