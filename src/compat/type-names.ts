@@ -605,6 +605,14 @@ export interface PlacedType extends TakenType {
    * that may be missing.
    */
   beside?: TakenType[];
+  /**
+   * The other members of the intersection the name stands in: the declared
+   * types, each with its part, and the names of the members an object type
+   * written in place requires. `Pet & { name: string }` hands out a `name`
+   * that is there whatever `Pet` says of its own, so a member of the one is
+   * read as declared only where no other requires a member of that name.
+   */
+  amid?: { types: TakenType[]; required: string[] };
 }
 
 /**
@@ -617,7 +625,8 @@ export interface PlacedType extends TakenType {
  * sure to hand whoever holds it, and so reads only what it can place:
  *
  *  - held, as the text itself is: a name alone, the members of a union (each
- *    with the others `beside` it), an array's element and a tuple's, the type
+ *    with the others `beside` it) and the declared types of an intersection
+ *    (each with the others `amid`), an array's element and a tuple's, the type
  *    of a property or an index signature of an object type written in place,
  *    the result of a function type or a signature, the first argument of a
  *    promise or a collection (`handsBackItsArgument`), every argument of a
@@ -634,9 +643,11 @@ export interface PlacedType extends TakenType {
  * generic is left out with all it names (`WritableStream<Pet>`,
  * `Required<Pet>`), and so is everything else this cannot place:
  *
- *  - an intersection, whose members may each say another thing of one
- *    member (`Pet & { name: string }` hands out a `name` that is there
- *    whatever `Pet` says of its own);
+ *  - an intersection any member of which is neither a declared type at its
+ *    top nor an object type written in place with a name for every member
+ *    (`Pet & Promise<Owner>`), and an intersection taken in part. Of one
+ *    that is read, each declared type is placed with the others `amid`
+ *    which it stands, and what the object types hold is not;
  *  - a conditional type, a type predicate, an indexed access
  *    (`Pet["owner"]`), a mapped type's members, a generic function;
  *  - an `Omit` or a `Pick` whose keys the text does not spell, and what
@@ -710,9 +721,8 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
     }
     return;
   }
-  // An intersection's members may each say another thing of one member, and
-  // which of them holds is in none of their names.
-  if (splitTopLevel(trimmed, '&')!.length > 1) return;
+  const operands = splitTopLevel(trimmed, '&')!;
+  if (operands.length > 1) return part === WHOLE_TYPE ? placeIntersection(operands, taken, reader, union) : undefined;
   const group = trimmed.startsWith('(') ? enclosed(trimmed) : undefined;
   if (group !== undefined) return place(group, part, taken, reader, union);
 
@@ -742,6 +752,44 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
     if (handsBackItsArgument(path)) place(written[0], WHOLE_TYPE, taken, reader);
     else if (KEYED_HOLDERS.has(path)) for (const argument of written) place(argument, WHOLE_TYPE, taken, reader);
   }
+}
+
+/**
+ * Reads an intersection. Its members may each say another thing of one
+ * member (`Pet & { name: string }`), so it is read only where each says which
+ * members it has: a declared type at its top, alone or under a wrapper of a
+ * part, or an object type written in place whose every member has a name.
+ * Each declared type is placed with the others it stands amid, for whoever
+ * knows their members to say which of them wins. Anything else among the
+ * members (a union, a function, a generic that holds its argument), and the
+ * intersection places nothing.
+ */
+function placeIntersection(operands: string[], taken: boolean, reader: Placer, union: Union | undefined): void {
+  const scratch: Placer = { placed: [], declares: reader.declares };
+  const types: Union = [];
+  const required: string[] = [];
+  for (const operand of operands) {
+    const text = withoutParentheses(operand);
+    const members = objectTypeMembers(text);
+    if (members !== undefined) {
+      for (const [name, member] of members) if (!member.optional) required.push(name);
+      continue;
+    }
+    if (splitTopLevel(text, '|')?.length !== 1 || splitTopLevel(text, '&')?.length !== 1) return;
+    const placedBefore = scratch.placed.length;
+    const typesBefore = types.length;
+    place(text, WHOLE_TYPE, taken, scratch, types);
+    // One declared type at the top of the member, and nothing placed beside it.
+    const placedNow = types.slice(typesBefore).flat().length;
+    if (types.length !== typesBefore + 1 || placedNow !== scratch.placed.length - placedBefore) return;
+  }
+  for (const member of types) {
+    const amid = { types: types.filter((other) => other !== member).flat(), required };
+    for (const placed of member) placed.amid = amid;
+  }
+  reader.placed.push(...scratch.placed);
+  // Each stands in the union the intersection is a member of as well.
+  union?.push(...types);
 }
 
 /** A text without the parentheses that span it, however many: `((A | B))`

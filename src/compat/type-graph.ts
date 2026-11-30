@@ -35,6 +35,7 @@ import {
   supertypeName,
   typesPlacedIn,
   typesTakenIn,
+  unionMembers,
   withTypeArguments,
   WHOLE_TYPE,
   type PlacedType,
@@ -326,7 +327,7 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *    `PetEvent`, `each(build: () => Pet)` hands them none, and the same holds
  *    for a callback among the members of the options a method takes. A name
  *    the text does not place (under a generic that is not known to hold its
- *    argument, in an intersection, in a conditional type) leads nowhere.
+ *    argument, in a conditional type) leads nowhere.
  *  - A generic the SDK declares is followed through its own declaration: its
  *    type parameters (`typeParameters`) stand for the arguments it is written
  *    with wherever a member, a supertype or its alias text names them. With
@@ -348,10 +349,20 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *    parameter hands callers a `PetEvent`.
  *  - A member read off a union is not one that is sure to be there
  *    (`requiredMember`) where another member of the union may leave one of
- *    that name out: `Pet | Partial<Pet>`, or `Pet | Draft` with a `Draft`
- *    that declares `name?`. Whoever reads it there allows for a missing one
- *    already, and the snapshot does not say which two types a reader can
- *    tell apart.
+ *    that name out and a reader cannot tell the two apart: `Pet |
+ *    Partial<Pet>`, or `Pet | Draft` with a `Draft` that declares `name?`.
+ *    Whoever reads it there allows for a missing one already. Two types are
+ *    told apart where the snapshot records every member of both and the one
+ *    has a member the other has none of the name of (`'id' in value`), or
+ *    the two require one member with no literal in common
+ *    (`value.kind === 'cat'`).
+ *  - A member read off an intersection is as its type declares it only where
+ *    no other member of the intersection requires one of that name:
+ *    `Pet & { name: string }` hands out a `name` that is there whatever `Pet`
+ *    says, `Pet & Tagged` and `Pet & { name?: string }` do not. A member of
+ *    it whose members the snapshot does not record whole (a class, a type
+ *    with an index signature) may require any, so nothing is counted on amid
+ *    one.
  *
  * Only what is reached on the callers' side is in the answer: a type they
  * build is walked for the callbacks it may hold, and is not one they are
@@ -410,8 +421,8 @@ interface Walk {
    * mentions, each going the way the text's own value does (`typesTakenIn`),
    * unless given. A reader may place a name the other way
    * (`PlacedType.taken`), hand on the arguments a declared type is written
-   * with (`PlacedType.arguments`) and say which names stand beside it in a
-   * union (`PlacedType.beside`).
+   * with (`PlacedType.arguments`) and say which names it stands with in a
+   * union or an intersection (`PlacedType.beside`, `PlacedType.amid`).
    */
   read?: (text: string, options: TakenTypesOptions) => Array<TakenType & Partial<PlacedType>>;
   /**
@@ -456,9 +467,9 @@ const MAX_INSTANTIATIONS = 10_000;
  * records as many type parameters, its own texts are read with each
  * parameter standing for its argument (`withTypeArguments`). The type is then
  * walked once for each part and each list of arguments no earlier way covers.
- * Where it says what stands beside a name in a union, a member of the type
- * is not sure to be there through that way if one of those may leave a
- * member of that name out.
+ * Where it says what a name stands with, in a union or an intersection
+ * (`Company`), a member of the type is not sure to be there as declared
+ * through that way if what it stands with says otherwise.
  */
 function reachedFrom(
   types: DeclaredTypes,
@@ -481,7 +492,7 @@ function reachedFrom(
     callable: string,
     across: boolean,
     written?: string[],
-    beside: TakenType[] = [],
+    company: Company = ALONE,
     depth = 0,
   ): void => {
     const type = types.get(name);
@@ -491,15 +502,16 @@ function reachedFrom(
       ways = [];
       reached.set(name, ways);
     }
-    // What stands beside the type in a union can only take from what is
-    // read of it, so a way with nothing beside it covers one with something.
-    const besideKey = beside.map(partKey).sort().join(' | ');
+    // What a type stands with in a union or an intersection can only take
+    // from what is read of it, so a way that reaches it alone covers one that
+    // reaches it in company.
     const alike = (args: string[] | undefined): string => JSON.stringify([name, across, args ?? null]);
     const covered = (args: string[] | undefined): boolean =>
       reachedAlike
         .get(alike(args))
         ?.some(
-          (earlier) => covers(earlier.part, part) && (earlier.besideKey === '' || earlier.besideKey === besideKey),
+          (earlier) =>
+            covers(earlier.part, part) && (earlier.company.key === ALONE.key || earlier.company.key === company.key),
         ) === true;
     // Arguments are followed where the type says which parameter each is for.
     const parameters = written === undefined || type.symbol === undefined ? undefined : typeParametersOf(type.symbol);
@@ -515,7 +527,7 @@ function reachedFrom(
       if (covered(args)) return;
     }
     if (!across && !reachedBy.has(name)) reachedBy.set(name, callable);
-    const next = { name, part, callable, across, arguments: args, beside, besideKey, depth };
+    const next = { name, part, callable, across, arguments: args, company, depth };
     ways.push(next);
     const same = reachedAlike.get(alike(args));
     if (same === undefined) reachedAlike.set(alike(args), [next]);
@@ -540,7 +552,7 @@ function reachedFrom(
     onText?.(text, callable);
     for (const found of read(text, { part, declares, membersRecorded, member })) {
       const at = found.taken === true ? !across : across;
-      arrive(found.name, found.part, callable, at, found.arguments, found.beside, depth);
+      arrive(found.name, found.part, callable, at, found.arguments, companyOf(found), depth);
     }
   };
 
@@ -568,19 +580,56 @@ function reachedFrom(
     }
   }
 
-  // Whether a way hands the member with another type beside it that may
-  // leave a member of that name out: whoever reads the member off the union
-  // allows for a missing one already. Asked of the member's name, whatever
-  // type stands beside: the snapshot does not say which two a reader can tell
-  // apart.
+  // The members a value of a type has, where the snapshot records them all
+  // (`recordedMembers`), asked once for each type.
+  const recorded = new Map<string, ReturnType<typeof recordedMembers>>();
+  const membersOf = (name: string): ReturnType<typeof recordedMembers> => {
+    if (!recorded.has(name)) recorded.set(name, recordedMembers(types, name));
+    return recorded.get(name);
+  };
+  // Whether a reader that holds one of two types of a union can tell that it
+  // holds the first: the first has a member the second has none of the name
+  // of (`'id' in value`), or the two require one member with no literal in
+  // common (`value.kind === 'cat'`). Only where the snapshot records every
+  // member of both, and never of one type in two parts.
+  const toldApart = (way: Reached, other: TakenType): boolean => {
+    const mine = other.name === way.name ? undefined : membersOf(way.name);
+    const theirs = mine === undefined ? undefined : membersOf(other.name);
+    if (mine === undefined || theirs === undefined) return false;
+    for (const [key, member] of mine) {
+      if (!keepsMember(way.part, key)) continue;
+      const twin = keepsMember(other.part, key) ? theirs.get(key) : undefined;
+      if (twin === undefined) return true;
+      const required = !member.optional && !twin.optional && !way.part.optional && !other.part.optional;
+      if (required && shareNoLiteral(member.type, twin.type)) return true;
+    }
+    return false;
+  };
+  // Whether a way hands the member with another type beside it, in a union,
+  // that may leave a member of that name out and that a reader cannot tell
+  // from it: whoever reads the member there allows for a missing one already.
   const mayBeMissingBeside = (way: Reached, name: string): boolean =>
-    way.beside.some(
+    way.company.beside.some(
       (other) =>
         keepsMember(other.part, name) &&
         types
           .get(other.name)
-          ?.members.some((member) => memberName(member) === name && (other.part.optional || member.optional === true)),
+          ?.members.some(
+            (member) => memberName(member) === name && (other.part.optional || member.optional === true),
+          ) &&
+        !toldApart(way, other),
     );
+  // Whether a way hands the member amid another member of an intersection
+  // that requires one of that name, or does not say which members it has:
+  // the member is then there whatever its own type says.
+  const isRequiredAmid = (way: Reached, name: string): boolean =>
+    way.company.required.includes(name) ||
+    way.company.amid.some((other) => {
+      const members = membersOf(other.name);
+      if (members === undefined) return true;
+      const member = keepsMember(other.part, name) ? members.get(name) : undefined;
+      return member !== undefined && !member.optional && !other.part.optional;
+    });
   const through = (member: CompatSymbol, required: boolean): string | undefined => {
     const ways = typeof member.ownerFqName === 'string' ? reached.get(member.ownerFqName) : undefined;
     const name = memberName(member);
@@ -588,7 +637,7 @@ function reachedFrom(
       (way) =>
         !way.across &&
         keepsMember(way.part, name) &&
-        !(required && (way.part.optional || mayBeMissingBeside(way, name))),
+        !(required && (way.part.optional || mayBeMissingBeside(way, name) || isRequiredAmid(way, name))),
     )?.callable;
   };
   return Object.assign(reachedBy, {
@@ -609,12 +658,51 @@ interface Reached {
   /** The arguments the type is written with here, one for each of its type
    *  parameters; undefined where it is reached without any to follow. */
   arguments: string[] | undefined;
-  /** The types that stand beside it in a union here, each with its part, and
-   *  the same as one text to tell two ways apart by. */
-  beside: TakenType[];
-  besideKey: string;
+  /** What it stands with here, in a union or an intersection. */
+  company: Company;
   /** How many declarations its arguments were followed through to get here. */
   depth: number;
+}
+
+/** What a type stands with where a text names it (`PlacedType.beside`,
+ *  `PlacedType.amid`). */
+interface Company {
+  /** The other members of the union, each with its part. */
+  beside: TakenType[];
+  /** The other declared types of the intersection, each with its part. */
+  amid: TakenType[];
+  /** The members the object types of the intersection require, by name. */
+  required: string[];
+  /** All of it as one text, to tell two ways a type is reached apart by. */
+  key: string;
+}
+
+/** A type that stands with nothing. */
+const ALONE: Company = { beside: [], amid: [], required: [], key: '' };
+
+/** What a name stands with, as its reader placed it. */
+function companyOf(found: Partial<PlacedType>): Company {
+  const beside = found.beside ?? [];
+  const amid = found.amid?.types ?? [];
+  const required = found.amid?.required ?? [];
+  if (beside.length === 0 && amid.length === 0 && required.length === 0) return ALONE;
+  const texts = (names: TakenType[]): string[] => names.map(partKey).sort();
+  return { beside, amid, required, key: JSON.stringify([texts(beside), texts(amid), [...required].sort()]) };
+}
+
+/** A literal as a type text writes one: a string in quotes, a number, a boolean. */
+const LITERAL = /^(?:"[^"]*"|'[^']*'|-?\d+(?:\.\d+)?|true|false)$/;
+
+/** Whether two type texts are each a literal or a union of literals, with
+ *  none in common: a value of the one is then never a value of the other. */
+function shareNoLiteral(one: string, other: string): boolean {
+  const first = unionMembers(one);
+  const second = unionMembers(other);
+  if (first === undefined || second === undefined) return false;
+  if (![...first, ...second].every((member) => LITERAL.test(member))) return false;
+  const quoteless = (member: string): string => (member.startsWith("'") ? `"${member.slice(1, -1)}"` : member);
+  const held = new Set(first.map(quoteless));
+  return !second.some((member) => held.has(quoteless(member)));
 }
 
 /** Each type parameter of a declared type with the argument it stands for,

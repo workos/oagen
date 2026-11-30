@@ -308,10 +308,9 @@ const pet = (
 });
 
 const NO_TYPE_PARAMETERS = 'a class records no type parameters, so the snapshot does not say what it does with `Pet%`';
-const NOT_TOLD_APART =
-  'another member of the union declares a member of that name optional, and the snapshot does not say a reader can tell the two apart';
+const NO_OPTIONALITY =
+  "a class's properties carry no optionality, so the snapshot does not say which members the class requires";
 const REQUIRED = '`Required` hands out members that are there whatever the type declares, so it is not read at all';
-const INTERSECTION = 'what an intersection hands out of one member is in none of its names';
 const NO_STATICS = 'the node extractor records no static member of a class';
 const NOT_A_HOLDER = 'a generic of a library that is not known to hold its argument';
 const NO_USE = 'the SDK neither takes the type nor hands it out, so the snapshot shows no reader of it';
@@ -544,15 +543,35 @@ export declare class Client% { get(): Pet%; }
     { typesBreak: false },
   ),
   {
-    name: 'returned in a union with a variant that declares the member optional, told apart by another member',
+    name: 'returned in a union with a variant that declares the member optional, told apart by a literal',
     source: (side) => `export interface Cat% { kind: 'cat'; name${inNew(side, '?')}: string }
 export interface Dog% { kind: 'dog'; name?: string }
 export declare class Client% { get(): Cat% | Dog%; }
 `,
     reader: "const one = client.get();\n  if (one.kind === 'cat') one.name.length;",
     breaks: true,
+    lines: ['breaking field_type_changed Cat%.name'],
+  },
+  pet(
+    'returned in a union with a type that declares the member optional and lacks another member',
+    'get(): Pet% | Nickname%;',
+    "const one = client.get();\n  if ('id' in one) one.name.length;",
+    true,
+    {
+      also: () => 'export interface Nickname% { name?: string }\n',
+      // A `Pet%` is a `Nickname%` as well, so the types let the new SDK pass for the old one.
+      typesBreak: false,
+    },
+  ),
+  {
+    name: 'returned in a union with a variant that declares the member optional and the same literal',
+    source: (side) => `export interface Cat% { kind: 'cat'; name${inNew(side, '?')}: string }
+export interface Kitten% { kind: 'cat'; name?: string }
+export declare class Client% { get(): Cat% | Kitten%; }
+`,
+    reader: 'client.get().name?.length;',
+    breaks: false,
     lines: [],
-    unseen: NOT_TOLD_APART,
   },
   // An intersection's members may each say another thing of one member.
   pet(
@@ -561,9 +580,33 @@ export declare class Client% { get(): Cat% | Dog%; }
     'client.get().name.length;',
     false,
   ),
+  pet(
+    'returned in an intersection that declares the member again, optional',
+    'get(): Pet% & { name?: string };',
+    'client.get().name.length;',
+    true,
+  ),
+  pet(
+    'returned in an intersection with an object type written in place',
+    'get(): Promise<Pet% & { requestId: string }>;',
+    '(await client.get()).name.length;',
+    true,
+  ),
   pet('returned in an intersection with another type', 'get(): Pet% & Tagged%;', 'client.get().name.length;', true, {
     also: () => 'export interface Tagged% { tag: string }\n',
-    unseen: INTERSECTION,
+  }),
+  pet(
+    'returned in an intersection with a type that requires the member',
+    'get(): Pet% & Named%;',
+    'client.get().name.length;',
+    false,
+    {
+      also: () => 'export interface Named% { name: string }\n',
+    },
+  ),
+  pet('returned in an intersection with a class', 'get(): Pet% & Stamp%;', 'client.get().name.length;', true, {
+    also: () => 'export declare class Stamp% { at: string; }\n',
+    unseen: NO_OPTIONALITY,
   }),
   pet('returned in a tuple', 'pair(): [Pet%, string];', 'client.pair()[0].name.length;', true),
   pet('returned in an object type written in place', 'get(): { pet: Pet%; };', 'client.get().pet.name.length;', true),
@@ -1145,11 +1188,7 @@ describe('#772 the matrix against tsc --strict: one member that becomes optional
   it('misses a reader that no longer compiles only where the snapshot does not show it, each row with its reason', () => {
     const missed = matrix.rows.filter((entry) => entry.readerBreaks && !entry.reportsBreak);
     expect(missed.map((entry) => [entry.row.name, entry.row.unseen])).toEqual([
-      [
-        'returned in a union with a variant that declares the member optional, told apart by another member',
-        NOT_TOLD_APART,
-      ],
-      ['returned in an intersection with another type', INTERSECTION],
+      ['returned in an intersection with a class', NO_OPTIONALITY],
       ['returned by a static method', NO_STATICS],
       ['returned in a generic class', NO_TYPE_PARAMETERS],
       ['returned in a generic of a library', NOT_A_HOLDER],
@@ -1483,6 +1522,9 @@ export type Handler%<T> = (event: T) => void;
 export type Maker%<T> = () => T;
 export type Maybe%<T> = T | null;
 export declare class Paged%<T> { data: T[]; }
+export interface Named% { name: string }
+export interface Tagged% { tag: string }
+export interface Draft% { id?: string; name?: string }
 `;
 
 /** Ways a type text is written around `Pet%`. */
@@ -1491,7 +1533,11 @@ const WRITTEN: [name: string, write: (type: string) => string][] = [
   ['T | null', (type) => `${type} | null`],
   ['T | Partial<T>', (type) => `${type} | Partial<${type}>`],
   ['T & { name: string }', (type) => `${type} & { name: string }`],
+  ['T & { name?: string }', (type) => `${type} & { name?: string }`],
   ['T & { tag: string }', (type) => `${type} & { tag: string }`],
+  ['T & Named', (type) => `${type} & Named%`],
+  ['T & Tagged', (type) => `${type} & Tagged%`],
+  ['T | Draft', (type) => `${type} | Draft%`],
   ['T[]', (type) => `${type}[]`],
   ['[T, string]', (type) => `[${type}, string]`],
   ['{ value: T }', (type) => `{ value: ${type} }`],
@@ -1621,7 +1667,11 @@ describe('#772 every place a type text stands, every way it is written: no line 
         "R R . R . R . R  T | null",
         ". . . . . . . .  T | Partial<T>",
         ". . . . . . . .  T & { name: string }",
-        "m m . m . m . m  T & { tag: string }",
+        "R R . R . R . R  T & { name?: string }",
+        "R R . R . R . R  T & { tag: string }",
+        ". . . . . . . .  T & Named",
+        "R R . R . R . R  T & Tagged",
+        ". . . . . . . .  T | Draft",
         "R R . R . R . R  T[]",
         "R R . R . R . R  [T, string]",
         "R R . R . R . R  { value: T }",
