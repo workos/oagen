@@ -883,19 +883,40 @@ describe.each(['3.1.0', '3.0.3'])(
           expect(reading('Missing')).toBe('unwrapped');
         });
 
-        it('leaves a `$ref` under a union of one, under a nullable wrapper and as a member as the base read it', async () => {
+        it('adds the list to a `$ref` to a nullable wrapper under a union of one, under a wrapper and as a member (#768)', async () => {
           // None is a `$ref` variant of a union of two or more: each asks the component as a `$ref` member's
-          // is asked (`contributesProperties`, which reads no union), on the base and here alike.
-          const schemas = { Reached: { oneOf: [owner, nullVariant] } };
-          const before: Array<[Doc, string]> = [
-            [{ allOf: [{ oneOf: [ref('Reached')] }], ...named }, '(nullable<Reached>)'],
-            [{ allOf: [{ oneOf: [ref('Reached'), nullVariant] }], ...named }, 'nullable<Reached>'],
-            [{ allOf: [ref('Reached')], ...named }, 'nullable<Reached>'],
+          // is asked (`contributesProperties`). #768: that walk follows a nullable `oneOf`/`anyOf` wrapper to
+          // the one variant it wraps, as it always followed the type-list spelling of the same component, so
+          // the list adds to the object `Reached` wraps and the schema is the merged model, in both
+          // spellings. (The walk read no union, and each of the three dropped the list and merged nothing:
+          // `(nullable<Reached>)`, `nullable<Reached>` and `nullable<Reached>`.)
+          const rows: Array<[string, Doc]> = [
+            ['under a union of one', { allOf: [{ oneOf: [ref('Reached')] }], ...named }],
+            ['under a nullable wrapper', { allOf: [{ oneOf: [ref('Reached'), nullVariant] }], ...named }],
+            ['as the member', { allOf: [ref('Reached')], ...named }],
           ];
-          for (const [schema, type] of before) {
-            const beside = await reached(schemas, schema);
-            expect(beside.type, JSON.stringify(schema)).toBe(type);
-            expect(beside.merged, JSON.stringify(schema)).toEqual([]);
+          const read = async (schemas: Record<string, unknown>): Promise<string> => {
+            const lines: string[] = [];
+            for (const [label, schema] of rows) {
+              const beside = await reached(schemas, schema);
+              lines.push(`${label}: ${beside.type} ${beside.merged.join(', ')}`);
+            }
+            return lines.join('\n');
+          };
+          const union = await read({ Reached: { oneOf: [owner, nullVariant] } });
+          expect(union).toMatchInlineSnapshot(`
+            "under a union of one: PetContact PetContact { name: string }
+            under a nullable wrapper: nullable<PetContact> PetContact { name: string }
+            as the member: nullable<PetContact> PetContact { name: string }"
+          `);
+          const typeList = openapi === '3.0.3' ? { ...owner, nullable: true } : { ...owner, type: ['object', 'null'] };
+          expect(await read({ Reached: typeList })).toBe(union);
+          // A component that is a union of several variants is no wrapper: the walk reads it no more than
+          // it did, and the list is dropped, as on the base.
+          const several = { Reached: { oneOf: [owner, object({ other: str })] } };
+          for (const [label, schema] of rows.slice(1)) {
+            const beside = await reached(several, schema);
+            expect(beside.merged, label).toEqual([]);
           }
         });
       });

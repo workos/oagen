@@ -1903,10 +1903,12 @@ function loneUnionVariant(schema: SchemaObject): SchemaObject | undefined {
  * `isArraySchema`, the one test every site makes. So a list envelope's data
  * array, an array response body and an `allOf`-merged array property are
  * arrays here whatever wrapper they wear, as `schemaToTypeRef` types them
- * `nullable<array<…>>`. A `$ref` is a reference and is not looked through:
- * a `$ref` to an array component is typed as the array the component
- * declares by `schemaToTypeRef` itself, with the items the component pass
- * built (`isArrayComponentRef` says whether a property is one), a pointer
+ * `nullable<array<…>>`. A `$ref` is a reference and is not looked through
+ * (`namedArraySchemaOf` looks, for the one reader that conjoins two
+ * declarations of a property): a `$ref` to an array component is typed as
+ * the array the component declares by `schemaToTypeRef` itself, with the
+ * items the component pass built (`isArrayComponentRef` says whether a
+ * property is one), a pointer
  * deeper into a component is settled to the array the schema it lands on
  * is typed as (`isArrayPointerRef` says whether a property is one; #609),
  * and the explicit `dataPath` walk (`resolveBareSchema`) is the one place
@@ -1917,6 +1919,46 @@ export function arraySchemaOf(schema: SchemaObject): SchemaObject | undefined {
   if (isArraySchema(bare)) return bare;
   const member = allOfReadAsMember(bare);
   return member && arraySchemaOf(member);
+}
+
+/**
+ * The array schema `schema` names, where `arraySchemaOf` stops at a `$ref`:
+ * the array the schema its `$ref` leads to is — an array component (`{
+ * $ref: Tags }` over `Tags: { type: 'array', items: { $ref: Tag } }`), an
+ * alias of one at every hop of a chain, or the schema a JSON Pointer
+ * deeper into a component lands on (`componentSchemaOf`) — read through
+ * the wrappers `arraySchemaOf` reads through, on the declaration and on
+ * each schema on the way: a nullable wrapper of any spelling
+ * (`unwrapNullableSchema`) and an `allOf` read as one member
+ * (`allOfReadAsMember`), so `{ anyOf: [{ $ref: Tags }, { type: 'null' }]
+ * }` and `{ allOf: [{ $ref: Tags }] }` name what `{ $ref: Tags }` names.
+ * The array is one that declares `items`, as an array component is
+ * (`isArrayComponentSchema`): a component written `{ type: 'array' }` is
+ * the fieldless model it always was, and a `$ref` to it a reference to
+ * that model. `undefined` for an array written in place, which
+ * `arraySchemaOf` answers for, and for a `$ref` that leads to no such
+ * array: one to a component whose type list names another type beside
+ * `array`, which is a union (#730), to any other component, to nothing,
+ * or back to a schema already read.
+ *
+ * Read from the document alone, never from the array components' plans
+ * (`isArrayComponentRef`), which are decided after the first declarations
+ * are combined: the one reader that asks, the conjunction of two arrays
+ * declared for one property (`conjoinTypedDeclarations`; workos/oagen#768),
+ * keeps what it combines per document. A schema on the way that a reader
+ * could not read as written (`isReadableSchema`) names nothing.
+ */
+export function namedArraySchemaOf(schema: SchemaObject): SchemaObject | undefined {
+  const seen = new Set<SchemaObject>();
+  const read = (s: unknown, named: boolean): SchemaObject | undefined => {
+    if (!isSchemaObject(s) || seen.has(s) || !isReadableSchema(s)) return undefined;
+    seen.add(s);
+    const bare = unwrapNullableSchema(s);
+    if (bare.$ref !== undefined) return read(componentSchemaOf(bare.$ref), true);
+    if (isArraySchema(bare)) return named && bare.items !== undefined ? bare : undefined;
+    return read(allOfReadAsMember(bare), named);
+  };
+  return read(schema, false);
 }
 
 /**

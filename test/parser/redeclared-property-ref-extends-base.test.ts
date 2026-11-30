@@ -418,9 +418,15 @@ describe('#733 `extendsComponent`: a component already is another it reaches thr
     }
   });
 
-  it('follows no union, no `not`, no property, no items and no map values', () => {
-    for (const name of ['Either', 'One', 'Maybe', 'MaybeAlias', 'OneOfAlias', 'NotTag', 'HasTag', 'Tags', 'TagMap']) {
+  it('follows no union but a nullable wrapper (#768), no `not`, no property, no items and no map values', () => {
+    for (const name of ['Either', 'One', 'OneOfAlias', 'NotTag', 'HasTag', 'Tags', 'TagMap']) {
       expect(extended(name, 'Tag'), name).toBe(false);
+      expect(extended('Tag', name), name).toBe(false);
+    }
+    // #768: a nullable `oneOf`/`anyOf` wrapper is, `null` apart, the variant it wraps, as the type-list
+    // spelling of the same component (`Loose`, above) always was. Each of these answered no.
+    for (const name of ['Maybe', 'MaybeAlias']) {
+      expect(extended(name, 'Tag'), name).toBe(true);
       expect(extended('Tag', name), name).toBe(false);
     }
   });
@@ -808,8 +814,6 @@ describe('#733 an inline `allOf` of two `$ref`s, one to a component the other al
           ['two aliases of one component, the other first', all(ref('OtherAlias'), ref('TagAlias')), schemas],
           ['the wider under a union of two', all(ref('Tag'), ref('Either')), schemas],
           ['the wider under a union of one', all(ref('Tag'), ref('One')), schemas],
-          ['the wider under a nullable wrapper', all(ref('Tag'), ref('Maybe')), schemas],
-          ['a nullable alias of the wider', all(ref('Tag'), ref('MaybeAlias')), schemas],
           ['the wider under a `not`', all(ref('Tag'), ref('NotTag')), schemas],
           ['two components that reach each other', all(ref('A'), ref('B')), schemas],
         ]),
@@ -819,10 +823,38 @@ describe('#733 an inline `allOf` of two `$ref`s, one to a component the other al
         two aliases of one component, the other first: HolderTag { label?, color }
         the wider under a union of two: HolderTag { label, color, other? }
         the wider under a union of one: HolderTag { label, color }
-        the wider under a nullable wrapper: HolderTag { label, color }
-        a nullable alias of the wider: HolderTag { label?, color }
         the wider under a \`not\`: HolderTag { label?, color, a? }
         two components that reach each other: HolderTag { b?, a? }"
+      `);
+      // #768: the two rows this table held for a nullable wrapper are no merge any more. A component that
+      // is one (`MaybeAlias`), or writes one as a member (`Maybe`), is, `null` apart, the `Tag` it wraps, as
+      // the type-list spelling of each always was (`Loose`, `LooseMember`): `Tag` adds nothing beside it.
+      const loose = {
+        ...schemas,
+        LooseMember: all(
+          openapi === '3.0.3'
+            ? { type: 'object', nullable: true, allOf: [ref('Tag')] }
+            : { type: ['object', 'null'], allOf: [ref('Tag')] },
+          { required: ['label'] },
+        ),
+        Loose:
+          openapi === '3.0.3'
+            ? { type: 'object', nullable: true, allOf: [ref('Tag')] }
+            : { type: ['object', 'null'], allOf: [ref('Tag')] },
+      };
+      expect(
+        await table(openapi, [
+          // Each was `HolderTag { label, color }` and `HolderTag { label?, color }`.
+          ['the wider under a nullable wrapper', all(ref('Tag'), ref('Maybe')), schemas],
+          ['a nullable alias of the wider', all(ref('Tag'), ref('MaybeAlias')), schemas],
+          ['the same under a nullable `type` beside an `allOf`', all(ref('Tag'), ref('LooseMember')), loose],
+          ['a nullable `type` beside an `allOf` of the wider', all(ref('Tag'), ref('Loose')), loose],
+        ]),
+      ).toMatchInlineSnapshot(`
+        "the wider under a nullable wrapper: Maybe
+        a nullable alias of the wider: MaybeAlias
+        the same under a nullable \`type\` beside an \`allOf\`: LooseMember
+        a nullable \`type\` beside an \`allOf\` of the wider: Loose"
       `);
     });
 

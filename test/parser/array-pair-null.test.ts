@@ -788,8 +788,9 @@ describe('#770 pairs the fix does not move', () => {
         typeList(array()),
         { type: ['array', 'string'], items: ref('Tag') },
       ],
-      // A `$ref` to an array component is a reference and no array to conjoin (#768): the pair
-      // keeps the first as written, its `null` included, whatever the component admits.
+      // #768: a `$ref` to an array component is conjoined as the array it names, so these three pairs
+      // admit `null` only when both declarations do, as two arrays written in place. (They kept the first
+      // as written, its `null` included: `Tag[] | null / Tag[]`.)
       ['an array beside a `$ref` to an array component', typeList(array()), ref('Tags'), { Tags: array() }],
       [
         'a `$ref` to a nullable array component beside an array',
@@ -811,7 +812,7 @@ describe('#770 pairs the fix does not move', () => {
       const back = await tagsType(redeclared('3.1.0', second, first, { schemas }));
       lines.push(`${label}: ${forth} / ${back}`);
     }
-    // Each line: the nullable declaration first / second. All as on the base.
+    // Each line: the nullable declaration first / second. All as on the base, but the last three (#768).
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "two maps: Record<string, Tag> / Record<string, Tag>
       two inline objects: PetOutputTags / PetOutputTags
@@ -821,9 +822,9 @@ describe('#770 pairs the fix does not move', () => {
       an array beside a union of one variant, which is no wrapper: Tag[] | null / (Tag[])
       an array beside a union of two arrays and \`null\`: Tag[] | null / (Tag[] | string[]) | null
       an array beside a type list naming another type: Tag[] | null / (Tag[] | string)
-      an array beside a \`$ref\` to an array component: Tag[] | null / Tag[]
-      a \`$ref\` to a nullable array component beside an array: Tag[] | null / Tag[]
-      two \`$ref\`s to array components: Tag[] | null / Tag[]"
+      an array beside a \`$ref\` to an array component: Tag[] / Tag[]
+      a \`$ref\` to a nullable array component beside an array: Tag[] / Tag[]
+      two \`$ref\`s to array components: Tag[] / Tag[]"
     `);
   });
 
