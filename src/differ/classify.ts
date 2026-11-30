@@ -37,11 +37,12 @@ export function constraintsDetails(
 
 /**
  * A value an enum gains, classified by who has to take it in (#762):
- * breaking where the SDK reads the enum closed to the value (`readClosed`,
- * from `readsClosed`: a response returns it, or a webhook or a callback
- * delivers it), since a client built for the old document receives a value
- * it has never seen and the type a regenerated SDK reads it as gains a
- * member, so a `switch` that covered every member no longer does; the entry
+ * breaking where the SDK reads the enum closed to the value in the old
+ * document (`readClosed`, from `readsClosed`: a response returns it, or a
+ * webhook or a callback delivers it), since a client built for that
+ * document receives a value it has never seen and the type a regenerated
+ * SDK reads it as gains a member, so a `switch` that covered every member
+ * no longer does; the entry
  * then says `closed where the SDK reads it` in its `details`, as a required
  * `field-added` softened by its direction says `required on a
  * response-only model`. Additive otherwise, with no `details`: a caller may
