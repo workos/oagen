@@ -47,6 +47,7 @@ interface CompatSymbol {
   unlistedMembers?: string[]; // such a type: what more, each member as a text
   typeParameters?: string[]; // a type: the names of the type parameters its declaration takes
   aliasOf?: string; // a type alias: the type text it stands for
+  localNames?: Record<string, string | null>; // a field or a type: the names its type texts use that the SDK declares and the snapshot does not record
   sourceFile?: string;
 }
 ```
@@ -76,7 +77,7 @@ interface CompatSymbol {
 
 ### Types and Their Members
 
-A type is a symbol other symbols name as their owner (`ownerFqName`). An interface, a model class and a type alias are each an `alias` symbol; a service class is a `service_accessor`. Seven keys say what the snapshot keeps about a type, beside its name:
+A type is a symbol other symbols name as their owner (`ownerFqName`). An interface, a model class and a type alias are each an `alias` symbol; a service class is a `service_accessor`. Eight keys say what the snapshot keeps about a type, beside its name:
 
 | Key                  | On                                | Holds                                                                                                        |
 | -------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -87,8 +88,9 @@ A type is a symbol other symbols name as their owner (`ownerFqName`). An interfa
 | `typeParameters`     | a type that takes type parameters | their names, in the order the declaration takes them                                                         |
 | `aliasOf`            | a type alias                      | the type text the alias stands for, as the extractor recorded it                                             |
 | `resolvedType`       | a `field`                         | the member's type as the extractor's checker resolves it, where `typeRef.name` reads otherwise               |
+| `localNames`         | a `field`, a type, a parameter    | the names its type texts use that the SDK declares itself and the snapshot does not record, each with a text |
 
-Each is left out where it does not apply or is not known, never written as `null`.
+Each is left out where it does not apply or is not known, never written as `null`. (A name inside `localNames` may hold `null`: the name is listed, and the extractor has no text for it.)
 
 **Members.** An interface's fields, a model class's fields and the members of a type alias that names an object shape are all `field` symbols under the type, each with its `typeRef` and its `optional`:
 
@@ -136,11 +138,58 @@ Where the surface cannot tell which fields may be left out and would only write 
 
 **Type parameters.** `typeParameters` names the type parameters a declaration takes, in order: `["T", "Cursor"]` for `Page<T, Cursor = string>`. The `nodeExtractor` writes it on every interface and type alias that takes some, and leaves it out of one that takes none; the other extractors write no key. A constraint and a default are not recorded. Neither changes which type an instantiation written with every argument stands for, and the checker prints every argument, so a default that changed shows in each text that used it. The order does: after `Page<T, Cursor>` becomes `Page<Cursor, T>`, the text `Page<Pet, string>` hands `Pet` to another parameter and no field of `Page` reads differently. The differ compares the list where it compares two declarations of one name, and takes a type handed type arguments in angle brackets for one type only where both snapshots name its parameters.
 
+**Local names.** A type text says a name, and the snapshot declares only the types the SDK's entry point exports. A text may as well name what the SDK declares for itself: a type parameter of the method or of its class, an interface a module does not export, a member of a namespace. `localNames` lists those names on whatever carries the text, each with what it stands for as a text, or with `null` where no text says all of it:
+
+```ts
+interface Filter {
+  species: string;
+}
+export declare class PetsClient<C extends string> {
+  list<T extends Filter>(filter: T, cursor: C): Promise<void>;
+}
+```
+
+```jsonc
+{
+  "id": "method:PetsClient.list",
+  "kind": "callable",
+  "parameters": [
+    {
+      "publicName": "filter",
+      "type": { "name": "T" },
+      "localNames": {
+        "Filter": "interface Filter {\n    species: string;\n}",
+        "T": "<T extends Filter>",
+      },
+    },
+    {
+      "publicName": "cursor",
+      "type": { "name": "C" },
+      "localNames": { "C": "class <C extends string>" },
+    },
+  ],
+}
+```
+
+The key stands on a parameter for its type, on a `field` for its `typeRef.name` and `resolvedType`, and on a type's own symbol for its `extends`, its `unlistedMembers` and its `aliasOf`. It is left out where the texts use no such name, so a snapshot of an SDK that exports every type it names, takes no type parameter on a method or a class and has no type text the checker could not print whole has none. The `nodeExtractor` writes it; the other extractors do not look and write no key. What it lists:
+
+| A name the text uses                                                                                                                                                | Is listed with                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a type parameter in scope where a parameter is declared: the callable's own, its class's (on a parameter only)                                                      | the whole list that declares it, as written, with the kind of declaration in front where it is not a signature's: `<T extends string, U = T>`, `class <C extends string>` |
+| an interface, a type alias, an enum or a variable the snapshot does not record, at the top of a module or of a namespace                                            | its declaration, printed without comments and laid out one way (a variable's whole statement: `export const Kind = { A: 'a' } as const;`)                                 |
+| a class, a namespace, a function, a declaration inside a function, an import that stands for a declaration of the SDK under another name                            | `null`                                                                                                                                                                    |
+| any word of a text that is not one type: one the type checker cut short (`"a" \| "b" \| ... 34 more ... \| "z"`), a class with no name at all (`(Anonymous class)`) | `null`: what a word of such a text is, a type or a member's name, is not told apart, and the differ takes the text for no type                                            |
+| a global, a type of another package, a type the snapshot records under that name, the type's own type parameter (see `typeParameters`)                              | not listed                                                                                                                                                                |
+
+A name is listed by what the SDK's own source files declare under it, wherever they do: the type checker prints a type by its name alone (a member of a namespace without the namespace), so a name two modules each declare for themselves has both declarations for its text, sorted and one to a line. The names a listed text uses are listed beside it in turn, so that a reader can follow `<T extends Filter>` to `Filter`. A snapshot records a declaration under the name its symbol has, so `export default interface Pet` (recorded under `default`) and a namespace merged with an exported class are listed too.
+
+The differ reads the key for one thing: a name that stands on both sides of a retyped parameter and that neither snapshot declares is the SDK's own when a symbol lists it, and is then taken for one type only when both list it with the same text (see [Compatibility Policy → A parameter retyped to a type that takes every old argument](compatibility-policy.md#a-parameter-retyped-to-a-type-that-takes-every-old-argument)). A change of it is not reported.
+
 **Which types callers build.** A snapshot records no direction, so the differ tells one this way: a type is one callers build when it is reachable from the type of a parameter of a callable or a constructor, through the types of its members, its supertypes and the text a type alias stands for. Each type text is read for every name it mentions (a union's members, an array's element, a generic's arguments), except the argument of `Partial<…>` and `Pick<…>`, which take the required members off it. A type that is both taken and returned counts as taken. The types are read from the baseline: the callers that exist today call its callables. Where `oagen verify` compares a baseline scoped to what the spec derives (`--scope spec-only`), which of the compared types callers build is read from the whole baseline (a method the scope leaves out still takes its options), and so is which fields the SDK already has: a field the scope leaves out of the comparison is not taken for one the candidate added. A type the scope leaves out stays outside the check, whoever takes it. An extractor that records no parameter types (Elixir's and Ruby's record each as `any` or `Object`) names no type a callable takes, so no field is reported as newly required there.
 
-**Snapshots written before these keys.** `schemaVersion` stays `"1"`: every key above is optional, and a reader that does not know one ignores it. The differ reads each only where it is defined. A baseline without `optional` cannot show a field that became required, does not say what its types require of the callers that build them (so a schema fork or a rename of a field callers supply is not credited against it: see [Compatibility Policy → A retype of a field callers supply](compatibility-policy.md#a-retype-of-a-field-callers-supply)), and its fields are compared by `typeRef.name`, never by `resolvedType`; a baseline without `extends` credits no supertype (the candidate's own `extends` is what a retype is judged by); a type without `hasUnlistedMembers` is not weighed field by field, and one with members no field lists and no `unlistedMembers` is not taken for the same type on both sides of a retyped parameter, nor is a type handed type arguments without `typeParameters`. The same holds for `policies.parameterTypesAreStructural`: a baseline whose `policies` lack it has every retyped parameter reported as it was before the key existed. The members of a type alias are compared only when both snapshots record them: against an alias the other snapshot records by name alone, they are neither added nor removed, so a baseline written before aliases carried members reports nothing new against a candidate extracted from the same sources.
+**Snapshots written before these keys.** `schemaVersion` stays `"1"`: every key above is optional, and a reader that does not know one ignores it. The differ reads each only where it is defined. A baseline without `optional` cannot show a field that became required, does not say what its types require of the callers that build them (so a schema fork or a rename of a field callers supply is not credited against it: see [Compatibility Policy → A retype of a field callers supply](compatibility-policy.md#a-retype-of-a-field-callers-supply)), and its fields are compared by `typeRef.name`, never by `resolvedType`; a baseline without `extends` credits no supertype (the candidate's own `extends` is what a retype is judged by); a type without `hasUnlistedMembers` is not weighed field by field, and one with members no field lists and no `unlistedMembers` is not taken for the same type on both sides of a retyped parameter, nor is a type handed type arguments without `typeParameters`. The same holds for `policies.parameterTypesAreStructural`: a baseline whose `policies` lack it has every retyped parameter reported as it was before the key existed. `localNames` is the one key the differ reads where a single snapshot has it: two snapshots without it take a name neither declares for one type, as before the key existed, and a name one of them lists is not one type until the other lists it with the same text. So a baseline written before the key keeps a retype over a type parameter or an unexported type `breaking` against a candidate written since, whether that name changed or not, until the baseline is extracted again. The members of a type alias are compared only when both snapshots record them: against an alias the other snapshot records by name alone, they are neither added nor removed, so a baseline written before aliases carried members reports nothing new against a candidate extracted from the same sources.
 
-**Which types callers may read.** The same walk, started from what the SDK hands its callers (`outputTypes` in `src/compat/type-graph.ts`): what a callable returns, the type of a class's property, and what a parameter may hand back, which is every type text met on the way from a parameter that has a function type or a signature in it (`(event: PetEvent) => void`) or a generic that is not known to only hold its argument (`Handler<PetEvent>`; known are a promise, a collection, `Partial`, `Pick`, `Omit` and the wrappers that say "or no value", each unless the SDK declares a type of that name itself), and every member no field lists (`unlistedMembers`) whose text is one of those: a call signature, not an index signature over a plain type. From a type it goes on through its members' types, the members no field lists, its supertypes and the text an alias stands for, and a part is read as a part: `Omit<Pet, 'failure'>` hands no `failure`, `Partial<Pet>` no member that is sure to be there. It also starts from every type neither walk would otherwise reach: an exported type the SDK neither takes nor hands out (a webhook's payload) is read by code the snapshot does not show, with every type it is built from. It errs on the side of "read": a type that is here may be one callers only write (a callback's result), and a type that is not here is one a callable takes and nothing reads, one callers only build. What the methods of a class take is not read, whoever takes the class: a caller that overrides one (a listener written as a subclass, a test double) is not told from one that calls it. The differ reads it for one thing: a retyped field that becomes optional keeps its downgrade only on a type callers only build (see [Compatibility Policy → A retype that also changes when the value may be absent](compatibility-policy.md#a-retype-that-also-changes-when-the-value-may-be-absent)).
+**Which types callers may read.** The same walk, started from what the SDK hands its callers (`outputTypes` in `src/compat/type-graph.ts`): what a callable returns, the type of a class's property, and what a parameter may hand back, which is every type text met on the way from a parameter that has a function type or a signature in it (`(event: PetEvent) => void`) or a generic that is not known to only hold its argument (`Handler<PetEvent>`; known are a promise, a collection, `Partial`, `Pick`, `Omit` and the wrappers that say "or no value", each unless the SDK declares a type of that name itself), and every member no field lists (`unlistedMembers`) whose text is one of those: a call signature, not an index signature over a plain type. From a type it goes on through its members' types, the members no field lists, its supertypes and the text an alias stands for, and a part is read as a part: `Omit<Pet, 'failure'>` hands no `failure`, `Partial<Pet>` no member that is sure to be there. It also starts from every type neither walk would otherwise reach: an exported type the SDK neither takes nor hands out (a webhook's payload) is read by code the snapshot does not show, with every type it is built from. It errs on the side of "read": a type that is here may be one callers only write (a callback's result), and a type that is not here is one a callable takes and nothing reads, one callers only build. What the methods of a class take is not read, whoever takes the class: a caller that overrides one (a listener written as a subclass, a test double) is not told from one that calls it. The differ reads it for one thing: a retyped field that becomes optional keeps its downgrade only on a type callers only build (see [Compatibility Policy → A retype that also changes when the value may be absent](compatibility-policy.md#a-retype-that-also-changes-when-the-value-may-be-absent)). And for a second, asked of a member that is handed back in any part, required or not: the schema fork of a field is asked what the new type's kept fields hand a reader unless callers only build the field's type (see [Compatibility Policy → A schema fork that keeps a field under another type](compatibility-policy.md#a-schema-fork-that-keeps-a-field-under-another-type)).
 
 **Which of a type's members callers supply.** Of a type callers build, they supply the members the parameter takes. The argument of a `Partial<…>` or a `Pick<…>`, and of an `Omit<…>` as well, is read for the part of the type it takes: `Omit<Owner, 'ownerId'>` takes `Owner` without the members it lists, `Pick<Owner, 'name'>` only the ones it lists, and `Partial<Owner>` every member with none of them required. A field counts as one callers supply when at least one way from a parameter to its type keeps it, so `create(options: Omit<Owner, 'ownerId'>)` does not make `Owner.ownerId` a field callers pass, and `create(options: Omit<Owner, 'ownerId'>, owner: Owner)` does. A member a part leaves out is not followed to its own type (`Omit<Owner, 'address'>` does not lead to `Address`, `Pick<Owner, 'address'>` and `Partial<Owner>` do), and a supertype is taken in the part its subtype is: `Omit<Child, 'id'>` leaves out the `id` that `Child` inherits. The keys are the string literals the text spells out. Where it names them instead (`Omit<Owner, Keys>`), nothing is made up for the part: an `Omit` is read as the whole type and a `Pick` is not read, and neither is a `Pick` of an object type written in place. The three names are TypeScript's unless the snapshot declares a type under one: with `export type Partial<T> = { value: T }` in the SDK, `Partial<Owner>` is that type, read as any generic of the SDK's, and `Owner` is taken whole. A type alias that records its members is followed through the members the part keeps and not through its text a second time, so `Omit<Options, 'address'>` over `type Options = { name: string; address: Address }` does not lead to `Address`; a text with a key in brackets (`[key: string]: Address`) is still read, since that member is none the alias records under a name.
 
@@ -157,8 +206,11 @@ interface CompatParameter {
   passing: CompatPassingStyle;
   type: CompatTypeRef;
   sensitivity: ParameterSensitivity;
+  localNames?: Record<string, string | null>; // the names `type.name` uses that the SDK declares and the snapshot does not record
 }
 ```
+
+`localNames` is described under [Types and Their Members](#types-and-their-members): on a parameter it also lists the type parameters in scope where the parameter is declared.
 
 ### Passing Styles
 

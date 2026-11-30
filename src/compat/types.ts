@@ -40,7 +40,37 @@ export interface ApiParam {
   /** Per-parameter passing style, populated by extractors.
    *  When absent, the bridge infers from language defaults. */
   passingStyle?: import('./ir.js').CompatPassingStyle;
+  /** The names `type` uses that the SDK declares itself and the surface does
+   *  not record (`LocalNames`): a type parameter in scope where the parameter
+   *  is declared, a declaration the entry point does not export. Absent when
+   *  the text uses none, and from an extractor that does not look. */
+  localNames?: LocalNames;
 }
+
+/**
+ * The names a type text uses that are the SDK's own and that the surface
+ * does not record under that name, each with what it stands for as a text:
+ *
+ *  - a type parameter in scope where the text is written, by the list that
+ *    declares it (`"<T extends string>"`, `"class <T extends string>"` for a
+ *    class's), since its constraint, its default and its place in the list
+ *    are all a caller depends on;
+ *  - a declaration the entry point does not export, by the declaration
+ *    (`"interface Filter {\n    species: string;\n}"`).
+ *
+ * `null` where the extractor has no text that says all of it: a class, a
+ * namespace, a function, an import under another name. A text may use more
+ * names in turn, and each of those the surface does not record is listed
+ * beside it, so the list is closed.
+ *
+ * A type text is all a surface holds of a type it does not record, and one
+ * name may stand for another declaration in the next release. The compat
+ * differ takes a listed name for one type in two snapshots only when both
+ * list it with the same text; a name with `null`, or listed in one snapshot
+ * alone, is not one type. A name that is not listed and not declared is a
+ * global or another package's, and is taken for one type as before.
+ */
+export type LocalNames = Record<string, string | null>;
 
 export interface ApiProperty {
   name: string;
@@ -82,6 +112,10 @@ export interface ApiInterface {
    *  (`['T', 'Cursor']` for `Page<T, Cursor = string>`). Absent when it takes
    *  none, and when the extractor does not read them. */
   typeParameters?: string[];
+  /** As `ApiParam.localNames`, for the entries of `extends` and the texts of
+   *  `unlistedMembers`. The declaration's own type parameters are not listed:
+   *  `typeParameters` names them. */
+  localNames?: LocalNames;
 }
 
 export interface ApiField {
@@ -98,6 +132,8 @@ export interface ApiField {
    *  compared by once both snapshots carry it. Absent when the two are one
    *  text, and from an extractor with no checker to ask. */
   resolvedType?: string;
+  /** As `ApiParam.localNames`, for `type` and `resolvedType`. */
+  localNames?: LocalNames;
 }
 
 export interface ApiTypeAlias {
@@ -123,6 +159,9 @@ export interface ApiTypeAlias {
   unlistedMembers?: string[];
   /** As `ApiInterface.typeParameters`, for any alias. */
   typeParameters?: string[];
+  /** As `ApiInterface.localNames`, for `value`, the entries of `extends` and
+   *  the texts of `unlistedMembers`. */
+  localNames?: LocalNames;
 }
 
 export interface ApiEnum {
