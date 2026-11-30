@@ -935,6 +935,39 @@ describe('#769 an `allOf` of an inline type and a `$ref` to a component that onl
       `);
     });
 
+    it('reads it beside a map whose values are a `$ref` to `true`, which is the `true` it names (#767)', async () => {
+      // Where the two readings meet: `additionalProperties: { $ref: Any }` over `Any: true` is the map of any
+      // values `additionalProperties: true` is (#767), which says what an instance is beside the `allOf`.
+      const rows: ReadonlyArray<readonly [string, Doc, Doc]> = [
+        [
+          'the values an `allOf` of a type and a `$ref` to `true`',
+          { type: 'object', additionalProperties: { allOf: [string, ref('Any')] } },
+          { type: 'object', additionalProperties: { allOf: [string, true] } },
+        ],
+        [
+          'the `$ref` beside a map of any values',
+          { type: 'object', additionalProperties: ref('Any'), allOf: [When] },
+          { type: 'object', additionalProperties: true, allOf: [when] },
+        ],
+        [
+          'the `$ref` beside properties and any other',
+          { ...object, additionalProperties: ref('Any'), allOf: [When] },
+          { ...object, additionalProperties: true, allOf: [when] },
+        ],
+      ];
+      const lines: string[] = [];
+      for (const [label, byRef, inline] of rows) {
+        const spec = await expectOneIr(noteDoc(openapi, byRef), noteDoc(openapi, inline), label);
+        lines.push(`${label}: ${remindAtLine(spec)}`);
+      }
+      // They were `map<unknown>`, `unknown`, and the model with no text.
+      expect(lines.join('\n')).toMatchInlineSnapshot(`
+        "the values an \`allOf\` of a type and a \`$ref\` to \`true\`: map<string>
+        the \`$ref\` beside a map of any values: map<unknown> <description="When to remind.">
+        the \`$ref\` beside properties and any other: model NoteRemindAt { at } <description="When to remind.">"
+      `);
+    });
+
     it(
       'opens a lone wrapper that only annotates, on a schema that says what an instance is itself',
       async () => {
