@@ -2242,17 +2242,18 @@ export function isSchemaObject(value: unknown): value is SchemaObject {
  * its schema, `true` and a `$ref` to it among them (`unknown`).
  *
  * Asked of a property alone — an entry of `properties`, wherever the
- * object is written — and of `additionalProperties` at the two places
- * `false` there says something of the type: beside `properties` on a
- * component, which it gives no catch-all field (`extractModel`), and
- * beside `patternProperties` on a map, whose values it leaves to the
- * first pattern (`mapValueSchema`). A `$ref` to `false` read for a type
- * is `unknown`, as `false` written there is: a union variant, an `allOf`
- * member, array `items`, the values of a map with no pattern, a
- * `patternProperties` value, a body, a parameter (#728). So is a property
- * that reaches `false` through anything but a `$ref` — `{ allOf: [{
- * $ref: Never }] }`, a nullable wrapper around the `$ref` — as `{ allOf:
- * [false] }` in its place is.
+ * object is written. `additionalProperties` is read by the same walk
+ * (`namedSchema`; #767), so a `$ref` to `false` there is the `false` it
+ * names at the two places `false` says something of the type: beside
+ * `properties` on a component, which it gives no catch-all field
+ * (`extractModel`), and beside `patternProperties` on a map, whose values
+ * it leaves to the first pattern (`mapValueSchema`). A `$ref` to `false`
+ * read for a type is `unknown`, as `false` written there is: a union
+ * variant, an `allOf` member, array `items`, the values of a map with no
+ * pattern, a `patternProperties` value, a body, a parameter (#728). So is
+ * a property that reaches `false` through anything but a `$ref` — `{
+ * allOf: [{ $ref: Never }] }`, a nullable wrapper around the `$ref` — as
+ * `{ allOf: [false] }` in its place is.
  *
  * One reader of a map's values asks too. Where two maps are declared for
  * one property, values written `false`, or as a `$ref` that leads to it,
@@ -2265,25 +2266,55 @@ export function isSchemaObject(value: unknown): value is SchemaObject {
  * property as it did, and so does a chain that leads back to itself
  * (`A: { $ref: B }`, `B: { $ref: A }`). `componentSchemas` is the map the
  * reader resolves a `$ref` in, the document's own when it is handed none
- * (`componentSchemaOf`).
+ * (`componentSchemaOf`). The chain is followed by `namedSchema`, the one
+ * walk for "the schema a `$ref` names": this asks whether a reader finds
+ * anything to read there.
  */
 export function isDeclaredProperty(
   schema: unknown,
   componentSchemas?: Record<string, SchemaObject>,
 ): schema is SchemaObject {
-  if (!schema) return false;
-  if (!isSchemaObject(schema) || schema.$ref === undefined) return true;
+  return Boolean(namedSchema(schema, componentSchemas));
+}
+
+/**
+ * The schema `schema` names: what the document wrote where a `$ref` leads,
+ * through any chain of them — `true` for `{ $ref: Any }` over `Any: true`
+ * and for an alias of it (`AnyAlias: { $ref: Any }`), `{}` for a JSON
+ * Pointer to a property written `{}`
+ * (`#/components/schemas/Holder/properties/open`), `false` for a `$ref`
+ * to `Never: false` — whatever is written beside each `$ref` on the way,
+ * and `schema` itself when it is no `$ref`. The value is returned as
+ * written, a boolean, `null` or a number included, so each reader decides
+ * as it decides for the same value written in the `$ref`'s place.
+ *
+ * A `$ref` that names nothing — a key the document lacks, another
+ * section, a pointer through a token that is not there — is `schema`
+ * itself, the `$ref` as written, and so is a chain that leads back to
+ * itself (`A: { $ref: B }`, `B: { $ref: A }`): such a `$ref` stays the
+ * schema it was to every reader. `componentSchemas` is the map the `$ref`
+ * is resolved in, the document's own when none is handed.
+ *
+ * Asked by `isDeclaredProperty` of a property (#746: is anything there to
+ * read), and of `additionalProperties` by the three readers that decide
+ * from what it says, each then reading the named schema as it reads the
+ * inline one (#767): `extractModel` for a component's catch-all field,
+ * `mapValueSchema` for the schema a map's values are typed from, and the
+ * JSON Pointer walk that mirrors both (`pointerSteps`). A `$ref` anywhere
+ * else is a reference, typed as one (`schemaToTypeRef`).
+ */
+export function namedSchema(schema: unknown, componentSchemas?: Record<string, SchemaObject>): unknown {
+  if (!isSchemaObject(schema) || schema.$ref === undefined) return schema;
   const schemas = componentSchemas ?? activeComponentSchemas;
   // The `$ref`s followed so far, kept from the second on: one met again
   // leads back to itself.
   let seen: Set<unknown> | undefined;
   let named = schemaRefValue(schema.$ref, schemas);
   for (;;) {
-    if (named === undefined) return true;
-    if (!named) return false;
-    if (!isSchemaObject(named) || named.$ref === undefined) return true;
+    if (named === undefined) return schema;
+    if (!isSchemaObject(named) || named.$ref === undefined) return named;
     seen ??= new Set<unknown>([schema]);
-    if (seen.has(named)) return true;
+    if (seen.has(named)) return schema;
     seen.add(named);
     named = schemaRefValue(named.$ref, schemas);
   }
@@ -6685,13 +6716,15 @@ function extractModel(name: string, schema: SchemaObject, schemas?: Record<strin
   // When additionalProperties is an object schema alongside properties,
   // surface it as a catch-all map field so emitters can generate Map<string, T>.
   // `additionalProperties: false` allows none and gives no such field, and
-  // neither does a `$ref` that names that `false` (`isDeclaredProperty`; #746).
-  if (
-    isDeclaredProperty(schema.additionalProperties, schemas) &&
-    typeof schema.additionalProperties === 'object' &&
-    schema.properties
-  ) {
-    const apKeys = Object.keys(schema.additionalProperties);
+  // `true` and `{}` say nothing of the values and give none either. A `$ref`
+  // there is read as the schema it names (`namedSchema`), which decides as
+  // the same schema written in its place does: none for a `$ref` to `false`
+  // (#746), to `true` or to `{}` (#767: the `$ref` is an object with a key,
+  // so each gave `additionalProperties: map<unknown>`), and for a `$ref` to
+  // any schema with a keyword the field, its values typed by the reference.
+  const named = namedSchema(schema.additionalProperties, schemas);
+  if (named && typeof named === 'object' && schema.properties) {
+    const apKeys = Object.keys(named);
     if (apKeys.length > 0) {
       const valueType = schemaToTypeRef(schema.additionalProperties as SchemaObject, 'additionalProperties', name);
       fields.push({

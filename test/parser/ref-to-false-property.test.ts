@@ -1629,7 +1629,7 @@ describe.each(VERSIONS)('#746 a property that is a `$ref` to `false`, OpenAPI %s
     }
   }, 60_000);
 
-  it('leaves a `$ref` to `true` and to `{}` the declaration it was, read alike', async () => {
+  it('leaves a `$ref` to `true` and to `{}` the declaration it was, read alike, `additionalProperties` apart (#767)', async () => {
     const anything = ref('Anything');
     const lines: string[] = [];
     for (const { position, build } of table) {
@@ -1637,8 +1637,22 @@ describe.each(VERSIONS)('#746 a property that is a `$ref` to `false`, OpenAPI %s
         await read(withSchemas(build(anything), { Anything: true })),
         await read(withSchemas(build(anything), { Anything: {} })),
       ];
-      expect(yes.spec, position).toEqual(empty.spec);
-      expect(yes.warnings, position).toEqual(empty.warnings);
+      if (position.startsWith('`additionalProperties`')) {
+        // #767: `additionalProperties` written as the `$ref` is read as the schema it names. Beside a pattern
+        // `true` leaves a map's values to the pattern where `{}` types them `unknown`, so the two `$ref`s are
+        // read apart there, as the two written inline are: each as the schema written in its place.
+        const [asTrue, asEmpty] = [
+          await read(withSchemas(build(true), { Anything: true })),
+          await read(withSchemas(build({}), { Anything: {} })),
+        ];
+        expect(yes.spec, position).toEqual(asTrue.spec);
+        expect(yes.warnings, position).toEqual(asTrue.warnings);
+        expect(empty.spec, position).toEqual(asEmpty.spec);
+        expect(empty.warnings, position).toEqual(asEmpty.warnings);
+      } else {
+        expect(yes.spec, position).toEqual(empty.spec);
+        expect(yes.warnings, position).toEqual(empty.warnings);
+      }
       lines.push(`${position}: ${render(yes.spec)}`);
     }
     // Unchanged from main: the property is declared, and typed as #728 types a `$ref` to `true`.
@@ -1781,7 +1795,16 @@ describe.each(VERSIONS)('#746 a `$ref` to `false` read for a type, OpenAPI %s', 
         await read(withSchemas(build(never), { Never: true })),
       ];
       expect(byRef.spec, position).toEqual(toTrue.spec);
-      expect(byRef.warnings, position).toEqual(toTrue.warnings);
+      if (position === 'the `additionalProperties` of a map a pointer names from a response body') {
+        // #767: `additionalProperties` written as a `$ref` to `true` is the `true` it names, so a JSON Pointer
+        // to it lands on no schema and says so, as one to `true` written there does. The `$ref` to `false` in a
+        // map with no pattern is still the value schema, typed `unknown` with no warning, as it was.
+        expect(byRef.warnings, position).toEqual([]);
+        expect(toTrue.warnings, position).toEqual((await read(build(true))).warnings);
+        expect(toTrue.warnings, position).toHaveLength(1);
+      } else {
+        expect(byRef.warnings, position).toEqual(toTrue.warnings);
+      }
       expect(danglingReferences(byRef.spec), position).toEqual([]);
       lines.push(`${position}\n  false: ${render(inline.spec)}\n  $ref:  ${render(byRef.spec)}`);
     }
@@ -1977,17 +2000,16 @@ describe('#746 `additionalProperties` where `false` means something', () => {
     await expectNoDiff(document(false), document(never, { Never: false }));
   });
 
-  it('keeps the catch-all field a schema gives, a `$ref` to `true` among them', async () => {
+  it('keeps the catch-all field a schema gives, and gives none for a `$ref` to `true` (#767)', async () => {
     expect(render(await parse(document({ type: 'integer' })))).toBe(
       'Pet { name?: string, additionalProperties?: map<integer> }',
     );
     expect(render(await parse(document(ref('Count'), { Count: { type: 'integer' } })))).toBe(
       'Pet { name?: string, additionalProperties?: map<integer> }',
     );
-    // As on main: the `$ref` is an object with a key, where `true` and `{}` written inline have none.
-    expect(render(await parse(document(ref('Anything'), { Anything: true })))).toBe(
-      'Pet { name?: string, additionalProperties?: map<unknown> }',
-    );
+    // #767: the `$ref` is read as the `true` it names, which gives none, as `true` and `{}` written inline give
+    // none. Before, the `$ref` was an object with a key: `Pet { name?: string, additionalProperties?: map<unknown> }`.
+    expect(render(await parse(document(ref('Anything'), { Anything: true })))).toBe('Pet { name?: string }');
     expect(render(await parse(document(true)))).toBe('Pet { name?: string }');
     expect(render(await parse(document({})))).toBe('Pet { name?: string }');
   });
@@ -2013,17 +2035,20 @@ describe('#746 `additionalProperties` where `false` means something', () => {
     await expectNoDiff(map(false), map(never, { Never: false }));
   });
 
-  it('keeps the values a schema beside the pattern types, a `$ref` to `true` among them, and a map with no pattern', async () => {
+  it('keeps the values a schema beside the pattern types, leaves them to the pattern for a `$ref` to `true` (#767), and a map with no pattern', async () => {
     const map = (value: unknown, schemas: Doc = {}) => document(value, schemas, patterned);
     expect(render(await parse(map({ type: 'integer' })))).toBe('Pet { name?: string, extra?: map<integer> }');
     expect(render(await parse(map(ref('Count'), { Count: { type: 'integer' } })))).toBe(
       'Pet { name?: string, extra?: map<integer> }',
     );
-    // As on main: `{}` and a `$ref` to `true` are the value schema, `unknown`.
+    // As on main: `{}` is the value schema, `unknown`.
     expect(render(await parse(map({})))).toBe('Pet { name?: string, extra?: map<unknown> }');
+    // #767: a `$ref` to `true` is read as the `true` it names, which leaves the values to the pattern. Before,
+    // the `$ref` was the value schema: `Pet { name?: string, extra?: map<unknown> }`.
     expect(render(await parse(map(ref('Anything'), { Anything: true })))).toBe(
-      'Pet { name?: string, extra?: map<unknown> }',
+      'Pet { name?: string, extra?: map<string> }',
     );
+    expect(render(await parse(map(true)))).toBe('Pet { name?: string, extra?: map<string> }');
     // With no pattern to type the values they are `unknown` under either spelling, as on main.
     const bare = (value: unknown, schemas: Doc = {}) => document(value, schemas, beside(undefined));
     const [inline, byRef] = [await read(bare(false)), await read(bare(never, { Never: false }))];
@@ -2226,15 +2251,17 @@ describe('#746 the one question a reader of `properties` asks', () => {
       expect(pointerSteps(patterned, ['additionalProperties'], map)).toEqual({ problem: 'no schema at that pointer' });
       expect(pointerSteps(patterned, ['patternProperties', '^x-'], map)).toHaveLength(1);
     }
-    // A schema, `{}` and a `$ref` to `true` beside a pattern are the value schema they were.
+    // A schema and `{}` beside a pattern are the value schema they were.
     const beside = (additionalProperties: unknown): SchemaObject =>
       written({ type: 'object', patternProperties: { '^x-': string }, additionalProperties });
     const count = { type: 'integer' };
     expect(mapValueSchema(beside(count), map)).toBe(count);
     expect(mapValueSchema(beside({}), map)).toBeNull();
     expect(mapValueSchema(beside(true), map)).toBe(string);
+    // #767: a `$ref` to `true` is read as the `true` it names, which leaves the values to the pattern. Before,
+    // the `$ref` was the value schema itself.
     const toAnything = ref('Anything');
-    expect(mapValueSchema(beside(toAnything), { ...map, Anything: written(true) })).toBe(toAnything);
+    expect(mapValueSchema(beside(toAnything), { ...map, Anything: written(true) })).toBe(string);
     // A `$ref` to `true` declares the property for each of them.
     const toTrue = object(ref('Anything'));
     const anything = { ...map, Anything: written(true) };
