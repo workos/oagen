@@ -256,6 +256,8 @@ Nothing else is read into. A primitive, a literal and each of the following is a
 | `string \| number` → `string`, `T \| null` → `T \| undefined`, an optional parameter made required            | breaking  | breaking           |
 | `Old[]` → `New[]`, `Promise<Old>` → `Promise<New>`, where `New` takes every `Old`                             | soft-risk | breaking           |
 | `Old` → `New[]`, `Old` → `Promise<New>`, `Sink<Old>` → `Sink<New>`                                            | breaking  | breaking           |
+| `T` → `T \| undefined` over a type parameter or an unexported type that did not change                        | soft-risk | breaking           |
+| the same where the type parameter's constraint or default, or the unexported declaration, changed             | breaking  | breaking           |
 
 The right column holds where the surface records the old type with its supertype: a PHP class with a public property of its own (one that declares none is recorded as a plain class, without a base, and its retype stays `breaking`), a Python model under `hints.modelBaseClasses`. The other extractors record no supertype, so every row is `breaking` there. The row of arrays and promises is Python's `list[RetryOptions]` → `list[BaseOptions]` in that column; PHP has no typed arrays.
 
@@ -266,8 +268,9 @@ The old type is read from both snapshots. A value callers pass today is a value 
 Where the snapshots do not say, the retype stays `breaking`:
 
 - the policy does not state `parameterTypesAreStructural`, as in every snapshot written before the key existed;
-- a type is not declared in the snapshot (another package's, a generic's instantiation), or is a class, whose properties carry no optionality;
+- a type is not declared in the snapshot (another package's, a generic's instantiation, a type the SDK does not export), or is a class, whose properties carry no optionality: it is weighed by no field, and accepted as the same name only, on the conditions below;
 - a name that stands on both sides is declared in a way the two snapshots cannot tell alike (see "One name on both sides" below);
+- a name is the SDK's own without being declared in the snapshot (a type parameter of the method or of its class, a type the entry point does not export), and the two snapshots do not list it with the same text (see "A name neither snapshot declares" below);
 - a type's fields are not all a value may carry: it has an index signature or a call signature, or the extractor does not say (`hasUnlistedMembers`, see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members));
 - a field's optionality is not recorded, or a type extends something the snapshot does not record the same way (`extends Partial<Base>`);
 - the extractor cut a type text short (`"a" | "b" | ... 12 more ... | "z"`): what it left out of the old type may be missing from the new one, so the cut member is accepted by nothing, the same text included.
@@ -284,7 +287,33 @@ Where the snapshots do not say, the retype stays `breaking`:
 | a class                                                                                                                                                                                                                                                                                | never: its properties carry no optionality and its private members are not in the snapshot                                                             |
 | a type one snapshot does not declare, a type recorded by name only, a type with a member that has no text (an alias with a symbol-keyed member beside an index signature), an enum with no member recorded, a type of a snapshot written before `unlistedMembers` and `typeParameters` | never                                                                                                                                                  |
 
-A name neither snapshot declares is one type: a primitive, a global, a type of another package.
+**A name neither snapshot declares.** A primitive, a global and a type of another package are one type: `since: Date` → `Date | undefined` is `soft-risk`. A name the SDK declares itself is not one type because no snapshot records it. `T` may be the method's own type parameter or its class's, and `Filter` an interface a module keeps to itself, and both change with the SDK:
+
+```ts
+// old
+get<T extends string>(petId: T): Promise<void>;
+// new
+get<T extends number>(petId: T | undefined): Promise<void>;
+```
+
+`client.get('1')` no longer compiles (TS2345), and the parameter's line is the only one in the report. So the `nodeExtractor` lists, on whatever carries a type text, the names in it that the SDK declares and the snapshot does not record, each with what it stands for as a text (`localNames`, see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)). A listed name is one type only when both snapshots list it with the same text:
+
+| A name a snapshot lists as the SDK's own                                                                                                               | Its text                                                                                 | Is one type when                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a type parameter in scope where the parameter is declared: the method's, its class's                                                                   | the whole list that declares it: `<T extends string>`, `class <T extends string, U = T>` | both list it with the same text. The constraint, the default, the other parameters and their order are all `get<'a'>(…)` and `PetsClient<'a'>` depend on, and a `T` that moved from the class to the method is another one |
+| an interface, a type alias, an enum or a constant the entry point does not export, at the top of a module or of a namespace                            | the declaration, printed without comments                                                | both list it with the same text. It is compared as a text and not weighed by field: an optional member added to an unexported interface is a change of it                                                                  |
+| a class, a namespace, a function, a declaration inside a function, an import under another name than the SDK's declaration (`import { Species as S }`) | none                                                                                     | never                                                                                                                                                                                                                      |
+| a name one snapshot lists and the other does not: a baseline written before the key, a name that was a type and is a type parameter now                |                                                                                          | never                                                                                                                                                                                                                      |
+
+The text of a listed name is read in turn. `<T extends Shape>` is the same list while `Shape` lost a field, so every name the text uses has to be one type as well, whether a snapshot declares it or lists it.
+
+A name is listed by what the SDK's sources declare under it, since a type text says the name and nothing else. Where two modules each keep an interface `Filter` to themselves, both declarations are its text, and a change of either is a change of the name. For the same reason a listed name is not read as the type a snapshot declares under that name: with `get<Options extends string>(options: Options)`, `Options` is not the exported interface `Options`, and a type parameter named `Promise` is not the promise a retype is read through. Both have to hold for such a name: the two lists agree, and so do the two declarations.
+
+Each text is read with the names its own symbol lists: a parameter's, a field's, and a type's for its supertypes, its index and call signatures and the text a type alias stands for. So `options: Options` → `Options | undefined` is `breaking` when the exported `Options` has a field of an unexported type that changed.
+
+The other extractors list no name, and their languages are asked the declared rule, which reads none: a PHP or Python parameter made nullable is `breaking` whatever its type is made of. A baseline written before the key lists none either. Diffed against a candidate written before it too, a name neither declares is one type, as it was; against a candidate that lists the name, it is not, until the baseline is extracted again.
+
+The list is read to weigh a retype the classifier reported. A constraint or an unexported type that changed under a parameter whose own text stayed the same (`get<T extends string>(petId: T)` → `get<T extends number>(petId: T)`) is no retype, and is not reported.
 
 A parameter's old and new type are not recorded as a rename: the change of an unrelated field or return between the same two types is judged on its own.
 

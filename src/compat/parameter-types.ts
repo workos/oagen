@@ -26,9 +26,11 @@
  * Where a snapshot does not say, the answer is no. A policy that does not
  * state the hint, a type the snapshot does not declare, a type whose members
  * it does not record whole, a field of unknown optionality, a type text the
- * extractor cut short and a name the two snapshots declare without recording
- * enough to tell the declarations alike all leave the retype as it was
- * reported.
+ * extractor cut short, a name the two snapshots declare without recording
+ * enough to tell the declarations alike and a name the SDK declares that
+ * neither records (`localNames`: a type parameter, a type it does not
+ * export) without the same text for it in both all leave the retype as it
+ * was reported.
  */
 
 import type { CompatSymbol } from './ir.js';
@@ -57,6 +59,24 @@ export interface ParameterTypeContext {
   /** The candidate's declared types: what the parameter takes now, and what
    *  the code callers have written will be compiled against. */
   candidateTypes: DeclaredTypes;
+  /** Which names in the two texts are the SDK's own without being declared
+   *  in a snapshot, as the symbols the texts stand in list them. The shape
+   *  rule reads it (`localNameAlike`). A caller that states none says the
+   *  texts use no such name, which is what a snapshot written before the key
+   *  says of every text. */
+  localNames?: LocalNamesOfBoth;
+}
+
+/**
+ * What the two symbols a retyped text stands in list as the SDK's own names
+ * (`CompatParameter.localNames`, `CompatSymbol.localNames`): the baseline's
+ * symbol for the old text, the candidate's for the new one. Each as it
+ * stands in its snapshot, whatever the key holds, and undefined where the
+ * symbol has none.
+ */
+export interface LocalNamesOfBoth {
+  baseline: unknown;
+  candidate: unknown;
 }
 
 /** Two types, the first of which a parameter took and the second of which
@@ -97,6 +117,9 @@ export function acceptsEveryValue(
     acceptsByShape(oldText, newText, {
       oldTypes,
       newTypes: context.candidateTypes,
+      oldNames: context.localNames?.baseline,
+      newNames: context.localNames?.candidate,
+      scopes: new Map(),
       verdicts: new Map(),
       open: new Set(),
       assumed: new Set(),
@@ -188,8 +211,19 @@ interface ShapeContext {
   oldTypes: TypeLookup;
   /** The candidate's declared types, where a new type's name is looked up. */
   newTypes: DeclaredTypes;
+  /** `localNames` of the symbol the old text being read stands in, as it
+   *  stands there: the parameter's at first, then a field's, a type's or a
+   *  type alias's as the reading goes into what the snapshot declares
+   *  (`under`). Undefined where the symbol has none. */
+  oldNames: unknown;
+  /** The same for the new text. */
+  newNames: unknown;
+  /** A number for each `localNames` read so far (`scopeOf`), to tell one
+   *  text read under two of them apart. */
+  scopes: Map<unknown, number>;
   /** The verdict of each pair of union members settled so far: a pair is
-   *  weighed once, however many unions and fields lead to it. */
+   *  weighed once, however many unions and fields lead to it. A pair that
+   *  uses a local name is kept with the two `localNames` it was read under. */
   verdicts: Map<string, boolean>;
   /** The pairs being weighed. Two types that refer to themselves
    *  (`Tree.children: Tree[]`) come back to their own pair through a field
@@ -230,19 +264,30 @@ function oldTypesOfCandidate(context: ParameterTypeContext): TypeLookup {
  */
 function acceptsByShape(oldText: string, newText: string, context: ShapeContext): boolean {
   return membersAccept(
-    membersBehindAliases(unionMembers(oldText), context.oldTypes),
-    membersBehindAliases(unionMembers(newText), context.newTypes),
+    membersBehindAliases(unionMembers(oldText), context.oldNames, context.oldTypes),
+    membersBehindAliases(unionMembers(newText), context.newNames, context.newTypes),
     context,
   );
 }
 
+/** A member of a union, with the `localNames` of the symbol its text stands
+ *  in: the union's own, or those of the type alias the member came out of. */
+interface UnionMember {
+  text: string;
+  names: unknown;
+}
+
 function membersAccept(
-  oldMembers: readonly string[] | undefined,
-  newMembers: readonly string[] | undefined,
+  oldMembers: readonly UnionMember[] | undefined,
+  newMembers: readonly UnionMember[] | undefined,
   context: ShapeContext,
 ): boolean {
   if (oldMembers === undefined || newMembers === undefined) return false;
-  return oldMembers.every((oldMember) => newMembers.some((newMember) => memberAccepts(oldMember, newMember, context)));
+  return oldMembers.every((oldMember) =>
+    newMembers.some((newMember) =>
+      memberAccepts(oldMember.text, newMember.text, under(context, oldMember.names, newMember.names)),
+    ),
+  );
 }
 
 /**
@@ -251,28 +296,43 @@ function membersAccept(
  * read once, so one that stands for itself (`type A = A | string`) adds what
  * else it stands for and ends. Undefined when `members` is, or an alias's
  * text does not read as a union.
+ *
+ * `names` is the `localNames` the members stand under. A member it lists is
+ * the SDK's own name and is left as it stands: with a type parameter
+ * `PetId` in scope, `PetId` is not the type alias a snapshot declares under
+ * that name. What an alias holds stands under the alias's own.
  */
-function membersBehindAliases(members: readonly string[] | undefined, types: TypeLookup): string[] | undefined {
+function membersBehindAliases(
+  members: readonly string[] | undefined,
+  names: unknown,
+  types: TypeLookup,
+): UnionMember[] | undefined {
   if (members === undefined) return undefined;
-  const behind = new Set<string>();
+  const behind: UnionMember[] = [];
+  const kept = new Set<string>();
   const read = new Set<string>();
-  const pending = [...members];
+  const pending = members.map((text) => ({ text, names }));
   for (let next = 0; next < pending.length; next++) {
     const member = pending[next];
-    if (read.has(member)) continue;
-    const text = aliasText(types, member);
-    if (text === undefined) {
-      behind.add(member);
+    const isLocal = localText(member.names, member.text) !== undefined;
+    if (!isLocal && read.has(member.text)) continue;
+    const alias = isLocal ? undefined : aliasText(types, member.text);
+    if (alias === undefined) {
+      // One text under one `localNames` is one member.
+      const isKept =
+        kept.has(member.text) && behind.some((other) => other.text === member.text && other.names === member.names);
+      if (!isKept) behind.push(member);
+      kept.add(member.text);
       continue;
     }
-    read.add(member);
-    const held = unionMembers(text);
+    read.add(member.text);
+    const held = unionMembers(alias.text);
     if (held === undefined) return undefined;
-    pending.push(...held);
+    for (const text of held) pending.push({ text, names: alias.names });
   }
   // An alias that stands for nothing but itself leaves no member to ask
   // about, which is no answer.
-  return behind.size > 0 ? [...behind] : undefined;
+  return behind.length > 0 ? behind : undefined;
 }
 
 /**
@@ -300,10 +360,21 @@ function membersBehindAliases(members: readonly string[] | undefined, types: Typ
  * A text the extractor cut short (`ELIDED`) is not the type: two of them
  * that read alike may differ in what was left out, so neither is accepted,
  * the same text included.
+ *
+ * Whichever way the two are read, a name either uses that is the SDK's own
+ * without being declared in a snapshot has to stand for one thing on both
+ * sides first (`localNamesAlike`). The readers above know a name by what a
+ * snapshot declares under it, and a type parameter `Options` is not the
+ * interface of that name.
  */
 function memberAccepts(oldMember: string, newMember: string, context: ShapeContext): boolean {
   if (ELIDED.test(oldMember) || ELIDED.test(newMember)) return false;
-  const pair = JSON.stringify([oldMember, newMember]);
+  const usesLocalName = namesLocalName(oldMember, context) || namesLocalName(newMember, context);
+  const pair = JSON.stringify(
+    usesLocalName
+      ? [oldMember, newMember, scopeOf(context.oldNames, context), scopeOf(context.newNames, context)]
+      : [oldMember, newMember],
+  );
   const settled = context.verdicts.get(pair);
   if (settled !== undefined) return settled;
   if (context.open.has(pair)) {
@@ -314,10 +385,11 @@ function memberAccepts(oldMember: string, newMember: string, context: ShapeConte
   context.open.add(pair);
   const settledBefore = context.settledYes.length;
   const verdict =
-    holderAccepts(oldMember, newMember, context) ??
-    fieldsAccept(oldMember, newMember, context) ??
-    enumAccepts(oldMember, newMember, context) ??
-    (oldMember === newMember && readsAlike(oldMember, context, new Set()));
+    (!usesLocalName || localNamesAlike([oldMember, newMember], context)) &&
+    (holderAccepts(oldMember, newMember, context) ??
+      fieldsAccept(oldMember, newMember, context) ??
+      enumAccepts(oldMember, newMember, context) ??
+      (oldMember === newMember && readsAlike(oldMember, context, new Set())));
   context.open.delete(pair);
   // What was settled on the strength of this pair holding does not stand
   // when it does not. A "no" needs no such care: taking a pair to hold can
@@ -325,7 +397,8 @@ function memberAccepts(oldMember: string, newMember: string, context: ShapeConte
   if (!verdict && context.assumed.has(pair)) {
     for (const forgotten of context.settledYes.splice(settledBefore)) {
       context.verdicts.delete(forgotten);
-      context.fields.delete(forgotten);
+      // `fields` knows a pair by its two texts alone.
+      context.fields.delete(JSON.stringify((JSON.parse(forgotten) as unknown[]).slice(0, 2)));
     }
   }
   context.assumed.delete(pair);
@@ -337,16 +410,20 @@ function memberAccepts(oldMember: string, newMember: string, context: ShapeConte
 /**
  * Whether a text that is the same on both sides stands for one type on both:
  * every type it depends on (`everyNameIn`: an argument of `Partial<…>` and
- * the type a template literal is built with included) that a snapshot
- * declares is declared alike in the two (`declaredAlike`). A text cut short
- * (`ELIDED`) is not known to. Each name is read once, so a type that mentions
- * itself ends.
+ * the type a template literal is built with included) is one type in the
+ * two snapshots. A name the SDK declares without a snapshot recording it has
+ * to be listed alike by the two symbols the text stands in
+ * (`localNameAlike`), and a name a snapshot declares has to be declared alike
+ * in the two (`declaredAlike`); a name that is both is asked both. A text cut
+ * short (`ELIDED`) is not known to. Each name is read once, so a type that
+ * mentions itself ends.
  */
 function readsAlike(text: string, context: ShapeContext, read: Set<string>): boolean {
   if (ELIDED.test(text)) return false;
   // The names the text hands type arguments to: `Page` in `Page<Pet>`.
   const withArguments = new Set(namesWithArguments(text, '<').flatMap(everyNameIn));
   for (const name of everyNameIn(text)) {
+    if (!localNameAlike(name, context, read)) return false;
     const reading = withArguments.has(name) ? `${name}<>` : name;
     if (read.has(reading)) continue;
     read.add(reading);
@@ -355,13 +432,102 @@ function readsAlike(text: string, context: ShapeContext, read: Set<string>): boo
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Local names: the SDK's own, which no snapshot declares
+// ---------------------------------------------------------------------------
+
+/**
+ * What a symbol's `localNames` holds for `name`: its text; `null` when it
+ * lists the name with none; undefined when it does not list the name.
+ *
+ * The key is read as it stands in the snapshot. A list is an object of
+ * names, and a name it holds anything but a text for (an empty one says
+ * nothing either) is listed with none. Anything else under the key (an
+ * array, a text, `null`) says the symbol has such names and not which, so
+ * every name is then listed with none.
+ */
+function localText(names: unknown, name: string): string | null | undefined {
+  if (names === undefined) return undefined;
+  if (typeof names !== 'object' || names === null || Array.isArray(names)) return null;
+  if (!Object.hasOwn(names, name)) return undefined;
+  const text = (names as Record<string, unknown>)[name];
+  return typeof text === 'string' && text !== '' ? text : null;
+}
+
+/** Whether a text uses a name either of the two symbols it is read under
+ *  lists as local. */
+function namesLocalName(text: string, context: ShapeContext): boolean {
+  if (context.oldNames === undefined && context.newNames === undefined) return false;
+  return everyNameIn(text).some((name) => isLocalName(name, context));
+}
+
+function isLocalName(name: string, context: ShapeContext): boolean {
+  return localText(context.oldNames, name) !== undefined || localText(context.newNames, name) !== undefined;
+}
+
+/** Whether every local name the texts use stands for one thing on both
+ *  sides (`localNameAlike`). */
+function localNamesAlike(texts: readonly string[], context: ShapeContext): boolean {
+  const read = new Set<string>();
+  return texts.every((text) => everyNameIn(text).every((name) => localNameAlike(name, context, read)));
+}
+
+/**
+ * Whether `name`, where either of the two symbols a text stands in lists it
+ * as local, stands for one thing in the two snapshots.
+ *
+ * A name neither lists is not asked here: it is a type a snapshot declares
+ * (`declaredAlike`), a global or another package's. A listed name is a type
+ * parameter in scope or a declaration the SDK does not export, and all a
+ * snapshot holds of it is the text the extractor wrote beside it. So it is
+ * one thing only when both symbols list it with a text, the two texts are
+ * the same, and that text reads alike in turn: `T extends Filter` changes
+ * with `Filter`. Listed on one side alone (a snapshot written before the
+ * key, a name that was a global and is a type parameter now), or with no
+ * text (a class, a namespace, a function), it is not.
+ *
+ * The text is read under the same two symbols, which list every local name
+ * it uses in turn.
+ */
+function localNameAlike(name: string, context: ShapeContext, read: Set<string>): boolean {
+  const oldText = localText(context.oldNames, name);
+  const newText = localText(context.newNames, name);
+  if (oldText === undefined && newText === undefined) return true;
+  if (typeof oldText !== 'string' || oldText !== newText) return false;
+  // No type's name holds a space, so this is none `declaredAlike` reads.
+  const reading = `local ${scopeOf(context.oldNames, context)} ${scopeOf(context.newNames, context)} ${name}`;
+  if (read.has(reading)) return true;
+  read.add(reading);
+  return readsAlike(oldText, context, read);
+}
+
+/** A number for a `localNames` as it stands in its snapshot, the same for
+ *  the same one. */
+function scopeOf(names: unknown, context: ShapeContext): number {
+  let scope = context.scopes.get(names);
+  if (scope === undefined) {
+    scope = context.scopes.size;
+    context.scopes.set(names, scope);
+  }
+  return scope;
+}
+
+/** `context`, for two texts that stand in other symbols than the ones read
+ *  so far. What was settled is kept: a pair is told apart by the names it
+ *  was read under where it uses one of them. */
+function under(context: ShapeContext, oldNames: unknown, newNames: unknown): ShapeContext {
+  return context.oldNames === oldNames && context.newNames === newNames ? context : { ...context, oldNames, newNames };
+}
+
 /**
  * Whether the two snapshots declare one type under `name`.
  *
- * A name neither declares is one type: a primitive, a type of another
- * package. A name one declares and the other does not is not. A name both
- * declare is one type when what the snapshots record of it is the same and
- * says all of it:
+ * A name neither declares is one type as far as the snapshots' declarations
+ * go: a primitive, a global, a type of another package. Whether it is the
+ * SDK's own all the same (a type parameter, a type it does not export) is
+ * `localNameAlike`'s to say, which `readsAlike` asks beside this. A name one
+ * declares and the other does not is not. A name both declare is one type
+ * when what the snapshots record of it is the same and says all of it:
  *
  *  - Its type parameters, by name and in order. A type the text hands type
  *    arguments to (`withArguments`) has to record some: without them nothing
@@ -385,6 +551,9 @@ function readsAlike(text: string, context: ShapeContext, read: Set<string>): boo
  * What such a type accepts may have changed with no line of the report to
  * say so: `interface Options { [key: string]: string }` to an index signature
  * of `number` is two types, and no field of either differs.
+ *
+ * Each text of a declaration is read under the `localNames` of the symbol
+ * that carries it: a field's under the field's, the rest under the type's.
  */
 function declaredAlike(name: string, withArguments: boolean, context: ShapeContext, read: Set<string>): boolean {
   const oldType = context.oldTypes.get(name);
@@ -405,11 +574,12 @@ function declaredAlike(name: string, withArguments: boolean, context: ShapeConte
     return [...oldValues].every(([member, value]) => newValues.get(member) === value);
   }
 
+  const ofTheType = under(context, oldSymbol.localNames, newSymbol.localNames);
   const oldText = comparedText(oldSymbol, parameters.length > 0);
   const newText = comparedText(newSymbol, parameters.length > 0);
   if (oldText !== undefined || newText !== undefined) {
     if (oldText === undefined || newText === undefined || oldText.trim() !== newText.trim()) return false;
-    return readsAlike(oldText, context, read);
+    return readsAlike(oldText, ofTheType, read);
   }
 
   const oldFields = recordedMembers(context.oldTypes, name);
@@ -422,7 +592,7 @@ function declaredAlike(name: string, withArguments: boolean, context: ShapeConte
   if (!sameTexts(oldRecord.supertypes, newRecord.supertypes)) return false;
   if (!sameTexts(oldRecord.unlistedMembers, newRecord.unlistedMembers)) return false;
   if (!fieldsReadAlike(oldRecord.members, newRecord.members, context, read)) return false;
-  return [...oldRecord.supertypes, ...oldRecord.unlistedMembers].every((text) => readsAlike(text, context, read));
+  return [...oldRecord.supertypes, ...oldRecord.unlistedMembers].every((text) => readsAlike(text, ofTheType, read));
 }
 
 /** The text a declared type is compared by: what a type alias recorded by
@@ -448,7 +618,7 @@ function fieldsReadAlike(
     if (newField.type.trim() !== oldField.type.trim()) return false;
     // Two texts cut short may read alike and differ in what was left out,
     // which `readsAlike` refuses.
-    if (!readsAlike(oldField.type, context, read)) return false;
+    if (!readsAlike(oldField.type, under(context, oldField.localNames, newField.localNames), read)) return false;
   }
   return true;
 }
@@ -484,8 +654,8 @@ function enumAccepts(oldMember: string, newMember: string, context: ShapeContext
  *    `readonly` one.
  *  - Two generics of one name around one argument, when the generic is known
  *    to hand its argument back and never take it (`handsBackItsArgument`: a
- *    promise, a collection) and neither snapshot declares a type of that
- *    name: `Promise<Old>` → `Promise<New>`. This is the list a field or a
+ *    promise, a collection), neither snapshot declares a type of that name
+ *    and neither symbol lists it as local: `Promise<Old>` → `Promise<New>`. This is the list a field or a
  *    return narrowed to a declared subtype is read through, and it serves
  *    the other way around for the same reason: a `Promise<Old>` is a
  *    `Promise<New>` exactly when an `Old` is a `New`. Whether a `Sink<Old>`
@@ -504,10 +674,13 @@ function holderAccepts(oldMember: string, newMember: string, context: ShapeConte
   if (oldGeneric === undefined || newGeneric === undefined || oldGeneric.generic !== newGeneric.generic) {
     return undefined;
   }
-  const declared = typeNamesIn(oldGeneric.generic).some(
-    (name) => context.oldTypes.get(name) !== undefined || context.newTypes.get(name) !== undefined,
+  const ofTheSdk = typeNamesIn(oldGeneric.generic).some(
+    (name) =>
+      context.oldTypes.get(name) !== undefined ||
+      context.newTypes.get(name) !== undefined ||
+      isLocalName(name, context),
   );
-  if (declared || !handsBackItsArgument(oldGeneric.generic)) return undefined;
+  if (ofTheSdk || !handsBackItsArgument(oldGeneric.generic)) return undefined;
   return acceptsByShape(oldGeneric.argument, newGeneric.argument, context);
 }
 
@@ -523,11 +696,12 @@ function arrayOf(member: string): { element: string; readonly: boolean } | undef
 
 /** The text a type alias stands for, when the snapshot records the alias by
  *  that text and not by its members (`type PetId = string | number`,
- *  `type Old = New`). An alias of an object shape is read by its fields. */
-function aliasText(types: TypeLookup, name: string): string | undefined {
+ *  `type Old = New`), with the `localNames` the alias's symbol reads it
+ *  under. An alias of an object shape is read by its fields. */
+function aliasText(types: TypeLookup, name: string): UnionMember | undefined {
   const symbol = types.get(name)?.symbol;
   return symbol?.kind === 'alias' && symbol.extends === undefined && typeof symbol.aliasOf === 'string'
-    ? symbol.aliasOf
+    ? { text: symbol.aliasOf, names: symbol.localNames }
     : undefined;
 }
 
@@ -555,8 +729,8 @@ function aliasText(types: TypeLookup, name: string): string | undefined {
  * with or without it.
  */
 function fieldsAccept(oldType: string, newType: string, context: ShapeContext): boolean | undefined {
-  const oldFields = fieldsOf(oldType, context.oldTypes);
-  const newFields = fieldsOf(newType, context.newTypes);
+  const oldFields = fieldsOf(oldType, context.oldTypes, context.oldNames);
+  const newFields = fieldsOf(newType, context.newTypes, context.newNames);
   if (oldFields === undefined && newFields === undefined) return undefined;
   if (oldFields === undefined || newFields === undefined) return false;
   if (oldFields.size === 0) return newFields.size === 0;
@@ -565,7 +739,9 @@ function fieldsAccept(oldType: string, newType: string, context: ShapeContext): 
   }
   for (const [name, oldField] of oldFields) {
     const newField = newFields.get(name);
-    if (newField === undefined || !acceptsByShape(oldField.type, newField.type, context)) return false;
+    if (newField === undefined) return false;
+    const ofTheFields = under(context, oldField.localNames, newField.localNames);
+    if (!acceptsByShape(oldField.type, newField.type, ofTheFields)) return false;
   }
   if (oldType !== newType) context.fields.set(JSON.stringify([oldType, newType]), { oldType, newType });
   return true;
@@ -588,7 +764,14 @@ function fieldsAccept(oldType: string, newType: string, context: ShapeContext): 
  * nothing in its text says which of the two it is. So an optional member
  * written in place with one is not accepted by a declared field without one,
  * though the reverse is.
+ *
+ * Each field carries the `localNames` its type text is read under: a
+ * declared field its own symbol's, a field written in place the ones the
+ * text around it stands under (`names`), since it is a part of that text.
  */
-function fieldsOf(member: string, types: TypeLookup): ReadonlyMap<string, RecordedMember> | undefined {
-  return objectTypeMembers(member) ?? recordedMembers(types, member);
+function fieldsOf(member: string, types: TypeLookup, names: unknown): ReadonlyMap<string, RecordedMember> | undefined {
+  const inPlace = objectTypeMembers(member);
+  if (inPlace === undefined) return recordedMembers(types, member);
+  if (names === undefined) return inPlace;
+  return new Map([...inPlace].map(([name, field]) => [name, { ...field, localNames: names }]));
 }

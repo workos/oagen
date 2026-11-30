@@ -117,6 +117,15 @@ export interface CompatSymbol {
    *  types it is built from; a change of it is not reported. Absent in
    *  snapshots written before the key existed. */
   aliasOf?: string;
+  /** On a `field` and on a type symbol: the names its type texts use that the
+   *  SDK declares itself and the snapshot does not record, each with what it
+   *  stands for as a text, or `null` where the extractor has none
+   *  (`LocalNames`). The texts are a field's `typeRef.name` and
+   *  `resolvedType`, and a type's `extends`, `unlistedMembers` and `aliasOf`.
+   *  Absent when they use no such name, when the extractor does not look,
+   *  and in snapshots written before the key existed: a name neither
+   *  snapshot declares is then taken for one type, as before. */
+  localNames?: LocalNames;
   /** Relative path to the source file where this symbol is defined. */
   sourceFile?: string;
 }
@@ -141,6 +150,10 @@ export interface CompatParameter {
   passing: CompatPassingStyle;
   type: CompatTypeRef;
   sensitivity: ParameterSensitivity;
+  /** As `CompatSymbol.localNames`, for `type.name`: a type parameter in scope
+   *  where the parameter is declared (the callable's, its class's), a
+   *  declaration the SDK does not export. */
+  localNames?: LocalNames;
 }
 
 /** Which aspects of this parameter are part of the public API contract. */
@@ -163,9 +176,10 @@ export interface CompatTypeRef {
 // Bridge: ApiSurface → CompatSnapshot
 // ---------------------------------------------------------------------------
 
-import type { ApiSurface, ApiField, ApiParam } from './types.js';
+import type { ApiSurface, ApiField, ApiParam, LocalNames } from './types.js';
 import { getDefaultPolicy } from './policy.js';
 import { COMPAT_SCHEMA_VERSION } from './schema.js';
+import { everyNameIn } from './type-names.js';
 
 /**
  * Convert a legacy ApiSurface to a CompatSnapshot.
@@ -177,9 +191,10 @@ import { COMPAT_SCHEMA_VERSION } from './schema.js';
  * (`optional`), an interface's or a model class's supertypes (`extends`),
  * whether its fields are all a value may carry (`hasUnlistedMembers`) and
  * what else it may (`unlistedMembers`), the type parameters a declaration
- * takes (`typeParameters`), a type alias's value (`aliasOf`) and, where the
- * extractor resolved them, the alias's members as `field` symbols under it,
- * as an interface's are.
+ * takes (`typeParameters`), a type alias's value (`aliasOf`), the names a
+ * type text uses that the surface does not record (`localNames`) and, where
+ * the extractor resolved them, the alias's members as `field` symbols under
+ * it, as an interface's are.
  */
 export function apiSurfaceToSnapshot(surface: ApiSurface): CompatSnapshot {
   const language = (surface.language || 'node') as LanguageId;
@@ -266,6 +281,7 @@ export function apiSurfaceToSnapshot(surface: ApiSurface): CompatSnapshot {
       ...supertypesEntry(iface.extends),
       ...unlistedMembersEntry(iface.hasUnlistedMembers, iface.unlistedMembers),
       ...typeParametersEntry(iface.typeParameters),
+      ...localNamesEntry(iface.localNames, iface.extends, iface.unlistedMembers),
       ...(iface.sourceFile ? { sourceFile: iface.sourceFile } : {}),
     });
 
@@ -306,6 +322,7 @@ export function apiSurfaceToSnapshot(surface: ApiSurface): CompatSnapshot {
       ...(members ? unlistedMembersEntry(alias.hasUnlistedMembers, alias.unlistedMembers) : {}),
       ...typeParametersEntry(alias.typeParameters),
       ...(typeof alias.value === 'string' ? { aliasOf: alias.value } : {}),
+      ...localNamesEntry(alias.localNames, alias.value, alias.extends, alias.unlistedMembers),
       ...(alias.sourceFile ? { sourceFile: alias.sourceFile } : {}),
     });
 
@@ -375,6 +392,7 @@ function fieldSymbol(
     typeRef: { name: field.type },
     ...(optionalityKnown && typeof field.optional === 'boolean' ? { optional: field.optional } : {}),
     ...(typeof field.resolvedType === 'string' ? { resolvedType: field.resolvedType } : {}),
+    ...localNamesEntry(field.localNames, field.type, field.resolvedType),
     ...(sourceFile ? { sourceFile } : {}),
   };
 }
@@ -411,6 +429,31 @@ function isTextList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((text) => typeof text === 'string');
 }
 
+/**
+ * The `localNames` key of whatever carries type texts, as the surface states
+ * it: each name with its text, or with `null` where the surface has none,
+ * an empty one or anything else for it. No key where the surface lists no
+ * name, as every extractor that does not look and every surface file written
+ * before.
+ *
+ * A surface that holds something else than a list under the key says the
+ * texts use such names and not which. Every name they use (`everyNameIn`) is
+ * then listed with no text, which is how the differ reads the same value in
+ * a snapshot: nothing the texts name is known to be one type in two of them.
+ */
+function localNamesEntry(stated: unknown, ...texts: unknown[]): { localNames?: LocalNames } {
+  if (stated === undefined) return {};
+  const isList = typeof stated === 'object' && stated !== null && !Array.isArray(stated);
+  const names: (readonly [string, string | null])[] = isList
+    ? Object.entries(stated).map(([name, text]) => [name, typeof text === 'string' && text !== '' ? text : null])
+    : texts
+        .flat()
+        .filter((text): text is string => typeof text === 'string')
+        .flatMap(everyNameIn)
+        .map((name) => [name, null]);
+  return names.length > 0 ? { localNames: Object.fromEntries(names) } : {};
+}
+
 /** The members a surface records for a type alias; undefined when it records
  *  none (every extractor but one that resolves an alias's shape, every
  *  surface file written before aliases carried members) or something that is
@@ -443,6 +486,7 @@ function apiParamToCompatParam(param: ApiParam, position: number, language: Lang
       requiredness: true,
       type: true,
     },
+    ...localNamesEntry(param.localNames, param.type),
   };
 }
 
