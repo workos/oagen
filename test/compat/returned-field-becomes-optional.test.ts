@@ -861,6 +861,15 @@ export declare class Client% { handle(): Handle%; }
   pet('the type of a property of a class a method returns', 'get(): Wrapper%;', 'client.get().pet.name.length;', true, {
     also: () => 'export declare class Wrapper% { pet: Pet%; }\n',
   }),
+  // A class's property is read by whoever holds an instance, one it built itself included:
+  // the snapshot does not tell a class callers build from one the SDK hands them.
+  pet(
+    'the type of a property of a class a method only takes',
+    'create(options: Options%): void;',
+    'const options = new sdk.Options%();\n  options.pet.name.length;',
+    true,
+    { also: () => 'export declare class Options% { pet: Pet%; }\n', entries: ['Options%'] },
+  ),
 
   // What a callback the caller writes is handed.
   pet(
