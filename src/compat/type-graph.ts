@@ -15,10 +15,13 @@
  *    constructor takes them, and which of a type's members do they supply?
  *  - `isObjectAlias`, `isRecordedByNameOnly`: does the snapshot record a type
  *    alias's members, or its name alone?
+ *  - `recordedMembers`: which members does a value of a type have, each
+ *    required or not, when the snapshot records them all?
  *
  * Every key read here is one an older snapshot lacks (`extends`, `aliasOf`,
- * the members of an alias), so each answer is "no" or "not reachable" where
- * the snapshot does not say, never a guess.
+ * `optional`, the members of an alias), so each answer is "no", "not
+ * reachable" or "not recorded" where the snapshot does not say, never a
+ * guess.
  */
 
 import type { CompatSnapshot, CompatSymbol } from './ir.js';
@@ -31,6 +34,8 @@ export interface DeclaredType {
   symbol?: CompatSymbol;
   /** The `field` and `property` symbols the type owns. */
   members: CompatSymbol[];
+  /** The `enum_member` symbols the type owns. */
+  enumMembers: CompatSymbol[];
   /** Whether any symbol at all names the type as its owner: a member, a
    *  constructor, a method. */
   ownsSymbols: boolean;
@@ -38,6 +43,10 @@ export interface DeclaredType {
 
 /** A snapshot's declared types, by name (`CompatSymbol.fqName`). */
 export type DeclaredTypes = ReadonlyMap<string, DeclaredType>;
+
+/** Looking a declared type up by its name: a snapshot's `DeclaredTypes`, or
+ *  two of them read one behind the other. */
+export type TypeLookup = Pick<DeclaredTypes, 'get'>;
 
 const TYPE_KINDS: ReadonlySet<string> = new Set(['alias', 'service_accessor', 'enum']);
 
@@ -47,7 +56,7 @@ export function declaredTypes(snapshot: CompatSnapshot): DeclaredTypes {
   const typeNamed = (name: string): DeclaredType => {
     let type = types.get(name);
     if (!type) {
-      type = { members: [], ownsSymbols: false };
+      type = { members: [], enumMembers: [], ownsSymbols: false };
       types.set(name, type);
     }
     return type;
@@ -57,6 +66,7 @@ export function declaredTypes(snapshot: CompatSnapshot): DeclaredTypes {
       const owner = typeNamed(sym.ownerFqName);
       owner.ownsSymbols = true;
       if (sym.kind === 'field' || sym.kind === 'property') owner.members.push(sym);
+      else if (sym.kind === 'enum_member') owner.enumMembers.push(sym);
     } else if (typeof sym.fqName === 'string' && TYPE_KINDS.has(sym.kind)) {
       // The first symbol of a name is the type; a second one (a snapshot
       // put together by hand) adds nothing.
@@ -259,4 +269,188 @@ export function isObjectAlias(type: DeclaredType | undefined): boolean {
  */
 export function isRecordedByNameOnly(type: DeclaredType | undefined): boolean {
   return type?.symbol?.kind === 'alias' && type.symbol.extends === undefined && !type.ownsSymbols;
+}
+
+/** A member of a type, as `recordedMembers` reads it. */
+export interface RecordedMember {
+  /** The member's type text: as the extractor's checker resolves it where
+   *  the snapshot records that beside the text baselines hold
+   *  (`CompatSymbol.resolvedType`), `typeRef.name` otherwise. */
+  type: string;
+  /** Whether a caller that builds the type may leave the member out. */
+  optional: boolean;
+}
+
+/**
+ * Every member a value of `typeName` has, by the member's own name, or
+ * undefined when the snapshot does not record them all.
+ *
+ * It records them all for a type whose symbol carries `extends` (an
+ * interface, a model class, a type alias of an object shape) when
+ *
+ *  - the extractor says the fields are all a value may carry
+ *    (`hasUnlistedMembers: false`): no index signature takes other keys, no
+ *    call signature makes the value a function,
+ *  - each symbol the type owns as a member is a `field` with a type text and
+ *    an `optional` that is `true` or `false`, and
+ *  - each supertype its `extends` names, directly or through a chain, is a
+ *    name alone (`supertypeName`) of a type the snapshot records the same
+ *    way.
+ *
+ * The members are the type's own and, beside them, the ones of the types it
+ * extends: an extractor may list an inherited member under the subtype
+ * (TypeScript's does, with the type the subtype gives it) or under the
+ * supertype only. The type's own record of a member is the one read; a
+ * member it does not list, and two of the types it extends declare
+ * differently, is not one this can settle.
+ *
+ * Undefined, then, for a type alias recorded by name only, a class
+ * (`service_accessor`, whose properties carry no `optional`), an enum, a type
+ * with a field whose optionality the extractor could not tell, a type with
+ * an index signature or from an extractor that does not say, a type that
+ * extends an instantiation (`extends Partial<Base>`) or a type the snapshot
+ * does not declare, and every type of a snapshot written before the keys
+ * existed. Each type of a chain is read once, so a cycle ends.
+ */
+export function recordedMembers(types: TypeLookup, typeName: string): ReadonlyMap<string, RecordedMember> | undefined {
+  const members = ownMembers(types.get(typeName), typeName);
+  if (members === undefined) return undefined;
+  const inherited = new Map<string, RecordedMember>();
+  const seen = new Set<string>([typeName]);
+  const pending = [typeName];
+  while (pending.length > 0) {
+    // `ownMembers` answered for every type that gets here, so each has an
+    // `extends` list.
+    for (const entry of types.get(pending.pop()!)?.symbol?.extends ?? []) {
+      const supertype = typeof entry === 'string' ? supertypeName(entry) : undefined;
+      if (supertype === undefined) return undefined;
+      if (seen.has(supertype)) continue;
+      seen.add(supertype);
+      const supertypeMembers = ownMembers(types.get(supertype), supertype);
+      if (supertypeMembers === undefined) return undefined;
+      for (const [name, member] of supertypeMembers) {
+        if (members.has(name)) continue;
+        const other = inherited.get(name);
+        if (other !== undefined && (other.type !== member.type || other.optional !== member.optional)) return undefined;
+        inherited.set(name, member);
+      }
+      pending.push(supertype);
+    }
+  }
+  for (const [name, member] of inherited) members.set(name, member);
+  return members;
+}
+
+/** The members a type's own symbols record, or undefined when the type is
+ *  not one whose members are recorded, one of them is not a whole record, or
+ *  the snapshot does not say they are all a value may carry. */
+function ownMembers(type: DeclaredType | undefined, typeName: string): Map<string, RecordedMember> | undefined {
+  return type?.symbol?.hasUnlistedMembers === false ? listedMembers(type, typeName) : undefined;
+}
+
+/** The members a type's own symbols list, whether or not a value may carry
+ *  more: undefined when the type is not one whose members are recorded or
+ *  one of them is not a whole record. */
+function listedMembers(type: DeclaredType | undefined, typeName: string): Map<string, RecordedMember> | undefined {
+  if (type?.symbol?.kind !== 'alias' || !Array.isArray(type.symbol.extends)) return undefined;
+  const members = new Map<string, RecordedMember>();
+  for (const member of type.members) {
+    const name = ownName(member, typeName);
+    // A field with a recorded optionality is compared by its resolved type
+    // where it carries one, as the classifier compares it.
+    const text = typeof member.resolvedType === 'string' ? member.resolvedType : member.typeRef?.name;
+    if (member.kind !== 'field' || name === '' || typeof text !== 'string' || typeof member.optional !== 'boolean') {
+      return undefined;
+    }
+    // A second symbol of a name (a snapshot put together by hand) adds
+    // nothing, as a second type symbol does not.
+    if (!members.has(name)) members.set(name, { type: text, optional: member.optional });
+  }
+  return members;
+}
+
+/** A symbol's name under its owner's: `timeout` for `Options.timeout`. Empty
+ *  when the symbol is not named so. */
+function ownName(member: CompatSymbol, typeName: string): string {
+  return typeof member.fqName === 'string' && member.fqName.startsWith(`${typeName}.`)
+    ? member.fqName.slice(typeName.length + 1)
+    : '';
+}
+
+/** What a snapshot records of an object type under the type's own symbols
+ *  (`ownRecord`). */
+export interface OwnRecord {
+  /** The members its `field` symbols list, by the member's own name. */
+  members: ReadonlyMap<string, RecordedMember>;
+  /** The entries of its `extends`, as written. */
+  supertypes: readonly string[];
+  /** The members no field lists, each as a text (`unlistedMembers`); none
+   *  when the fields are all a value may carry. */
+  unlistedMembers: readonly string[];
+}
+
+/**
+ * What the snapshot records of `typeName` itself, or undefined when that is
+ * not all there is to say of the type beside what its supertypes add.
+ *
+ * `recordedMembers` answers what a value of a type carries, and so has no
+ * answer for a type with an index signature or one that extends an
+ * instantiation. This answers another question, for those types as well: do
+ * two snapshots declare the type alike? They do when each records the same
+ * here and every type the texts name is declared alike in turn.
+ *
+ * Undefined for anything but a type whose symbol carries `extends` with a
+ * text per entry and whose members are each a `field` with a type text and
+ * an `optional` that is `true` or `false`; for a type that does not say
+ * whether its fields are all a value may carry (`hasUnlistedMembers`); and
+ * for one that says they are not without a text for each member they leave
+ * out (`unlistedMembers`).
+ */
+export function ownRecord(types: TypeLookup, typeName: string): OwnRecord | undefined {
+  const type = types.get(typeName);
+  const symbol = type?.symbol;
+  const members = listedMembers(type, typeName);
+  if (symbol === undefined || members === undefined || !isTextList(symbol.extends)) return undefined;
+  if (symbol.hasUnlistedMembers === false) return { members, supertypes: symbol.extends, unlistedMembers: [] };
+  if (symbol.hasUnlistedMembers !== true || !isTextList(symbol.unlistedMembers)) return undefined;
+  // A type that has such members and no text for any does not say what they are.
+  if (symbol.unlistedMembers.length === 0) return undefined;
+  return { members, supertypes: symbol.extends, unlistedMembers: symbol.unlistedMembers };
+}
+
+/**
+ * The type parameters a declared type takes, by name and in order; none for
+ * a symbol without the key (a type that takes none, an extractor that does
+ * not read them, an older snapshot). Undefined when the key holds anything
+ * but a list of names.
+ */
+export function typeParametersOf(symbol: CompatSymbol): readonly string[] | undefined {
+  if (symbol.typeParameters === undefined) return [];
+  return isTextList(symbol.typeParameters) ? symbol.typeParameters : undefined;
+}
+
+/**
+ * The members of an enum, each by its own name with its value, or undefined
+ * when the snapshot does not record them: a type that is no enum, an enum no
+ * member names as its owner (nothing then says what a caller may pass), a
+ * member without a value.
+ */
+export function recordedEnumMembers(
+  types: TypeLookup,
+  typeName: string,
+): ReadonlyMap<string, string | number> | undefined {
+  const type = types.get(typeName);
+  if (type?.symbol?.kind !== 'enum' || type.enumMembers.length === 0) return undefined;
+  const values = new Map<string, string | number>();
+  for (const member of type.enumMembers) {
+    const name = ownName(member, typeName);
+    if (name === '' || (typeof member.value !== 'string' && typeof member.value !== 'number')) return undefined;
+    // A second symbol of a name adds nothing, as a second field does not.
+    if (!values.has(name)) values.set(name, member.value);
+  }
+  return values;
+}
+
+function isTextList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((text) => typeof text === 'string');
 }

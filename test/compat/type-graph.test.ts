@@ -7,6 +7,10 @@ import {
   inputTypes,
   isObjectAlias,
   isRecordedByNameOnly,
+  ownRecord,
+  recordedEnumMembers,
+  recordedMembers,
+  typeParametersOf,
 } from '../../src/compat/type-graph.js';
 import {
   bareTypeName,
@@ -1142,5 +1146,376 @@ describe('#750 inputTypes', () => {
       expect(build, label).not.toThrow();
       expect(build().has('Options'), label).toBe(true);
     }
+  });
+});
+
+/**
+ * #752: the members a value of a type has, each required or not, when the
+ * snapshot records them all. The parameter rule compares two types by them,
+ * so anything short of a whole record is no record.
+ */
+describe('#752 recordedMembers', () => {
+  const whole = (name: string, extra: Partial<CompatSymbol> = {}) =>
+    type(name, { extends: [], hasUnlistedMembers: false, ...extra });
+  const optional = (owner: string, name: string, typeText = 'number') =>
+    field(owner, name, typeText, { optional: true });
+  const required = (owner: string, name: string, typeText = 'string') =>
+    field(owner, name, typeText, { optional: false });
+  const members = (typeName: string, ...symbols: CompatSymbol[]) => {
+    const read = recordedMembers(declaredTypes(snapshot(...symbols)), typeName);
+    return (
+      read &&
+      Object.fromEntries([...read].map(([name, member]) => [name, `${member.optional ? '?' : ''}${member.type}`]))
+    );
+  };
+
+  it('reads the fields of a type recorded whole, each with its type and whether it may be left out', () => {
+    expect(members('Options', whole('Options'), optional('Options', 'timeout'), required('Options', 'name'))).toEqual({
+      timeout: '?number',
+      name: 'string',
+    });
+    expect(members('Empty', whole('Empty'))).toEqual({});
+    // A member's name is what follows the type's, dots and all.
+    expect(members('Options', whole('Options'), optional('Options', 'a.b'))).toEqual({ 'a.b': '?number' });
+    // A second symbol of a name adds nothing.
+    expect(
+      members('Options', whole('Options'), optional('Options', 'timeout'), required('Options', 'timeout')),
+    ).toEqual({ timeout: '?number' });
+  });
+
+  it('reads the members a type inherits beside its own, whichever of the two the extractor lists them under', () => {
+    const base = [whole('Base'), optional('Base', 'timeout')];
+    // Listed under the supertype only (a class that declares its own properties).
+    expect(members('Retry', ...base, whole('Retry', { extends: ['Base'] }), optional('Retry', 'maxRetries'))).toEqual({
+      maxRetries: '?number',
+      timeout: '?number',
+    });
+    // Listed under the subtype as well, with the type the subtype gives it (TypeScript).
+    expect(
+      members(
+        'Retry',
+        ...base,
+        whole('Retry', { extends: ['Base'] }),
+        required('Retry', 'timeout', '5'),
+        optional('Retry', 'maxRetries'),
+      ),
+    ).toEqual({ timeout: '5', maxRetries: '?number' });
+    // Through a chain, and through PHP's namespace.
+    expect(
+      members(
+        'Leaf',
+        ...base,
+        whole('Mid', { extends: ['\\Acme\\Base'] }),
+        required('Mid', 'name'),
+        whole('Leaf', { extends: ['Mid'] }),
+      ),
+    ).toEqual({ name: 'string', timeout: '?number' });
+  });
+
+  it('reads a member two supertypes declare alike, and settles none they declare differently', () => {
+    const left = [whole('Left'), optional('Left', 'timeout')];
+    const both = (right: CompatSymbol) => [
+      ...left,
+      whole('Right'),
+      right,
+      whole('Both', { extends: ['Left', 'Right'] }),
+    ];
+    expect(members('Both', ...both(optional('Right', 'timeout')))).toEqual({ timeout: '?number' });
+    expect(members('Both', ...both(required('Right', 'timeout', 'number')))).toBeUndefined();
+    expect(members('Both', ...both(optional('Right', 'timeout', 'string')))).toBeUndefined();
+    // The subtype's own record of the member settles it.
+    expect(
+      members('Both', ...both(optional('Right', 'timeout', 'string')), required('Both', 'timeout', 'never')),
+    ).toEqual({ timeout: 'never' });
+  });
+
+  it.each<[string, CompatSymbol[]]>([
+    ['a type the snapshot does not declare', []],
+    ['a type recorded by name only', [type('Options')]],
+    ['a type alias recorded by its text', [type('Options', { aliasOf: 'string' })]],
+    ['a type with `extends` that does not say its fields are all there is', [type('Options', { extends: [] })]],
+    ['a type with members its fields do not list', [type('Options', { extends: [], hasUnlistedMembers: true })]],
+    ['a class', [symbol('service_accessor', 'Options', { extends: [], hasUnlistedMembers: false })]],
+    ['an enum', [symbol('enum', 'Options', { extends: [], hasUnlistedMembers: false })]],
+    ['a field of unknown optionality', [whole('Options'), field('Options', 'timeout', 'number')]],
+    [
+      'a field without a type',
+      [whole('Options'), symbol('field', 'Options.timeout', { ownerFqName: 'Options', optional: true })],
+    ],
+    [
+      'a property among its members',
+      [
+        whole('Options'),
+        symbol('property', 'Options.timeout', { ownerFqName: 'Options', typeRef: { name: 'number' }, optional: true }),
+      ],
+    ],
+    [
+      'a member named otherwise than under the type',
+      [whole('Options'), field('Options', 'timeout', 'number', { fqName: 'timeout', optional: true })],
+    ],
+    ['a member with no name after the type', [whole('Options'), field('Options', '', 'number', { optional: true })]],
+    ['a supertype the snapshot does not declare', [whole('Options', { extends: ['Elsewhere'] })]],
+    ['a supertype that is an instantiation', [whole('Base'), whole('Options', { extends: ['Partial<Base>'] })]],
+    ['a supertype recorded by name only', [type('Base'), whole('Options', { extends: ['Base'] })]],
+    [
+      'a supertype with members its fields do not list',
+      [type('Base', { extends: [], hasUnlistedMembers: true }), whole('Options', { extends: ['Base'] })],
+    ],
+    [
+      'a supertype with a field of unknown optionality',
+      [whole('Base'), field('Base', 'timeout', 'number'), whole('Options', { extends: ['Base'] })],
+    ],
+    [
+      'a supertype two levels up that is not recorded',
+      [whole('Mid', { extends: ['Elsewhere'] }), whole('Options', { extends: ['Mid'] })],
+    ],
+  ])('records nothing for %s', (_, symbols) => {
+    expect(members('Options', ...symbols)).toBeUndefined();
+  });
+
+  it.each([[true], [1], ['false'], [null], [[]], [{}]])(
+    'takes only `false` for the fields being all there is, not %j',
+    (stated) => {
+      const marked = type('Options', { extends: [], hasUnlistedMembers: stated as unknown as boolean });
+      expect(members('Options', marked, optional('Options', 'timeout'))).toBeUndefined();
+    },
+  );
+
+  it.each([[true], [1], ['Base'], [null], [{}], [[null]], [[1]], [[['Base']]]])(
+    'records nothing for a type whose `extends` is %j',
+    (entries) => {
+      const odd = whole('Options', { extends: entries as unknown as string[] });
+      expect(members('Options', whole('Base'), odd, optional('Options', 'timeout'))).toBeUndefined();
+    },
+  );
+
+  it('reads each type of a chain once, so a type that extends itself ends', () => {
+    expect(members('Loop', whole('Loop', { extends: ['Loop'] }), optional('Loop', 'timeout'))).toEqual({
+      timeout: '?number',
+    });
+    const ping = [whole('Ping', { extends: ['Pong'] }), optional('Ping', 'a')];
+    const pong = [whole('Pong', { extends: ['Ping'] }), optional('Pong', 'b')];
+    expect(members('Ping', ...ping, ...pong)).toEqual({ a: '?number', b: '?number' });
+    expect(members('Pong', ...ping, ...pong)).toEqual({ b: '?number', a: '?number' });
+
+    // A diamond 25 levels deep: 2^25 ways up, 50 types.
+    const levels = 25;
+    const diamond = Array.from({ length: levels }, (_, level) =>
+      ['L', 'R'].map((sideName) =>
+        whole(`${sideName}${level}`, { extends: level === levels - 1 ? [] : [`L${level + 1}`, `R${level + 1}`] }),
+      ),
+    ).flat();
+    const started = Date.now();
+    expect(members('L0', ...diamond, optional(`L${levels - 1}`, 'timeout'))).toEqual({ timeout: '?number' });
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe('#752 namesWithArguments, asked for one kind of bracket', () => {
+  it.each<[string, string[]]>([
+    ['Page<Pet>', ['Page']],
+    ['Page<Pet, Cursor> | null', ['Page']],
+    ['Record<string, models.Page<Pet>[]>', ['Record', 'models.Page']],
+    ['Partial<Options>', ['Partial']],
+    // A type that is indexed takes no type arguments, nor does a call.
+    ['Options["timeout"]', []],
+    ['Options[Keys]', []],
+    ['list[Foo]', []],
+    ['T.nilable(Foo)', []],
+    ['{ retry(attempt: number): void; }', []],
+    ['(page: Page) => void', []],
+    ['Page<>', []],
+  ])('%j hands type arguments to %j', (text, expected) => {
+    expect(namesWithArguments(text, '<')).toEqual(expected);
+  });
+
+  it('reads every kind where none is asked for, as before', () => {
+    expect(namesWithArguments('Options["timeout"] | list[Foo] | Page<Pet> | T.nilable(Foo)')).toEqual([
+      'Options',
+      'list',
+      'Page',
+      'T.nilable',
+    ]);
+    expect(namesWithArguments('{ body: Foo; }', '<[(')).toEqual([]);
+  });
+});
+
+describe('#752 declaredTypes: the members of an enum', () => {
+  it('keeps them apart from the fields, under the enum that owns them', () => {
+    const types = declaredTypes(
+      snapshot(
+        symbol('enum', 'Status'),
+        symbol('enum_member', 'Status.Active', { ownerFqName: 'Status', value: 'active' }),
+        symbol('enum_member', 'Status.Gone', { ownerFqName: 'Status', value: 'gone' }),
+        type('Options', { extends: [] }),
+        field('Options', 'timeout', 'number'),
+      ),
+    );
+    expect(types.get('Status')?.enumMembers.map((member) => member.fqName)).toEqual(['Status.Active', 'Status.Gone']);
+    expect(types.get('Status')?.members).toEqual([]);
+    expect(types.get('Options')?.enumMembers).toEqual([]);
+    expect(types.get('Options')?.members.map((member) => member.fqName)).toEqual(['Options.timeout']);
+  });
+});
+
+describe('#752 recordedEnumMembers', () => {
+  const member = (owner: string, name: string, value: unknown) =>
+    symbol('enum_member', `${owner}.${name}`, { ownerFqName: owner, value: value as string });
+  const values = (typeName: string, ...symbols: CompatSymbol[]) => {
+    const read = recordedEnumMembers(declaredTypes(snapshot(...symbols)), typeName);
+    return read && Object.fromEntries(read);
+  };
+
+  it('reads each member by its own name, with its value', () => {
+    expect(
+      values('Status', symbol('enum', 'Status'), member('Status', 'Active', 'active'), member('Status', 'Zero', 0)),
+    ).toEqual({
+      Active: 'active',
+      Zero: 0,
+    });
+    // A member's name is what follows the enum's, dots and all; a second
+    // symbol of a name adds nothing.
+    expect(values('Status', symbol('enum', 'Status'), member('Status', 'a.b', 1), member('Status', 'a.b', 2))).toEqual({
+      'a.b': 1,
+    });
+  });
+
+  it.each<[string, CompatSymbol[]]>([
+    ['no enum of that name', []],
+    ['an enum without a member', [symbol('enum', 'Status')]],
+    ['members that name an enum no symbol declares', [member('Status', 'Active', 'active')]],
+    ['a type alias', [type('Status', { aliasOf: '"active"' })]],
+    ['a class', [symbol('service_accessor', 'Status'), member('Status', 'Active', 'active')]],
+    ['a member without a value', [symbol('enum', 'Status'), member('Status', 'Active', undefined)]],
+    ['a member whose value is a list', [symbol('enum', 'Status'), member('Status', 'Active', ['active'])]],
+    ['a member whose value is true', [symbol('enum', 'Status'), member('Status', 'Active', true)]],
+    [
+      'a member under another name',
+      [symbol('enum', 'Status'), symbol('enum_member', 'Active', { ownerFqName: 'Status', value: 'a' })],
+    ],
+    [
+      'a member without a name',
+      [symbol('enum', 'Status'), { ...member('Status', 'Active', 'a'), fqName: 1 as unknown as string }],
+    ],
+  ])('records nothing for %s', (_, symbols) => {
+    expect(values('Status', ...symbols)).toBeUndefined();
+  });
+});
+
+describe('#752 typeParametersOf', () => {
+  it('reads the names in order, and none for a symbol without the key', () => {
+    expect(typeParametersOf(type('Page', { typeParameters: ['T', 'Cursor'] }))).toEqual(['T', 'Cursor']);
+    expect(typeParametersOf(type('Options'))).toEqual([]);
+    expect(typeParametersOf(type('Options', { typeParameters: undefined }))).toEqual([]);
+    expect(typeParametersOf(type('Options', { typeParameters: [] }))).toEqual([]);
+  });
+
+  it.each([[null], [true], ['T'], [1], [{}], [[1]], [['T', null]], [[['T']]]])(
+    'reads nothing where the key holds %j',
+    (value) => {
+      expect(typeParametersOf(type('Page', { typeParameters: value as unknown as string[] }))).toBeUndefined();
+    },
+  );
+});
+
+describe('#752 ownRecord', () => {
+  const optional = (owner: string, name: string, typeText = 'number') =>
+    field(owner, name, typeText, { optional: true });
+  const record = (typeName: string, ...symbols: CompatSymbol[]) => {
+    const read = ownRecord(declaredTypes(snapshot(...symbols)), typeName);
+    return (
+      read && {
+        members: Object.fromEntries(
+          [...read.members].map(([name, member]) => [name, `${member.optional ? '?' : ''}${member.type}`]),
+        ),
+        supertypes: read.supertypes,
+        unlistedMembers: read.unlistedMembers,
+      }
+    );
+  };
+
+  it('reads a type whose fields are all there is as `recordedMembers` does, less what it inherits', () => {
+    const base = [type('Base', { extends: [], hasUnlistedMembers: false }), optional('Base', 'name', 'string')];
+    const options = [type('Options', { extends: ['Base'], hasUnlistedMembers: false }), optional('Options', 'timeout')];
+    expect(record('Options', ...base, ...options)).toEqual({
+      members: { timeout: '?number' },
+      supertypes: ['Base'],
+      unlistedMembers: [],
+    });
+    expect(recordedMembers(declaredTypes(snapshot(...base, ...options)), 'Options')?.size).toBe(2);
+    // The texts are not read beside `false`: the fields are the record.
+    expect(
+      record('Options', type('Options', { extends: [], hasUnlistedMembers: false, unlistedMembers: ['(): void'] })),
+    ).toEqual({ members: {}, supertypes: [], unlistedMembers: [] });
+  });
+
+  it('answers where `recordedMembers` does not: members no field lists, a supertype that is no name alone', () => {
+    const open = type('Options', {
+      extends: ['Partial<Base>', 'Elsewhere'],
+      hasUnlistedMembers: true,
+      unlistedMembers: ['[key: string]: unknown', '(attempt: number): void'],
+    });
+    const symbols = [
+      open,
+      optional('Options', 'timeout'),
+      field('Options', 'name', 'string', { optional: false, resolvedType: 'string | undefined' }),
+    ];
+    expect(recordedMembers(declaredTypes(snapshot(...symbols)), 'Options')).toBeUndefined();
+    expect(record('Options', ...symbols)).toEqual({
+      // A field is read by its resolved type where it carries one.
+      members: { timeout: '?number', name: 'string | undefined' },
+      supertypes: ['Partial<Base>', 'Elsewhere'],
+      unlistedMembers: ['[key: string]: unknown', '(attempt: number): void'],
+    });
+  });
+
+  it.each<[string, CompatSymbol[]]>([
+    ['a type the snapshot does not declare', []],
+    ['members that name a type no symbol declares', [optional('Options', 'timeout')]],
+    ['a type recorded by name only', [type('Options')]],
+    ['a type alias recorded by its text', [type('Options', { aliasOf: 'string' })]],
+    ['a class', [symbol('service_accessor', 'Options', { extends: [], hasUnlistedMembers: false })]],
+    ['an enum', [symbol('enum', 'Options', { extends: [], hasUnlistedMembers: false })]],
+    ['a type that does not say whether its fields are all there is', [type('Options', { extends: [] })]],
+    [
+      'a type that says so with something else',
+      [type('Options', { extends: [], hasUnlistedMembers: 'false' as unknown as boolean })],
+    ],
+    ['members no field lists, and no text for them', [type('Options', { extends: [], hasUnlistedMembers: true })]],
+    [
+      'an empty list of texts for them',
+      [type('Options', { extends: [], hasUnlistedMembers: true, unlistedMembers: [] })],
+    ],
+    [
+      'a list that holds something else',
+      [
+        type('Options', {
+          extends: [],
+          hasUnlistedMembers: true,
+          unlistedMembers: ['(): void', 1] as unknown as string[],
+        }),
+      ],
+    ],
+    [
+      'a text that is no list',
+      [type('Options', { extends: [], hasUnlistedMembers: true, unlistedMembers: '(): void' as unknown as string[] })],
+    ],
+    [
+      'an `extends` that holds something else',
+      [type('Options', { extends: ['Base', null] as unknown as string[], hasUnlistedMembers: false })],
+    ],
+    [
+      'a field of unknown optionality',
+      [type('Options', { extends: [], hasUnlistedMembers: false }), field('Options', 'timeout', 'number')],
+    ],
+    [
+      'a property among the fields',
+      [
+        type('Options', { extends: [], hasUnlistedMembers: false }),
+        symbol('property', 'Options.timeout', { ownerFqName: 'Options', typeRef: { name: 'number' } }),
+      ],
+    ],
+  ])('records nothing for %s', (_, symbols) => {
+    expect(record('Options', ...symbols)).toBeUndefined();
   });
 });

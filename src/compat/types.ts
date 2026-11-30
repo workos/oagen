@@ -65,6 +65,23 @@ export interface ApiInterface {
    *  is ever reported as newly required. Absent when `optional` is as the
    *  SDK declares it. */
   fieldOptionalityUnknown?: true;
+  /** Whether a value of the type may carry members `fields` does not list:
+   *  an index signature (`[key: string]: unknown`), a call or a construct
+   *  signature. `false` when the extractor looked and `fields` is all there
+   *  is. Absent when the extractor does not look, which leaves it open: the
+   *  compat differ then does not take the fields for the whole type. */
+  hasUnlistedMembers?: boolean;
+  /** What those members are, each as a text, in the order the type has
+   *  them: `[key: string]: unknown`, `(attempt: number): void`,
+   *  `new (name: string): Pet`. Written beside `hasUnlistedMembers: true`
+   *  when the texts say every one of them, so that two declarations of the
+   *  type can be told alike. Absent when one has no text here, and then they
+   *  cannot. */
+  unlistedMembers?: string[];
+  /** The names of the type parameters the declaration takes, in order
+   *  (`['T', 'Cursor']` for `Page<T, Cursor = string>`). Absent when it takes
+   *  none, and when the extractor does not read them. */
+  typeParameters?: string[];
 }
 
 export interface ApiField {
@@ -99,6 +116,13 @@ export interface ApiTypeAlias {
    *  `extends` are (`Base` for `Base & { name: string }`); empty for any
    *  other alias with `fields`. Present exactly when `fields` is. */
   extends?: string[];
+  /** As `ApiInterface.hasUnlistedMembers`, for an alias with `fields`: what
+   *  `Record<string, string>` comes to has an index signature and no field. */
+  hasUnlistedMembers?: boolean;
+  /** As `ApiInterface.unlistedMembers`, for an alias with `fields`. */
+  unlistedMembers?: string[];
+  /** As `ApiInterface.typeParameters`, for any alias. */
+  typeParameters?: string[];
 }
 
 export interface ApiEnum {
