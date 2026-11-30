@@ -997,6 +997,7 @@ describe('#731 an `allOf` member that is a `$ref` to a component that only annot
             schemas,
           ],
           ['beside an inline limit', { allOf: [ref('Limits'), { maxProperties: 5 }] }, schemas],
+          ['beside a `type` on the `allOf`', { type: 'string', allOf: [Described] }, schemas],
           ['under a union of one', { allOf: [{ oneOf: [Described] }] }, schemas],
           // Two are the model with no fields two `$ref`s were (#715).
           ['two such `$ref`s', { allOf: [Described, ref('Limits')] }, schemas],
@@ -1007,6 +1008,7 @@ describe('#731 an `allOf` member that is a `$ref` to a component that only annot
         beside an inline annotation: unknown <deprecated=true>
         beside a \`description\` of the field’s own: unknown <description="Documented.">
         beside an inline limit: unknown <constraints={"minProperties":1,"maxProperties":5}>
+        beside a \`type\` on the \`allOf\`: unknown
         under a union of one: (unknown)
         two such \`$ref\`s: PetOwner {  }
         the \`$ref\` itself: unknown <description="Any owner.">"
@@ -1014,32 +1016,29 @@ describe('#731 an `allOf` member that is a `$ref` to a component that only annot
       expect(warnings()).toEqual([]);
     });
 
-    // workos/oagen#769. These three rows stood in the table above, pinned as `unknown`, `unknown` and
-    // `PetOwner { extra? }` with no text: only a `$ref` was asked whether it says what an instance is. A member
-    // written inline says so as a `$ref` to the same schema does, and so does the schema the `allOf` is written
-    // on, by a keyword beside it; the `$ref` beside either only annotates, and is read in place there too.
-    it('reads it in place beside an inline member, or a keyword of the schema, that says what an instance is (#769)', async () => {
+    // workos/oagen#769. These two rows stood in the table above, pinned as `unknown` and `PetOwner { extra? }`
+    // with no text: only a `$ref` was asked whether it says what an instance is. A member written inline says so
+    // as a `$ref` to the same schema does, so the `$ref` beside it only annotates, and is read in place there too.
+    it('reads it in place beside an inline member that says what an instance is (#769)', async () => {
       const schemas = { Limits: { minProperties: 1 } };
       const rows = [
-        ['beside an inline `type`', [Described, string], [text, string], {}],
-        ['beside a `type` on the `allOf`', [Described], [text], { type: 'string' }],
-        ['beside an inline object', [Described, { type: 'object', properties: { extra: string } }], undefined, {}],
+        ['beside an inline `type`', string],
+        ['beside an inline object', { type: 'object', properties: { extra: string } }],
       ] as const;
       expect(
         await table(
           openapi,
-          rows.map(([label, members, , beside]): Row => [label, { ...beside, allOf: members }, schemas]),
+          rows.map(([label, member]): Row => [label, { allOf: [Described, member] }, schemas]),
         ),
       ).toMatchInlineSnapshot(`
         "beside an inline \`type\`: string <description="Any owner.">
-        beside a \`type\` on the \`allOf\`: string <description="Any owner.">
         beside an inline object: PetOwner { extra? } "Any owner." <description="Any owner.">"
       `);
       // Each is one IR with the keywords written in the `$ref`'s place.
-      for (const [label, [, ...others], , beside] of rows) {
+      for (const [label, member] of rows) {
         await expectOneIr(
-          ownerDoc(openapi, { ...beside, allOf: [Described, ...others] }, schemas),
-          ownerDoc(openapi, { ...beside, allOf: [text, ...others] }, schemas),
+          ownerDoc(openapi, { allOf: [Described, member] }, schemas),
+          ownerDoc(openapi, { allOf: [text, member] }, schemas),
           label,
         );
       }
@@ -1451,15 +1450,12 @@ describe('#731 an `allOf` member that is a `$ref` to a component that only annot
       expect(read([at('Described')])).toBe('reference');
       expect(read([at('Described'), at('Named')])).toBe('merged');
       // An inline member says what an instance is as a `$ref` to one does (#769: this was `'reference'`, the
-      // `$ref` to `Described` typing the `allOf` as `unknown`), and so does the schema the `allOf` is written on.
+      // `$ref` to `Described` typing the `allOf` as `unknown`).
       expect(read([at('Described'), { type: 'string' }])).toBe('unwrapped');
       expect(read([{ type: 'string' }, at('Described')])).toBe('unwrapped');
       expect(read([at('Described'), at('Named'), { type: 'string' }])).toBe('unwrapped');
-      expect(splicedAllOfMembers([at('Described')], components, { type: 'string' }).members).toEqual([
-        components.Described,
-      ]);
-      expect(splicedAllOfMembers([at('Described')], components, { description: 'Own.' }).spliced).toBe(false);
-      expect(splicedAllOfMembers([at('Described')], components).spliced).toBe(false);
+      // What the schema writes beside its `allOf` is not asked: the reference, as before.
+      expect(read([at('Described')], { type: 'string' })).toBe('reference');
     });
 
     it('reads a `$ref` to a JSON Schema boolean as the boolean in its place', () => {
