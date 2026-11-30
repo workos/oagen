@@ -13,6 +13,7 @@ import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { SCHEMA_CONSUMED_EXTENSIONS, extensionsOf, schemaExtensionsEntry } from './extensions.js';
+import { siblingDocsMode, type SiblingDocs } from './reference-objects.js';
 import {
   componentKeyOf,
   deferMappingEntry,
@@ -77,6 +78,18 @@ let activeComponentSchemaKeys: Set<string> = new Set();
  * Set by `extractSchemas`, cleared with the name transform.
  */
 let activeComponentSchemas: Record<string, SchemaObject> | undefined;
+
+/**
+ * How the document being read takes what is written beside a `$ref`, by
+ * its version (`siblingDocsMode`, the one reading of it): with the `$ref`
+ * in an OAS 3.1 document, where JSON Schema 2020-12 applies the keywords
+ * beside a `$ref` too, and not at all in an OAS 3.0 one, where a Reference
+ * Object has no field but `$ref`. Asked by `namedSchema`. Set by
+ * `extractSchemas` from the document it is handed, cleared with the name
+ * transform; outside a parse it is the reading of a version not
+ * recognised, which is 3.1's.
+ */
+let activeRefSiblings: SiblingDocs = siblingDocsMode(undefined);
 
 /**
  * The schema a `$ref` points at, from `componentSchemas` when given, else
@@ -2283,39 +2296,67 @@ export function isDeclaredProperty(
  * and for an alias of it (`AnyAlias: { $ref: Any }`), `{}` for a JSON
  * Pointer to a property written `{}`
  * (`#/components/schemas/Holder/properties/open`), `false` for a `$ref`
- * to `Never: false` — whatever is written beside each `$ref` on the way,
- * and `schema` itself when it is no `$ref`. The value is returned as
- * written, a boolean, `null` or a number included, so each reader decides
- * as it decides for the same value written in the `$ref`'s place.
+ * to `Never: false` — and `schema` itself when it is no `$ref`. The value
+ * is returned as written, a boolean, `null` or a number included, so each
+ * reader decides as it decides for the same value written in the `$ref`'s
+ * place.
+ *
+ * A `$ref` names a schema when the `$ref` is all that is written. In an
+ * OAS 3.1 document a keyword beside a `$ref` applies with it (JSON Schema
+ * 2020-12 §8.2.3.1), so `{ $ref: Any, description: 'Extra keys.' }` over
+ * `Any: true` is no `true`: it is `{ description: 'Extra keys.' }`, a
+ * schema with a keyword, as a `$ref` to `Note: { description: 'Extra
+ * keys.' }` is. Such a `$ref` is `schema` itself, the reference it was,
+ * whichever key stands beside it — an annotation, a constraint (`type`), an
+ * `x-*` key, `$comment` — and wherever on the way it stands: beside the
+ * `$ref` written here, or beside the `$ref` of an alias the chain goes
+ * through (`AnyNoted: { $ref: Any, description }`). In an OAS 3.0 document
+ * nothing beside a `$ref` is read, so there the chain is followed whatever
+ * stands beside it (`siblings`, the document's reading by its version:
+ * `siblingDocsMode`). A `$ref` that leads to `false` is that `false` in
+ * both, whatever is written beside it: nothing beside `false` makes it
+ * admit an instance (#746).
  *
  * A `$ref` that names nothing — a key the document lacks, another
  * section, a pointer through a token that is not there — is `schema`
- * itself, the `$ref` as written, and so is a chain that leads back to
- * itself (`A: { $ref: B }`, `B: { $ref: A }`): such a `$ref` stays the
- * schema it was to every reader. `componentSchemas` is the map the `$ref`
- * is resolved in, the document's own when none is handed.
+ * itself too, and so is a chain that leads back to itself (`A: { $ref: B
+ * }`, `B: { $ref: A }`): such a `$ref` stays the schema it was to every
+ * reader. `componentSchemas` is the map the `$ref` is resolved in, the
+ * document's own when none is handed.
  *
  * Asked by `isDeclaredProperty` of a property (#746: is anything there to
- * read), and of `additionalProperties` by the three readers that decide
- * from what it says, each then reading the named schema as it reads the
- * inline one (#767): `extractModel` for a component's catch-all field,
+ * read; a `$ref` with a keyword beside it leads to `false` or declares the
+ * property, so the answer does not turn on the keyword), and of
+ * `additionalProperties` by the three readers that decide from what it
+ * says, each then reading the named schema as it reads the inline one
+ * (#767): `extractModel` for a component's catch-all field,
  * `mapValueSchema` for the schema a map's values are typed from, and the
  * JSON Pointer walk that mirrors both (`pointerSteps`). A `$ref` anywhere
  * else is a reference, typed as one (`schemaToTypeRef`).
  */
-export function namedSchema(schema: unknown, componentSchemas?: Record<string, SchemaObject>): unknown {
+export function namedSchema(
+  schema: unknown,
+  componentSchemas?: Record<string, SchemaObject>,
+  siblings: SiblingDocs = activeRefSiblings,
+): unknown {
   if (!isSchemaObject(schema) || schema.$ref === undefined) return schema;
   const schemas = componentSchemas ?? activeComponentSchemas;
+  // Whether a `$ref` followed so far writes a keyword beside it that the
+  // document reads with it.
+  const writesBeside = (ref: SchemaObject): boolean =>
+    siblings === 'override' && Object.keys(ref).some((key) => key !== '$ref');
+  let beside = writesBeside(schema);
   // The `$ref`s followed so far, kept from the second on: one met again
   // leads back to itself.
   let seen: Set<unknown> | undefined;
   let named = schemaRefValue(schema.$ref, schemas);
   for (;;) {
     if (named === undefined) return schema;
-    if (!isSchemaObject(named) || named.$ref === undefined) return named;
+    if (!isSchemaObject(named) || named.$ref === undefined) return named && beside ? schema : named;
     seen ??= new Set<unknown>([schema]);
     if (seen.has(named)) return schema;
     seen.add(named);
+    beside ||= writesBeside(named);
     named = schemaRefValue(named.$ref, schemas);
   }
 }
@@ -3098,6 +3139,9 @@ export function extractSchemas(
   options?: SchemaExtractionOptions,
 ): ExtractedSchemas {
   const enums: Enum[] = [];
+  // The document's reading of what stands beside a `$ref` (`namedSchema`).
+  const version = (options?.document as { openapi?: unknown } | undefined)?.openapi;
+  activeRefSiblings = siblingDocsMode(typeof version === 'string' ? version : undefined);
 
   if (!schemas) {
     // No components, so no name transform is activated for this document;
@@ -3506,6 +3550,7 @@ export function clearSchemaNameTransform(): void {
   activeNullableModelComponentKeys = new Set();
   activeComponentSchemaKeys = new Set();
   activeComponentSchemas = undefined;
+  activeRefSiblings = siblingDocsMode(undefined);
   activeNamedUnionMemo = null;
   activeArrayComponentPlans = new Map();
   activeMultiTypeModels = new Map();
@@ -6722,6 +6767,8 @@ function extractModel(name: string, schema: SchemaObject, schemas?: Record<strin
   // (#746), to `true` or to `{}` (#767: the `$ref` is an object with a key,
   // so each gave `additionalProperties: map<unknown>`), and for a `$ref` to
   // any schema with a keyword the field, its values typed by the reference.
+  // A keyword beside the `$ref` makes it such a schema where the document
+  // reads it, in OAS 3.1 (`namedSchema`): the field stays.
   const named = namedSchema(schema.additionalProperties, schemas);
   if (named && typeof named === 'object' && schema.properties) {
     const apKeys = Object.keys(named);
