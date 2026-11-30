@@ -307,7 +307,9 @@ interface Row {
   /**
    * What the types say of a caller breaking (see `strictCheck`), where that
    * is not what the reader says: the reader holds a value no member of the
-   * row's classes hands it, or reads a parameter TypeScript compares either way.
+   * row's classes hands it, reads a parameter TypeScript compares either way,
+   * or reads the member where the types also see a caller that hands the whole
+   * value on.
    */
   typesBreak?: boolean;
 }
@@ -336,6 +338,10 @@ const pet = (
 const NO_TYPE_PARAMETERS = 'a class records no type parameters, so the snapshot does not say what it does with `Pet%`';
 const NO_OPTIONALITY =
   "a class's properties carry no optionality, so the snapshot does not say which members the class requires";
+const NOT_SAID =
+  'what stands beside it in the union does not say which members it has, so a reader may already allow for a missing one';
+const NOT_ALIKE =
+  'the type it stands beside gives the holding member another type text, so that member is not followed from either';
 const REQUIRED = '`Required` hands out members that are there whatever the type declares, so it is not read at all';
 const NO_STATICS = 'the node extractor records no static member of a class';
 const NOT_A_HOLDER = 'a generic of a library that is not known to hold its argument';
@@ -599,6 +605,72 @@ export declare class Client% { get(): Cat% | Kitten%; }
     breaks: false,
     lines: [],
   },
+  // Beside an object type written in place, by its members; beside a type of the same members.
+  pet(
+    'returned in a union with an object type written in place that may leave the member out',
+    'get(): Pet% | { id?: string; name?: string };',
+    'client.get().name?.length;',
+    false,
+  ),
+  pet(
+    'returned in a union with a type that gives the member another type',
+    'get(): Pet% | Other%;',
+    'client.get().name?.length;',
+    false,
+    {
+      also: () => 'export interface Other% { id: string; name: string | undefined }\n',
+      // Whoever reads the member allows for a missing value already. The types
+      // see the caller that hands the whole value to something that requires
+      // the member to be there, which nothing is reported for.
+      typesBreak: true,
+    },
+  ),
+  pet(
+    'returned in a union with a type of the same members, each required',
+    'get(): Pet% | Twin%;',
+    'client.get().name.length;',
+    true,
+    { also: () => 'export interface Twin% { id: string; name: string }\n' },
+  ),
+  pet(
+    "returned in a union with a library's class",
+    'get(): Pet% | Date;',
+    'const one = client.get();\n  if (!(one instanceof Date)) one.name.length;',
+    true,
+    { unseen: NOT_SAID },
+  ),
+  pet('returned in a union with a Record', 'get(): Pet% | Record<string, string>;', 'client.get().name.length;', true, {
+    unseen: NOT_SAID,
+  }),
+  // Beside a type a reader tells from an object of the SDK's by what it is.
+  pet(
+    'returned in a union with a class of the SDK',
+    'get(): Pet% | Failure%;',
+    'const one = client.get();\n  if (!(one instanceof sdk.Failure%)) one.name.length;',
+    true,
+    { also: () => 'export declare class Failure% { message: string; }\n' },
+  ),
+  pet(
+    'returned in a union with an enum of the SDK',
+    'get(): Pet% | Status%;',
+    "const one = client.get();\n  if (typeof one !== 'string') one.name.length;",
+    true,
+    { also: () => "export declare enum Status% { Gone = 'gone' }\n" },
+  ),
+  pet(
+    'returned in a union with an alias of string literals',
+    'get(): Pet% | Gone%;',
+    "const one = client.get();\n  if (typeof one !== 'string') one.name.length;",
+    true,
+    { also: () => "export type Gone% = 'gone' | 'lost';\n", unseen: NOT_SAID },
+  ),
+  pet(
+    'returned in a union with an object type written in place, as the argument of a generic of the SDK',
+    'get(): Page%<Pet% | { id?: string; name?: string }>;',
+    'client.get().data[0].name?.length;',
+    false,
+    { also: () => 'export interface Page%<T> { data: T[] }\n' },
+  ),
   // An intersection's members may each say another thing of one member.
   pet(
     'returned in an intersection that declares the member again',
@@ -806,6 +878,106 @@ export declare class Client% { get(): Partial<Pet%>; }
     reader: 'client.get().owner!.name.length;',
     breaks: true,
     lines: ['breaking field_type_changed Owner%.name'],
+  },
+  {
+    name: 'one level down, amid an object type that declares the holding member again',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; owner: Owner% }
+export declare class Client% { get(): Pet% & { owner: { name: string } }; }
+`,
+    reader: 'client.get().owner.name.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
+    name: 'one level down, beside a type that holds another type under the same member',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; owner: Owner% }
+export interface OwnerDraft% { name?: string }
+export interface Draft% { id: string; owner: OwnerDraft% }
+export declare class Client% { get(): Pet% | Draft%; }
+`,
+    reader: 'client.get().owner.name?.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
+    name: 'one level down, beside a type that holds another type under the same member, told apart by a literal',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { kind: 'pet'; owner: Owner% }
+export interface OwnerDraft% { name?: string }
+export interface Draft% { kind: 'draft'; owner: OwnerDraft% }
+export declare class Client% { get(): Pet% | Draft%; }
+`,
+    reader: "const one = client.get();\n  if (one.kind === 'pet') one.owner.name.length;",
+    breaks: true,
+    lines: ['breaking field_type_changed Owner%.name'],
+  },
+  {
+    name: 'one level down, through an alias of an intersection that declares the holding member again',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; owner: Owner% }
+export type Strong% = Pet% & { owner: { name: string } };
+export declare class Client% { get(): Strong%; }
+`,
+    reader: 'client.get().owner.name.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
+    name: 'one level down, through a subtype that declares the holding member again',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; owner: Owner% }
+export interface Strong% extends Pet% { owner: { name: string } }
+export declare class Client% { get(): Strong%; }
+`,
+    reader: 'client.get().owner.name.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
+    name: 'one level down, amid an object type that declares the holding member again, as the argument of a generic',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; owner: Owner% }
+export interface Page%<T> { data: T[] }
+export declare class Client% { get(): Page%<Pet% & { owner: { name: string } }>; }
+`,
+    reader: 'client.get().data[0].owner.name.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
+    name: 'one level down, amid an object type that gives the holding member the same type',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; owner: Owner% }
+export declare class Client% { get(): Pet% & { owner: Owner% }; }
+`,
+    reader: 'client.get().owner.name.length;',
+    breaks: true,
+    lines: ['breaking field_type_changed Owner%.name'],
+  },
+  {
+    name: 'two levels down, amid an object type that declares the first holding member again',
+    source: (side) => `export interface Address% { city${inNew(side, '?')}: string }
+export interface Owner% { address: Address% }
+export interface Pet% { id: string; owner: Owner% }
+export declare class Client% { get(): Pet% & { owner: { address: { city: string } } }; }
+`,
+    reader: 'client.get().owner.address.city.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
+    name: 'one level down, beside a type that holds the same type or null under the same member',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; owner: Owner% }
+export interface Draft% { id: string; owner: Owner% | null }
+export declare class Client% { get(): Pet% | Draft%; }
+`,
+    reader: 'client.get().owner?.name.length;',
+    breaks: true,
+    lines: [],
+    unseen: NOT_ALIKE,
   },
   {
     name: 'one level down, the holder returned under Required',
@@ -1223,10 +1395,14 @@ describe('#772 the matrix against tsc --strict: one member that becomes optional
   it('misses a reader that no longer compiles only where the snapshot does not show it, each row with its reason', () => {
     const missed = matrix.rows.filter((entry) => entry.readerBreaks && !entry.reportsBreak);
     expect(missed.map((entry) => [entry.row.name, entry.row.unseen])).toEqual([
+      ["returned in a union with a library's class", NOT_SAID],
+      ['returned in a union with a Record', NOT_SAID],
+      ['returned in a union with an alias of string literals', NOT_SAID],
       ['returned in an intersection with a class', NO_OPTIONALITY],
       ['returned by a static method', NO_STATICS],
       ['returned in a generic class', NO_TYPE_PARAMETERS],
       ['returned in a generic of a library', NOT_A_HOLDER],
+      ['one level down, beside a type that holds the same type or null under the same member', NOT_ALIKE],
       ['one level down, the holder returned under Required', REQUIRED],
       ['handed back by a generic of a library a parameter takes', NOT_A_HOLDER],
       ['neither taken nor returned', NO_USE],
@@ -1597,6 +1773,11 @@ const WRITTEN: [name: string, write: (type: string) => string][] = [
   ['T & Named', (type) => `${type} & Named%`],
   ['T & Tagged', (type) => `${type} & Tagged%`],
   ['T | Draft', (type) => `${type} | Draft%`],
+  ['T | { id?: string; name?: string }', (type) => `${type} | { id?: string; name?: string }`],
+  ['T | { id: string; name: string }', (type) => `${type} | { id: string; name: string }`],
+  ['T | { id: string; name: string | undefined }', (type) => `${type} | { id: string; name: string | undefined }`],
+  ['T | Date', (type) => `${type} | Date`],
+  ['T | Record<string, string>', (type) => `${type} | Record<string, string>`],
   ['T[]', (type) => `${type}[]`],
   ['[T, string]', (type) => `[${type}, string]`],
   ['{ value: T }', (type) => `{ value: ${type} }`],
@@ -1731,6 +1912,11 @@ describe('#772 every place a type text stands, every way it is written: no line 
         ". . . . . . . .  T & Named",
         "R R . R . R . R  T & Tagged",
         ". . . . . . . .  T | Draft",
+        ". . . . . . . .  T | { id?: string; name?: string }",
+        "R R . R . R . R  T | { id: string; name: string }",
+        "m m . m . m . m  T | { id: string; name: string | undefined }",
+        "m m . m . m . m  T | Date",
+        "m m . m . m . m  T | Record<string, string>",
         "R R . R . R . R  T[]",
         "R R . R . R . R  [T, string]",
         "R R . R . R . R  { value: T }",

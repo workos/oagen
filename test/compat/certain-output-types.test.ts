@@ -3,7 +3,7 @@ import type { CompatSnapshot, CompatSymbol } from '../../src/compat/ir.js';
 import { getDefaultPolicy } from '../../src/compat/policy.js';
 import { certainOutputTypes, inputTypes, outputTypes } from '../../src/compat/type-graph.js';
 import { typesPlacedIn, typesTakenIn, withTypeArguments, WHOLE_TYPE } from '../../src/compat/type-names.js';
-import type { TypePart } from '../../src/compat/type-names.js';
+import type { Alternatives, TypePart } from '../../src/compat/type-names.js';
 
 /**
  * #772: which types the snapshot shows callers being handed. A field that
@@ -133,52 +133,94 @@ describe('#772 typesPlacedIn', () => {
     expect(found('Readonly<Pet>')).toEqual(['Readonly<Pet>']);
   });
 
-  it('says which names stand beside each other in a union', () => {
+  /** What a name stands with: the declared types, the object types written in place, and `?` where one does not say. */
+  const company = (
+    found: { beside?: Alternatives; amid?: Pick<Alternatives, 'types' | 'written'> },
+    of: 'beside' | 'amid',
+  ) => {
+    const others = found[of];
+    const written = (others?.written ?? []).map(
+      (members) =>
+        `{${[...members].map(([name, member]) => `${name}${member.optional ? '?' : ''}: ${member.type}`).join('; ')}}`,
+    );
+    const names = (others?.types ?? []).map((other) => `${other.name}${partText(other.part)}`);
+    return [...names, ...written, ...(found.beside?.opaque === true && of === 'beside' ? ['?'] : [])].join(', ');
+  };
+
+  it('says what each declared type of a union stands beside', () => {
     const beside = (text: string) =>
-      typesPlacedIn(text, { declares }).map(
-        (found) =>
-          `${found.name}${partText(found.part)}: ${(found.beside ?? []).map((other) => `${other.name}${partText(other.part)}`).join(', ')}`,
-      );
+      typesPlacedIn(text, { declares })
+        .filter(({ name }) => declares(name))
+        .map((found) => `${found.name}${partText(found.part)}: ${company(found, 'beside')}`);
     expect(beside('Pet')).toEqual(['Pet: ']);
     expect(beside('Pet | Owner')).toEqual(['Pet: Owner', 'Owner: Pet']);
     expect(beside('Pet | Partial<Pet>')).toEqual(['Pet: Pet{less  optional}', 'Pet{less  optional}: Pet']);
     // One union, however it is grouped, and whatever part or generic a member stands under.
     expect(beside('(Pet | Owner) | Page<Pet>')).toEqual(['Pet: Owner, Page', 'Owner: Pet, Page', 'Page: Pet, Owner']);
     expect(beside('Readonly<Pet | Owner>')).toEqual(['Pet{less }: Owner{less }', 'Owner{less }: Pet{less }']);
+    // An object type written in place stands there by its members.
+    expect(beside('Pet | { id?: string; name?: string; }')).toEqual(['Pet: {id?: string; name?: string}']);
+    expect(beside('Pet | Owner | { kind: "draft"; }')).toEqual([
+      'Pet: Owner, {kind: "draft"}',
+      'Owner: Pet, {kind: "draft"}',
+    ]);
+    // A value that is told from an object by its kind stands beside nothing.
+    for (const told of ['null', 'undefined', 'string', 'number', 'true', '"none"', '404', 'void', 'never']) {
+      expect(beside(`Pet | ${told}`), told).toEqual(['Pet: ']);
+    }
+    for (const told of [
+      'string[]',
+      'readonly Owner[]',
+      '[Owner, string]',
+      '(() => Owner)',
+      'Promise<Owner>',
+      'Map<string, Owner>',
+    ]) {
+      expect(beside(`Pet | ${told}`)[0], told).toBe('Pet: ');
+    }
+    // Anything else does not say which members it has.
+    for (const opaque of [
+      'Date',
+      'T',
+      'object',
+      'unknown',
+      'Record<string, string>',
+      '{ [key: string]: string; }',
+      '{ save(): void; }',
+      'WritableStream<Owner>',
+      'Partial<{ name: string; }>',
+      'Pick<Owner, Keys>',
+      '(Owner & Promise<Pet>)',
+      'Owner["pet"]',
+    ]) {
+      expect(beside(`Pet | ${opaque}`)[0], opaque).toBe('Pet: ?');
+    }
+    expect(beside('Pet | Owner | Date')).toEqual(['Pet: Owner, ?', 'Owner: Pet, ?']);
     // What a member of the union holds is not beside the other members.
     expect(beside('Pet[] | Promise<Owner>')).toEqual(['Pet: ', 'Owner: ']);
-    expect(beside('{ pet: Pet | Owner; } | Page')).toEqual(['Pet: Owner', 'Owner: Pet', 'Page: ']);
+    expect(beside('{ pet: Pet | Owner; } | Page')).toEqual(['Pet: Owner', 'Owner: Pet', 'Page: {pet: Pet | Owner}']);
     // A path is one member, with its segments.
-    expect(beside('models.Pet | Owner')).toEqual([
-      'models.Pet: Owner',
-      'models: Owner',
-      'Pet: Owner',
-      'Owner: models.Pet, models, Pet',
-    ]);
+    expect(beside('models.Pet | Owner')).toEqual(['Pet: Owner', 'Owner: models.Pet, models, Pet']);
   });
 
-  it('places the declared types of an intersection, each amid the others and what the object types require', () => {
+  it('places the declared types of an intersection, each amid the others and the object types written in place', () => {
     const amid = (text: string) =>
       typesPlacedIn(text, { declares })
         .filter(({ name }) => declares(name))
-        .map(
-          (found) =>
-            `${found.name}${partText(found.part)}: ${(found.amid?.types ?? []).map((other) => `${other.name}${partText(other.part)}`).join(', ')}` +
-            ` [${found.amid?.required.join(', ') ?? ''}]`,
-        );
-    expect(amid('Pet')).toEqual(['Pet:  []']);
-    expect(amid('Pet & Owner')).toEqual(['Pet: Owner []', 'Owner: Pet []']);
-    expect(amid('Pet & { name: string; tag?: string; }')).toEqual(['Pet:  [name]']);
-    expect(amid('Promise<(Pet & Owner)[]>')).toEqual(['Pet: Owner []', 'Owner: Pet []']);
+        .map((found) => `${found.name}${partText(found.part)}: ${company(found, 'amid')}`);
+    expect(amid('Pet')).toEqual(['Pet: ']);
+    expect(amid('Pet & Owner')).toEqual(['Pet: Owner', 'Owner: Pet']);
+    expect(amid('Pet & { name: string; tag?: string; }')).toEqual(['Pet: {name: string; tag?: string}']);
+    expect(amid('Promise<(Pet & Owner)[]>')).toEqual(['Pet: Owner', 'Owner: Pet']);
     expect(amid('Partial<Pet> & Readonly<Owner> & { id: string; }')).toEqual([
-      'Pet{less  optional}: Owner{less } [id]',
-      'Owner{less }: Pet{less  optional} [id]',
+      'Pet{less  optional}: Owner{less }, {id: string}',
+      'Owner{less }: Pet{less  optional}, {id: string}',
     ]);
-    expect(amid('Page<Pet> & Owner')).toEqual(['Page: Owner []', 'Owner: Page []']);
+    expect(amid('Page<Pet> & Owner')).toEqual(['Page: Owner', 'Owner: Page']);
     // In a union, each stands beside the union's other members as well.
     expect(
       typesPlacedIn('(Pet & Owner) | Page', { declares }).map(
-        (found) => `${found.name}: ${found.beside?.map(({ name }) => name).join(', ')}`,
+        (found) => `${found.name}: ${found.beside?.types.map(({ name }) => name).join(', ')}`,
       ),
     ).toEqual(['Pet: Owner, Page', 'Owner: Pet, Page', 'Page: Pet, Owner']);
     // What an object type of the intersection holds is not read.
@@ -193,8 +235,12 @@ describe('#772 typesPlacedIn', () => {
       'Pet & { save(): Owner; }',
       'Pet & Pick<Owner, Keys>',
       'Pet & WritableStream<Owner>',
+      'Pet & Date',
     ]) {
-      expect(typesPlacedIn(text, { declares }), text).toEqual([]);
+      expect(
+        typesPlacedIn(text, { declares }).filter(({ name }) => declares(name)),
+        text,
+      ).toEqual([]);
     }
     // Taken in part, it is not read.
     expect(placed('Omit<Pet & Owner, "name">')).toBe('');
@@ -350,7 +396,10 @@ const symbol = (kind: CompatSymbol['kind'], fqName: string, extra: Partial<Compa
   sourceKind: 'generated_resource_constructor',
   ...extra,
 });
-const type = (name: string, extra: Partial<CompatSymbol> = {}) => symbol('alias', name, { extends: [], ...extra });
+/** A type whose members the snapshot records, as the `nodeExtractor` writes an interface: with
+ *  its supertypes, and saying that its fields are all a value carries. */
+const type = (name: string, extra: Partial<CompatSymbol> = {}) =>
+  symbol('alias', name, { extends: [], hasUnlistedMembers: false, ...extra });
 const field = (owner: string, name: string, typeText: string, extra: Partial<CompatSymbol> = {}) =>
   symbol('field', `${owner}.${name}`, { ownerFqName: owner, typeRef: { name: typeText }, optional: false, ...extra });
 const property = (owner: string, name: string, typeText: string) =>
@@ -525,118 +574,253 @@ describe('#772 certainOutputTypes: the types the snapshot shows callers being ha
     expect([two.member(NAME), two.requiredMember(NAME)]).toEqual(['Pets.find', 'Pets.get']);
   });
 
-  it('does not count on a member beside a type that may leave one of that name out', () => {
-    const draft = [type('Draft'), field('Draft', 'name', 'string', { optional: true })];
-    const named = [type('Named'), field('Named', 'name', 'string')];
-    const through = (returns: string) => {
-      const handed = seen(...draft, ...named, method('Pets.get', returns));
-      return [handed.member(NAME), handed.requiredMember(NAME)];
+  describe('a type handed out beside the other members of a union', () => {
+    const ownerField = field('Pet', 'owner', 'Owner');
+    // Each has every member a `Pet` lists, so no member tells a `Pet` from it.
+    const others = [
+      type('Draft'),
+      field('Draft', 'name', 'string', { optional: true }),
+      field('Draft', 'owner', 'Owner', { optional: true }),
+      type('Twin'),
+      field('Twin', 'name', 'string'),
+      field('Twin', 'owner', 'Owner'),
+      type('Loose'),
+      field('Loose', 'name', 'string | undefined'),
+      field('Loose', 'owner', 'Owner'),
+      type('Adopted'),
+      field('Adopted', 'name', 'string'),
+      field('Adopted', 'owner', 'Shelter'),
+      type('Shelter'),
+      field('Shelter', 'email', 'string', { optional: true }),
+      // And these a reader tells from a `Pet`, or cannot be asked.
+      type('Named'),
+      field('Named', 'name', 'string', { optional: true }),
+      type('Unsaid', { hasUnlistedMembers: undefined }),
+      field('Unsaid', 'name', 'string'),
+      type('Either', { extends: undefined, hasUnlistedMembers: undefined, aliasOf: 'Draft | null' }),
+      symbol('service_accessor', 'PetClass'),
+      property('PetClass', 'name', 'string | undefined'),
+      symbol('enum', 'Status'),
+    ];
+    /** Through `Pets.get`: `Pet.name` at all, `Pet.name` as one that is there, `Pet.owner` as one, and `Owner`. */
+    const through = (returns: string, ...more: CompatSymbol[]) => {
+      const handed = seen(...others, ...more, method('Pets.get', returns));
+      return [
+        handed.member(NAME) !== undefined,
+        handed.requiredMember(NAME) !== undefined,
+        handed.requiredMember(ownerField) !== undefined,
+        handed.has('Owner'),
+      ].map((yes) => (yes ? 'yes' : 'no'));
     };
-    const get = 'Pets.get';
-    expect(through('Pet | null')).toEqual([get, get]);
-    expect(through('Pet | Named')).toEqual([get, get]);
-    expect(through('Pet | Owner')).toEqual([get, get]);
-    expect(through('Pet | Partial<Pet>')).toEqual([get, undefined]);
-    expect(through('Partial<Pet> | Pet')).toEqual([get, undefined]);
-    expect(through('Pet | Draft')).toEqual([get, undefined]);
-    expect(through('Pet | Partial<Named>')).toEqual([get, undefined]);
-    expect(through('Promise<(Pet | Draft)[]>')).toEqual([get, undefined]);
-    // A part that leaves the member out says nothing of it.
-    expect(through('Pet | Omit<Draft, "name">')).toEqual([get, get]);
-    expect(through('Pet | Pick<Pet, "owner">')).toEqual([get, get]);
-    // Beside it in another text is not beside it.
-    expect(through('{ pet: Pet; draft: Draft; }')).toEqual([get, get]);
-    // And another way that hands the type alone still counts.
-    const two = seen(...draft, method('Pets.find', 'Pet | Draft'), method('Pets.get', 'Pet'));
-    expect([two.member(NAME), two.requiredMember(NAME)]).toEqual(['Pets.find', 'Pets.get']);
-    // Through an alias of the union as well.
-    const alias = seen(
-      ...draft,
-      type('Either', { extends: undefined, aliasOf: 'Pet | Draft' }),
-      method('Pets.get', 'Either'),
-    );
-    expect([alias.member(NAME), alias.requiredMember(NAME)]).toEqual([get, undefined]);
+    const ALL = ['yes', 'yes', 'yes', 'yes'];
+    const NONE = ['yes', 'no', 'no', 'no'];
+
+    it('counts on every member beside a value a reader tells from it by its kind', () => {
+      for (const returns of [
+        'Pet | null',
+        'Pet | undefined | string | 404 | "none"',
+        'Pet | Pet[]',
+        'Pet | (() => void)',
+        'Pet | Promise<string>',
+        'Pet | PetClass',
+        'Pet | Status',
+      ]) {
+        expect(through(returns), returns).toEqual(ALL);
+      }
+    });
+
+    it('counts on every member beside a type a member tells it from', () => {
+      // `Named` has no `owner`: `'owner' in value` is a `Pet`.
+      expect(through('Pet | Named')).toEqual(ALL);
+      expect(through('Pet | { name?: string; }')).toEqual(ALL);
+      expect(through('Pet | Omit<Draft, "owner">')).toEqual(ALL);
+      expect(through('Pet | Pick<Pet, "owner">')).toEqual(ALL);
+    });
+
+    it('counts on a member beside a type it is not told from only where that type hands the same member out alike', () => {
+      // The same members, each required and of the same type.
+      expect(through('Pet | Twin')).toEqual(ALL);
+      expect(through('Pet | { name: string; owner: Owner; }')).toEqual(ALL);
+      // A member that may be left out there, by the type or by the part it stands in.
+      expect(through('Pet | Draft')).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Pet | Partial<Pet>')).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Partial<Pet> | Pet')).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Pet | Partial<Twin>')).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Pet | { name?: string; owner?: Owner; }')).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Promise<(Pet | Draft)[]>')).toEqual(['yes', 'no', 'no', 'yes']);
+      // A member of another type there: what the two hand out is not one type.
+      expect(through('Pet | Loose')).toEqual(['yes', 'no', 'yes', 'yes']);
+      expect(through('Pet | { name: string | undefined; owner: Owner; }')).toEqual(['yes', 'no', 'yes', 'yes']);
+      // `owner` is a `Shelter` there, so neither an `Owner` nor a `Shelter` is handed out for sure.
+      expect(through('Pet | Adopted')).toEqual(['yes', 'yes', 'no', 'no']);
+      expect(seen(...others, method('Pets.get', 'Pet | Adopted')).has('Shelter')).toBe(false);
+      expect(through('Pet | { name: string; owner: { email?: string; }; }')).toEqual(['yes', 'yes', 'no', 'no']);
+    });
+
+    it('counts on nothing beside a type that does not say which members it has', () => {
+      for (const returns of [
+        'Pet | Unsaid',
+        'Pet | Date',
+        'Pet | T',
+        'Pet | Record<string, string>',
+        'Pet | { [key: string]: string | undefined; }',
+        'Pet | WritableStream<string>',
+        'Pet | Twin | Date',
+      ]) {
+        expect(through(returns), returns).toEqual(NONE);
+      }
+      // An alias recorded by name does not say either, and is read for what it
+      // stands for in turn: a `Draft` that hands out the `owner` a `Pet` does.
+      expect(through('Pet | Either')).toEqual(['yes', 'no', 'no', 'yes']);
+    });
+
+    it('reads what a type inherits and what an alias stands for in the company the type stands in', () => {
+      const same = type('Same', { extends: undefined, hasUnlistedMembers: undefined, aliasOf: 'Pet' });
+      expect(through('Same | Draft', same)).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Same | Twin', same)).toEqual(ALL);
+      expect(through('Same | Date', same)).toEqual(NONE);
+      // An alias of the union itself.
+      const either = type('PetOrDraft', { extends: undefined, hasUnlistedMembers: undefined, aliasOf: 'Pet | Draft' });
+      expect(through('PetOrDraft', either)).toEqual(['yes', 'no', 'no', 'yes']);
+      // A subtype that lists nothing of its own: the supertype's members are the ones read.
+      const kitten = type('Kitten', { extends: ['Pet'] });
+      expect(through('Kitten | Draft', kitten)).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Kitten | null', kitten)).toEqual(ALL);
+    });
+
+    it('counts on a member through another way that hands the type alone, and in another text', () => {
+      const two = seen(...others, method('Pets.find', 'Pet | Draft'), method('Pets.get', 'Pet'));
+      expect([two.member(NAME), two.requiredMember(NAME)]).toEqual(['Pets.find', 'Pets.get']);
+      expect(through('{ pet: Pet; draft: Draft; }')).toEqual(ALL);
+    });
   });
 
-  it('counts on a member beside a type that may leave one out where a reader can tell the two apart', () => {
-    const whole = { hasUnlistedMembers: false };
-    const cat = [type('Cat', whole), field('Cat', 'kind', '"cat"'), field('Cat', 'name', 'string')];
+  it('tells two members of a union apart by a member only one has, or by a literal both require', () => {
+    const cat = [type('Cat'), field('Cat', 'kind', '"cat"'), field('Cat', 'name', 'string')];
     const name = field('Cat', 'name', 'string');
     const through = (other: CompatSymbol[], returns = 'Cat | Other') =>
       certainOutputTypes(snapshot(client, ...cat, ...other, method('Pets.get', returns))).requiredMember(name);
     const optionalName = field('Other', 'name', 'string', { optional: true });
     // No member to tell them apart by: every member of the one is a member of the other.
-    expect(through([type('Other', whole), field('Other', 'kind', 'string'), optionalName])).toBeUndefined();
-    expect(through([type('Other', whole), field('Other', 'kind', '"cat" | "dog"'), optionalName])).toBeUndefined();
-    expect(
-      through([type('Other', whole), field('Other', 'kind', '"dog"', { optional: true }), optionalName]),
-    ).toBeUndefined();
+    expect(through([type('Other'), field('Other', 'kind', 'string'), optionalName])).toBeUndefined();
+    expect(through([type('Other'), field('Other', 'kind', '"cat" | "dog"'), optionalName])).toBeUndefined();
+    expect(through([type('Other'), field('Other', 'kind', '"dog"', { optional: true }), optionalName])).toBeUndefined();
     // A member with no literal in common, in either quotes; a number; a boolean.
-    expect(through([type('Other', whole), field('Other', 'kind', '"dog"'), optionalName])).toBe('Pets.get');
-    expect(through([type('Other', whole), field('Other', 'kind', "'dog' | 'bird'"), optionalName])).toBe('Pets.get');
-    expect(through([type('Other', whole), field('Other', 'kind', "'cat'"), optionalName])).toBeUndefined();
-    expect(through([type('Other', whole), field('Other', 'kind', '1'), optionalName])).toBe('Pets.get');
-    expect(through([type('Other', whole), field('Other', 'kind', 'false'), optionalName])).toBe('Pets.get');
+    expect(through([type('Other'), field('Other', 'kind', '"dog"'), optionalName])).toBe('Pets.get');
+    expect(through([type('Other'), field('Other', 'kind', "'dog' | 'bird'"), optionalName])).toBe('Pets.get');
+    expect(through([type('Other'), field('Other', 'kind', "'cat'"), optionalName])).toBeUndefined();
+    expect(through([type('Other'), field('Other', 'kind', '1'), optionalName])).toBe('Pets.get');
+    expect(through([type('Other'), field('Other', 'kind', 'false'), optionalName])).toBe('Pets.get');
+    expect(through([], 'Cat | { kind: "dog"; name?: string; }')).toBe('Pets.get');
+    expect(through([], 'Cat | { kind: "cat"; name?: string; }')).toBeUndefined();
     // A member the other does not have at all: `'kind' in value`.
-    expect(through([type('Other', whole), optionalName])).toBe('Pets.get');
-    expect(
-      through([type('Other', whole), field('Other', 'kind', 'string'), optionalName], 'Cat | Omit<Other, "kind">'),
-    ).toBe('Pets.get');
+    expect(through([type('Other'), optionalName])).toBe('Pets.get');
+    expect(through([type('Other'), field('Other', 'kind', 'string'), optionalName], 'Cat | Omit<Other, "kind">')).toBe(
+      'Pets.get',
+    );
     // Not where the snapshot does not say the fields are all the other has, or it inherits from a type it does not record.
-    expect(through([type('Other'), optionalName])).toBeUndefined();
-    expect(through([type('Other', { ...whole, extends: ['Elsewhere'] }), optionalName])).toBeUndefined();
-    expect(through([type('Other', { ...whole, hasUnlistedMembers: true }), optionalName])).toBeUndefined();
+    expect(through([type('Other', { hasUnlistedMembers: undefined }), optionalName])).toBeUndefined();
+    expect(through([type('Other', { extends: ['Elsewhere'] }), optionalName])).toBeUndefined();
+    expect(through([type('Other', { hasUnlistedMembers: true }), optionalName])).toBeUndefined();
     // An inherited member counts as the other's.
     expect(
-      through([
-        type('Base', whole),
-        field('Base', 'kind', 'string'),
-        type('Other', { ...whole, extends: ['Base'] }),
-        optionalName,
-      ]),
+      through([type('Base'), field('Base', 'kind', 'string'), type('Other', { extends: ['Base'] }), optionalName]),
     ).toBeUndefined();
-    // One type in two parts is never told from itself.
+    // One type in two parts is told from itself only by a member one part leaves out.
     expect(through([], 'Cat | Partial<Cat>')).toBeUndefined();
-    expect(through([], 'Cat | Partial<Pick<Cat, "name">>')).toBeUndefined();
+    expect(through([], 'Cat | Partial<Pick<Cat, "name">>')).toBe('Pets.get');
+    // A member of the type whose optionality is not recorded is not one to tell by.
+    const unrecorded = [
+      type('Cat'),
+      symbol('field', 'Cat.kind', { ownerFqName: 'Cat', typeRef: { name: '"cat"' } }),
+      name,
+    ];
+    expect(
+      certainOutputTypes(
+        snapshot(
+          client,
+          ...unrecorded,
+          type('Other'),
+          field('Other', 'kind', '"dog"'),
+          optionalName,
+          method('Pets.get', 'Cat | Other'),
+        ),
+      ).requiredMember(name),
+    ).toBeUndefined();
   });
 
-  it('reads a member of an intersection as declared where no other member of it requires one of that name', () => {
-    const whole = { hasUnlistedMembers: false };
-    const named = [type('Named', whole), field('Named', 'name', 'string')];
-    const nicknamed = [type('Nicknamed', whole), field('Nicknamed', 'name', 'string', { optional: true })];
-    const tagged = [type('Tagged', whole), field('Tagged', 'tag', 'string')];
-    const through = (returns: string, ...more: CompatSymbol[]) => {
-      const handed = seen(...named, ...nicknamed, ...tagged, ...more, method('Pets.get', returns));
-      return [handed.member(NAME), handed.requiredMember(NAME)];
+  describe('a type handed out amid the other members of an intersection', () => {
+    const ownerField = field('Pet', 'owner', 'Owner');
+    const others = [
+      type('Named'),
+      field('Named', 'name', 'string'),
+      type('Nicknamed'),
+      field('Nicknamed', 'name', 'string', { optional: true }),
+      type('Tagged'),
+      field('Tagged', 'tag', 'string'),
+      type('Owned'),
+      field('Owned', 'owner', 'Owner'),
+      type('Sheltered'),
+      field('Sheltered', 'owner', 'Shelter'),
+      type('Shelter'),
+      field('Shelter', 'email', 'string'),
+      type('Unsaid', { hasUnlistedMembers: undefined }),
+      symbol('service_accessor', 'PetClass'),
+    ];
+    /** Through `Pets.get`: `Pet.name` at all, `Pet.name` as declared, `Pet.owner` as declared, and `Owner`. */
+    const through = (returns: string) => {
+      const handed = seen(...others, method('Pets.get', returns));
+      return [
+        handed.member(NAME) !== undefined,
+        handed.requiredMember(NAME) !== undefined,
+        handed.requiredMember(ownerField) !== undefined,
+        handed.has('Owner'),
+      ].map((yes) => (yes ? 'yes' : 'no'));
     };
-    const get = 'Pets.get';
-    expect(through('Pet & Tagged')).toEqual([get, get]);
-    expect(through('Promise<Pet & Tagged>')).toEqual([get, get]);
-    expect(through('Pet & { requestId: string; }')).toEqual([get, get]);
-    // Another member that requires a `name`: it is there whatever `Pet` says.
-    expect(through('Pet & Named')).toEqual([get, undefined]);
-    expect(through('Pet & { name: string; }')).toEqual([get, undefined]);
-    expect(through('Pet & Tagged & Named')).toEqual([get, undefined]);
-    // One that lets it be left out does not hold it there.
-    expect(through('Pet & Nicknamed')).toEqual([get, get]);
-    expect(through('Pet & { name?: string; }')).toEqual([get, get]);
-    expect(through('Pet & Partial<Named>')).toEqual([get, get]);
-    expect(through('Pet & Omit<Named, "name">')).toEqual([get, get]);
-    // One whose members the snapshot does not record whole says nothing, and the member is not counted on.
-    expect(through('Pet & Unlisted', type('Unlisted'))).toEqual([get, undefined]);
-    expect(through('Pet & PetClass', symbol('service_accessor', 'PetClass'))).toEqual([get, undefined]);
-    expect(through('Pet & Elsewhere')).toEqual([get, undefined]);
-    // The other members are reached as well, each amid the rest: `Pet`, as
-    // this file declares it, does not say its fields are all it has.
-    const tag = field('Tagged', 'tag', 'string');
-    expect(seen(...tagged, method('Pets.get', 'Pet & Tagged')).requiredMember(tag)).toBeUndefined();
-    const both = certainOutputTypes(
-      snapshot(client, type('Pet', whole), NAME, ...tagged, method('Pets.get', 'Pet & Tagged')),
-    );
-    expect([both.requiredMember(tag), both.requiredMember(NAME)]).toEqual([get, get]);
-    // And another way that hands the type alone still counts.
-    const two = seen(...named, method('Pets.find', 'Pet & Named'), method('Pets.get', 'Pet'));
-    expect([two.member(NAME), two.requiredMember(NAME)]).toEqual(['Pets.find', get]);
+    const ALL = ['yes', 'yes', 'yes', 'yes'];
+
+    it('reads every member as declared amid types that declare none of its members', () => {
+      expect(through('Pet & Tagged')).toEqual(ALL);
+      expect(through('Promise<Pet & Tagged>')).toEqual(ALL);
+      expect(through('Pet & { requestId: string; }')).toEqual(ALL);
+      expect(through('Pet & Omit<Named, "name">')).toEqual(ALL);
+      // The other members are reached as well, each amid the rest.
+      expect(seen(...others, method('Pets.get', 'Pet & Tagged')).requiredMember(field('Tagged', 'tag', 'string'))).toBe(
+        'Pets.get',
+      );
+    });
+
+    it('does not count on a member another member of the intersection requires: it is there whatever the type says', () => {
+      expect(through('Pet & Named')).toEqual(['yes', 'no', 'yes', 'yes']);
+      expect(through('Pet & { name: string; }')).toEqual(['yes', 'no', 'yes', 'yes']);
+      expect(through('Pet & Tagged & Named')).toEqual(['yes', 'no', 'yes', 'yes']);
+      // One that lets it be left out does not hold it there.
+      expect(through('Pet & Nicknamed')).toEqual(ALL);
+      expect(through('Pet & { name?: string; }')).toEqual(ALL);
+      expect(through('Pet & Partial<Named>')).toEqual(ALL);
+    });
+
+    it('follows a member to its type only where no other member of the intersection gives it another', () => {
+      // `owner` is an `Owner` and more: a member of `Owner` may be there whatever `Owner` says.
+      expect(through('Pet & { owner: { email: string; }; }')).toEqual(['yes', 'yes', 'no', 'no']);
+      expect(through('Pet & Sheltered')).toEqual(['yes', 'yes', 'no', 'no']);
+      expect(through('Pet & { owner?: { email: string; }; }')).toEqual(['yes', 'yes', 'yes', 'no']);
+      // The same type again changes nothing of it.
+      expect(through('Pet & Owned')).toEqual(['yes', 'yes', 'no', 'yes']);
+      expect(through('Pet & { owner?: Owner; }')).toEqual(ALL);
+    });
+
+    it('counts on nothing amid a type that does not say which members it has', () => {
+      expect(through('Pet & Unsaid')).toEqual(['yes', 'no', 'no', 'no']);
+      expect(through('Pet & PetClass')).toEqual(['yes', 'no', 'no', 'no']);
+      // A type the SDK does not declare, and the intersection is not read at all.
+      expect(through('Pet & Elsewhere')).toEqual(['no', 'no', 'no', 'no']);
+    });
+
+    it('counts on a member through another way that hands the type alone', () => {
+      const two = seen(...others, method('Pets.find', 'Pet & Named'), method('Pets.get', 'Pet'));
+      expect([two.member(NAME), two.requiredMember(NAME)]).toEqual(['Pets.find', 'Pets.get']);
+    });
   });
 
   it("reads a member a subtype lists as the subtype's, and the rest off the types it extends", () => {
