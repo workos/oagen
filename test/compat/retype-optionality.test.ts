@@ -1935,6 +1935,16 @@ const BUILD = `pets.create({ id: '1', owner: { name: 'Rex' } }); pets.create({ i
 const READ_BACK = `const read: string = pets.create({ id: '1', owner }).owner.name; void read;`;
 const MAY_TAKE =
   'a generic that is not known to only hold its argument may hand it back, so the field may have a reader';
+const MAY_BE_SUBCLASSED =
+  "a class a callable takes may be the caller's own subclass, whose methods are then handed what they take";
+/** `CreatePetOptions%` is what the caller's handler is handed, and `on` takes the handler as `parameters`. */
+const handedBack = (name: string, parameters: string, call: string, more = ''): UseRow => ({
+  name,
+  sdk: (side) => `${useOptions(side)}${more}${useClient(`on(${parameters}): void;`)}`,
+  call,
+  reported: NOT_KEPT,
+});
+const HANDLE = `(event) => { const n: string = event.owner.name; void n; }`;
 
 /** `create` takes `parameter` and returns `returns`. */
 const used = (
@@ -2202,6 +2212,52 @@ const USE_ROWS: UseRow[] = [
     call: `pets.pipe(new WritableStream({ write(chunk) { const n: string = chunk.owner.name; void n; } }));`,
     reported: NOT_KEPT,
   },
+  handedBack('an optional callback', 'handler?: (event: CreatePetOptions%) => void', `pets.on(${HANDLE});`),
+  handedBack('an array of callbacks', 'handlers: Array<(event: CreatePetOptions%) => void>', `pets.on([${HANDLE}]);`),
+  handedBack(
+    'a listener after an event name, with an overload',
+    'name: "pet", listener: (event: CreatePetOptions%) => void): void;\n  on(name: "done", listener: () => void',
+    `pets.on('pet', ${HANDLE});`,
+  ),
+  handedBack(
+    'a callback that is handed a promise of it',
+    'handler: (pending: Promise<CreatePetOptions%>) => void',
+    `pets.on((pending) => { void pending.then((event) => event.owner.name); });`,
+  ),
+  handedBack(
+    "the SDK's own alias of a callback, without a type parameter",
+    'handler: PetHandler%',
+    `pets.on(${HANDLE});`,
+    'export type PetHandler% = (event: CreatePetOptions%) => void;\n',
+  ),
+  handedBack(
+    'an interface with a call signature',
+    'handler: PetHandler%',
+    `pets.on(${HANDLE});`,
+    'export interface PetHandler% { (event: CreatePetOptions%): void }\n',
+  ),
+  {
+    name: 'an interface with a call signature, and built as well',
+    sdk: (side) =>
+      `${useOptions(side)}export interface PetHandler% { (event: CreatePetOptions%): void }\n${useClient('create(options: CreatePetOptions%): void;\n  on(handler: PetHandler%): void;')}`,
+    call: `pets.create({ id: '1', owner }); pets.on(${HANDLE});`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'a class the caller subclasses to be called back',
+    sdk: (side) =>
+      `${useOptions(side)}export declare abstract class PetListener% {\n  abstract onPet(event: CreatePetOptions%): void;\n}\n${useClient('subscribe(listener: PetListener%): void;')}`,
+    call: `class Mine extends sdk.PetListener% { onPet(event: sdk.CreatePetOptions%): void { const n: string = event.owner.name; void n; } } pets.subscribe(new Mine());`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'only built, by a method of a client another class takes in its constructor',
+    sdk: (side) =>
+      `${useOptions(side)}${useClient('create(options: CreatePetOptions%): void;')}export declare class Uploader% {\n  constructor(client: PetsClient%);\n}\n`,
+    call: BUILD,
+    reported: NOT_KEPT,
+    stricter: MAY_BE_SUBCLASSED,
+  },
   {
     name: "a callback's result",
     sdk: (side) => `${useOptions(side)}${useClient('each(build: () => CreatePetOptions%): void;')}`,
@@ -2312,7 +2368,7 @@ describe('#765 a field that becomes optional as it is retyped, by who reads the 
   it('builds the table from calls that compile against the old SDK', () => {
     expect(table.filter((entry) => !entry.compiledBefore).map((entry) => entry.row.name)).toEqual([]);
     expect(new Set(USE_ROWS.map((row) => row.name)).size).toBe(USE_ROWS.length);
-    expect(USE_ROWS.length).toBe(45);
+    expect(USE_ROWS.length).toBe(54);
   });
 
   it("keeps the downgrade on a type callers only build, and not on one that is also returned (the review's two rows)", () => {
@@ -2342,6 +2398,7 @@ describe('#765 a field that becomes optional as it is retyped, by who reads the 
       'only built: Readonly',
       'only built: a record',
       "only built: the SDK's own generic that holds it",
+      'only built, by a method of a client another class takes in its constructor',
       "a callback's result",
       'only built, the spelling in the type text',
       'only built, the spelling alone',
