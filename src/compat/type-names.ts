@@ -647,6 +647,14 @@ export interface Alternatives {
    * `instanceof`).
    */
   opaque: boolean;
+  /**
+   * Whether one of them holds values and is no object with members of its
+   * own: an array, a function, a promise, a collection. A reader tells it
+   * from an object by its kind, and not from another value of that kind, so
+   * a type that turns out to hold values itself (an alias of an array) is
+   * not known from it.
+   */
+  held: boolean;
 }
 
 /**
@@ -667,6 +675,12 @@ export interface Alternatives {
  *    promise or a collection (`handsBackItsArgument`), every argument of a
  *    `Record` or a `Map`, and the argument of `Readonly`, `Partial`, `Pick`
  *    and `Omit` in the part those take (see `typesTakenIn`);
+ *  - of what a member of a union holds that is no declared type itself (an
+ *    array, a promise, an object type written in place), only what is all a
+ *    reader finds there: beside values that are no objects (`Pet[] | null`,
+ *    where `Pet[] | Draft[]` hands out elements that are either), and of
+ *    several object types written in place a member the others have none of
+ *    the name of or give the same type text (`placeHeld`);
  *  - taken, the other way around: the type of each parameter of a function
  *    type (`(event: PetEvent) => void`, `new (pet: Pet) => Owner`), of a
  *    method or a call signature. Whoever is handed the function passes those
@@ -739,7 +753,29 @@ interface Union {
   members: PlacedType[][];
   written: WrittenMembers[];
   opaque: boolean;
+  /** How many members are anything but a value that is no object. */
+  somethings: number;
+  /** How many of those are told from an object by their kind (`Alternatives.held`). */
+  holders: number;
+  /** What the members that are no declared types hold, placed once every
+   *  member is known and only where a reader finds nothing else there. */
+  held: PlacedType[];
+  /** The object types written in place among the members, each to be read
+   *  for what it holds once every member is known (`placeHeld`): by its
+   *  members, or as a text where they have no names. */
+  inPlace: { text: string; members: WrittenMembers | undefined }[];
 }
+
+/** A union nothing has been read of yet. */
+const noUnion = (): Union => ({
+  members: [],
+  written: [],
+  opaque: false,
+  somethings: 0,
+  holders: 0,
+  held: [],
+  inPlace: [],
+});
 
 /**
  * Reads a text taken in `part`, a value of which is held or `taken`. `union`
@@ -764,7 +800,7 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
     // object type that is none of the members: `Omit<Pet | null, "id">` is
     // `{}`, and holds no `Pet`. (`Partial` and `Readonly` map each member.)
     if (part.only || part.keys.size > 0) return;
-    const together: Union = union ?? { members: [], written: [], opaque: false };
+    const together: Union = union ?? noUnion();
     // Each member is shorter than the text, so this ends.
     for (const member of members) placeAlternative(member, part, taken, reader, together);
     // The outermost union says who stands beside whom: `(A | B) | C` is one.
@@ -776,9 +812,17 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
         const types = together.members
           .filter((other) => other !== member && !other.some((placed) => partners.has(placed)))
           .flat();
-        if (types.length === 0 && together.written.length === 0 && !together.opaque) continue;
-        for (const placed of member) placed.beside = { types, written: together.written, opaque: together.opaque };
+        const held = together.holders > 0;
+        if (types.length === 0 && together.written.length === 0 && !together.opaque && !held) continue;
+        for (const placed of member) {
+          placed.beside = { types, written: together.written, opaque: together.opaque, held };
+        }
       }
+      // What a member that is no declared type holds is all a reader finds
+      // there only beside values that are no objects: `Pet[] | null` hands
+      // out `Pet`s, and `Pet[] | Draft[]` elements that are either.
+      if (together.somethings === 1) reader.placed.push(...together.held);
+      if (together.somethings === together.inPlace.length) placeHeld(together, taken, reader);
     }
     return;
   }
@@ -834,15 +878,56 @@ function placeAlternative(text: string, part: TypePart, taken: boolean, reader: 
   if (splitTopLevel(member, '=>')?.length === 1 && (splitTopLevel(member, '|')?.length ?? 1) > 1) {
     return place(member, part, taken, reader, union);
   }
+  // A value that is no object stands in no other member's way.
+  if (isNoObject(member)) return place(member, part, taken, reader, union);
+  union.somethings += 1;
   const written = objectTypeMembers(member);
-  if (written !== undefined) {
-    union.written.push(written);
-    return place(member, part, taken, reader);
+  if (written !== undefined || (member.startsWith('{') && enclosed(member) !== undefined)) {
+    if (written !== undefined) union.written.push(written);
+    else union.opaque = true;
+    // What it holds a reader finds beside what the other members hold, so it
+    // is read when they are all known. A part of it holds nothing this reads.
+    if (part === WHOLE_TYPE) union.inPlace.push({ text: member, members: written });
+    return;
   }
   const joined = union.members.length;
-  const opaque = union.opaque;
-  place(member, part, taken, reader, union);
-  if (union.members.length === joined && !opaque && !isToldByItsKind(member)) union.opaque = true;
+  const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested };
+  place(member, part, taken, scratch, union);
+  // A declared type at the member's top stands in the union. Anything else
+  // the member names is what it holds, which waits for the whole union.
+  const own = new Set(union.members.slice(joined).flat());
+  for (const placed of scratch.placed) (own.has(placed) ? reader.placed : union.held).push(placed);
+  if (union.members.length > joined) return;
+  if (isToldByItsKind(member)) union.holders += 1;
+  else union.opaque = true;
+}
+
+/**
+ * Reads what the object types written in place among a union's members hold.
+ *
+ * A reader finds a member of one beside what the other members of the union
+ * hold under that name: with `{ a: Pet } | { a: Draft }`, `value.a` is a
+ * `Pet` or a `Draft`, and with `Pet | { owner: OwnerDraft }` what stands
+ * under `owner` is the `Pet`'s as well. So a member is read only where it is
+ * all a reader finds there: the union has no member beside the object types
+ * written in place but values that are no objects (the caller sees to that),
+ * and each of the others has no member of that name or gives it the same
+ * type text. One whose members have no names (an index signature, a method)
+ * is read where it is the only one.
+ */
+function placeHeld(union: Union, taken: boolean, reader: Placer): void {
+  for (const one of union.inPlace) {
+    const rest = union.inPlace.filter((other) => other !== one);
+    if (one.members === undefined) {
+      if (rest.length === 0) placeWritten(one.text, taken, reader);
+      continue;
+    }
+    if (rest.some((other) => other.members === undefined)) continue;
+    for (const [name, member] of one.members) {
+      const alike = rest.every((other) => (other.members!.get(name)?.type ?? member.type) === member.type);
+      if (alike) place(member.type, WHOLE_TYPE, taken, within(reader));
+    }
+  }
 }
 
 /** Names a type text writes for a value that is no object: a reader tells
@@ -860,6 +945,11 @@ const NO_OBJECT = new Set([
   'false',
 ]);
 
+/** Whether a text writes a value that is no object: one of `NO_OBJECT`, or a literal. */
+function isNoObject(text: string): boolean {
+  return NO_OBJECT.has(text) || /^(?:["'`]|-?\d)/.test(text);
+}
+
 /**
  * Whether a value of a text that names no declared type at its top is told
  * from an object of the SDK's by its kind: a value that is no object
@@ -867,7 +957,7 @@ const NO_OBJECT = new Set([
  * (`typeof`), a promise, a collection or a map (`instanceof`).
  */
 function isToldByItsKind(text: string): boolean {
-  if (NO_OBJECT.has(text) || /^(?:["'`]|-?\d)/.test(text)) return true;
+  if (isNoObject(text)) return true;
   if ((splitTopLevel(text, '=>')?.length ?? 1) > 1) return true;
   if (text.endsWith('[]') || text.startsWith('readonly ') || (text.startsWith('[') && enclosed(text) !== undefined)) {
     return true;
@@ -888,7 +978,7 @@ function isToldByItsKind(text: string): boolean {
  */
 function placeIntersection(operands: string[], taken: boolean, reader: Placer, union: Union | undefined): void {
   const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested };
-  const types: Union = { members: [], written: [], opaque: false };
+  const types: Union = noUnion();
   const written: WrittenMembers[] = [];
   for (const operand of operands) {
     const text = withoutParentheses(operand);
