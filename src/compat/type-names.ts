@@ -7,6 +7,10 @@
  * `?ErrorBody`, `*ErrorBody`. The differ's fork and rename rules ask which
  * declared type such a text names, and `bareTypeName` is the one place that
  * answers; `genericWrapperOf` says which generic it read the name through.
+ * The optional spellings it reads through say when the value may be missing,
+ * and `absentValuesIn` reads that half of the text: `admitSameAbsentValues`
+ * asks whether two texts say the same of it, which a retype has to for those
+ * rules to credit it as a change of name alone.
  * `typeNamesIn` reads every name a text mentions, for following a type to the
  * types it is built from, and `supertypeName` reads a declared supertype's
  * entry. Five more read a parameter's type, to ask whether its new text
@@ -24,12 +28,30 @@
  *  `standsForNoValue`), Python's `None`, Elixir's and Ruby's `nil`. */
 const ABSENT_MEMBERS = new Set(['null', 'undefined', 'None', 'nil']);
 
-/** Wrappers that say "or no value" by name: Python's `Optional[X]` and
- *  `NotRequired[X]`, Swift's `Optional<X>`, Rust's `Option<X>`, C#'s
- *  `Nullable<X>` and Sorbet's `T.nilable(X)`. Compared with the last segment
- *  of the wrapper's name, so `typing.Optional[X]` and `std::option::Option<X>`
- *  count as well. */
-const OPTIONAL_WRAPPERS = new Set(['Optional', 'Option', 'Nullable', 'NotRequired', 'nilable']);
+/** The absent value a trailing `?` admits (Kotlin, Swift, C#), and a wrapper
+ *  that stands for one: Swift's `Optional<X>`, C#'s `Nullable<X>`, Rust's
+ *  `Option<X>`. */
+const OPTIONAL_MARK = '?';
+
+/** The absent value a leading `*` admits: Go's nil pointer. */
+const POINTER = '*';
+
+/**
+ * Wrappers that say "or no value" by name, each with the absent value it
+ * admits (see `absentValuesIn`): Swift's `Optional<X>`, Rust's `Option<X>` and
+ * C#'s `Nullable<X>` are what a trailing `?` is, Python's `NotRequired[X]` is a
+ * key that may be missing, and Sorbet's `T.nilable(X)` is `X` or `nil`.
+ * Python's `Optional[X]` shares its name with Swift's and is its own case
+ * (`wrapperAbsence`). Compared with the last segment of the wrapper's name, so
+ * `typing.Optional[X]` and `std::option::Option<X>` count as well.
+ */
+const OPTIONAL_WRAPPERS = new Map([
+  ['Optional', OPTIONAL_MARK],
+  ['Option', OPTIONAL_MARK],
+  ['Nullable', OPTIONAL_MARK],
+  ['NotRequired', 'NotRequired'],
+  ['nilable', 'nil'],
+]);
 
 /** Python's `Union[X, None]`: a union spelled as a wrapper. */
 const UNION_WRAPPER = 'Union';
@@ -115,15 +137,30 @@ const SQUARE_GENERIC = /^[A-Za-z_][A-Za-z0-9_.]*\[([\s\S]*)\]$/;
  * common shapes, not a parser of any one language.
  */
 export function bareTypeName(typeText: string): string {
-  let text = presentType(typeText.trim());
-  if (text.endsWith('[]')) text = presentType(text.slice(0, -2));
+  return readName(typeText);
+}
+
+/** The absent values the optional spellings of one place of a type text
+ *  admit, as `readName` gathers them. */
+type Absent = Set<string>;
+
+/**
+ * `bareTypeName`, which also says what it read through on the way: the
+ * absent values the optional spellings admit at each of the three places it
+ * drops them, in `absent` when one is handed in. The name and the absent
+ * values are read in one pass, so they can never be read at different places.
+ */
+function readName(typeText: string, absent?: { whole: Absent; element: Absent; argument: Absent }): string {
+  let text = presentType(typeText.trim(), absent?.whole);
+  if (text.endsWith('[]')) text = presentType(text.slice(0, -2), absent?.element);
   // PHP fully-qualified names lead with a backslash and separate their
   // segments with one; the declared type is the last segment.
   if (text.startsWith('\\')) text = text.slice(text.lastIndexOf('\\') + 1);
   const argument = (ANGLE_GENERIC.exec(text) ?? SQUARE_GENERIC.exec(text))?.[1];
   if (argument !== undefined && splitTopLevel(argument, ',')?.length === 1) {
-    const present = presentType(argument);
-    if (GENERIC_ARGUMENT_NAME.test(present.trim())) return bareTypeName(present.trim());
+    const present = presentType(argument, absent?.argument);
+    // What is left is a plain name, with no spelling on it to gather.
+    if (GENERIC_ARGUMENT_NAME.test(present.trim())) return readName(present.trim());
     // An argument that is no plain name stays where it is, without its
     // optional spelling: `Promise<Foo[] | undefined>` reads as `Promise<Foo[]>`.
     if (present !== argument) {
@@ -151,6 +188,90 @@ export function genericWrapperOf(typeText: string): string | undefined {
   if (argument === undefined || splitTopLevel(argument, ',')?.length !== 1) return undefined;
   if (!GENERIC_ARGUMENT_NAME.test(presentType(argument).trim())) return undefined;
   return text.slice(0, text.length - argument.length - 2);
+}
+
+/**
+ * What a type text says of the value being absent: the absent values its
+ * optional spellings admit, at each of the three places `bareTypeName` reads
+ * a name through one. Each list is sorted and names a value once.
+ */
+export interface AbsentValues {
+  /** In place of the whole value: `Foo | null`, `Foo[] | undefined`. */
+  whole: string[];
+  /** In place of an array's element: `(Foo | null)[]`, `Foo?[]`. */
+  element: string[];
+  /** In place of a generic's argument: `Promise<Foo | undefined>`. */
+  argument: string[];
+}
+
+/**
+ * The absent values a type text admits: what a caller may find where the
+ * type's value would be. `bareTypeName` reads a name through the optional
+ * spellings; this reads what those spellings say, in the same pass and so at
+ * the same places.
+ *
+ * A spelling is read for what it means, not for how it is written, and each
+ * language has several for one meaning:
+ *
+ *  - `null`: a union member `null` in any case, and PHP's leading `?`
+ *    (`?Foo` is `Foo|null`);
+ *  - `undefined`: a union member, TypeScript's, where it is another value
+ *    than `null`;
+ *  - `None`: a union member, Python's `Union[Foo, None]` and its `Optional[Foo]`;
+ *  - `nil`: a union member (Elixir) and Sorbet's `T.nilable(Foo)`;
+ *  - `NotRequired`: Python's `NotRequired[Foo]`, a key that may be missing,
+ *    which is not a key that holds `None`;
+ *  - `?`: the trailing `?` of Kotlin, Swift and C#, and the wrappers that
+ *    stand for one: Swift's `Optional<Foo>`, C#'s `Nullable<Foo>`, Rust's
+ *    `Option<Foo>`;
+ *  - `*`: Go's pointer.
+ *
+ * So `Foo | undefined` and `undefined | Foo` admit the same value, as do
+ * `Optional[Foo]` and `Foo | None`, and `?Foo` and `Foo|null`; `Foo | null`
+ * and `Foo | undefined` do not. A union names a value once however often it
+ * is written (`Optional[Foo | None]` is `Foo | None`). A pointer and an
+ * optional mark wrap the type instead, and one more of either is a value
+ * more: `**Foo` admits `*` and `**`, `Option<Option<Foo>>` and `Foo??` admit
+ * `?` and `??`.
+ *
+ * The values are kept apart by place, since a list that may be missing is
+ * not a list of values that may be: `Foo[] | null` and `(Foo | null)[]`.
+ * A text that names no single type is read as far as `bareTypeName` reads it.
+ */
+export function absentValuesIn(typeText: string): AbsentValues {
+  const absent = { whole: new Set<string>(), element: new Set<string>(), argument: new Set<string>() };
+  readName(typeText, absent);
+  return {
+    whole: [...absent.whole].sort(),
+    element: [...absent.element].sort(),
+    argument: [...absent.argument].sort(),
+  };
+}
+
+/**
+ * Whether two type texts say the same of the value being absent: they admit
+ * the same absent values (`absentValuesIn`) at each place.
+ *
+ * `ErrorBody | undefined` and `ErrorBodyWithCode | undefined` do, in either
+ * order of the members, and so do `Optional[ErrorBody]` and
+ * `ErrorBodyWithCode | None`. `ErrorBody` and `ErrorBodyWithCode | null` do
+ * not, in either direction, nor do `ErrorBody | null` and
+ * `ErrorBodyWithCode | undefined`, nor `ErrorBody[] | null` and
+ * `(ErrorBodyWithCode | null)[]`.
+ *
+ * The differ asks it of every retype it would downgrade for being a change
+ * of the type's name and nothing else: one that also changes when the value
+ * may be missing is more than that, and code that reads the value may stop
+ * compiling. What stands around the two names beside that (an array, a
+ * generic) is not compared here.
+ */
+export function admitSameAbsentValues(oldText: string, newText: string): boolean {
+  const before = absentValuesIn(oldText);
+  const after = absentValuesIn(newText);
+  return (['whole', 'element', 'argument'] as const).every(
+    (place) =>
+      before[place].length === after[place].length && before[place].every((value, i) => value === after[place][i]),
+  );
 }
 
 /**
@@ -619,13 +740,16 @@ function isFunctionType(text: string): boolean {
  * argument and `UndefinedBehavior` are types like any other. A union keeps the
  * members that are types (`A | B | null` → `A | B`), and a text that is
  * nothing but absence (`null`, `null | undefined`) stays as it is.
+ *
+ * Each spelling dropped admits an absent value, which goes into `absent` when
+ * one is handed in (see `absentValuesIn` for what each spelling admits).
  */
-function presentType(typeText: string): string {
+function presentType(typeText: string, absent?: Absent): string {
   let text = typeText.trim();
   let found = false;
   for (;;) {
     // Each rewrite drops at least one character, so this ends.
-    const next = withoutOneOptionalSpelling(text).trim();
+    const next = withoutOneOptionalSpelling(text, absent).trim();
     // A text with no optional spelling is handed back untouched, spaces
     // included: what is not optional reads as it always has.
     if (next === text) return found ? text : typeText;
@@ -634,30 +758,43 @@ function presentType(typeText: string): string {
   }
 }
 
-function withoutOneOptionalSpelling(text: string): string {
+function withoutOneOptionalSpelling(text: string, absent?: Absent): string {
   // Sigils, each run in one step: `?Foo`, `*Foo`, `**Foo`, `Foo?`.
   let start = 0;
   let end = text.length;
   while (start < end && (text[start] === '?' || text[start] === '*')) start++;
   while (end > start && text[end - 1] === '?') end--;
-  if (start > 0 || end < text.length) return text.slice(start, end);
+  if (start > 0 || end < text.length) {
+    // PHP's `?Foo` is its `Foo|null`; a pointer and a trailing `?` wrap the type.
+    for (const sigil of text.slice(0, start)) {
+      if (sigil === '?') absent?.add('null');
+      else admitOneMore(absent, POINTER);
+    }
+    for (let dropped = end; dropped < text.length; dropped++) admitOneMore(absent, OPTIONAL_MARK);
+    return text.slice(start, end);
+  }
 
   const members = splitTopLevel(text, '|');
-  const types = members && withoutAbsentMembers(members);
+  const types = members && withoutAbsentMembers(members, absent);
   if (types) return types.join('|');
 
   // `(Foo | null)`, as an array's element is written: `(Foo | null)[]`. The
   // parentheses go with the union; `(A | B | null)` stays a group, `(A | B)`.
   const group = text.startsWith('(') ? enclosed(text) : undefined;
-  const grouped = group === undefined ? undefined : withoutAbsentMembers(splitTopLevel(group, '|') ?? []);
+  const grouped = group === undefined ? undefined : withoutAbsentMembers(splitTopLevel(group, '|') ?? [], absent);
   if (grouped) return grouped.length > 1 ? `(${grouped.join('|').trim()})` : grouped[0];
 
   const wrapper = wrapperOf(text);
   if (wrapper) {
     const args = splitTopLevel(wrapper.content, ',') ?? [];
     // `Option[]` is an array of a type named `Option`, not a wrapper around nothing.
-    if (OPTIONAL_WRAPPERS.has(wrapper.name) && args.length === 1 && args[0].trim() !== '') return args[0];
-    const unionTypes = wrapper.name === UNION_WRAPPER ? withoutAbsentMembers(args) : undefined;
+    if (OPTIONAL_WRAPPERS.has(wrapper.name) && args.length === 1 && args[0].trim() !== '') {
+      const value = wrapperAbsence(wrapper);
+      if (value === OPTIONAL_MARK) admitOneMore(absent, value);
+      else absent?.add(value);
+      return args[0];
+    }
+    const unionTypes = wrapper.name === UNION_WRAPPER ? withoutAbsentMembers(args, absent) : undefined;
     if (unionTypes) {
       return unionTypes.length > 1
         ? `${wrapper.opening}${unionTypes.join(',').trim()}${wrapper.closing}`
@@ -670,16 +807,42 @@ function withoutOneOptionalSpelling(text: string): string {
 /** The members that are types, when `members` holds both a type and a member
  *  that stands for no value; undefined when there is nothing to drop or
  *  nothing to keep, and when a member is blank (`| null`, `Union[, None]`):
- *  a text that does not read as a union is left whole. */
-function withoutAbsentMembers(members: string[]): string[] | undefined {
+ *  a text that does not read as a union is left whole. The members dropped
+ *  go into `absent`, each as the value it stands for. */
+function withoutAbsentMembers(members: string[], absent?: Absent): string[] | undefined {
   const names = members.map((member) => member.trim());
   if (names.includes('')) return undefined;
   const types = members.filter((_, i) => !standsForNoValue(names[i]));
-  return types.length > 0 && types.length < members.length ? types : undefined;
+  if (types.length === 0 || types.length === members.length) return undefined;
+  if (absent) {
+    // `NULL` is PHP's `null` in another case.
+    for (const name of names) if (standsForNoValue(name)) absent.add(ABSENT_MEMBERS.has(name) ? name : 'null');
+  }
+  return types;
 }
 
 function standsForNoValue(member: string): boolean {
   return ABSENT_MEMBERS.has(member) || member.toLowerCase() === 'null';
+}
+
+/**
+ * The absent value a wrapper of `OPTIONAL_WRAPPERS` admits. Python's
+ * `Optional[X]` is its `X | None`, written in the square brackets Python
+ * writes every generic in; any other `Optional` is the wrapper Swift and
+ * Java name so, which is what a trailing `?` is.
+ */
+function wrapperAbsence(wrapper: { name: string; opening: string }): string {
+  if (wrapper.name === 'Optional' && wrapper.opening.endsWith('[')) return 'None';
+  return OPTIONAL_WRAPPERS.get(wrapper.name) ?? OPTIONAL_MARK;
+}
+
+/** Admits one more of a value that wraps the type it stands on, where a
+ *  second one is a value more: `**Foo` is a pointer and a pointer to one. */
+function admitOneMore(absent: Absent | undefined, value: string): void {
+  if (!absent) return;
+  let level = value;
+  while (absent.has(level)) level += value;
+  absent.add(level);
 }
 
 /** `text` read as `name<content>`, `name[content]` or `name(content)`, the

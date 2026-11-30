@@ -741,11 +741,12 @@ describe('#751 a spelling on one side only', () => {
     }
   });
 
-  // The lookup reads the type's name; it does not compare what stands around
-  // it. That held before #751 for the spellings it read (`| null`, `?`, `*`,
-  // `Optional[…]`) and for an interface field, whose optionality the snapshot
-  // does not carry (#750), and it now holds for every spelling.
-  it('a retype that also adds or drops the spelling is looked up by name, as `| null` always was', () => {
+  // The lookup reads the type's name through the spelling, and the downgrade
+  // asks one thing more since #765: that the two texts say the same of the
+  // value being absent. Before it the name alone decided, for the spellings
+  // read before #751 (`| null`, `?`, `*`, `Optional[…]`) and for the others
+  // since, and all of these were soft-risk.
+  it('a retype that also adds or drops the spelling is looked up by name, and is more than a change of name', () => {
     for (const optional of [
       'ErrorBodyWithCode | null',
       'ErrorBodyWithCode?',
@@ -755,10 +756,11 @@ describe('#751 a spelling on one side only', () => {
       'ErrorBodyWithCode | None',
       '?ErrorBodyWithCode',
     ]) {
-      expect(line('ErrorBody', optional), optional).toBe('soft-risk');
+      expect(line('ErrorBody', optional), optional).toBe('breaking');
     }
-    expect(line('ErrorBody | null', 'ErrorBodyWithCode')).toBe('soft-risk');
-    expect(line('ErrorBody | undefined', 'ErrorBodyWithCode')).toBe('soft-risk');
+    expect(line('ErrorBody | null', 'ErrorBodyWithCode')).toBe('breaking');
+    expect(line('ErrorBody | undefined', 'ErrorBodyWithCode')).toBe('breaking');
+    // Two spellings of one absent value: the retype changes the name only.
     expect(line('Optional[ErrorBody]', 'ErrorBodyWithCode | None')).toBe('soft-risk');
   });
 });

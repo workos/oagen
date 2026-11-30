@@ -200,7 +200,7 @@ interface ParameterSensitivity {
 [field_requiredness_increased] UpdatePetOptions.ownerId — Required field "ownerId" added to "UpdatePetOptions", which callers of "PetsClient.update" pass in
 ```
 
-A required field added to a type no callable takes, and an optional field added anywhere, stays an additive `symbol_added`. Every other change of a field's optionality (required → optional, and optional → required on a type no callable takes) is not reported.
+A required field added to a type no callable takes, and an optional field added anywhere, stays an additive `symbol_added`. Every other change of a field's optionality (required → optional, and optional → required on a type no callable takes) is not reported on a line of its own. A field that is retyped as it becomes optional is: its `field_type_changed` is not downgraded to `soft-risk` as a schema fork, a rename or a declared subtype is, in the languages where a reader then finds the field missing (see [Compatibility Policy → A retype that also changes when the value may be absent](compatibility-policy.md#a-retype-that-also-changes-when-the-value-may-be-absent)).
 
 ### Soft-Risk
 
