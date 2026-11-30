@@ -346,6 +346,8 @@ const NOT_DISTRIBUTED =
   '`Pick` and `Omit` over a union are one object type with the keys every member has, which the walk does not put together';
 const NOT_ALONE =
   'what a member of a union that is no declared type holds is read only beside values that are no objects';
+const NOT_CARRIED =
+  "what the types an owner stands with give a member is not carried to what the member's own value holds, which is then not read";
 const REQUIRED = '`Required` hands out members that are there whatever the type declares, so it is not read at all';
 const NO_STATICS = 'the node extractor records no static member of a class';
 const NOT_A_HOLDER = 'a generic of a library that is not known to hold its argument';
@@ -1226,6 +1228,66 @@ export declare class Client% { get(): Pet% & { owner: { name: string } }; }
     lines: ['breaking field_type_changed Owner%.email'],
   },
   {
+    name: 'one level down, the holding member written in place, amid a type that gives the member a stronger type',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; box: { value: Owner% } }
+export interface StrongBox% { value: { name: string } }
+export interface Strict% { box: StrongBox% }
+export declare class Client% { get(): Pet% & Strict%; }
+`,
+    reader: 'client.get().box.value.name.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
+    name: 'one level down, the holding member written in place, beside a type that gives the member another type',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface OwnerDraft% { name?: string }
+export interface Pet% { id: string; box: { value: Owner% } }
+export interface DraftBox% { value: OwnerDraft% }
+export interface Draft% { id: string; box: DraftBox% }
+export declare class Client% { get(): Pet% | Draft%; }
+`,
+    reader: 'client.get().box.value.name?.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
+    name: 'one level down, the holding member an array, amid a type that gives the member an alias of an array',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface StrongOwner% { name: string }
+export type StrongOwners% = StrongOwner%[];
+export interface Pet% { id: string; owners: Owner%[] }
+export interface Strict% { owners: StrongOwners% }
+export declare class Client% { get(): Pet% & Strict%; }
+`,
+    reader: 'client.get().owners[0].name.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
+    name: 'one level down, the holding member written in place, amid a type that says nothing of the member',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; box: { value: Owner% } }
+export interface Tagged% { tag: string }
+export declare class Client% { get(): Pet% & Tagged%; }
+`,
+    reader: 'client.get().box.value.name.length;',
+    breaks: true,
+    lines: ['breaking field_type_changed Owner%.name'],
+  },
+  {
+    name: 'one level down, the holding member an array, amid an object type that gives the member an object type',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface Pet% { id: string; owners: Owner%[] }
+export declare class Client% { get(): Pet% & { owners: { total: number } }; }
+`,
+    reader: 'client.get().owners[0].name.length;',
+    breaks: true,
+    lines: [],
+    unseen: NOT_CARRIED,
+  },
+  {
     name: 'one level down, the holder returned under Required',
     source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
 export interface Pet% { id: string; owner?: Owner% }
@@ -1651,6 +1713,10 @@ describe('#772 the matrix against tsc --strict: one member that becomes optional
       ['returned by a static method', NO_STATICS],
       ['returned in a generic class', NO_TYPE_PARAMETERS],
       ['returned in a generic of a library', NOT_A_HOLDER],
+      [
+        'one level down, the holding member an array, amid an object type that gives the member an object type',
+        NOT_CARRIED,
+      ],
       ['one level down, the holder returned under Required', REQUIRED],
       ['handed back by a generic of a library a parameter takes', NOT_A_HOLDER],
       ['neither taken nor returned', NO_USE],

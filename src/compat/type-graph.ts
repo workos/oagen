@@ -368,7 +368,10 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *    type of a member stands with what the others give a member of that
  *    name, and the same is asked of it in turn: `Pet & { owner: { name:
  *    string } }` hands out an `owner` that is an `Owner` amid `{ name:
- *    string }`. Where one of them does not say which members it has (a type
+ *    string }`. What they give the member says more of what the member's
+ *    own value holds as well (`box: { value: Owner }` amid a `box:
+ *    StrongBox`), and that is not carried there, so it is then not read.
+ *    Where one of them does not say which members it has (a type
  *    the SDK does not declare, a `Record`, a generic, a type whose members
  *    the snapshot does not record whole), nothing is counted on and nothing
  *    followed.
@@ -376,11 +379,13 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *    type extends, are the type itself and stand in the same company
  *    (`type Same = Pet`, `type MaybePet = Pet | null`). What that value
  *    holds does not: the `name` that `Pets & { name: string }` requires is
- *    the array's, and no element's of `type Pets = Pet[]`. It is read, as a
- *    member no field lists is, where a reader knows it holds the type:
- *    beside nothing a member does not tell it from, and beside no array,
- *    function or promise unless the snapshot shows the type to be an object
- *    of named members and nothing else.
+ *    the array's, and no element's of `type Pets = Pet[]`. It is read where
+ *    that is all a reader finds there (`holdsAlone`): beside nothing a
+ *    member does not tell the type from, beside no array, function or
+ *    promise unless the snapshot shows the type to be an object of named
+ *    members and nothing else, and amid no type with a member of the name
+ *    it is held under (`type Held = { value: Owner } | null` amid a `value:
+ *    StrongOwner`).
  *  - A name the carrier of a text lists among the names the SDK declares
  *    for itself (`localNames`: a type parameter in scope, an interface the
  *    entry point does not export) is not the type the snapshot declares
@@ -718,9 +723,15 @@ function reachedFrom(
       // `Pets & { name: string }` requires is the array's, and no element's
       // of `type Pets = Pet[]`.
       const itself = at === across && found.nested !== true;
-      // What the value of a type holds is the type's to hand out where a
-      // reader knows it holds the type, as a member no field lists is.
-      if (inCompany && !itself && !standing.isKnown(from!)) continue;
+      if (!itself) {
+        // What the others give a member bears on what the member's own
+        // value holds (`box: { value: Owner }` amid a `box: StrongBox`), and
+        // is not carried there.
+        if (among !== undefined && among !== ALONE) continue;
+        // What the value of a type holds is the type's to hand out where
+        // that is all a reader finds there.
+        if (inCompany && !standing.holdsAlone(from!, found.under)) continue;
+      }
       const own = companyOf(found, listsLocalNames);
       arrive(found.name, found.part, callable, at, found.arguments, itself ? withCompany(outer, own) : own, depth);
     }
@@ -1063,6 +1074,24 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
       if (way.company === ALONE) return true;
       const { unknown, beside } = of(way);
       return !unknown && beside.length === 0 && !way.company.beside.held;
+    },
+    /**
+     * Whether what a value of the type holds beside its named members (what
+     * the text it stands for holds, or the types it extends) is all a reader
+     * finds there: a reader knows it holds the type, and nothing the type
+     * stands amid says more of it. An object of named members says nothing
+     * of what an array, a promise or a function holds but under a numbered
+     * key, and of what an object type written in place holds under the
+     * member `under` where it has a member of that name itself.
+     */
+    holdsAlone: (way: Reached, under: string | true | undefined): boolean => {
+      if (way.company === ALONE) return true;
+      const { unknown, beside, amid } = of(way);
+      if (unknown || beside.length > 0 || way.company.beside.held) return false;
+      if (under === true) return amid.length === 0;
+      return amid.every((theirs) =>
+        under === undefined ? ![...theirs.keys()].some((key) => /^\d+$/.test(key)) : !theirs.has(under),
+      );
     },
     /** Whether a reader finds the member there whenever the type declares it
      *  required. */

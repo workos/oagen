@@ -625,6 +625,16 @@ export interface PlacedType extends TakenType {
    * no name it holds.
    */
   nested?: boolean;
+  /**
+   * Beside `nested`, where the text's value is an object type written in
+   * place and the name is held under one of its members: that member's name,
+   * or `true` where the member has none (an index signature holds its type
+   * under every key, a call signature under none). What stands with the
+   * text's value may have a member of that name, and then says something of
+   * what is held there (`{ value: Owner } & { value: { name: string } }`);
+   * what an array, a promise or a function holds is under no member's name.
+   */
+  under?: string | true;
 }
 
 /** The members of an object type written in place, by name
@@ -739,11 +749,19 @@ interface Placer {
   /** Whether what is read now is held by the value of the text the reading
    *  started from (`PlacedType.nested`). */
   nested?: boolean;
+  /** The member of that value it is held under, where the value is an object
+   *  type written in place (`PlacedType.under`). */
+  under?: string | true;
 }
 
-/** The same reading, gone on to what the value read so far holds. */
-function within(reader: Placer): Placer {
-  return reader.nested === true ? reader : { placed: reader.placed, declares: reader.declares, nested: true };
+/**
+ * The same reading, gone on to what the value read so far holds: under the
+ * member `under` of it, where it is an object type written in place. What is
+ * held already stays under the member it was first held under, or under none.
+ */
+function within(reader: Placer, under?: string | true): Placer {
+  if (reader.nested === true) return reader;
+  return { placed: reader.placed, declares: reader.declares, nested: true, ...(under === undefined ? {} : { under }) };
 }
 
 /** A union as it is read: its members that are declared types, one list for
@@ -891,7 +909,7 @@ function placeAlternative(text: string, part: TypePart, taken: boolean, reader: 
     return;
   }
   const joined = union.members.length;
-  const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested };
+  const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested, under: reader.under };
   place(member, part, taken, scratch, union);
   // A declared type at the member's top stands in the union. Anything else
   // the member names is what it holds, which waits for the whole union.
@@ -925,7 +943,7 @@ function placeHeld(union: Union, taken: boolean, reader: Placer): void {
     if (rest.some((other) => other.members === undefined)) continue;
     for (const [name, member] of one.members) {
       const alike = rest.every((other) => (other.members!.get(name)?.type ?? member.type) === member.type);
-      if (alike) place(member.type, WHOLE_TYPE, taken, within(reader));
+      if (alike) place(member.type, WHOLE_TYPE, taken, within(reader, name));
     }
   }
 }
@@ -977,7 +995,7 @@ function isToldByItsKind(text: string): boolean {
  * intersection places nothing.
  */
 function placeIntersection(operands: string[], taken: boolean, reader: Placer, union: Union | undefined): void {
-  const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested };
+  const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested, under: reader.under };
   const types: Union = noUnion();
   const written: WrittenMembers[] = [];
   for (const operand of operands) {
@@ -1046,8 +1064,10 @@ function placeMember(member: string, taken: boolean, reader: Placer): void {
   if (head === undefined || rest.length === 0) return;
   const type = member.slice(head.length + 1);
   const name = head.trim().replace(/^readonly\s+/, '');
-  // What a member holds or takes is held by the value the member is one of.
-  const held = within(reader);
+  // What a member holds or takes is held by the value the member is one of,
+  // under the member's name: what stands before a `?` or a parameter list.
+  const key = /^[^?([]+/.exec(name)?.[0].trim();
+  const held = within(reader, key === undefined || key === '' ? true : key);
   // A key in brackets is an index signature, which holds its type under every
   // key, or a mapped type's, which says what it holds nowhere in this text.
   if (name.startsWith('[')) return name.includes(' in ') ? undefined : place(type, WHOLE_TYPE, taken, held);
@@ -1102,6 +1122,7 @@ function placeName(
     taken,
     ...(args === undefined ? {} : { arguments: args }),
     ...(reader.nested === true ? { nested: true } : {}),
+    ...(reader.under === undefined ? {} : { under: reader.under }),
   }));
   reader.placed.push(...placed);
   union?.members.push(placed);
