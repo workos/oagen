@@ -11,6 +11,9 @@
  * and `absentValuesIn` reads that half of the text: `admitSameAbsentValues`
  * asks whether two texts say the same of it, which a retype has to for those
  * rules to credit it as a change of name alone.
+ * `mayTakeWhatItNames` says whether a text may take a value of a type it
+ * names (a callback's parameter) where a plain text only holds them, which
+ * is what tells a type callers are handed from one they only build.
  * `typeNamesIn` reads every name a text mentions, for following a type to the
  * types it is built from, and `supertypeName` reads a declared supertype's
  * entry. Five more read a parameter's type, to ask whether its new text
@@ -349,6 +352,47 @@ export function namesWithArguments(typeText: string, openings = '<[('): string[]
     if (closing !== undefined && typeText[open + 1] !== closing) names.add(path);
   }
   return [...names];
+}
+
+/** A parameter list that is no arrow function's: a method or a call
+ *  signature in an object type written in place (`{ retry?(attempt: number): void }`). */
+const SIGNATURE = /\)\s*:/;
+
+/**
+ * Whether a value of this text may take a value of a type the text names,
+ * where a plain text only holds them.
+ *
+ * A `Pet`, a `Pet[]`, a `Promise<Pet>` and a `{ pet: Pet }` hold a `Pet`:
+ * whoever is handed the value reads it out. A function takes its parameters
+ * (`(event: PetEvent) => void` is handed a `PetEvent` by whoever calls it),
+ * and so may any generic, since nothing in a type text says how one uses its
+ * argument: `Handler<PetEvent>` and `WritableStream<Pet>` take one. So the
+ * answer is yes for a text with
+ *
+ *  - a function type or a signature anywhere in it: an arrow (`=>`, `->`), a
+ *    method or a call signature of an object type written in place;
+ *  - a name written with arguments (`namesWithArguments`) that is not known
+ *    to only hold them. Known are a promise and a collection
+ *    (`handsBackItsArgument`), TypeScript's `Partial`, `Pick` and `Omit`, and
+ *    the wrappers that say "or no value" (`Optional[Pet]`, `Union[Pet, None]`),
+ *    each unless the SDK declares a type under that name itself (`declares`).
+ *
+ * It is asked of a whole text, not of each name in it: which of a function's
+ * names are its parameters and which its result is not told apart, so a text
+ * that may take one of its names may take any of them.
+ */
+export function mayTakeWhatItNames(typeText: string, declares: (name: string) => boolean = () => false): boolean {
+  if (typeText.includes('=>') || typeText.includes('->') || SIGNATURE.test(typeText)) return true;
+  return namesWithArguments(typeText).some((name) => {
+    const segments = name.split(NAME_PATH_SEPARATOR).filter((segment) => segment !== '');
+    const last = segments[segments.length - 1] ?? name;
+    const holdsOnly =
+      handsBackItsArgument(name) ||
+      WRAPPERS_OF_A_PART.has(name) ||
+      OPTIONAL_WRAPPERS.has(last) ||
+      last === UNION_WRAPPER;
+    return !holdsOnly || declares(name) || segments.some(declares);
+  });
 }
 
 /** A supertype written as a name and nothing else, with the namespace PHP

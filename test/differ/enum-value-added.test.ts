@@ -8,12 +8,13 @@
  * passed that change as additive and exited 1.
  *
  * A `value-added` entry is now breaking where the SDK reads the enum closed
- * to the value in either document — a response returns it, or a webhook or
- * a callback delivers it (`buildEnumReadIndex`, `readsClosed`) — and says
- * `closed where the SDK reads it`. It stays additive when only requests
- * take the enum, when nothing reaches it, and when it is open to the value
- * wherever it is read: a variant of a `oneOf`/`anyOf` another variant of
- * which is a primitive that admits the value.
+ * to the value in the old document — a response returns it, or a webhook
+ * or a callback delivers it (`buildEnumReadIndex`, `readsClosed`) — and
+ * says `closed where the SDK reads it`. It stays additive when only
+ * requests take the enum, when nothing reaches it, when only the new
+ * document returns it, and when it is open to the value wherever it is
+ * read: a variant of a `oneOf`/`anyOf` another variant of which is a
+ * primitive that admits the value.
  */
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
@@ -1001,15 +1002,18 @@ describe.each(OPENAPI_VERSIONS)(
           documentOf(openapi, after, { Mood: closed(BIRDS) }),
         );
 
-      it.each<[string, [Place, Schema][], [Place, Schema][], string]>([
+      // The old document decides: only a client built for it can receive a
+      // value it has never seen (MichaelDeBoey, #763 review, finding 1).
+      it.each<[string, [Place, Schema][], [Place, Schema][], string, number]>([
         [
-          'only taken → also returned closed',
+          'only taken → also returned closed: no old client reads it',
           [[taken, mood]],
           [
             [taken, mood],
             [field, mood],
           ],
-          'value-added breaking',
+          'value-added additive',
+          1,
         ],
         [
           'only taken → also returned beside a string',
@@ -1019,58 +1023,92 @@ describe.each(OPENAPI_VERSIONS)(
             [field, asOpen(mood)],
           ],
           'value-added additive',
+          1,
         ],
         [
-          'returned closed → returned beside a string',
+          'referenced by nothing → returned closed: no old client reads it',
+          [],
+          [[field, mood]],
+          'value-added additive',
+          1,
+        ],
+        [
+          'returned beside a string → returned closed: old clients read it open, and the closing breaks on its own',
+          [[field, asOpen(mood)]],
+          [[field, mood]],
+          'value-added additive',
+          2,
+        ],
+        [
+          'returned closed → returned beside a string: old clients read it closed',
           [[field, mood]],
           [[field, asOpen(mood)]],
           'value-added breaking',
+          2,
         ],
         [
-          'returned beside a string → returned closed',
-          [[field, asOpen(mood)]],
-          [[field, mood]],
-          'value-added breaking',
-        ],
-        [
-          'returned closed and taken → only taken',
+          'returned closed and taken → only taken: old clients read it closed',
           [
             [field, mood],
             [taken, mood],
           ],
           [[taken, mood]],
           'value-added breaking',
+          2,
         ],
-        ['referenced by nothing → returned closed', [], [[field, mood]], 'value-added breaking'],
-        ['returned closed → referenced by nothing', [[field, mood]], [], 'value-added breaking'],
+        ['returned closed → referenced by nothing', [[field, mood]], [], 'value-added breaking', 2],
         [
           'only taken → still only taken, elsewhere',
           [[taken, mood]],
           [[REQUEST_SITES['a query parameter'], mood]],
           'value-added additive',
+          2,
         ],
-      ])('%s', async (_label, before, after, expected) => {
-        expect(added(await between(before, after))).toBe(expected);
+      ])('%s', async (_label, before, after, expected, exit) => {
+        const report = await between(before, after);
+
+        expect(added(report)).toBe(expected);
+        expect(exitOf(report)).toBe(exit);
       });
 
-      it('follows a field that a model both documents declare gains in the new one', async () => {
-        // `Pet` is returned by both documents and starts carrying `Mood`, which
-        // only `CreatePet` took, in the document that adds the value.
+      it('leaves the release that closes the enum breaking through the closing itself', async () => {
+        const report = await between([[field, asOpen(mood)]], [[field, mood]]);
+
+        expect(lines(report)).toEqual(['model-modified Pet: breaking ()', 'enum-modified Mood: additive (BIRD)']);
+        expect(report.changes[0]).toMatchObject({
+          fieldChanges: [{ kind: 'field-type-changed', fieldName: 'status', classification: 'breaking' }],
+        });
+      });
+
+      // The review's two documents: `Pet`, which `getPet` returns in both,
+      // gains a field of an enum that nothing referenced, or that only
+      // `createPet` took, in the document that adds the value.
+      it.each([
+        ['referenced by nothing', false],
+        ['only taken by a request', true],
+      ])('reads a field a returned model gains as one no old client reads: the enum was %s', async (_label, sent) => {
         const document = (values: Value[], pet: Record<string, Schema>) =>
           documentOf(
             openapi,
             [
               [(draft, owner) => returnPet(draft, { owner, ...pet }), str],
-              [taken, mood],
+              ...(sent ? [[taken, mood] as [Place, Schema]] : []),
             ],
-            {
-              Mood: closed(values),
-            },
+            { Mood: closed(values) },
           );
+        const starts = await diffDocuments(document(CATS, {}), document(BIRDS, { status: mood }));
 
-        expect(added(await diffDocuments(document(CATS, {}), document(BIRDS, { mood })))).toBe('value-added breaking');
-        // And one it loses: the old document returned the enum.
-        expect(added(await diffDocuments(document(CATS, { mood }), document(BIRDS, {})))).toBe('value-added breaking');
+        expect(lines(starts)).toEqual(['model-modified Pet: additive ()', 'enum-modified Mood: additive (BIRD)']);
+        expect(enumChanges(starts)[0].valueChanges).toEqual([
+          { kind: 'value-added', valueName: 'BIRD', classification: 'additive' },
+        ]);
+        expect(await exitCodeOf(document(CATS, {}), document(BIRDS, { status: mood }))).toBe(1);
+
+        // The other way round the old document returned the enum, closed.
+        const stops = await diffDocuments(document(CATS, { status: mood }), document(BIRDS, {}));
+        expect(added(stops)).toBe('value-added breaking');
+        expect(exitOf(stops)).toBe(2);
+        // And where neither returns it, the value is additive as ever.
         expect(added(await diffDocuments(document(CATS, {}), document(BIRDS, {})))).toBe('value-added additive');
       });
     });
@@ -1223,26 +1261,28 @@ describe('#762 buildEnumReadIndex and readsClosed', () => {
     expect(kinds(returning(nested))).toEqual(['bird', 3, 2.5]);
     expect(kinds(returning(anyOf(nested, string)))).toEqual([3, 2.5]);
     expect(kinds(returning(anyOf(mood, wrapped)))).toEqual([3, 2.5]);
-    // Under a model only the new document has, the base's walk met it too.
+    // Under a model only one document has, which the base's walk met too:
+    // the new document's is walked for its direction, the old one's for the
+    // enum as well.
     const deep: Model = { name: 'Deep', fields: [{ name: 'value', type: nested, required: false }] };
-    const before = spec([op({})], [], [{ name: 'Mood', values: [{ name: 'CALM', value: 'calm' }] }]);
-    const after = spec(
-      [op({}), op({ name: 'getDeep', path: '/deep', response: { kind: 'model', name: 'Deep' } })],
-      [deep],
-      [
-        {
-          name: 'Mood',
-          values: [
-            { name: 'CALM', value: 'calm' },
-            { name: 'BOLD', value: 'bold' },
-          ],
-        },
-      ],
-    );
-    expect(diffSpecs(before, after).changes.map(({ kind, classification }) => `${kind} ${classification}`)).toEqual([
+    const moods = (...values: string[]): Enum[] => [
+      { name: 'Mood', values: values.map((value) => ({ name: value.toUpperCase(), value })) },
+    ];
+    const without = (enums: Enum[]) => spec([op({})], [], enums);
+    const withDeep = (enums: Enum[]) =>
+      spec([op({}), op({ name: 'getDeep', path: '/deep', response: { kind: 'model', name: 'Deep' } })], [deep], enums);
+    const changes = (oldSpec: ApiSpec, newSpec: ApiSpec) =>
+      diffSpecs(oldSpec, newSpec).changes.map(({ kind, classification }) => `${kind} ${classification}`);
+
+    expect(changes(without(moods('calm')), withDeep(moods('calm', 'bold')))).toEqual([
       'model-added additive',
-      'enum-modified breaking',
+      'enum-modified additive',
       'operation-added additive',
+    ]);
+    expect(changes(withDeep(moods('calm')), without(moods('calm', 'bold')))).toEqual([
+      'model-removed breaking',
+      'enum-modified breaking',
+      'operation-removed breaking',
     ]);
   });
 
@@ -1252,7 +1292,7 @@ describe('#762 buildEnumReadIndex and readsClosed', () => {
     const wide = spec([op({ queryParams, response: { kind: 'union', variants: [...variants, mood] } })]);
 
     expect(buildDirectionIndex(wide, wide).size).toBe(0);
-    expect(kinds(buildEnumReadIndex(wide, wide))).toEqual(['bird', 3, 2.5]);
+    expect(kinds(buildEnumReadIndex(wide))).toEqual(['bird', 3, 2.5]);
   });
 
   it("reads a named union's variants as alternatives, and its fields on their own", () => {
@@ -1350,23 +1390,49 @@ describe('#762 buildEnumReadIndex and readsClosed', () => {
     expect(readsClosed(undefined, 'Mood', 'bird')).toBe(false);
   });
 
-  it('is closed for the whole diff when either document returns the enum closed', () => {
-    const openly = spec([op({ response: { kind: 'union', variants: [mood, string], compositionKind: 'anyOf' } })]);
-    const closedly = spec([op({ response: mood })]);
+  it('is read from the baseline alone: only a client built for it can receive a value it has never seen', () => {
+    const moods = (...values: string[]): Enum[] => [
+      { name: 'Mood', values: values.map((value) => ({ name: value.toUpperCase(), value })) },
+    ];
+    const openly = (enums: Enum[]) =>
+      spec([op({ response: { kind: 'union', variants: [mood, string], compositionKind: 'anyOf' } })], [], enums);
+    const closedly = (enums: Enum[]) => spec([op({ response: mood })], [], enums);
+    const added = (oldSpec: ApiSpec, newSpec: ApiSpec) =>
+      diffSpecs(oldSpec, newSpec)
+        .changes.filter((change): change is EnumModified => change.kind === 'enum-modified')
+        .flatMap(({ valueChanges }) => valueChanges.map(({ classification }) => classification));
 
-    expect(kinds(buildEnumReadIndex(openly, openly))).toEqual([3, 2.5]);
-    expect(kinds(buildEnumReadIndex(openly, closedly))).toEqual(['bird', 3, 2.5]);
-    expect(kinds(buildEnumReadIndex(closedly, openly))).toEqual(['bird', 3, 2.5]);
+    expect(kinds(buildEnumReadIndex(openly([])))).toEqual([3, 2.5]);
+    expect(kinds(buildEnumReadIndex(closedly([])))).toEqual(['bird', 3, 2.5]);
+    // Read open by old clients, closed only from the new document on.
+    expect(added(openly(moods('calm')), closedly(moods('calm', 'bold')))).toEqual(['additive']);
+    // Read closed by old clients, whatever the new document does with it.
+    expect(added(closedly(moods('calm')), openly(moods('calm', 'bold')))).toEqual(['breaking']);
+    expect(added(closedly(moods('calm')), spec([op({})], [], moods('calm', 'bold')))).toEqual(['breaking']);
+    expect(added(spec([op({})], [], moods('calm')), closedly(moods('calm', 'bold')))).toEqual(['additive']);
   });
 
-  it('walks each document through its own models', () => {
+  it("follows the baseline's own models, not the fields the new document gives them", () => {
+    const moods = (...values: string[]): Enum[] => [
+      { name: 'Mood', values: values.map((value) => ({ name: value.toUpperCase(), value })) },
+    ];
     const bare: Model = { name: 'Pet', fields: [] };
     const carrying: Model = { name: 'Pet', fields: [{ name: 'mood', type: mood, required: false }] };
-    const returningPet = (pet: Model) => spec([op({ response: { kind: 'model', name: 'Pet' } })], [pet]);
+    const returningPet = (pet: Model, enums: Enum[] = []) =>
+      spec([op({ response: { kind: 'model', name: 'Pet' } })], [pet], enums);
+    const added = (oldSpec: ApiSpec, newSpec: ApiSpec) =>
+      diffSpecs(oldSpec, newSpec)
+        .changes.filter((change): change is EnumModified => change.kind === 'enum-modified')
+        .flatMap(({ valueChanges }) => valueChanges.map(({ classification }) => classification));
 
-    expect(kinds(buildEnumReadIndex(returningPet(bare), returningPet(carrying)))).toEqual(['bird', 3, 2.5]);
-    expect(kinds(buildEnumReadIndex(returningPet(carrying), returningPet(bare)))).toEqual(['bird', 3, 2.5]);
-    expect(kinds(buildEnumReadIndex(returningPet(bare), returningPet(bare)))).toEqual([]);
+    expect(kinds(buildEnumReadIndex(returningPet(bare)))).toEqual([]);
+    expect(kinds(buildEnumReadIndex(returningPet(carrying)))).toEqual(['bird', 3, 2.5]);
+    expect(added(returningPet(bare, moods('calm')), returningPet(carrying, moods('calm', 'bold')))).toEqual([
+      'additive',
+    ]);
+    expect(added(returningPet(carrying, moods('calm')), returningPet(bare, moods('calm', 'bold')))).toEqual([
+      'breaking',
+    ]);
   });
 
   it('terminates on models that reference one another', () => {

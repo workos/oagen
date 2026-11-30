@@ -10,6 +10,7 @@ import { apiSurfaceToSnapshot } from '../../src/compat/ir.js';
 import type { CompatSnapshot, CompatSymbol, LanguageId } from '../../src/compat/ir.js';
 import { ALL_LANGUAGE_IDS, getDefaultPolicy } from '../../src/compat/policy.js';
 import { formatHumanSummary } from '../../src/compat/report.js';
+import { inputTypes } from '../../src/compat/type-graph.js';
 import { absentValuesIn, admitSameAbsentValues, bareTypeName } from '../../src/compat/type-names.js';
 import type { AbsentValues } from '../../src/compat/type-names.js';
 import type { Extractor } from '../../src/compat/types.js';
@@ -848,50 +849,88 @@ describe('#765 a field the snapshot records as newly optional', () => {
   it('keeps the downgrade when the field stops being optional: the differ reports that on its own line where it matters', () => {
     expect(flip(true, false)).toBe('soft-risk');
     // On a type callers build, the field they must now supply is its own breaking line.
-    const taken = (before: Member, after: Member) => {
-      const create = (options: string) =>
-        sym('Pets.create', 'callable', {
-          ownerFqName: 'Pets',
-          parameters: [
-            {
-              publicName: 'options',
-              position: 0,
-              required: true,
-              nullable: false,
-              hasDefault: false,
-              passing: 'options_object',
-              type: { name: options },
-              sensitivity: { order: false, publicName: false, requiredness: true, type: true },
-            },
-          ],
-          returns: { name: 'void' },
-        });
-      const diff = diffSnapshots(
-        snapshot('node', [
-          ...errorBody,
-          ...model('Pet', { failure: before }),
-          sym('Pets', 'service_accessor'),
-          create('Pet'),
-        ]),
-        snapshot('node', [
-          ...errorBody,
-          ...errorBodyWithCode,
-          ...model('Pet', { failure: after }),
-          sym('Pets', 'service_accessor'),
-          create('Pet'),
-        ]),
-      );
-      return diff.changes
-        .filter((change) => change.symbol === 'Pet.failure')
-        .map((change) => `${change.severity} ${change.category}`);
-    };
     expect(taken(member('ErrorBody', true), member('ErrorBodyWithCode', false))).toEqual([
       'soft-risk field_type_changed',
       'breaking field_requiredness_increased',
     ]);
+    expect(taken(member('ErrorBody', true), member('ErrorBodyWithCode', false), 'Pet')).toEqual([
+      'soft-risk field_type_changed',
+      'breaking field_requiredness_increased',
+    ]);
+  });
+
+  // `Pet.failure` is a field callers supply here, and its retype is credited
+  // only when the new type takes what they supply for the old one (#771). So
+  // the two types record what the extractor records of them, with a `code`
+  // callers may leave out: the file's other fixtures state no optionality.
+  const whole = { extends: [], hasUnlistedMembers: false };
+  const builtBody = model('ErrorBody', { message: member('string', false) }, whole);
+  const builtBodyWithCode = model(
+    'ErrorBodyWithCode',
+    { code: member('string', true), message: member('string', false) },
+    whole,
+  );
+
+  /** `Pet.failure`'s lines when `Pets.create` takes a `Pet` and returns `returns`. */
+  const taken = (before: Member, after: Member, returns = 'void') => {
+    const create = (options: string) =>
+      sym('Pets.create', 'callable', {
+        ownerFqName: 'Pets',
+        parameters: [
+          {
+            publicName: 'options',
+            position: 0,
+            required: true,
+            nullable: false,
+            hasDefault: false,
+            passing: 'options_object',
+            type: { name: options },
+            sensitivity: { order: false, publicName: false, requiredness: true, type: true },
+          },
+        ],
+        returns: { name: returns },
+      });
+    const diff = diffSnapshots(
+      snapshot('node', [
+        ...builtBody,
+        ...model('Pet', { failure: before }),
+        sym('Pets', 'service_accessor'),
+        create('Pet'),
+      ]),
+      snapshot('node', [
+        ...builtBody,
+        ...builtBodyWithCode,
+        ...model('Pet', { failure: after }),
+        sym('Pets', 'service_accessor'),
+        create('Pet'),
+      ]),
+    );
+    return diff.changes
+      .filter((change) => change.symbol === 'Pet.failure')
+      .map((change) => `${change.severity} ${change.category}`);
+  };
+
+  it('keeps the downgrade on a type callers only build: nothing reads the field to find it missing', () => {
+    // `create(options: Pet): void`: a caller that passes `{ failure }` still
+    // compiles when `failure` may be left out. Handed back by anything, the
+    // same field has a reader again.
     expect(taken(member('ErrorBody', false), member('ErrorBodyWithCode', true))).toEqual([
+      'soft-risk field_type_changed',
+    ]);
+    for (const returns of ['Pet', 'Promise<Pet>', 'Pet[]', 'Pet | null', 'Record<string, Pet>', 'Page<Pet>']) {
+      expect(taken(member('ErrorBody', false), member('ErrorBodyWithCode', true), returns), returns).toEqual([
+        'breaking field_type_changed',
+      ]);
+    }
+    // A spelling in the type text is another matter: without the retype it is
+    // a breaking `field_type_changed` on such a type as on any other.
+    expect(taken(member('ErrorBody', false), member('ErrorBodyWithCode | undefined', false))).toEqual([
       'breaking field_type_changed',
     ]);
+    expect(taken(member('ErrorBody', false), member('ErrorBody | undefined', false))).toEqual([
+      'breaking field_type_changed',
+    ]);
+    expect(taken(member('ErrorBody', false), member('ErrorBody', true))).toEqual([]);
   });
 
   it('counts beside what the two texts say, not in place of it', () => {
@@ -1072,7 +1111,9 @@ const PROMISE_FORMS = ['', ' | undefined'].flatMap((top) =>
 );
 const withMark = (forms: Form[]) => forms.flatMap((f) => [f, form(f.type, true)]);
 
-type Kind = 'return' | 'property' | 'field' | 'alias member' | 'built field';
+/** `built field`: of a type a method takes and another returns. `only built
+ *  field`: of a type a method takes and nothing hands back. */
+type Kind = 'return' | 'property' | 'field' | 'alias member' | 'built field' | 'only built field';
 interface Row {
   id: string;
   kind: Kind;
@@ -1095,6 +1136,7 @@ pairs('field', withMark(PLAIN_FORMS));
 pairs('field', ARRAY_FORMS);
 pairs('alias member', withMark(PLAIN_FORMS));
 pairs('built field', withMark(PLAIN_FORMS));
+pairs('only built field', withMark(PLAIN_FORMS));
 
 const OWNER: Record<Kind, string> = {
   return: 'PetsClient',
@@ -1102,20 +1144,26 @@ const OWNER: Record<Kind, string> = {
   field: 'Pet',
   'alias member': 'PetRecord',
   'built field': 'PetOptions',
+  'only built field': 'NewPetOptions',
 };
-const READ: Record<Kind, (id: string) => string> = {
+/** How a caller reads a row's member; nothing hands it a `NewPetOptions`. */
+const READ: Partial<Record<Kind, (id: string) => string>> = {
   return: (id) => `client.${id}()`,
   property: (id) => `error.${id}`,
   field: (id) => `client.getPet().${id}`,
   'alias member': (id) => `client.getRecord().${id}`,
   'built field': (id) => `client.getOptions().${id}`,
 };
+/** The caller's function that stands for the method a row's type is passed to. */
+const WRITE: Partial<Record<Kind, string>> = { 'built field': 'build', 'only built field': 'add' };
 
 /**
  * One SDK pair that holds every row as a member, and a caller written for the
  * old SDK: a reader holds each value in a variable of the type the old SDK
- * declared, and for a field of the type `create` takes a writer also passes
- * every value the old member took, and leaves the member out where it could.
+ * declared, and for a field of a type a method takes a writer passes every
+ * value the old member took, and leaves the member out where it could. A
+ * `PetOptions` is taken and returned, so it has both; a `NewPetOptions` is
+ * taken only, and has the writer alone.
  * `newName` is the type the new SDK's members name: `ErrorBodyWithCode` for
  * the retype, `ErrorBody` for the same change of optionality without it.
  */
@@ -1142,21 +1190,26 @@ ${members('alias member', side)}
 export interface PetOptions {
 ${members('built field', side)}
 }
+export interface NewPetOptions {
+${members('only built field', side)}
+}
 export declare class PetsClient {
 ${members('return', side)}
   getPet(): Pet;
   getRecord(): PetRecord;
   getOptions(): PetOptions;
   create(options: PetOptions): void;
+  add(options: NewPetOptions): void;
 }
 `;
 
   // One statement per line, so a diagnostic's line names its row.
   const caller: string[] = [
-    "import { ErrorBody, PetOptions, PetsClient, PetsError } from './src/index';",
+    "import { ErrorBody, NewPetOptions, PetOptions, PetsClient, PetsError } from './src/index';",
     'declare const client: PetsClient;',
     'declare const error: PetsError;',
     'declare function build<K extends keyof PetOptions>(key: K, value: Pick<PetOptions, K>): void;',
+    'declare function add<K extends keyof NewPetOptions>(key: K, value: Pick<NewPetOptions, K>): void;',
     'export type { ErrorBody };',
   ];
   const rowOfLine = new Map<number, Row>();
@@ -1166,10 +1219,12 @@ ${members('return', side)}
   };
   for (const row of ROWS) {
     const declared = named(row.old.type, 'ErrorBody') + (row.old.optional ? ' | undefined' : '');
-    say(row, `export const read_${row.id}: ${declared} = ${READ[row.kind](row.id)};`);
-    if (row.kind !== 'built field') continue;
-    say(row, `build('${row.id}', { ${row.id}: null! as ${named(row.old.type, 'ErrorBody')} });`);
-    if (row.old.optional) say(row, `build('${row.id}', {});`);
+    const read = READ[row.kind];
+    if (read) say(row, `export const read_${row.id}: ${declared} = ${read(row.id)};`);
+    const write = WRITE[row.kind];
+    if (write === undefined) continue;
+    say(row, `${write}('${row.id}', { ${row.id}: null! as ${named(row.old.type, 'ErrorBody')} });`);
+    if (row.old.optional) say(row, `${write}('${row.id}', {});`);
   }
   const files = (side: 'old' | 'new') => ({
     'tsconfig.json': TSCONFIG,
@@ -1206,7 +1261,7 @@ describe('#765 the retype against tsc --strict, for every member kind and every 
   it('builds the table from a caller that compiles against the old SDK', () => {
     expect(retyped.compilesBefore).toBe(true);
     expect(alone.compilesBefore).toBe(true);
-    expect(ROWS.length).toBe(470);
+    expect(ROWS.length).toBe(534);
   });
 
   it('never downgrades a retype whose caller no longer compiles', () => {
@@ -1232,16 +1287,17 @@ describe('#765 the retype against tsc --strict, for every member kind and every 
       field: 25,
       'alias member': 16,
       'built field': 12,
+      'only built field': 16,
     });
   });
 
-  it('is stricter than the reader only where the differ already is without the retype', () => {
-    // A value that may no longer be missing, or is spelled another way: a
-    // reader still compiles, and the same change of the text alone is a
+  it('is stricter than the caller only where the differ already is without the retype', () => {
+    // A value that may no longer be missing, or is spelled another way: the
+    // caller still compiles, and the same change of the text alone is a
     // breaking `*_type_changed`.
     const stricter = retyped.rows.filter((entry) => entry.breaking && !entry.callerBreaks);
     expect(stricter.every((entry) => alone.rows[ROWS.indexOf(entry.row)].breaking)).toBe(true);
-    expect(stricter.length).toBe(115);
+    expect(stricter.length).toBe(132);
     expect(stricter.map((entry) => entry.name)).toEqual(
       expect.arrayContaining([
         'return `: X | undefined` → `: X`',
@@ -1251,6 +1307,8 @@ describe('#765 the retype against tsc --strict, for every member kind and every 
         'field `: X | null` → `: X`',
         'field `?: X` → `: X | undefined`',
         'field `: X | undefined` → `?: X`',
+        'only built field `: X` → `: X | undefined`',
+        'only built field `: X` → `: X | null`',
       ]),
     );
   });
@@ -1288,6 +1346,11 @@ describe('#765 the retype against tsc --strict, for every member kind and every 
     expect(reported('field', ': X', ': X | null')).toEqual(['breaking field_type_changed']);
     expect(reported('alias member', ': X', '?: X')).toEqual(['breaking field_type_changed']);
     expect(reported('built field', ': X', '?: X')).toEqual(['breaking field_type_changed']);
+    // But on a type callers only build: no reader finds the field missing.
+    expect(reported('only built field', ': X', '?: X')).toEqual(['soft-risk field_type_changed']);
+    expect(reported('only built field', ': X | null', '?: X | null')).toEqual(['soft-risk field_type_changed']);
+    expect(reported('only built field', ': X', ': X | undefined')).toEqual(['breaking field_type_changed']);
+    expect(reported('only built field', ': X', ': X | null')).toEqual(['breaking field_type_changed']);
     // No longer optional: breaking where the type text carried it.
     expect(reported('return', ': X | undefined', ': X')).toEqual(['breaking return_type_changed']);
     expect(reported('property', '?: X', ': X')).toEqual(['breaking field_type_changed']);
@@ -1298,6 +1361,10 @@ describe('#765 the retype against tsc --strict, for every member kind and every 
     expect(reported('field', '?: X', ': X')).toEqual(['soft-risk field_type_changed']);
     expect(reported('alias member', '?: X', ': X')).toEqual(['soft-risk field_type_changed']);
     expect(reported('built field', '?: X', ': X')).toEqual([
+      'soft-risk field_type_changed',
+      'breaking field_requiredness_increased',
+    ]);
+    expect(reported('only built field', '?: X', ': X')).toEqual([
       'soft-risk field_type_changed',
       'breaking field_requiredness_increased',
     ]);
@@ -1829,6 +1896,546 @@ export declare class PetsClient { getPet(): Pet; getRecord(): PetRecord; getPage
     });
     const property = candidate.symbols.find((entry) => entry.fqName === 'PetsError.property');
     expect([property?.typeRef?.name, property?.optional]).toEqual(['ErrorBodyWithCode', undefined]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Who reads the field: a type callers only build (the review of #766)
+// ---------------------------------------------------------------------------
+
+/**
+ * `owner: Owner%` → `owner?: OwnerWithCode%` on one type, by who uses that
+ * type, with what a caller wrote against the old SDK. `tsc --strict` on that
+ * call against the new SDK is what the report is held to: the retype is
+ * breaking exactly when the call no longer compiles, but for the rows that
+ * say why the report is the stricter of the two (`stricter`).
+ */
+interface UseRow {
+  name: string;
+  /** Declarations beside `Owner%` and `OwnerWithCode%`; each declared name ends in `%`. */
+  sdk: (side: Side) => string;
+  /** Statements written for the old SDK; `pets` is a `PetsClient%`, `owner` an `Owner%`. */
+  call: string;
+  /** The field under test, when it is not `CreatePetOptions%.owner`. */
+  field?: string;
+  /** The field's lines. */
+  reported: string[];
+  /** Why the report is breaking where the call still compiles. */
+  stricter?: string;
+}
+
+/** `owner: Owner%` in the old SDK, `owner?: OwnerWithCode%` in the new one. */
+const ownerEdit = (side: Side) => (side === 'old' ? 'owner: Owner%' : 'owner?: OwnerWithCode%');
+const useOptions = (side: Side, name = 'CreatePetOptions%') =>
+  `export interface ${name} { id: string; ${ownerEdit(side)} }\n`;
+const useClient = (members: string) => `export declare class PetsClient% {\n  ${members}\n}\n`;
+const KEPT = ['soft-risk field_type_changed'];
+const NOT_KEPT = ['breaking field_type_changed'];
+const BUILD = `pets.create({ id: '1', owner: { name: 'Rex' } }); pets.create({ id: '1', owner });`;
+const READ_BACK = `const read: string = pets.create({ id: '1', owner }).owner.name; void read;`;
+const MAY_TAKE =
+  'a generic that is not known to only hold its argument may hand it back, so the field may have a reader';
+const MAY_BE_SUBCLASSED =
+  "a class a callable takes may be the caller's own subclass, whose methods are then handed what they take";
+/** `CreatePetOptions%` is what the caller's handler is handed, and `on` takes the handler as `parameters`. */
+const handedBack = (name: string, parameters: string, call: string, more = ''): UseRow => ({
+  name,
+  sdk: (side) => `${useOptions(side)}${more}${useClient(`on(${parameters}): void;`)}`,
+  call,
+  reported: NOT_KEPT,
+});
+const HANDLE = `(event) => { const n: string = event.owner.name; void n; }`;
+
+/** `create` takes `parameter` and returns `returns`. */
+const used = (
+  name: string,
+  parameter: string,
+  call: string,
+  reported: string[],
+  extra: { returns?: string; more?: string; stricter?: string } = {},
+): UseRow => ({
+  name,
+  sdk: (side) =>
+    `${useOptions(side)}${extra.more ?? ''}${useClient(`create(options: ${parameter}): ${extra.returns ?? 'void'};`)}`,
+  call,
+  reported,
+  ...(extra.stricter === undefined ? {} : { stricter: extra.stricter }),
+});
+
+/** `CreatePetOptions%.owner` spelled another way on each side, on a type `create` only takes. */
+const onlyBuilt = (
+  name: string,
+  before: string,
+  after: string,
+  call: string,
+  reported: string[],
+  stricter?: string,
+): UseRow => ({
+  name,
+  sdk: (side) =>
+    `export interface CreatePetOptions% { id: string; ${side === 'old' ? before : after} }\n${useClient('create(options: CreatePetOptions%): void;')}`,
+  call,
+  reported,
+  ...(stricter === undefined ? {} : { stricter }),
+});
+
+const USE_ROWS: UseRow[] = [
+  // The review's two rows.
+  used('only built', 'CreatePetOptions%', BUILD, KEPT),
+  used('built and returned', 'CreatePetOptions%', READ_BACK, NOT_KEPT, { returns: 'CreatePetOptions%' }),
+
+  // Built through what holds it.
+  used('only built: an optional parameter', 'CreatePetOptions% | undefined', BUILD, KEPT),
+  used('only built: an array', 'CreatePetOptions%[]', `pets.create([{ id: '1', owner }]);`, KEPT),
+  used(
+    'only built: a promise',
+    'Promise<CreatePetOptions%>',
+    `pets.create(Promise.resolve({ id: '1', owner }));`,
+    KEPT,
+  ),
+  used('only built: Partial', 'Partial<CreatePetOptions%>', `pets.create({ owner });`, KEPT),
+  used('only built: Omit of another member', 'Omit<CreatePetOptions%, "id">', `pets.create({ owner });`, KEPT),
+  used('only built: a union', 'CreatePetOptions% | string', BUILD, KEPT),
+  {
+    name: 'only built: a constructor parameter',
+    sdk: (side) =>
+      `${useOptions(side)}export declare class PetsClient% {\n  constructor(options: CreatePetOptions%);\n}\n`,
+    call: `void new sdk.PetsClient%({ id: '1', owner });`,
+    reported: KEPT,
+  },
+  {
+    name: 'only built: a member of the options a method takes',
+    sdk: (side) =>
+      `${useOptions(side, 'OwnerInput%')}export interface CreatePetOptions% { input: OwnerInput% }\n${useClient('create(options: CreatePetOptions%): void;')}`,
+    call: `pets.create({ input: { id: '1', owner } });`,
+    field: 'OwnerInput%.owner',
+    reported: KEPT,
+  },
+  {
+    name: 'only built: an object type alias',
+    sdk: (side) =>
+      `export type CreatePetOptions% = { id: string; ${ownerEdit(side)} };\n${useClient('create(options: CreatePetOptions%): void;')}`,
+    call: BUILD,
+    reported: KEPT,
+  },
+  used('only built: Readonly', 'Readonly<CreatePetOptions%>', BUILD, NOT_KEPT, { stricter: MAY_TAKE }),
+  used(
+    'only built: a record',
+    'Record<string, CreatePetOptions%>',
+    `pets.create({ a: { id: '1', owner } });`,
+    NOT_KEPT,
+    {
+      stricter: MAY_TAKE,
+    },
+  ),
+  used(
+    "only built: the SDK's own generic that holds it",
+    'Box%<CreatePetOptions%>',
+    `pets.create({ value: { id: '1', owner } });`,
+    NOT_KEPT,
+    {
+      more: 'export interface Box%<T> { value: T }\n',
+      stricter: MAY_TAKE,
+    },
+  ),
+
+  // Read through what a callable returns.
+  used(
+    'returned in a promise',
+    'CreatePetOptions%',
+    `void pets.create({ id: '1', owner }).then((o) => o.owner.name);`,
+    NOT_KEPT,
+    {
+      returns: 'Promise<CreatePetOptions%>',
+    },
+  ),
+  used(
+    'returned in an array',
+    'CreatePetOptions%',
+    `const n: string = pets.create({ id: '1', owner })[0].owner.name; void n;`,
+    NOT_KEPT,
+    {
+      returns: 'CreatePetOptions%[]',
+    },
+  ),
+  used(
+    'returned in a record',
+    'CreatePetOptions%',
+    `const n: string = pets.create({ id: '1', owner }).a.owner.name; void n;`,
+    NOT_KEPT,
+    {
+      returns: 'Record<"a", CreatePetOptions%>',
+    },
+  ),
+  used(
+    'returned in a union',
+    'CreatePetOptions%',
+    `const o = pets.create({ id: '1', owner }); if (o !== null) { const n: string = o.owner.name; void n; }`,
+    NOT_KEPT,
+    { returns: 'CreatePetOptions% | null' },
+  ),
+  used(
+    "returned in the SDK's own generic",
+    'CreatePetOptions%',
+    `const n: string = pets.create({ id: '1', owner }).data[0].owner.name; void n;`,
+    NOT_KEPT,
+    {
+      returns: 'Page%<CreatePetOptions%>',
+      more: 'export interface Page%<T> { data: T[] }\n',
+    },
+  ),
+  {
+    name: 'taken by one method, returned by another',
+    sdk: (side) =>
+      `${useOptions(side)}${useClient('create(options: CreatePetOptions%): void;\n  last(): CreatePetOptions%;')}`,
+    call: `pets.create({ id: '1', owner }); const n: string = pets.last().owner.name; void n;`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'returned through the type that holds it',
+    sdk: (side) =>
+      `${useOptions(side)}export interface Receipt% { options: CreatePetOptions% }\n${useClient('create(options: CreatePetOptions%): Receipt%;')}`,
+    call: `const n: string = pets.create({ id: '1', owner }).options.owner.name; void n;`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'returned through a subtype that inherits the field',
+    sdk: (side) =>
+      `${useOptions(side)}export interface Pet% extends CreatePetOptions% { name: string }\n${useClient('create(options: CreatePetOptions%): Pet%;')}`,
+    call: `const n: string = pets.create({ id: '1', owner }).owner.name; void n;`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'returned through an alias of a union',
+    sdk: (side) =>
+      `${useOptions(side)}export type Result% = CreatePetOptions% | string;\n${useClient('create(options: CreatePetOptions%): Result%;')}`,
+    call: `const r = pets.create({ id: '1', owner }); if (typeof r !== 'string') { const n: string = r.owner.name; void n; }`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'a public property of the client class',
+    sdk: (side) =>
+      `${useOptions(side)}${useClient('lastOptions: CreatePetOptions%;\n  create(options: CreatePetOptions%): void;')}`,
+    call: `pets.create({ id: '1', owner }); const n: string = pets.lastOptions.owner.name; void n;`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'a property of a class that is thrown',
+    sdk: (side) =>
+      `${useOptions(side)}export declare class PetsError% extends Error {\n  options: CreatePetOptions%;\n}\n${useClient('create(options: CreatePetOptions%): void;')}`,
+    call: `const failed = null! as sdk.PetsError%; const n: string = failed.options.owner.name; void n;`,
+    reported: NOT_KEPT,
+  },
+
+  // Returned in a part: read only where the part hands the field as one that is there.
+  used(
+    'returned as Partial',
+    'CreatePetOptions%',
+    `const o: sdk.Owner% | undefined = pets.create({ id: '1', owner }).owner; void o;`,
+    KEPT,
+    {
+      returns: 'Partial<CreatePetOptions%>',
+    },
+  ),
+  used('returned as Pick of the field', 'CreatePetOptions%', READ_BACK, NOT_KEPT, {
+    returns: 'Pick<CreatePetOptions%, "owner">',
+  }),
+  used(
+    'returned as Pick of another member',
+    'CreatePetOptions%',
+    `const i: string = pets.create({ id: '1', owner }).id; void i;`,
+    KEPT,
+    {
+      returns: 'Pick<CreatePetOptions%, "id">',
+    },
+  ),
+  used(
+    'returned as Omit of the field',
+    'CreatePetOptions%',
+    `const i: string = pets.create({ id: '1', owner }).id; void i;`,
+    KEPT,
+    {
+      returns: 'Omit<CreatePetOptions%, "owner">',
+    },
+  ),
+  used('returned as Omit of another member', 'CreatePetOptions%', READ_BACK, NOT_KEPT, {
+    returns: 'Omit<CreatePetOptions%, "id">',
+  }),
+
+  // What a parameter hands back to the caller.
+  {
+    name: "a callback's parameter",
+    sdk: (side) => `${useOptions(side)}${useClient('on(handler: (event: CreatePetOptions%) => void): void;')}`,
+    call: `pets.on((event) => { const n: string = event.owner.name; void n; });`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: "a callback's parameter, and built as well",
+    sdk: (side) =>
+      `${useOptions(side)}${useClient('create(options: CreatePetOptions%): void;\n  on(handler: (event: CreatePetOptions%) => void): void;')}`,
+    call: `pets.create({ id: '1', owner }); pets.on((event) => { const n: string = event.owner.name; void n; });`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'a callback in the options a method takes',
+    sdk: (side) =>
+      `${useOptions(side, 'DoneEvent%')}export interface CreatePetOptions% { onDone: (event: DoneEvent%) => void }\n${useClient('create(options: CreatePetOptions%): void;')}`,
+    call: `pets.create({ onDone: (event) => { const n: string = event.owner.name; void n; } });`,
+    field: 'DoneEvent%.owner',
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'a method of the options a method takes',
+    sdk: (side) =>
+      `${useOptions(side, 'DoneEvent%')}export interface CreatePetOptions% { onDone(event: DoneEvent%): void }\n${useClient('create(options: CreatePetOptions%): void;')}`,
+    call: `pets.create({ onDone(event) { const n: string = event.owner.name; void n; } });`,
+    field: 'DoneEvent%.owner',
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'a method of an object type written in place',
+    sdk: (side) =>
+      `${useOptions(side)}${useClient('create(options: { onDone?(event: CreatePetOptions%): void }): void;')}`,
+    call: `pets.create({ onDone(event) { const n: string = event.owner.name; void n; } });`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: "the SDK's own alias of a callback",
+    sdk: (side) =>
+      `${useOptions(side)}export type Handler%<T> = (event: T) => void;\n${useClient('on(handler: Handler%<CreatePetOptions%>): void;')}`,
+    call: `pets.on((event) => { const n: string = event.owner.name; void n; });`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: "a library's generic that takes it",
+    sdk: (side) => `${useOptions(side)}${useClient('pipe(sink: WritableStream<CreatePetOptions%>): void;')}`,
+    call: `pets.pipe(new WritableStream({ write(chunk) { const n: string = chunk.owner.name; void n; } }));`,
+    reported: NOT_KEPT,
+  },
+  handedBack('an optional callback', 'handler?: (event: CreatePetOptions%) => void', `pets.on(${HANDLE});`),
+  handedBack('an array of callbacks', 'handlers: Array<(event: CreatePetOptions%) => void>', `pets.on([${HANDLE}]);`),
+  handedBack(
+    'a listener after an event name, with an overload',
+    'name: "pet", listener: (event: CreatePetOptions%) => void): void;\n  on(name: "done", listener: () => void',
+    `pets.on('pet', ${HANDLE});`,
+  ),
+  handedBack(
+    'a callback that is handed a promise of it',
+    'handler: (pending: Promise<CreatePetOptions%>) => void',
+    `pets.on((pending) => { void pending.then((event) => event.owner.name); });`,
+  ),
+  handedBack(
+    "the SDK's own alias of a callback, without a type parameter",
+    'handler: PetHandler%',
+    `pets.on(${HANDLE});`,
+    'export type PetHandler% = (event: CreatePetOptions%) => void;\n',
+  ),
+  handedBack(
+    'an interface with a call signature',
+    'handler: PetHandler%',
+    `pets.on(${HANDLE});`,
+    'export interface PetHandler% { (event: CreatePetOptions%): void }\n',
+  ),
+  {
+    name: 'an interface with a call signature, and built as well',
+    sdk: (side) =>
+      `${useOptions(side)}export interface PetHandler% { (event: CreatePetOptions%): void }\n${useClient('create(options: CreatePetOptions%): void;\n  on(handler: PetHandler%): void;')}`,
+    call: `pets.create({ id: '1', owner }); pets.on(${HANDLE});`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'a class the caller subclasses to be called back',
+    sdk: (side) =>
+      `${useOptions(side)}export declare abstract class PetListener% {\n  abstract onPet(event: CreatePetOptions%): void;\n}\n${useClient('subscribe(listener: PetListener%): void;')}`,
+    call: `class Mine extends sdk.PetListener% { onPet(event: sdk.CreatePetOptions%): void { const n: string = event.owner.name; void n; } } pets.subscribe(new Mine());`,
+    reported: NOT_KEPT,
+  },
+  {
+    name: 'only built, by a method of a client another class takes in its constructor',
+    sdk: (side) =>
+      `${useOptions(side)}${useClient('create(options: CreatePetOptions%): void;')}export declare class Uploader% {\n  constructor(client: PetsClient%);\n}\n`,
+    call: BUILD,
+    reported: NOT_KEPT,
+    stricter: MAY_BE_SUBCLASSED,
+  },
+  {
+    name: "a callback's result",
+    sdk: (side) => `${useOptions(side)}${useClient('each(build: () => CreatePetOptions%): void;')}`,
+    call: `pets.each(() => ({ id: '1', owner }));`,
+    reported: NOT_KEPT,
+    stricter: 'a text with a function type is read whole: its result is not told apart from its parameters',
+  },
+
+  // Neither taken nor returned: an exported type is read by code the snapshot does not show.
+  {
+    name: 'a type nothing takes or returns',
+    sdk: (side) => `${useOptions(side)}${useClient('ping(): void;')}`,
+    call: `const mine = null! as sdk.CreatePetOptions%; const n: string = mine.owner.name; void n;`,
+    reported: NOT_KEPT,
+  },
+
+  {
+    name: 'built, and held by a type nothing takes or returns',
+    sdk: (side) =>
+      `${useOptions(side)}export interface PetEvent% { options: CreatePetOptions% }\n${useClient('create(options: CreatePetOptions%): void;')}`,
+    call: `pets.create({ id: '1', owner }); const event = null! as sdk.PetEvent%; const n: string = event.options.owner.name; void n;`,
+    reported: NOT_KEPT,
+  },
+
+  // The same type, only built, with the edit spelled otherwise.
+  onlyBuilt('only built, the plain retype', 'owner: Owner%', 'owner: OwnerWithCode%', BUILD, KEPT),
+  onlyBuilt('only built, the optionality alone', 'owner: Owner%', 'owner?: Owner%', BUILD, []),
+  onlyBuilt(
+    'only built, the spelling in the type text',
+    'owner: Owner%',
+    'owner: OwnerWithCode% | undefined',
+    BUILD,
+    NOT_KEPT,
+    'the same change without the retype is a breaking field_type_changed: the two type texts differ',
+  ),
+  onlyBuilt(
+    'only built, the spelling alone',
+    'owner: Owner%',
+    'owner: Owner% | undefined',
+    BUILD,
+    NOT_KEPT,
+    'no retype: a change of the type text is breaking whoever reads or writes the field',
+  ),
+  onlyBuilt('only built, the reverse', 'owner?: Owner%', 'owner: OwnerWithCode%', `pets.create({ id: '1' });`, [
+    'soft-risk field_type_changed',
+    'breaking field_requiredness_increased',
+  ]),
+];
+
+/** Every row in one SDK pair: what the report says of each row's field, and what `tsc` says of its call. */
+async function buildUseTable() {
+  const suffix = (index: number) => `_${index}`;
+  const of = (text: string, index: number) => text.replaceAll('%', suffix(index));
+  const files = (side: Side): Record<string, string> => ({
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: { strict: true, noEmit: true, lib: ['es2022', 'dom'] },
+      include: ['src'],
+    }),
+    'src/index.ts': USE_ROWS.map((row, index) =>
+      of(
+        `export interface Owner% { name: string }\n${side === 'new' ? 'export interface OwnerWithCode% { code?: string; name: string }\n' : ''}${row.sdk(side)}`,
+        index,
+      ),
+    ).join('\n'),
+    // One line per row, so a diagnostic's line is its row; the import is line 1.
+    'src/calls.ts': [
+      "import * as sdk from './index';",
+      ...USE_ROWS.map(
+        (row, index) =>
+          `{ const pets = null! as sdk.PetsClient${suffix(index)}; const owner = null! as sdk.Owner${suffix(index)}; void pets; void owner; ${of(row.call, index)} }`,
+      ),
+    ].join('\n'),
+  });
+  const result = await compatDiff(nodeExtractor, files('old'), files('new'));
+  const refused = (root: string) => new Set(compile(root, 'src/calls.ts').map(({ line }) => line - 2));
+  const before = refused(result.oldRoot);
+  const after = refused(result.newRoot);
+  const linesOf = (diff: CompatDiffResult, symbol: string) =>
+    diff.changes.filter((change) => change.symbol === symbol).map((change) => `${change.severity} ${change.category}`);
+  const olderBaseline = diffSnapshots(withoutOptionality(result.baseline), result.candidate);
+  // The fields callers supply: the ones of a type a callable takes, in a part that keeps them.
+  const takenBy = inputTypes(result.baseline);
+  const supplied = new Set(
+    result.baseline.symbols.filter((symbol) => takenBy.member(symbol) !== undefined).map((symbol) => symbol.fqName),
+  );
+  return USE_ROWS.map((row, index) => {
+    const symbol = of(row.field ?? 'CreatePetOptions%.owner', index);
+    const reported = linesOf(result.diff, symbol);
+    return {
+      row,
+      reported,
+      reportsBreak: reported.some((line) => line.startsWith('breaking ')),
+      hint: result.diff.changes.find((change) => change.symbol === symbol)?.remediation,
+      compiledBefore: !before.has(index),
+      breaksAfter: after.has(index),
+      againstAnOlderBaseline: linesOf(olderBaseline, symbol),
+      supplied: supplied.has(symbol),
+    };
+  });
+}
+
+describe('#765 a field that becomes optional as it is retyped, by who reads the type that holds it', () => {
+  let table: Awaited<ReturnType<typeof buildUseTable>>;
+  beforeAll(async () => {
+    table = await buildUseTable();
+  }, 120_000);
+
+  it('builds the table from calls that compile against the old SDK', () => {
+    expect(table.filter((entry) => !entry.compiledBefore).map((entry) => entry.row.name)).toEqual([]);
+    expect(new Set(USE_ROWS.map((row) => row.name)).size).toBe(USE_ROWS.length);
+    expect(USE_ROWS.length).toBe(54);
+  });
+
+  it("keeps the downgrade on a type callers only build, and not on one that is also returned (the review's two rows)", () => {
+    const [onlyTaken, alsoReturned] = table;
+    expect(onlyTaken.reported).toEqual(['soft-risk field_type_changed']);
+    expect(onlyTaken.hint).toContain('Schema "OwnerWithCode_0" looks like "Owner_0" with additional fields.');
+    expect(onlyTaken.breaksAfter).toBe(false);
+    expect(alsoReturned.reported).toEqual(['breaking field_type_changed']);
+    expect(alsoReturned.hint).toBeUndefined();
+    expect(alsoReturned.breaksAfter).toBe(true);
+  });
+
+  it('reports each row as pinned', () => {
+    for (const { row, reported } of table) expect(reported, row.name).toEqual(row.reported);
+  });
+
+  it('has a breaking line exactly where tsc refuses the call, but for the rows that say why the report is stricter', () => {
+    for (const { row, reportsBreak, breaksAfter } of table) {
+      expect(reportsBreak === breaksAfter ? 'agrees with tsc' : 'differs', row.name).toBe(
+        row.stricter === undefined ? 'agrees with tsc' : 'differs',
+      );
+    }
+    // Each row that differs is the report being the stricter of the two: none is a break it misses.
+    const differing = table.filter((entry) => entry.row.stricter !== undefined);
+    expect(differing.every((entry) => entry.reportsBreak && !entry.breaksAfter)).toBe(true);
+    expect(differing.map((entry) => entry.row.name)).toEqual([
+      'only built: Readonly',
+      'only built: a record',
+      "only built: the SDK's own generic that holds it",
+      'only built, by a method of a client another class takes in its constructor',
+      "a callback's result",
+      'only built, the spelling in the type text',
+      'only built, the spelling alone',
+    ]);
+  });
+
+  it('is never reported more severely than the worse of the plain retype and the change of optionality alone', () => {
+    const lines = (name: string) => table.find((entry) => entry.row.name === name)!.reported;
+    // By its `?`: neither half is reported as a break, and neither is the two together.
+    expect(lines('only built, the plain retype')).toEqual(['soft-risk field_type_changed']);
+    expect(lines('only built, the optionality alone')).toEqual([]);
+    expect(lines('only built')).toEqual(['soft-risk field_type_changed']);
+    // By a spelling in the type text: that half is a break alone, so the two together are.
+    expect(lines('only built, the spelling alone')).toEqual(['breaking field_type_changed']);
+    expect(lines('only built, the spelling in the type text')).toEqual(['breaking field_type_changed']);
+  });
+
+  it('reads none of it from a baseline that records no optionality', () => {
+    const credited: string[] = [];
+    let refused = 0;
+    for (const { row, againstAnOlderBaseline, supplied } of table) {
+      if (!row.sdk('new').includes(ownerEdit('new'))) continue;
+      // Such a baseline does not say the field was required, so no field is
+      // read as newly optional, whoever reads it. Nor does it say what
+      // `Owner` requires of the callers that build one, so the retype of a
+      // field they supply is not credited against it at all (#771).
+      const line = supplied ? 'breaking field_type_changed' : 'soft-risk field_type_changed';
+      expect(againstAnOlderBaseline, row.name).toEqual([line]);
+      if (supplied) refused++;
+      else credited.push(row.name);
+    }
+    // The two rows nothing builds the type in: a callable takes it in no
+    // parameter, so only who reads it could refuse the downgrade, and that
+    // is what this baseline cannot say. The handler of the first is handed
+    // the value by a call signature, which no walk from a parameter follows.
+    expect(credited).toEqual(['an interface with a call signature', 'a type nothing takes or returns']);
+    expect(refused).toBe(47);
   });
 });
 

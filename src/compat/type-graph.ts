@@ -13,10 +13,14 @@
  *    that it extends another?
  *  - `inputTypes`: which types do callers build, because a callable or a
  *    constructor takes them, and which of a type's members do they supply?
+ *  - `outputTypes`: which types may callers read, because a callable returns
+ *    them or a class exposes them, and which of a type's members?
  *  - `isObjectAlias`, `isRecordedByNameOnly`: does the snapshot record a type
  *    alias's members, or its name alone?
  *  - `recordedMembers`: which members does a value of a type have, each
  *    required or not, when the snapshot records them all?
+ *  - `listedMembers`: which members does a caller that builds a type give,
+ *    each required or not, whether or not a value may carry more?
  *
  * Every key read here is one an older snapshot lacks (`extends`, `aliasOf`,
  * `optional`, the members of an alias), so each answer is "no", "not
@@ -25,7 +29,14 @@
  */
 
 import type { CompatSnapshot, CompatSymbol } from './ir.js';
-import { keepsMember, supertypeName, typesTakenIn, WHOLE_TYPE, type TypePart } from './type-names.js';
+import {
+  keepsMember,
+  mayTakeWhatItNames,
+  supertypeName,
+  typesTakenIn,
+  WHOLE_TYPE,
+  type TypePart,
+} from './type-names.js';
 
 /** One declared type of a snapshot. */
 export interface DeclaredType {
@@ -168,35 +179,198 @@ export interface InputTypes extends ReadonlyMap<string, string> {
  * does not compare those: `new Client(options)` is how `options` is built.
  */
 export function inputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = declaredTypes(snapshot)): InputTypes {
-  const takenBy = new Map<string, string>();
+  return reachedFrom(types, parameterTypes(snapshot));
+}
+
+/**
+ * The types callers may read, as `outputTypes` finds them: each by its name,
+ * with the first callable or property (its `fqName`) that leads to it, in
+ * snapshot order. A type is here when something hands any part of it to the
+ * caller; the two methods say which of its members that is.
+ */
+export interface OutputTypes extends ReadonlyMap<string, string> {
+  /**
+   * The callable or property through which callers read this member (a
+   * `field` or `property` symbol), or undefined when nothing hands it to
+   * them: nothing leads to the type that owns it, or each way that does
+   * hands a part the member is left out of (`Omit<Pet, 'failure'>`,
+   * `Pick<Pet, 'name'>`).
+   */
+  member(member: CompatSymbol): string | undefined;
+  /**
+   * The callable or property through which callers read this member as one
+   * that is there whenever its type declares it required: as `member`, less
+   * the ways that hand the type with no member required (`Partial<Pet>`),
+   * whose readers allow for a missing one already.
+   */
+  requiredMember(member: CompatSymbol): string | undefined;
+}
+
+/**
+ * The types callers may read: every declared type reachable from what the
+ * SDK hands them, with the members of it they are handed.
+ *
+ * It is `inputTypes` walked the other way, by the same steps: from a type on
+ * through its members' types, its supertypes and the text an alias stands
+ * for, each text read for every name it mentions and the part of that type
+ * it takes (`typesTakenIn`). So a type returned as `Omit<Pet, 'failure'>`
+ * hands no `failure`, one returned as `Pick<Pet, 'name'>` only its `name`,
+ * and one returned as `Partial<Pet>` every member with none of them sure to
+ * be there. What it starts from is
+ *
+ *  - what a callable returns,
+ *  - the type of a class's property: of the client the caller holds, of an
+ *    error it catches,
+ *  - what a parameter may hand back. A callback's parameter is read by the
+ *    caller that writes the callback (`on(handler: (event: PetEvent) =>
+ *    void)`), and a generic that is not known to only hold its argument may
+ *    hand it back the same way (`Handler<PetEvent>`, `WritableStream<Pet>`).
+ *    Nothing in a type text says which of its names stand where a value is
+ *    taken, so every text `inputTypes` walks that may take a value of what
+ *    it names (`mayTakeWhatItNames`) is read here too, whole: a callback's
+ *    result is counted as read beside its parameters. So are the members a
+ *    type on that way has that no field lists (`unlistedMembers`): the call
+ *    signature of `interface PetHandler { (event: PetEvent): void }` is a
+ *    callback as well,
+ *  - what the methods of a class a callable takes are handed. Such a class is
+ *    one the caller may hand in as a subclass of its own (`subscribe(listener:
+ *    PetListener)`), whose `onPet(event: PetEvent)` is then the caller's code
+ *    reading a `PetEvent`. The snapshot does not say which classes are meant
+ *    to be subclassed, so this holds for every class a parameter leads to,
+ *  - and every type none of the above leads to and no callable takes. An
+ *    exported type the SDK itself neither takes nor hands out (a webhook's
+ *    payload) is read by code the snapshot does not show, and so is every
+ *    type it is built from.
+ *
+ * It errs on the side of "read". A type that is here may be one callers only
+ * write (a callback's result, the argument of a `Record<string, …>` they
+ * pass, the options of a method of a client that another class takes in its
+ * constructor); a type that is not here is one a callable takes and nothing
+ * reads: one callers only build.
+ *
+ * The same holds as for `inputTypes`: a type may be reached in several parts,
+ * a member counts as read when one of them keeps it, each type is walked once
+ * for each part no earlier one covers, and a type that is both taken and
+ * returned is in both. One step is this walk's own: from a type it also goes
+ * on through the members no field lists, whose types a reader is handed as
+ * it is the fields' (what a returned `{ (id: string): Pet }` returns).
+ */
+export function outputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = declaredTypes(snapshot)): OutputTypes {
+  const declares = (name: string): boolean => types.has(name);
+  const handed: Origin[] = [];
+  for (const sym of snapshot.symbols) {
+    if (sym.kind === 'callable') handed.push({ name: sym.fqName, texts: [sym.returns?.name] });
+    else if (sym.kind === 'property') handed.push({ name: sym.fqName, texts: [sym.typeRef?.name] });
+  }
+  // What the walk from the parameters meets that may take a value back out.
+  const parameters = parameterTypes(snapshot);
+  const taken = reachedFrom(types, parameters, {
+    onText: (text, origin) => {
+      if (mayTakeWhatItNames(text, declares)) handed.push({ name: origin, texts: [text] });
+    },
+  });
+  // And what the methods of a class it leads to are handed: the caller may
+  // be the one that implements them.
+  for (const method of parameters) {
+    if (method.method && method.owner !== undefined && taken.has(method.owner)) handed.push(method);
+  }
+  // A call signature of a type it leads to is a callback too.
+  for (const [name, origin] of taken) {
+    const texts = unlistedMemberTexts(types.get(name));
+    if (texts.length > 0) handed.push({ name: origin, texts });
+  }
+  // The types neither walk leads to, each credited to itself. One that an
+  // earlier one of them leads to is credited to that one.
+  const ledTo = reachedFrom(types, handed, { unlistedMembers: true });
+  for (const name of types.keys()) {
+    if (!taken.has(name) && !ledTo.has(name)) handed.push({ name, texts: [], types: [name] });
+  }
+  return reachedFrom(types, handed, { unlistedMembers: true });
+}
+
+/** The texts of the members a type has that no field lists, where its
+ *  symbol records them (`CompatSymbol.unlistedMembers`). */
+function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
+  const texts = type?.symbol?.unlistedMembers;
+  return Array.isArray(texts) ? texts : [];
+}
+
+/** What a walk starts from: the type texts of one callable or property. */
+interface Origin {
+  /** The `fqName` the types these texts lead to are credited to. */
+  name: string;
+  texts: unknown[];
+  /** Declared types the walk starts from by their names, each whole. */
+  types?: string[];
+  /** The type that owns the callable, and whether it is a method of it
+   *  (not its constructor). */
+  owner?: string;
+  method?: boolean;
+}
+
+/** The parameters of every callable and constructor: where `inputTypes` starts. */
+function parameterTypes(snapshot: CompatSnapshot): Origin[] {
+  const origins: Origin[] = [];
+  for (const sym of snapshot.symbols) {
+    if (sym.kind !== 'callable' && sym.kind !== 'constructor') continue;
+    if (!Array.isArray(sym.parameters)) continue;
+    origins.push({
+      name: sym.fqName,
+      texts: sym.parameters.map((param) => param?.type?.name),
+      ...(typeof sym.ownerFqName === 'string' ? { owner: sym.ownerFqName } : {}),
+      method: sym.kind === 'callable',
+    });
+  }
+  return origins;
+}
+
+/**
+ * The declared types reachable from `origins`, each with the parts it is
+ * reached in: the walk `inputTypes` and `outputTypes` share (see the first
+ * for its steps). `onText` is told every type text the walk reads, with the
+ * origin that led to it; `unlistedMembers` makes it go on from a type through
+ * the members no field lists as well.
+ */
+function reachedFrom(
+  types: DeclaredTypes,
+  origins: Origin[],
+  {
+    onText,
+    unlistedMembers = false,
+  }: { onText?: (text: string, origin: string) => void; unlistedMembers?: boolean } = {},
+): InputTypes {
+  const reachedBy = new Map<string, string>();
   const reached = new Map<string, Reached[]>();
   const pending: Reached[] = [];
   // A type the snapshot declares under the name of one of TypeScript's
   // wrappers is the SDK's own, and is read as any other of its types.
   const declares = (name: string): boolean => types.has(name);
+  const arrive = (name: string, part: TypePart, callable: string): void => {
+    if (!types.has(name)) return;
+    let parts = reached.get(name);
+    if (parts === undefined) {
+      parts = [];
+      reached.set(name, parts);
+      reachedBy.set(name, callable);
+    }
+    if (parts.some((earlier) => covers(earlier.part, part))) return;
+    const next = { name, part, callable };
+    parts.push(next);
+    pending.push(next);
+  };
   const reach = (typeText: unknown, callable: string, part: TypePart = WHOLE_TYPE, membersRecorded = false): void => {
     if (typeof typeText !== 'string') return;
+    onText?.(typeText, callable);
     for (const taken of typesTakenIn(typeText, { part, declares, membersRecorded })) {
-      if (!types.has(taken.name)) continue;
-      let parts = reached.get(taken.name);
-      if (parts === undefined) {
-        parts = [];
-        reached.set(taken.name, parts);
-        takenBy.set(taken.name, callable);
-      }
-      if (parts.some((earlier) => covers(earlier.part, taken.part))) continue;
-      const next = { name: taken.name, part: taken.part, callable };
-      parts.push(next);
-      pending.push(next);
+      arrive(taken.name, taken.part, callable);
     }
   };
 
-  for (const sym of snapshot.symbols) {
-    if (sym.kind !== 'callable' && sym.kind !== 'constructor') continue;
-    if (!Array.isArray(sym.parameters)) continue;
-    for (const param of sym.parameters) reach(param?.type?.name, sym.fqName);
-    // Follow what this callable reaches before the next one starts, so each
-    // type is credited to the first callable that leads to it.
+  for (const origin of origins) {
+    for (const text of origin.texts) reach(text, origin.name);
+    for (const name of origin.types ?? []) arrive(name, WHOLE_TYPE, origin.name);
+    // Follow what this origin reaches before the next one starts, so each
+    // type is credited to the first one that leads to it.
     while (pending.length > 0) {
       const { name, part, callable } = pending.shift()!;
       const type = types.get(name)!;
@@ -208,22 +382,23 @@ export function inputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = decl
       // the ones the part keeps: the object type its text writes in place
       // holds the same members, the ones the part leaves out included.
       reach(type.symbol?.aliasOf, callable, part, isObjectAlias(type));
+      if (unlistedMembers) for (const text of unlistedMemberTexts(type)) reach(text, callable);
     }
   }
 
-  const supplier = (member: CompatSymbol, required: boolean): string | undefined => {
+  const through = (member: CompatSymbol, required: boolean): string | undefined => {
     const parts = typeof member.ownerFqName === 'string' ? reached.get(member.ownerFqName) : undefined;
     const name = memberName(member);
     return parts?.find(({ part }) => keepsMember(part, name) && !(required && part.optional))?.callable;
   };
-  return Object.assign(takenBy, {
-    member: (member: CompatSymbol) => supplier(member, false),
-    requiredMember: (member: CompatSymbol) => supplier(member, true),
+  return Object.assign(reachedBy, {
+    member: (member: CompatSymbol) => through(member, false),
+    requiredMember: (member: CompatSymbol) => through(member, true),
   });
 }
 
-/** One way a type is reached: the part of it taken, and the callable whose
- *  parameters lead there. */
+/** One way a type is reached: the part of it taken, and the callable (or,
+ *  from `outputTypes`, the property) that leads there. */
 interface Reached {
   name: string;
   part: TypePart;
@@ -313,20 +488,51 @@ export interface RecordedMember {
  * existed. Each type of a chain is read once, so a cycle ends.
  */
 export function recordedMembers(types: TypeLookup, typeName: string): ReadonlyMap<string, RecordedMember> | undefined {
-  const members = ownMembers(types.get(typeName), typeName);
+  return membersWithInherited(types, typeName, ownMembers);
+}
+
+/**
+ * Every member the snapshot lists for `typeName`, by the member's own name
+ * and each required or not, or undefined when it does not say that of each.
+ *
+ * This is `recordedMembers` without its first condition: the type need not
+ * say that its fields are all a value may carry (`hasUnlistedMembers`), which
+ * only the extractor of a language that accepts a value by its shape states.
+ * So it answers for the model, struct and data class of every other
+ * extractor too, and for another question: not which values a type takes,
+ * but what a caller that builds one has to give. A member no field lists (an
+ * index signature) is none a builder has to give.
+ *
+ * Undefined, as there, for a type alias recorded by name only, a class, an
+ * enum, a type with a member whose optionality the extractor could not tell
+ * (a `TypedDict`, a snapshot written before the key), a type that extends an
+ * instantiation or a type the snapshot does not declare.
+ */
+export function listedMembers(types: TypeLookup, typeName: string): ReadonlyMap<string, RecordedMember> | undefined {
+  return membersWithInherited(types, typeName, ownListedMembers);
+}
+
+/** A type's members and, beside them, the ones of the types it extends, each
+ *  type read by `own`: undefined when one of them has no answer. */
+function membersWithInherited(
+  types: TypeLookup,
+  typeName: string,
+  own: (type: DeclaredType | undefined, typeName: string) => Map<string, RecordedMember> | undefined,
+): ReadonlyMap<string, RecordedMember> | undefined {
+  const members = own(types.get(typeName), typeName);
   if (members === undefined) return undefined;
   const inherited = new Map<string, RecordedMember>();
   const seen = new Set<string>([typeName]);
   const pending = [typeName];
   while (pending.length > 0) {
-    // `ownMembers` answered for every type that gets here, so each has an
-    // `extends` list.
+    // `own` answered for every type that gets here, so each has an `extends`
+    // list.
     for (const entry of types.get(pending.pop()!)?.symbol?.extends ?? []) {
       const supertype = typeof entry === 'string' ? supertypeName(entry) : undefined;
       if (supertype === undefined) return undefined;
       if (seen.has(supertype)) continue;
       seen.add(supertype);
-      const supertypeMembers = ownMembers(types.get(supertype), supertype);
+      const supertypeMembers = own(types.get(supertype), supertype);
       if (supertypeMembers === undefined) return undefined;
       for (const [name, member] of supertypeMembers) {
         if (members.has(name)) continue;
@@ -345,13 +551,13 @@ export function recordedMembers(types: TypeLookup, typeName: string): ReadonlyMa
  *  not one whose members are recorded, one of them is not a whole record, or
  *  the snapshot does not say they are all a value may carry. */
 function ownMembers(type: DeclaredType | undefined, typeName: string): Map<string, RecordedMember> | undefined {
-  return type?.symbol?.hasUnlistedMembers === false ? listedMembers(type, typeName) : undefined;
+  return type?.symbol?.hasUnlistedMembers === false ? ownListedMembers(type, typeName) : undefined;
 }
 
 /** The members a type's own symbols list, whether or not a value may carry
  *  more: undefined when the type is not one whose members are recorded or
  *  one of them is not a whole record. */
-function listedMembers(type: DeclaredType | undefined, typeName: string): Map<string, RecordedMember> | undefined {
+function ownListedMembers(type: DeclaredType | undefined, typeName: string): Map<string, RecordedMember> | undefined {
   if (type?.symbol?.kind !== 'alias' || !Array.isArray(type.symbol.extends)) return undefined;
   const members = new Map<string, RecordedMember>();
   for (const member of type.members) {
@@ -409,7 +615,7 @@ export interface OwnRecord {
 export function ownRecord(types: TypeLookup, typeName: string): OwnRecord | undefined {
   const type = types.get(typeName);
   const symbol = type?.symbol;
-  const members = listedMembers(type, typeName);
+  const members = ownListedMembers(type, typeName);
   if (symbol === undefined || members === undefined || !isTextList(symbol.extends)) return undefined;
   if (symbol.hasUnlistedMembers === false) return { members, supertypes: symbol.extends, unlistedMembers: [] };
   if (symbol.hasUnlistedMembers !== true || !isTextList(symbol.unlistedMembers)) return undefined;

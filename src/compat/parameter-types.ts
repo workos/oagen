@@ -29,12 +29,24 @@
  * extractor cut short and a name the two snapshots declare without recording
  * enough to tell the declarations alike all leave the retype as it was
  * reported.
+ *
+ * A field of a type callers build is a value they pass one level down, and
+ * `takesSuppliedValues` asks of its retype what this asks of a parameter's,
+ * before the differ credits the retype for what a reader of the field finds.
  */
 
 import type { CompatSymbol } from './ir.js';
 import type { DeclaredTypes, RecordedMember, TypeLookup } from './type-graph.js';
-import { declaresSupertype, ownRecord, recordedEnumMembers, recordedMembers, typeParametersOf } from './type-graph.js';
 import {
+  declaresSupertype,
+  listedMembers,
+  ownRecord,
+  recordedEnumMembers,
+  recordedMembers,
+  typeParametersOf,
+} from './type-graph.js';
+import {
+  bareTypeName,
   everyNameIn,
   handsBackItsArgument,
   namesWithArguments,
@@ -106,6 +118,131 @@ export function acceptsEveryValue(
   return accepts(context.baselineTypes) && accepts(oldTypesOfCandidate(context))
     ? { rule: 'shape', fields: [...fields.values()] }
     : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// A field callers supply
+// ---------------------------------------------------------------------------
+
+/**
+ * Does the new type of a field still take what callers supply for the field
+ * today? Asked of a field of a type a callable takes, with its two type
+ * texts, before a rule credits its retype as the swap of one type's name for
+ * another's.
+ *
+ * Such a field is written as well as read. The fork and rename rules answer
+ * for the reader: the new type has every field the old one had. This answers
+ * for the writer, by one of two rules, and the policy says which, as it does
+ * for a parameter:
+ *
+ *  - **By shape, where parameter types are structural** (`structural: true`;
+ *    TypeScript). A caller writes the value in place, as it writes an
+ *    argument, so the field is asked what a retyped parameter is
+ *    (`acceptsEveryValue`): `owner: Owner` → `OwnerWithCode` keeps taking
+ *    `{ name: 'Rex' }` when `OwnerWithCode` has `code?: string`, and not when
+ *    it has `code: string`.
+ *  - **By what the type requires of its builder, where they are not**
+ *    (`structural: false`; every other language). A caller builds the value
+ *    by naming its type, and has to name the new one whatever it holds: that
+ *    is the migration the downgraded line stands for. What it built the old
+ *    type from still has to build the new one (`requiresNoMore`): the type
+ *    the new text names has every field of the type the old text names and
+ *    requires none it did not require, and so has each model nested in the
+ *    two under another name than before.
+ *
+ * An enum has no field to require. Two enums are asked, under either rule
+ * and without one, whether the new one has every value of the old one, by
+ * the wire values the enum rename rule compares (`enumValues`): what a
+ * caller passes for the old enum is then still a value of the new one, under
+ * whichever name.
+ *
+ * Where the snapshots do not say, the answer is no: a policy that does not
+ * state the hint (it is what says how the language accepts a value), a type
+ * that is not declared, a class, a type alias recorded by name only, a field
+ * whose optionality is not recorded (every field of a snapshot written before
+ * the key), and by shape everything `acceptsEveryValue` cannot settle.
+ */
+export function takesSuppliedValues(oldText: unknown, newText: unknown, context: ParameterTypeContext): boolean {
+  if (typeof oldText !== 'string' || typeof newText !== 'string') return false;
+  const oldType = bareTypeName(oldText);
+  const newType = bareTypeName(newText);
+  const keepsValues = enumKeepsEveryValue(oldType, newType, context);
+  if (keepsValues !== undefined) return keepsValues;
+  if (context.structural === true) return acceptsEveryValue(oldText, newText, context) !== undefined;
+  if (context.structural !== false) return false;
+  return requiresNoMore(oldType, newType, context, new Set());
+}
+
+/**
+ * Whether what a caller built `oldType` from still builds `newType`, where a
+ * value is accepted by the type it was declared as. The fields are the ones
+ * each snapshot lists for the type (`listedMembers`), the old type's in the
+ * baseline and the new one's in the candidate, and they say so when the new
+ * type
+ *
+ *  - has every field of the old one, and
+ *  - requires none the old one did not require (`fieldsTake`).
+ *
+ * A field's own type is read for the type it names (`bareTypeName`) and
+ * nothing else of its text: these languages spell one type several ways
+ * (`Optional[str]`, `str | None`), and no text here is read for what it
+ * accepts. So a field is weighed further only where the two sides name two
+ * types of the SDK: a model nested in the old type that the new one holds
+ * under another name is asked this same question (`home: Home` → `home:
+ * HomeWithZip`, whose required `zip` a caller has to come up with as well),
+ * and two enums are asked for their values. One name on both sides is one
+ * type here, whose own changes are reported on its own lines; two names
+ * neither snapshot declares (`str` → `int`) are not weighed.
+ *
+ * "No" where either type lists no fields the snapshot can vouch for
+ * (`listedMembers`). Each pair is asked once: a "no" ends the whole question
+ * where it is found, so a pair met again either held or is being asked
+ * further up, where it holds unless one of its fields says otherwise.
+ */
+function requiresNoMore(oldType: string, newType: string, context: ParameterTypeContext, asked: Set<string>): boolean {
+  const oldFields = listedMembers(context.baselineTypes, oldType);
+  const newFields = listedMembers(context.candidateTypes, newType);
+  if (oldFields === undefined || newFields === undefined) return false;
+  const pair = JSON.stringify([oldType, newType]);
+  if (asked.has(pair)) return true;
+  asked.add(pair);
+  return fieldsTake(oldFields, newFields, (oldFieldText, newFieldText) => {
+    const oldField = bareTypeName(oldFieldText);
+    const newField = bareTypeName(newFieldText);
+    if (oldField === newField) return true;
+    const keepsValues = enumKeepsEveryValue(oldField, newField, context);
+    if (keepsValues !== undefined) return keepsValues;
+    const declared = context.baselineTypes.has(oldField) || context.candidateTypes.has(newField);
+    return !declared || requiresNoMore(oldField, newField, context, asked);
+  });
+}
+
+/**
+ * Whether the enum `newType` has every value the enum `oldType` had;
+ * undefined when neither name is an enum with a value, "no" when only one
+ * is. The members' names are not compared: they are each language's own
+ * spelling of the value.
+ */
+function enumKeepsEveryValue(oldType: string, newType: string, context: ParameterTypeContext): boolean | undefined {
+  const oldValues = enumValues(context.baselineTypes, oldType);
+  const newValues = enumValues(context.candidateTypes, newType);
+  if (oldValues === undefined && newValues === undefined) return undefined;
+  if (oldValues === undefined || newValues === undefined) return false;
+  return [...oldValues].every((value) => newValues.has(value));
+}
+
+/**
+ * The wire values of an enum, as the differ's enum rename rule reads them
+ * (`collectEnumValueSets`): the value of each `enum_member` symbol the name
+ * owns, by its text, less the members that carry none. Undefined for a name
+ * that owns no member with a value, which is no enum that rule can pair.
+ */
+function enumValues(types: TypeLookup, typeName: string): ReadonlySet<string> | undefined {
+  const values = new Set<string>();
+  for (const member of types.get(typeName)?.enumMembers ?? []) {
+    if (member.value !== undefined) values.add(String(member.value));
+  }
+  return values.size > 0 ? values : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -560,14 +697,35 @@ function fieldsAccept(oldType: string, newType: string, context: ShapeContext): 
   if (oldFields === undefined && newFields === undefined) return undefined;
   if (oldFields === undefined || newFields === undefined) return false;
   if (oldFields.size === 0) return newFields.size === 0;
+  if (!fieldsTake(oldFields, newFields, (oldField, newField) => acceptsByShape(oldField, newField, context))) {
+    return false;
+  }
+  if (oldType !== newType) context.fields.set(JSON.stringify([oldType, newType]), { oldType, newType });
+  return true;
+}
+
+/**
+ * Whether a type with `newFields` takes what a value with `oldFields` is
+ * built from:
+ *
+ *  - it requires no field the old type did not require. A field the old type
+ *    lacked, or let its builder leave out, is one such a value may come
+ *    without;
+ *  - it has every field of the old type, each with a type that `accepts` the
+ *    old field's.
+ */
+function fieldsTake(
+  oldFields: ReadonlyMap<string, RecordedMember>,
+  newFields: ReadonlyMap<string, RecordedMember>,
+  accepts: (oldFieldType: string, newFieldType: string) => boolean,
+): boolean {
   for (const [name, newField] of newFields) {
     if (!newField.optional && oldFields.get(name)?.optional !== false) return false;
   }
   for (const [name, oldField] of oldFields) {
     const newField = newFields.get(name);
-    if (newField === undefined || !acceptsByShape(oldField.type, newField.type, context)) return false;
+    if (newField === undefined || !accepts(oldField.type, newField.type)) return false;
   }
-  if (oldType !== newType) context.fields.set(JSON.stringify([oldType, newType]), { oldType, newType });
   return true;
 }
 
