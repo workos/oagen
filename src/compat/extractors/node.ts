@@ -446,11 +446,14 @@ function extractInterface(sym: ts.Symbol, checker: ts.TypeChecker, options: ts.C
     }
   }
 
+  const unnamed = unnamedMembers(type, checker);
   return {
     name: sym.name,
     fields: sortRecord(fields),
     extends: extendsNames.sort(),
-    hasUnlistedMembers: hasUnnamedMembers(type, checker),
+    hasUnlistedMembers: unnamed.length > 0,
+    ...(unnamed.length > 0 ? { unlistedMembers: unnamed } : {}),
+    ...typeParameterNames(sym),
   };
 }
 
@@ -460,7 +463,29 @@ function extractTypeAlias(sym: ts.Symbol, checker: ts.TypeChecker, options: ts.C
     name: sym.name,
     value: checker.typeToString(type, undefined, ts.TypeFormatFlags.InTypeAlias | ts.TypeFormatFlags.NoTruncation),
     ...objectAliasMembers(sym, type, checker, options),
+    ...typeParameterNames(sym),
   };
+}
+
+/**
+ * The names of the type parameters an interface or a type alias takes, in
+ * order: `Page<T, Cursor = string>` takes `T` and `Cursor`. No key for a type
+ * that takes none.
+ *
+ * A constraint and a default are left out. Neither changes which type an
+ * instantiation written with every argument stands for, and the checker
+ * prints every argument (`Page<Pet>` is recorded as `Page<Pet, string>`). The
+ * order does: the same text hands its arguments to other parameters once two
+ * of them trade places.
+ */
+function typeParameterNames(sym: ts.Symbol): { typeParameters?: string[] } {
+  for (const declaration of sym.getDeclarations() ?? []) {
+    if (!ts.isInterfaceDeclaration(declaration) && !ts.isTypeAliasDeclaration(declaration)) continue;
+    // Every declaration of a merged interface takes the same ones.
+    const names = declaration.typeParameters?.map((parameter) => parameter.name.text) ?? [];
+    return names.length > 0 ? { typeParameters: names } : {};
+  }
+  return {};
 }
 
 /**
@@ -482,7 +507,8 @@ function extractTypeAlias(sym: ts.Symbol, checker: ts.TypeChecker, options: ts.C
  * are the references an intersection is written with, as an interface's
  * `extends` are. Whether the alias has more than the fields list
  * (`hasUnlistedMembers`) is said as for an interface, and is also true when a
- * member was left out of them (see `isNamedPublicMember`).
+ * member was left out of them (see `isNamedPublicMember`). Such a member has
+ * no text here, so `unlistedMembers` is then left out as well.
  *
  * Nothing for any other alias, which the surface records by name and value:
  *
@@ -499,7 +525,7 @@ function objectAliasMembers(
   type: ts.Type,
   checker: ts.TypeChecker,
   options: ts.CompilerOptions,
-): Pick<ApiTypeAlias, 'fields' | 'extends' | 'hasUnlistedMembers'> {
+): Pick<ApiTypeAlias, 'fields' | 'extends' | 'hasUnlistedMembers' | 'unlistedMembers'> {
   const declaration = sym.getDeclarations()?.find(ts.isTypeAliasDeclaration);
   if (!declaration) return {};
   const value = withoutParentheses(declaration.type);
@@ -513,28 +539,45 @@ function objectAliasMembers(
     else leftOut = true;
   }
   const written = ts.isIntersectionTypeNode(value) ? value.types.map(withoutParentheses) : [];
+  const unnamed = unnamedMembers(type, checker);
   return {
     fields: sortRecord(fields),
     extends: written
       .filter(ts.isTypeReferenceNode)
       .map((member) => member.getText())
       .sort(),
-    hasUnlistedMembers: leftOut || hasUnnamedMembers(type, checker),
+    hasUnlistedMembers: leftOut || unnamed.length > 0,
+    ...(!leftOut && unnamed.length > 0 ? { unlistedMembers: unnamed } : {}),
   };
 }
 
 /**
- * Whether a value of the type may carry what no named member says: an index
- * signature (`[key: string]: unknown`, what `Record<string, string>` comes
- * to), the type's own or one it inherits, a call or a construct signature.
- * A caller may then pass keys, or a function, that the fields do not list.
+ * What a value of the type may carry that no named member says, each as a
+ * text: an index signature (`[key: string]: unknown`, what
+ * `Record<string, string>` comes to), a call signature
+ * (`(attempt: number): void`) and a construct signature
+ * (`new (name: string): Pet`), the type's own and the ones it inherits. A
+ * caller may then pass keys, or a function, that the fields do not list.
+ *
+ * The texts are the checker's, so two declarations that differ in layout or
+ * comments give the same ones. An index signature is written with `key` for
+ * its parameter, whatever the source names it; the signatures stand in the
+ * order the type has them, which is the order overloads are tried in.
  */
-function hasUnnamedMembers(type: ts.Type, checker: ts.TypeChecker): boolean {
-  return (
-    checker.getIndexInfosOfType(type).length > 0 ||
-    type.getCallSignatures().length > 0 ||
-    type.getConstructSignatures().length > 0
-  );
+function unnamedMembers(type: ts.Type, checker: ts.TypeChecker): string[] {
+  const flags = ts.TypeFormatFlags.NoTruncation;
+  const text = (of: ts.Type): string => checker.typeToString(of, undefined, flags);
+  return [
+    ...checker
+      .getIndexInfosOfType(type)
+      .map((info) => `${info.isReadonly ? 'readonly ' : ''}[key: ${text(info.keyType)}]: ${text(info.type)}`),
+    ...type
+      .getCallSignatures()
+      .map((signature) => checker.signatureToString(signature, undefined, flags, ts.SignatureKind.Call)),
+    ...type
+      .getConstructSignatures()
+      .map((signature) => checker.signatureToString(signature, undefined, flags, ts.SignatureKind.Construct)),
+  ];
 }
 
 /**

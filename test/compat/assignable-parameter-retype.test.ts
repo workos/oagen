@@ -331,6 +331,18 @@ interface RetryOptions { timeout?: number; maxRetries?: number }`;
       });
     }
   });
+
+  it('refuses both for a type whose index signature narrowed, though no named member differs', () => {
+    // The row that makes an unchanged name two types: `Options` before and
+    // after, written here under two names.
+    const types = `interface Before { [key: string]: string }
+interface After { [key: string]: number }`;
+    expect(check(types, 'Before', 'After | undefined', "{ id: 'x' }")).toEqual({
+      variable: 'TS2322',
+      literal: 'TS2322',
+    });
+    expect(check(types, 'Before', 'Before | undefined', "{ id: 'x' }")).toEqual({ variable: 'ok', literal: 'ok' });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2009,6 +2021,604 @@ export type Other = Plain;
       sdk('timeout?: number'),
     );
     expect(closed.lines).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// One name on both sides, over a declaration that may have changed
+// ---------------------------------------------------------------------------
+
+describe('#752 `unlistedMembers` and `typeParameters`', () => {
+  const SDK = nodeSdk(`export interface Plain { timeout?: number }
+export interface Indexed { timeout?: number; [name: string]: unknown }
+export interface NumberIndexed { readonly [index: number]: string }
+export interface SymbolIndexed { [key: symbol]: string }
+export interface TemplateIndexed { [key: \`data-\${string}\`]: string }
+export interface InheritsIndex extends Indexed { retries?: number }
+export interface ExtendsRecord extends Record<string, string> {}
+export interface Callable {
+  /** Tried first. */
+  (attempt: number): void;
+  (attempt: string, again: boolean): string;
+  timeout?: number;
+}
+export interface Constructible { new (name: string): Plain }
+export interface Everything<A, B = string> { [key: string]: unknown; (value: A): B; new (value: B): Plain }
+export interface Bound<T extends Plain> { value: T }
+export type IndexedAlias = { timeout?: number; [key: string]: unknown };
+export type RecordAlias = Record<string, string>;
+export type MappedOverString = { [K in string]?: number };
+export type IndexedIntersection = Plain & { [key: string]: unknown };
+export type SymbolKeyed = { timeout?: number; [Symbol.iterator]?: () => Iterator<string> };
+export type SymbolKeyedAndIndexed = { [key: string]: unknown; [Symbol.iterator]?: () => Iterator<string> };
+export type PlainAlias = { timeout?: number };
+export type Page<T, Cursor = string> = { items: T[]; next?: Cursor };
+export type Mapped<T> = { [K in keyof T]?: string };
+export type Pair<A, B> = [A, B];
+export type Nullable<T> = T | null;
+export type Text = string;
+`);
+  let surface: ApiSurface;
+  beforeAll(async () => {
+    surface = await nodeExtractor.extract(writeSdk(SDK));
+  });
+  const recorded = (types: Record<string, object>, key: string): Record<string, unknown> =>
+    Object.fromEntries(
+      Object.entries(types)
+        .filter(([, type]) => key in type)
+        .map(([name, type]) => [name, (type as Record<string, unknown>)[key]]),
+    );
+
+  it('names the members no field lists as the type checker prints them, on each type that has some', () => {
+    expect(recorded(surface.interfaces, 'unlistedMembers')).toEqual({
+      // The two signatures in the order they are tried in, without the comment.
+      Callable: ['(attempt: number): void', '(attempt: string, again: boolean): string'],
+      Constructible: ['new (name: string): Plain'],
+      Everything: ['[key: string]: unknown', '(value: A): B', 'new (value: B): Plain'],
+      ExtendsRecord: ['[key: string]: string'],
+      // `key`, whatever the source names the parameter.
+      Indexed: ['[key: string]: unknown'],
+      InheritsIndex: ['[key: string]: unknown'],
+      NumberIndexed: ['readonly [key: number]: string'],
+      SymbolIndexed: ['[key: symbol]: string'],
+      TemplateIndexed: ['[key: `data-${string}`]: string'],
+    });
+    expect(recorded(surface.typeAliases, 'unlistedMembers')).toEqual({
+      IndexedAlias: ['[key: string]: unknown'],
+      IndexedIntersection: ['[key: string]: unknown'],
+      MappedOverString: ['[key: string]: number | undefined'],
+      RecordAlias: ['[key: string]: string'],
+    });
+    // A member left out of the fields has no text: nothing is said of what
+    // the fields do not list, and the type is not told alike.
+    expect(surface.typeAliases.SymbolKeyed).toMatchObject({ hasUnlistedMembers: true });
+    expect(surface.typeAliases.SymbolKeyedAndIndexed).toMatchObject({ hasUnlistedMembers: true });
+    // Present exactly where `hasUnlistedMembers` is `true` for that reason.
+    for (const type of [...Object.values(surface.interfaces), ...Object.values(surface.typeAliases)]) {
+      if ('unlistedMembers' in type) expect([type.name, type.hasUnlistedMembers]).toEqual([type.name, true]);
+    }
+  });
+
+  it('names the type parameters of each declaration that takes some, without constraint or default', () => {
+    expect(recorded(surface.interfaces, 'typeParameters')).toEqual({ Bound: ['T'], Everything: ['A', 'B'] });
+    expect(recorded(surface.typeAliases, 'typeParameters')).toEqual({
+      Mapped: ['T'],
+      Nullable: ['T'],
+      Page: ['T', 'Cursor'],
+      Pair: ['A', 'B'],
+    });
+  });
+
+  it('keeps both on the type symbol of the snapshot', () => {
+    const byName = new Map(apiSurfaceToSnapshot(surface).symbols.map((sym) => [sym.fqName, sym]));
+    expect(byName.get('Everything')).toMatchObject({
+      extends: [],
+      hasUnlistedMembers: true,
+      unlistedMembers: ['[key: string]: unknown', '(value: A): B', 'new (value: B): Plain'],
+      typeParameters: ['A', 'B'],
+    });
+    expect(byName.get('RecordAlias')).toMatchObject({ unlistedMembers: ['[key: string]: string'] });
+    // An alias recorded by name and value takes parameters too.
+    expect(byName.get('Pair')).toMatchObject({ aliasOf: '[A, B]', typeParameters: ['A', 'B'] });
+    expect(byName.get('Pair')).not.toHaveProperty('extends');
+    for (const name of ['Plain', 'PlainAlias', 'Text', 'Plain.timeout', 'SymbolKeyed', 'SymbolKeyedAndIndexed']) {
+      expect(byName.get(name)).not.toHaveProperty('unlistedMembers');
+      expect(byName.get(name)).not.toHaveProperty('typeParameters');
+    }
+  });
+
+  it.each<[string, Extractor, Record<string, string>]>([
+    ['php', phpExtractor, phpSdk(PHP_OPTIONS, 'string', '?BaseOptions')],
+    ['python', pythonExtractor, pythonSdk(PYTHON_OPTIONS, 'str', 'BaseOptions')],
+    ['go', goExtractor, UNTYPED_SUPERTYPES[0][2]('BaseOptions')],
+    ['kotlin', kotlinExtractor, UNTYPED_SUPERTYPES[1][2]('BaseOptions')],
+    ['dotnet', dotnetExtractor, UNTYPED_SUPERTYPES[2][2]('BaseOptions')],
+    ['rust', rustExtractor, UNTYPED_SUPERTYPES[3][2]('BaseOptions')],
+    ['ios', iosExtractor, UNTYPED_SUPERTYPES[4][2]('BaseOptions')],
+  ])('are not stated by the %s extractor', async (_, extractor, files) => {
+    const snap = await snapshotOf(extractor, files);
+    expect(snap.symbols.filter((sym) => 'unlistedMembers' in sym || 'typeParameters' in sym)).toEqual([]);
+  });
+
+  it('are written only as lists of texts, and the first beside `hasUnlistedMembers: true` only', () => {
+    const written = (stated: boolean | undefined, texts: unknown, names: unknown) =>
+      apiSurfaceToSnapshot({
+        ...EMPTY_SURFACE,
+        interfaces: {
+          Options: {
+            name: 'Options',
+            fields: {},
+            extends: [],
+            hasUnlistedMembers: stated,
+            unlistedMembers: texts as string[],
+            typeParameters: names as string[],
+          },
+        },
+        typeAliases: {
+          Shape: {
+            name: 'Shape',
+            value: '{}',
+            fields: {},
+            extends: [],
+            hasUnlistedMembers: stated,
+            unlistedMembers: texts as string[],
+            typeParameters: names as string[],
+          },
+          // An alias without `fields` is recorded by name: it has no members
+          // to list or leave out, and may take type parameters.
+          Text: { name: 'Text', value: 'T', unlistedMembers: texts as string[], typeParameters: names as string[] },
+        },
+      }).symbols.map((sym) => [sym.fqName, sym.unlistedMembers, sym.typeParameters]);
+    const INDEX = ['[key: string]: string'];
+    expect(written(true, INDEX, ['T'])).toEqual([
+      ['Options', INDEX, ['T']],
+      ['Shape', INDEX, ['T']],
+      ['Text', undefined, ['T']],
+    ]);
+    for (const stated of [false, undefined]) {
+      expect(written(stated, INDEX, [])).toEqual([
+        ['Options', undefined, undefined],
+        ['Shape', undefined, undefined],
+        ['Text', undefined, undefined],
+      ]);
+    }
+    for (const value of [undefined, null, 0, 'x', [1], ['x', null], {}, { 0: 'x' }]) {
+      expect(written(true, value, value)).toEqual([
+        ['Options', undefined, undefined],
+        ['Shape', undefined, undefined],
+        ['Text', undefined, undefined],
+      ]);
+    }
+  });
+});
+
+/** `Options%` declared one way in the old SDK and another in the new one,
+ *  under a parameter that only becomes `| undefined`: the text names the
+ *  same type on both sides, or seems to. */
+const under = (
+  name: string,
+  oldDeclaration: string,
+  newDeclaration: string,
+  expected: Retype['expected'],
+  type = 'Options%',
+): Retype => ({
+  name,
+  ...(oldDeclaration === newDeclaration
+    ? { shared: oldDeclaration }
+    : { oldOnly: oldDeclaration, newOnly: newDeclaration }),
+  old: `options: ${type}`,
+  new: `options: ${type} | undefined`,
+  expected,
+});
+/** The same edit with the declaration as it was. */
+const unchanged = (name: string, declaration: string, type?: string): Retype =>
+  under(`${name}, unchanged`, declaration, declaration, SOFT_RISK, type);
+const I = (body: string, heritage = '') => `export interface Options%${heritage} { ${body} }`;
+const T = (body: string) => `export type Options% = ${body};`;
+
+retypes('#752 a TypeScript parameter over one name that stands for another type: index signatures', [
+  // `get({ id: 'x' })` compiles against the old SDK alone (TS2322), and no
+  // field of `Options` differs.
+  under('string-keyed, retyped', I('[key: string]: string'), I('[key: string]: number'), BREAKING),
+  unchanged('string-keyed', I('[key: string]: string')),
+  under('number-keyed, retyped', I('[index: number]: string'), I('[index: number]: number'), BREAKING),
+  unchanged('number-keyed', I('[index: number]: string')),
+  under('symbol-keyed, retyped', I('[key: symbol]: string'), I('[key: symbol]: number'), BREAKING),
+  unchanged('symbol-keyed', I('[key: symbol]: string')),
+  under(
+    'template-keyed, retyped',
+    I('[key: `data-${string}`]: string'),
+    I('[key: `data-${string}`]: number'),
+    BREAKING,
+  ),
+  unchanged('template-keyed', I('[key: `data-${string}`]: string')),
+  under('another kind of key', I('[key: string]: string'), I('[key: number]: string'), BREAKING),
+  // Stricter than the compiler: the two texts differ, and that is all the rule reads.
+  under('made readonly', I('[key: string]: string'), I('readonly [key: string]: string'), BREAKING),
+  under(
+    'only the parameter of the signature renamed',
+    I('[key: string]: string'),
+    I('[name: string]: string'),
+    SOFT_RISK,
+  ),
+  under(
+    'beside fields, retyped',
+    I('timeout?: number; [key: string]: unknown'),
+    I('timeout?: number; [key: string]: number | undefined'),
+    BREAKING,
+  ),
+  unchanged('beside fields', I('timeout?: number; [key: string]: unknown')),
+  under('dropped', I('timeout?: number; [key: string]: unknown'), I('timeout?: number'), BREAKING),
+  under('added', I('timeout?: number'), I('timeout?: number; [key: string]: unknown'), BREAKING),
+  under(
+    'a field beside one made required',
+    I('timeout?: number; [key: string]: unknown'),
+    I('timeout: number; [key: string]: unknown'),
+    BREAKING,
+  ),
+  under('in an object alias, retyped', T('{ [key: string]: string }'), T('{ [key: string]: number }'), BREAKING),
+  unchanged('in an object alias', T('{ [key: string]: string }')),
+  under('a `Record` alias, retyped', T('Record<string, string>'), T('Record<string, number>'), BREAKING),
+  unchanged('a `Record` alias', T('Record<string, string>')),
+  under(
+    'a `Record` alias written as an object type',
+    T('Record<string, string>'),
+    T('{ [key: string]: string }'),
+    SOFT_RISK,
+  ),
+  under(
+    'a mapped alias over `string`, retyped',
+    T('{ [K in string]: string }'),
+    T('{ [K in string]: number }'),
+    BREAKING,
+  ),
+  under(
+    'inherited, retyped',
+    `export interface Open% { [key: string]: string }\n${I('', ' extends Open%')}`,
+    `export interface Open% { [key: string]: number }\n${I('', ' extends Open%')}`,
+    BREAKING,
+  ),
+  unchanged('inherited', `export interface Open% { [key: string]: string }\n${I('', ' extends Open%')}`),
+  under(
+    'inherited from a `Record`, retyped',
+    I('', ' extends Record<string, string>'),
+    I('', ' extends Record<string, number>'),
+    BREAKING,
+  ),
+  unchanged('inherited from a `Record`', I('', ' extends Record<string, string>')),
+  // A member the fields leave out, with no text of its own.
+  under(
+    'a symbol-keyed member beside one',
+    T('{ [key: string]: unknown; [Symbol.iterator]?: () => Iterator<string> }'),
+    T('{ [key: string]: unknown; [Symbol.iterator]?: () => Iterator<string> }'),
+    BREAKING,
+  ),
+]);
+
+retypes('#752 a TypeScript parameter over one name that stands for another type: signatures and bodies', [
+  under(
+    'a call signature, its result retyped',
+    I('(attempt: number): void; timeout?: number'),
+    I('(attempt: number): string; timeout?: number'),
+    BREAKING,
+  ),
+  unchanged('a call signature', I('(attempt: number): void; timeout?: number')),
+  under('a call signature that takes more', I('(): void'), I('(attempt: number, again: string): string'), BREAKING),
+  under(
+    'two overloads the other way around',
+    I('(value: string): string; (value: number): number'),
+    I('(value: number): number; (value: string): string'),
+    BREAKING,
+  ),
+  under(
+    'a construct signature, its result retyped',
+    I('new (attempt: number): object'),
+    I('new (attempt: number): { id: string }'),
+    BREAKING,
+  ),
+  unchanged('a construct signature', I('new (attempt: number): object')),
+  under('a function alias, retyped', T('(attempt: number) => void'), T('(attempt: number) => string'), BREAKING),
+  unchanged('a function alias', T('(attempt: number) => void')),
+  under('a mapped alias that lost a key', T("{ [K in 'a' | 'b']?: string }"), T("{ [K in 'a']?: string }"), BREAKING),
+  under('a mapped alias, retyped', T("{ [K in 'a' | 'b']?: string }"), T("{ [K in 'a' | 'b']?: number }"), BREAKING),
+  unchanged('a mapped alias', T("{ [K in 'a' | 'b']?: string }")),
+  under(
+    'a mapped alias over a type parameter, retyped',
+    'export interface Shape% { a: string }\nexport type Options%<S> = { [K in keyof S]?: string };',
+    'export interface Shape% { a: string }\nexport type Options%<S> = { [K in keyof S]?: number };',
+    BREAKING,
+    'Options%<Shape%>',
+  ),
+  unchanged(
+    'a mapped alias over a type parameter',
+    'export interface Shape% { a: string }\nexport type Options%<S> = { [K in keyof S]?: string };',
+    'Options%<Shape%>',
+  ),
+  under(
+    'a conditional alias, one branch retyped',
+    'export type Options%<S> = S extends string ? { a?: string } : { b?: string };',
+    'export type Options%<S> = S extends string ? { a?: number } : { b?: string };',
+    BREAKING,
+    'Options%<string>',
+  ),
+  unchanged(
+    'a conditional alias',
+    'export type Options%<S> = S extends string ? { a?: string } : { b?: string };',
+    'Options%<string>',
+  ),
+]);
+
+retypes('#752 a TypeScript parameter over one name that stands for another type: type parameters and `extends`', [
+  // `Options<string, number>` hands `string` to another parameter.
+  under(
+    'two type parameters that traded places',
+    'export interface Options%<A, B> { first?: A; second?: B }',
+    'export interface Options%<B, A> { first?: A; second?: B }',
+    BREAKING,
+    'Options%<string, number>',
+  ),
+  unchanged(
+    'two type parameters',
+    'export interface Options%<A, B> { first?: A; second?: B }',
+    'Options%<string, number>',
+  ),
+  under(
+    'two type parameters of an alias that traded places',
+    'export type Options%<A, B> = A | B[];',
+    'export type Options%<B, A> = A | B[];',
+    BREAKING,
+    'Options%<string, number>',
+  ),
+  unchanged('two type parameters of an alias', 'export type Options%<A, B> = A | B[];', 'Options%<string, number>'),
+  // The checker prints the argument a default fills in, so the text changes.
+  under(
+    'a default that changed',
+    'export interface Options%<S = string> { value?: S }',
+    'export interface Options%<S = number> { value?: S }',
+    BREAKING,
+  ),
+  unchanged('a default', 'export interface Options%<S = string> { value?: S }'),
+  unchanged('a default of an object alias', 'export type Options%<S = string> = { value?: S };'),
+  unchanged('a default of a union alias', 'export type Options%<S = string> = S | S[];'),
+  // A constraint does not change which type an instantiation stands for.
+  under(
+    'a constraint that narrowed',
+    'export interface Options%<S extends string | number = string> { value?: S }',
+    'export interface Options%<S extends string = string> { value?: S }',
+    SOFT_RISK,
+  ),
+  under(
+    'another supertype, with a member of another type',
+    `export interface A% { name?: string }\nexport interface B% { name?: number }\n${I('timeout?: number', ' extends A%')}`,
+    `export interface A% { name?: string }\nexport interface B% { name?: number }\n${I('timeout?: number', ' extends B%')}`,
+    BREAKING,
+  ),
+  under(
+    'no supertype any more',
+    `export interface A% { name?: string }\n${I('timeout?: number', ' extends A%')}`,
+    `export interface A% { name?: string }\n${I('timeout?: number')}`,
+    BREAKING,
+  ),
+  under(
+    'a member moved to a new supertype',
+    I('name?: string; timeout?: number'),
+    `export interface A% { name?: string }\n${I('timeout?: number', ' extends A%')}`,
+    SOFT_RISK,
+  ),
+  under(
+    'an instantiation of another type for its supertype',
+    `export interface A% { name: string }\nexport interface B% { name: number }\n${I('timeout?: number', ' extends Partial<A%>')}`,
+    `export interface A% { name: string }\nexport interface B% { name: number }\n${I('timeout?: number', ' extends Partial<B%>')}`,
+    BREAKING,
+  ),
+  unchanged(
+    'an instantiation for its supertype',
+    `export interface A% { name: string }\n${I('timeout?: number', ' extends Partial<A%>')}`,
+  ),
+  under(
+    'an intersection alias over another named part',
+    `export interface A% { name?: string }\nexport interface B% { name?: number }\n${T('A% & { timeout?: number }')}`,
+    `export interface A% { name?: string }\nexport interface B% { name?: number }\n${T('B% & { timeout?: number }')}`,
+    BREAKING,
+  ),
+]);
+
+const KIND = (members: string) => `export declare enum Options% { ${members} }`;
+retypes('#752 a TypeScript parameter over one name that stands for another type: enums, unions and classes', [
+  // `Options.B` is a value callers pass.
+  under('an enum that lost a member', KIND("A = 'a', B = 'b'"), KIND("A = 'a'"), BREAKING),
+  under('an enum member with another value', KIND("A = 'a', B = 'b'"), KIND("A = 'a', B = 'c'"), BREAKING),
+  under('an enum that gained a member', KIND("A = 'a', B = 'b'"), KIND("A = 'a', B = 'b', C = 'c'"), SOFT_RISK),
+  unchanged('an enum', KIND("A = 'a', B = 'b'")),
+  under('an enum that lost a member, in an array', KIND("A = 'a', B = 'b'"), KIND("A = 'a'"), BREAKING, 'Options%[]'),
+  under(
+    'an enum that gained a member, where the text is not taken apart',
+    KIND("A = 'a', B = 'b'"),
+    KIND("A = 'a', B = 'b', C = 'c'"),
+    BREAKING,
+    'Record<string, Options%>',
+  ),
+  unchanged('an enum, where the text is not taken apart', KIND("A = 'a', B = 'b'"), 'Record<string, Options%>'),
+  // The extractor records no member for an enum of one, so nothing says
+  // what callers pass.
+  under('an enum of one member', KIND("A = 'a'"), KIND("A = 'a'"), BREAKING),
+  under('a literal union alias that lost a member', T("'a' | 'b'"), T("'a'"), BREAKING),
+  under('a literal union alias that gained one', T("'a'"), T("'a' | 'b'"), SOFT_RISK),
+  unchanged('a literal union alias', T("'a' | 'b'")),
+  // A class: its properties carry no optionality and its private members
+  // are not in the snapshot, so two declarations are not told alike.
+  under(
+    'a class that gained a required property',
+    'export declare class Options% { name: string }',
+    'export declare class Options% { name: string; extra: string }',
+    BREAKING,
+  ),
+  under(
+    'a class that gained a private property',
+    'export declare class Options% { name: string }',
+    'export declare class Options% { name: string; private secret }',
+    BREAKING,
+  ),
+  under(
+    'a class as it was',
+    'export declare class Options% { name: string }',
+    'export declare class Options% { name: string }',
+    BREAKING,
+  ),
+]);
+
+const OPEN = (value: string) => I(`[key: string]: ${value}`);
+/** The declaration whose index signature narrowed, read through `type`. */
+const through = (name: string, type: string, extra = ''): Retype[] => [
+  under(`${name}, retyped`, `${OPEN('string')}${extra}`, `${OPEN('number')}${extra}`, BREAKING, type),
+  unchanged(name, `${OPEN('string')}${extra}`, type),
+];
+retypes('#752 a TypeScript parameter over one name that stands for another type: what the name is read through', [
+  ...through('an array', 'Options%[]'),
+  ...through('a readonly array', 'readonly Options%[]'),
+  ...through('a promise', 'Promise<Options%>'),
+  ...through('a `Record`', 'Record<string, Options%>'),
+  ...through('`Partial`', 'Partial<Options%>'),
+  ...through('a tuple', '[Options%, number]'),
+  ...through('a callback', '(() => Options%)'),
+  ...through('a union', 'Options% | string'),
+  ...through('an object type written in place', '{ inner?: Options% }'),
+  ...through('a field of a declared type', 'Outer%', '\nexport interface Outer% { inner?: Options% }'),
+  ...through('an alias', 'Named%', '\nexport type Named% = Options% | string;'),
+  ...through('a supertype', 'Sub%', '\nexport interface Sub% extends Options% { timeout?: number }'),
+  {
+    name: 'a field of two types that are compared field by field, retyped',
+    oldOnly: `${OPEN('string')}\nexport interface OldOuter% { inner?: Options% }`,
+    newOnly: `${OPEN('number')}\nexport interface OldOuter% { inner?: Options% }\nexport interface NewOuter% { inner?: Options%; more?: string }`,
+    old: 'options: OldOuter%',
+    new: 'options: NewOuter%',
+    expected: BREAKING,
+  },
+  {
+    name: 'a field of two types that are compared field by field, unchanged',
+    shared: `${OPEN('string')}\nexport interface OldOuter% { inner?: Options% }`,
+    newOnly: 'export interface NewOuter% { inner?: Options%; more?: string }',
+    old: 'options: OldOuter%',
+    new: 'options: NewOuter%',
+    expected: SOFT_RISK,
+  },
+]);
+
+describe('#752 one name on both sides, and what else the report says', () => {
+  const sdk = (value: string, type: string) =>
+    nodeSdk(`export interface Options { [key: string]: ${value} }
+export declare class PetsClient { get(petId: string, options: ${type}): Promise<string>; }
+`);
+
+  it('reports the parameter alone: nothing else says the index signature narrowed', async () => {
+    const narrowed = await compatDiff(nodeExtractor, sdk('string', 'Options'), sdk('number', 'Options | undefined'));
+    expect(narrowed.lines).toEqual(['breaking parameter_type_narrowed PetsClient.get']);
+    expect(narrowed.exitCode).toBe(1);
+    const kept = await compatDiff(nodeExtractor, sdk('string', 'Options'), sdk('string', 'Options | undefined'));
+    expect(kept.lines).toEqual(['soft-risk parameter_type_narrowed PetsClient.get']);
+    expect(kept.exitCode).toBe(0);
+    // Without the retype there is no line for it at all, as before.
+    const unreported = await compatDiff(nodeExtractor, sdk('string', 'Options'), sdk('number', 'Options'));
+    expect(unreported.lines).toEqual([]);
+  });
+
+  it('needs the texts in both snapshots: one written without them tells nothing alike', async () => {
+    const withoutTexts = (snap: CompatSnapshot): CompatSnapshot => ({
+      ...snap,
+      symbols: snap.symbols.map(({ unlistedMembers: _texts, typeParameters: _names, ...rest }) => rest),
+    });
+    const baseline = await snapshotOf(nodeExtractor, sdk('string', 'Options'));
+    const candidate = await snapshotOf(nodeExtractor, sdk('string', 'Options | undefined'));
+    const GET = (severity: string) => [`${severity} parameter_type_narrowed PetsClient.get`];
+    expect(lines(diffSnapshots(baseline, candidate))).toEqual(GET(SOFT_RISK));
+    expect(lines(diffSnapshots(withoutTexts(baseline), candidate))).toEqual(GET(BREAKING));
+    expect(lines(diffSnapshots(baseline, withoutTexts(candidate)))).toEqual(GET(BREAKING));
+    expect(lines(diffSnapshots(withoutTexts(baseline), withoutTexts(candidate)))).toEqual(GET(BREAKING));
+    // The keys are compared nowhere else: an older snapshot of the same SDK
+    // reports nothing against a newer one.
+    expect(lines(diffSnapshots(withoutTexts(baseline), baseline))).toEqual([]);
+    expect(lines(diffSnapshots(baseline, withoutTexts(baseline)))).toEqual([]);
+    expect(validateSnapshot(JSON.parse(JSON.stringify(candidate)))).toBe(true);
+  });
+
+  it('tells nothing alike in a snapshot written before the type keys, whoever hands it a policy', async () => {
+    const baseline = await snapshotOf(nodeExtractor, sdk('string', 'Options'));
+    const candidate = await snapshotOf(nodeExtractor, sdk('string', 'Options | undefined'));
+    const GET = ['breaking parameter_type_narrowed PetsClient.get'];
+    for (const older of [writtenBefore, writtenBefore752]) {
+      // Its own policy states no hint, so neither rule is asked ...
+      expect(lines(diffSnapshots(older(baseline), candidate))).toEqual(GET);
+      // ... and under today's policy the name is declared, and not recorded.
+      const policies = baseline.policies;
+      expect(lines(diffSnapshots(older(baseline), candidate, policies))).toEqual(GET);
+      expect(lines(diffSnapshots(baseline, older(candidate), policies))).toEqual(GET);
+      expect(lines(diffSnapshots(older(baseline), older(candidate), policies))).toEqual(GET);
+    }
+    // The same for a plain interface: two older snapshots do not say its
+    // fields are all there is, on either side.
+    const plain = (type: string) =>
+      nodeSdk(`export interface Options { timeout?: number }
+export declare class PetsClient { get(petId: string, options: ${type}): Promise<string>; }
+`);
+    const plainBaseline = await snapshotOf(nodeExtractor, plain('Options'));
+    const plainCandidate = await snapshotOf(nodeExtractor, plain('Options | undefined'));
+    expect(lines(diffSnapshots(plainBaseline, plainCandidate))).toEqual([
+      'soft-risk parameter_type_narrowed PetsClient.get',
+    ]);
+    for (const older of [writtenBefore, writtenBefore752]) {
+      expect(lines(diffSnapshots(older(plainBaseline), older(plainCandidate), plainBaseline.policies))).toEqual(GET);
+    }
+  });
+
+  it('does not throw, whatever stands in a key the comparison of two declarations reads', () => {
+    const NODE = getDefaultPolicy('node');
+    const VALUES: unknown[] = [true, false, null, 0, 1, '', 'x', [], ['x'], [null], [['x']], {}, { name: 1 }];
+    const declared = (): CompatSymbol[] => [
+      ...objectType('Options', { timeout: '?number' }, { hasUnlistedMembers: true, unlistedMembers: ['(): void'] }),
+      ...objectType('Page', { first: '?A', second: '?B' }, { typeParameters: ['A', 'B'] }),
+      symbol('enum', 'Kind'),
+      symbol('enum_member', 'Kind.A', { ownerFqName: 'Kind', value: 'a' }),
+    ];
+    const pair = () => ({
+      baseline: snapshot(NODE, get('Options', 'Page<string, number>', 'Kind', 'Record<string, Kind>'), declared()),
+      candidate: snapshot(
+        NODE,
+        get('Options | null', 'Page<string, number> | null', 'Kind | null', 'Record<string, Kind> | null'),
+        declared(),
+      ),
+    });
+    expect(severities(diffSnapshots(pair().baseline, pair().candidate))).toEqual([
+      'soft-risk',
+      'soft-risk',
+      'soft-risk',
+      'soft-risk',
+    ]);
+    const keys: Array<[CompatSymbol['kind'], string[]]> = [
+      ['alias', ['unlistedMembers', 'typeParameters']],
+      ['enum', ['typeParameters']],
+      ['enum_member', ['value']],
+    ];
+    let rows = 0;
+    for (const [kind, names] of keys) {
+      for (const key of names) {
+        for (const value of VALUES) {
+          for (const side of ['baseline', 'candidate', 'both'] as const) {
+            const { baseline, candidate } = pair();
+            for (const snap of [
+              side !== 'candidate' ? baseline : undefined,
+              side !== 'baseline' ? candidate : undefined,
+            ]) {
+              for (const sym of snap?.symbols ?? []) {
+                if (sym.kind === kind) (sym as unknown as Record<string, unknown>)[key] = structuredClone(value);
+              }
+            }
+            expect(() => diffSnapshots(baseline, candidate)).not.toThrow();
+            rows++;
+          }
+        }
+      }
+    }
+    expect(rows).toBe(4 * VALUES.length * 3);
   });
 });
 

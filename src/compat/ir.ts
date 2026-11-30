@@ -102,6 +102,16 @@ export interface CompatSymbol {
    *  and in snapshots written before the key existed: nothing then says the
    *  fields are the whole type, and the differ does not take them for it. */
   hasUnlistedMembers?: boolean;
+  /** Beside `hasUnlistedMembers: true`: what those members are, each as a
+   *  text, in the order the type has them (`[key: string]: unknown`,
+   *  `(attempt: number): void`). Absent when the extractor has no text for
+   *  one of them or does not write the key: two declarations of the type are
+   *  then not told alike. */
+  unlistedMembers?: string[];
+  /** On a type symbol: the names of the type parameters its declaration
+   *  takes, in order. Absent when it takes none, when the extractor does not
+   *  read them, and in snapshots written before the key existed. */
+  typeParameters?: string[];
   /** On a type alias: the type text it stands for, as the extractor recorded
    *  it (`ApiTypeAlias.value`). Read to follow a parameter's type to the
    *  types it is built from; a change of it is not reported. Absent in
@@ -165,9 +175,11 @@ import { COMPAT_SCHEMA_VERSION } from './schema.js';
  *
  * It keeps what the surface states about each type: a field's optionality
  * (`optional`), an interface's or a model class's supertypes (`extends`),
- * whether its fields are all a value may carry (`hasUnlistedMembers`), a
- * type alias's value (`aliasOf`) and, where the extractor resolved them, the
- * alias's members as `field` symbols under it, as an interface's are.
+ * whether its fields are all a value may carry (`hasUnlistedMembers`) and
+ * what else it may (`unlistedMembers`), the type parameters a declaration
+ * takes (`typeParameters`), a type alias's value (`aliasOf`) and, where the
+ * extractor resolved them, the alias's members as `field` symbols under it,
+ * as an interface's are.
  */
 export function apiSurfaceToSnapshot(surface: ApiSurface): CompatSnapshot {
   const language = (surface.language || 'node') as LanguageId;
@@ -252,7 +264,8 @@ export function apiSurfaceToSnapshot(surface: ApiSurface): CompatSnapshot {
       stability: 'stable',
       sourceKind: 'generated_resource_constructor',
       ...supertypesEntry(iface.extends),
-      ...unlistedMembersEntry(iface.hasUnlistedMembers),
+      ...unlistedMembersEntry(iface.hasUnlistedMembers, iface.unlistedMembers),
+      ...typeParametersEntry(iface.typeParameters),
       ...(iface.sourceFile ? { sourceFile: iface.sourceFile } : {}),
     });
 
@@ -290,7 +303,8 @@ export function apiSurfaceToSnapshot(surface: ApiSurface): CompatSnapshot {
       stability: 'stable',
       sourceKind: 'generated_resource_constructor',
       ...(members ? supertypesEntry(alias.extends) : {}),
-      ...(members ? unlistedMembersEntry(alias.hasUnlistedMembers) : {}),
+      ...(members ? unlistedMembersEntry(alias.hasUnlistedMembers, alias.unlistedMembers) : {}),
+      ...typeParametersEntry(alias.typeParameters),
       ...(typeof alias.value === 'string' ? { aliasOf: alias.value } : {}),
       ...(alias.sourceFile ? { sourceFile: alias.sourceFile } : {}),
     });
@@ -375,10 +389,26 @@ function supertypesEntry(supertypes: unknown): { extends: string[] } {
 }
 
 /** The `hasUnlistedMembers` key of a type whose members are recorded, as the
- *  surface states it; no key where the surface states nothing (every
- *  extractor that does not look, every surface file written before). */
-function unlistedMembersEntry(stated: unknown): { hasUnlistedMembers?: boolean } {
-  return typeof stated === 'boolean' ? { hasUnlistedMembers: stated } : {};
+ *  surface states it, and beside a `true` the texts of those members where
+ *  it states them (`unlistedMembers`); no key where the surface states
+ *  nothing (every extractor that does not look, every surface file written
+ *  before). */
+function unlistedMembersEntry(
+  stated: unknown,
+  texts: unknown,
+): { hasUnlistedMembers?: boolean; unlistedMembers?: string[] } {
+  if (typeof stated !== 'boolean') return {};
+  return { hasUnlistedMembers: stated, ...(stated && isTextList(texts) ? { unlistedMembers: texts } : {}) };
+}
+
+/** The `typeParameters` key of a type that takes some, as the surface names
+ *  them; no key for a type that takes none or a surface that does not say. */
+function typeParametersEntry(names: unknown): { typeParameters?: string[] } {
+  return isTextList(names) && names.length > 0 ? { typeParameters: names } : {};
+}
+
+function isTextList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((text) => typeof text === 'string');
 }
 
 /** The members a surface records for a type alias; undefined when it records
