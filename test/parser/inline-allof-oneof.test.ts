@@ -2079,17 +2079,25 @@ describe('two typing declarations of one name conjoin as JSON Schema applies bot
 
   it('keeps the items that say something when two arrays meet, in either order; two primitives keep the first', () => {
     const typedArray: SchemaObject = { type: 'array', items: { $ref: '#/components/schemas/User' } };
+    const nullableArray: SchemaObject = { ...typedArray, type: ['array', 'null'] };
     const bounded: SchemaObject = { type: ['array', 'null'], minItems: 1 };
-    for (const members of [
-      [obj({ data: typedArray }), obj({ data: bounded })],
-      [obj({ data: bounded }), obj({ data: typedArray })],
-    ]) {
-      const merged = mergeAllOfMembers({ allOf: members }, undefined);
-      expect(merged.properties[0]!.schema).toEqual({
-        type: ['array', 'null'],
-        items: { $ref: '#/components/schemas/User' },
-        minItems: 1,
-      });
+    // The conjunction admits `null` exactly when both arrays do (#770: it admitted it when either
+    // did, so the first pair was typed `['array', 'null']` for the bounded declaration's sake).
+    for (const [typed, type] of [
+      [typedArray, 'array'],
+      [nullableArray, ['array', 'null']],
+    ] as const) {
+      for (const members of [
+        [obj({ data: typed }), obj({ data: bounded })],
+        [obj({ data: bounded }), obj({ data: typed })],
+      ]) {
+        const merged = mergeAllOfMembers({ allOf: members }, undefined);
+        expect(merged.properties[0]!.schema).toEqual({
+          type,
+          items: { $ref: '#/components/schemas/User' },
+          minItems: 1,
+        });
+      }
     }
     const first = mergeAllOfMembers(
       { allOf: [obj({ n: { type: 'string' } }), obj({ n: { type: 'integer' } })] },
