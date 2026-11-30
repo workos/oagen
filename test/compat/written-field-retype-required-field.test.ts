@@ -1044,13 +1044,15 @@ class PetsClient:
     const model = (fields: string) => `class OwnerWithCode(BaseModel):\n    name: str\n${fields}`;
     expect(await lines(pythonPair(model('    code: str = "x"\n')))).toEqual([FORK, FORK]);
     const nick = (annotation: string) => `class Owner(BaseModel):\n    name: str\n    nick: ${annotation}\n`;
+    // The read `Pet.keeper` is asked what its reader finds (#774): the two
+    // texts of the kept `nick` differ in whether it may be `None`.
     expect(await lines(pythonPair(model('    nick: str\n'), { oldOwner: nick('str | None = None') }))).toEqual([
       'breaking',
-      FORK,
+      'breaking',
     ]);
     expect(await lines(pythonPair(model('    nick: str | None = None\n'), { oldOwner: nick('str') }))).toEqual([
       FORK,
-      FORK,
+      'breaking',
     ]);
   });
 
@@ -1098,7 +1100,9 @@ class PetsClient:
   });
 
   it('leaves what it does not weigh there as it was: a kept field retyped, a list where one value was passed', async () => {
-    expect(await lines(pythonPair('class OwnerWithCode(BaseModel):\n    name: int\n'))).toEqual([FORK, FORK]);
+    // What a writer supplies is not weighed by the kept field's type there;
+    // what a reader finds is (#774), so the read `Pet.keeper` is breaking.
+    expect(await lines(pythonPair('class OwnerWithCode(BaseModel):\n    name: int\n'))).toEqual([FORK, 'breaking']);
     const optional = 'class OwnerWithCode(BaseModel):\n    name: str\n    code: str | None = None\n';
     const toList = compatDiff(
       pythonExtractor,
@@ -1257,23 +1261,25 @@ function linesOf(
 const OLD_OWNER = model('Owner', { name: 'str' });
 
 describe('#771 by what the new type requires of its builder, on snapshots written by hand', () => {
-  it.each<[string, Record<string, string>, Record<string, string>, string]>([
+  it.each<[string, Record<string, string>, Record<string, string>, string, string?]>([
     ['the same fields', { name: 'str' }, { name: 'str' }, FORK],
     ['an optional field more', { name: 'str' }, { name: 'str', code: '?str' }, FORK],
     ['a required field more', { name: 'str' }, { name: 'str', code: 'str' }, 'breaking'],
     ['an optional field made required', { name: 'str', nick: '?str' }, { name: 'str', nick: 'str' }, 'breaking'],
     ['a required field made optional', { name: 'str', nick: 'str' }, { name: 'str', nick: '?str' }, FORK],
     ['every field optional on both sides', { name: '?str' }, { name: '?str', code: '?str' }, FORK],
-    // The fields' own types are not weighed where a value is not accepted by its shape.
-    ['a kept field retyped', { name: 'str' }, { name: 'int' }, FORK],
+    // The fields' own types are not weighed where a value is not accepted by
+    // its shape, for the code that writes them. The code that reads `name`
+    // finds another type (#774), so the fork of the read field is refused.
+    ['a kept field retyped', { name: 'str' }, { name: 'int' }, FORK, 'breaking'],
     // Where the snapshot does not say whether a field is required, it does not say the values fit.
     ['a field more whose optionality is not recorded', { name: 'str' }, { name: 'str', code: '~str' }, 'breaking'],
     ['a kept field whose optionality the new type does not record', { name: 'str' }, { name: '~str' }, 'breaking'],
     ['a kept field whose optionality the old type does not record', { name: '~str' }, { name: 'str' }, 'breaking'],
     ['no field records its optionality (two older snapshots)', { name: '~str' }, { name: '~str' }, 'breaking'],
-  ])('%s', (_title, oldFields, newFields, supplied) => {
+  ])('%s', (_title, oldFields, newFields, supplied, read = FORK) => {
     const old = model('Owner', oldFields);
-    expect(linesOf(forkPair(old, [...old, ...model('OwnerB', newFields)]))).toEqual([supplied, FORK]);
+    expect(linesOf(forkPair(old, [...old, ...model('OwnerB', newFields)]))).toEqual([supplied, read]);
     // The same as a rename: `Owner` is gone.
     expect(linesOf(forkPair(old, model('OwnerB', newFields)))).toEqual([supplied === FORK ? RENAME : supplied, RENAME]);
   });
@@ -1332,14 +1338,18 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
     expect(nested(model('HomeB', { city: 'str' }))).toEqual([FORK, FORK]);
     expect(nested(model('HomeB', { city: 'str', zip: '?str' }))).toEqual([FORK, FORK]);
     expect(nested(model('HomeB', { city: 'str', zip: 'str' }))).toEqual(['breaking', FORK]);
-    expect(nested(model('HomeB', { zip: '?str' }))).toEqual(['breaking', FORK]);
+    // A reader of `keeper.home.city` finds no `city` (#774).
+    expect(nested(model('HomeB', { zip: '?str' }))).toEqual(['breaking', 'breaking']);
     // The name is read through a spelling and a list, as the field's own is.
-    expect(nested(model('HomeB', { city: 'str', zip: 'str' }), 'Optional[HomeB]')).toEqual(['breaking', FORK]);
-    expect(nested(model('HomeB', { city: 'str', zip: '?str' }), 'list[HomeB]')).toEqual([FORK, FORK]);
+    // The reader of `keeper.home` finds a value that may be `None`, and a
+    // list, where it had a `Home` (#774).
+    expect(nested(model('HomeB', { city: 'str', zip: 'str' }), 'Optional[HomeB]')).toEqual(['breaking', 'breaking']);
+    expect(nested(model('HomeB', { city: 'str', zip: '?str' }), 'list[HomeB]')).toEqual([FORK, 'breaking']);
     // A type the snapshot lists no fields for is not taken to ask for no more.
     expect(nested(model('HomeB', { city: '~str' }))).toEqual(['breaking', FORK]);
-    expect(nested([sym('HomeB', 'service_accessor')])).toEqual(['breaking', FORK]);
-    expect(nested([], 'str')).toEqual(['breaking', FORK]);
+    // Nor to hand a reader what `Home` did (#774).
+    expect(nested([sym('HomeB', 'service_accessor')])).toEqual(['breaking', 'breaking']);
+    expect(nested([], 'str')).toEqual(['breaking', 'breaking']);
     // One name on both sides is one type: what changed of it is reported on its own lines.
     expect(nested([], 'Home')).toEqual([FORK, FORK]);
 
@@ -1370,12 +1380,16 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
     const owner = [...enumOf('Kind', ['a', 'b']), ...model('Owner', { name: 'str', kind: 'Kind' })];
     const nested = (kindB: CompatSymbol[], kind = 'KindB') =>
       linesOf(forkPair(owner, [...owner, ...kindB, ...model('OwnerB', { name: 'str', kind })]));
-    expect(nested(enumOf('KindB', ['a', 'b', 'c']))).toEqual([FORK, FORK]);
-    expect(nested(enumOf('KindB', ['a']))).toEqual(['breaking', FORK]);
-    expect(nested([], 'str')).toEqual(['breaking', FORK]);
+    // The read `Pet.keeper` is not asked for values (#774): to the code that
+    // reads `keeper.kind`, two enums of different names are two types.
+    expect(nested(enumOf('KindB', ['a', 'b', 'c']))).toEqual([FORK, 'breaking']);
+    expect(nested(enumOf('KindB', ['a']))).toEqual(['breaking', 'breaking']);
+    expect(nested([], 'str')).toEqual(['breaking', 'breaking']);
     const plain = model('Owner', { name: 'str', tags: 'List[str]' });
     const respelled = model('OwnerB', { name: 'int', tags: 'list[str] | None' });
-    expect(linesOf(forkPair(plain, [...plain, ...respelled]))).toEqual([FORK, FORK]);
+    // Not weighed for the code that supplies the field; its reader finds an
+    // `int` and a list that may be `None` (#774).
+    expect(linesOf(forkPair(plain, [...plain, ...respelled]))).toEqual([FORK, 'breaking']);
   });
 
   it('reads the two names through the optional spellings, and asks beside what #765 asks of them', () => {
@@ -1493,8 +1507,9 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
       ...whole('Owner', { name: 'str' }),
       ...whole('OwnerB', { name: 'int' }),
     ]);
-    expect(linesOf(retyped, 'python', { parameterTypesAreStructural: true })).toEqual(['breaking', FORK]);
-    expect(linesOf(retyped, 'python')).toEqual([FORK, FORK]);
+    // The read `Pet.keeper` is refused under either (#774): its reader finds an `int`.
+    expect(linesOf(retyped, 'python', { parameterTypesAreStructural: true })).toEqual(['breaking', 'breaking']);
+    expect(linesOf(retyped, 'python')).toEqual([FORK, 'breaking']);
   });
 
   it('reads the old type from the whole baseline where the compared one is a part of it', () => {
@@ -1734,8 +1749,11 @@ describe('#771 a snapshot that holds something else where the question reads', (
     for (const [fqName, key] of sites) {
       for (const kind of KINDS) {
         const lines = pair(set(fqName, key, kind));
-        // The field callers only read is never asked.
-        expect(lines[1], `${fqName}.${key} = ${JSON.stringify(kind)}`).toBe(FORK);
+        // The field callers only read is never asked what a writer is. What
+        // its reader finds (#774) changes in one row: the kept `name` turns
+        // optional, where that reads as a value that is missing.
+        const leftOut = language === 'node' && fqName === 'OwnerB.name' && key === 'optional' && kind === true;
+        expect(lines[1], `${fqName}.${key} = ${JSON.stringify(kind)}`).toBe(leftOut ? 'breaking' : FORK);
         expect(['breaking', FORK], `${fqName}.${key} = ${JSON.stringify(kind)}`).toContain(lines[0]);
       }
     }
