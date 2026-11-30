@@ -40,10 +40,12 @@ import {
   unionMembers,
   withTypeArguments,
   WHOLE_TYPE,
+  type Alternatives,
   type PlacedType,
   type TakenType,
   type TakenTypesOptions,
   type TypePart,
+  type WrittenMembers,
 } from './type-names.js';
 
 /** One declared type of a snapshot. */
@@ -349,22 +351,22 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *    its type, and a call signature takes its parameters and hands out its
  *    result, so `interface PetHandler { (event: PetEvent): void }` in a
  *    parameter hands callers a `PetEvent`.
- *  - A member read off a union is not one that is sure to be there
- *    (`requiredMember`) where another member of the union may leave one of
- *    that name out and a reader cannot tell the two apart: `Pet |
- *    Partial<Pet>`, or `Pet | Draft` with a `Draft` that declares `name?`.
- *    Whoever reads it there allows for a missing one already. Two types are
- *    told apart where the snapshot records every member of both and the one
- *    has a member the other has none of the name of (`'id' in value`), or
- *    the two require one member with no literal in common
- *    (`value.kind === 'cat'`).
- *  - A member read off an intersection is as its type declares it only where
- *    no other member of the intersection requires one of that name:
- *    `Pet & { name: string }` hands out a `name` that is there whatever `Pet`
- *    says, `Pet & Tagged` and `Pet & { name?: string }` do not. A member of
- *    it whose members the snapshot does not record whole (a class, a type
- *    with an index signature) may require any, so nothing is counted on amid
- *    one.
+ *  - A type handed out beside the other members of a union, or amid the
+ *    other members of an intersection, is read for what a reader can count
+ *    on there (`standingIn`). Beside a type the reader cannot tell it from,
+ *    a member is sure to be there (`requiredMember`) only where the other
+ *    requires one of that name and type as well: `Pet | Partial<Pet>`,
+ *    `Pet | { id?: string; name?: string }` and `Pet | Draft` with a `Draft`
+ *    that declares `name?` hand out a `name` whoever reads allows to be
+ *    missing already. Amid a type that requires a member of that name
+ *    (`Pet & { name: string }`), the member is there whatever `Pet` says.
+ *    And a member's type is followed only where all of them give it the
+ *    same one: `Pet & { owner: { name: string } }` hands out an `owner` that
+ *    is more than an `Owner`. Where one of them does not say which members
+ *    it has (a type the SDK does not declare, a `Record`, a type whose
+ *    members the snapshot does not record whole), nothing is counted on and
+ *    nothing followed. What an alias stands for and what a type extends are
+ *    the type itself, and stand in the same company.
  *
  * Only what is reached on the callers' side is in the answer: a type they
  * build is walked for the callbacks it may hold, and is not one they are
@@ -471,7 +473,10 @@ const MAX_INSTANTIATIONS = 10_000;
  * walked once for each part and each list of arguments no earlier way covers.
  * Where it says what a name stands with, in a union or an intersection
  * (`Company`), a member of the type is not sure to be there as declared
- * through that way if what it stands with says otherwise.
+ * through that way if what it stands with says otherwise, and the member's
+ * type is followed only where what it stands with gives it the same one
+ * (`standingIn`). The types an alias stands for and a type extends are
+ * reached in the company the type itself stands in.
  */
 function reachedFrom(
   types: DeclaredTypes,
@@ -488,6 +493,7 @@ function reachedFrom(
   // A type the snapshot declares under the name of one of TypeScript's
   // wrappers is the SDK's own, and is read as any other of its types.
   const declares = (name: string): boolean => types.has(name);
+  const standing = standingIn(types);
   const arrive = (
     name: string,
     part: TypePart,
@@ -544,6 +550,7 @@ function reachedFrom(
     membersRecorded = false,
     from?: Reached,
     member = false,
+    inCompany = false,
   ): void => {
     if (typeof typeText !== 'string') return;
     // A type parameter of the type the text belongs to stands for its
@@ -554,7 +561,8 @@ function reachedFrom(
     onText?.(text, callable);
     for (const found of read(text, { part, declares, membersRecorded, member })) {
       const at = found.taken === true ? !across : across;
-      arrive(found.name, found.part, callable, at, found.arguments, companyOf(found), depth);
+      const company = inCompany && at === across ? withCompany(from!.company, companyOf(found)) : companyOf(found);
+      arrive(found.name, found.part, callable, at, found.arguments, company, depth);
     }
   };
 
@@ -569,69 +577,25 @@ function reachedFrom(
       const { name, part, callable, across: at } = way;
       const type = types.get(name)!;
       for (const member of type.members) {
-        if (keepsMember(part, memberName(member))) reach(member.typeRef?.name, callable, at, WHOLE_TYPE, false, way);
+        const key = memberName(member);
+        if (keepsMember(part, key) && standing.hands(way, key)) {
+          reach(member.typeRef?.name, callable, at, WHOLE_TYPE, false, way);
+        }
       }
+      // What a type inherits and what an alias stands for is the type itself,
+      // in the company it stands in.
       const inherited = ownMembersFirst ? without(part, type.members.map(memberName)) : part;
-      for (const entry of supertypeEntries(type)) reach(entry, callable, at, inherited, false, way);
+      for (const entry of supertypeEntries(type)) reach(entry, callable, at, inherited, false, way, false, true);
       // An alias that records its members has just been followed through
       // the ones the part keeps: the object type its text writes in place
       // holds the same members, the ones the part leaves out included.
-      reach(type.symbol?.aliasOf, callable, at, part, isObjectAlias(type), way);
-      if (unlistedMembers)
+      reach(type.symbol?.aliasOf, callable, at, part, isObjectAlias(type), way, false, true);
+      if (unlistedMembers && standing.isAlone(way)) {
         for (const text of unlistedMemberTexts(type)) reach(text, callable, at, part, false, way, true);
+      }
     }
   }
 
-  // The members a value of a type has, where the snapshot records them all
-  // (`recordedMembers`), asked once for each type.
-  const recorded = new Map<string, ReturnType<typeof recordedMembers>>();
-  const membersOf = (name: string): ReturnType<typeof recordedMembers> => {
-    if (!recorded.has(name)) recorded.set(name, recordedMembers(types, name));
-    return recorded.get(name);
-  };
-  // Whether a reader that holds one of two types of a union can tell that it
-  // holds the first: the first has a member the second has none of the name
-  // of (`'id' in value`), or the two require one member with no literal in
-  // common (`value.kind === 'cat'`). Only where the snapshot records every
-  // member of both, and never of one type in two parts.
-  const toldApart = (way: Reached, other: TakenType): boolean => {
-    const mine = other.name === way.name ? undefined : membersOf(way.name);
-    const theirs = mine === undefined ? undefined : membersOf(other.name);
-    if (mine === undefined || theirs === undefined) return false;
-    for (const [key, member] of mine) {
-      if (!keepsMember(way.part, key)) continue;
-      const twin = keepsMember(other.part, key) ? theirs.get(key) : undefined;
-      if (twin === undefined) return true;
-      const required = !member.optional && !twin.optional && !way.part.optional && !other.part.optional;
-      if (required && shareNoLiteral(member.type, twin.type)) return true;
-    }
-    return false;
-  };
-  // Whether a way hands the member with another type beside it, in a union,
-  // that may leave a member of that name out and that a reader cannot tell
-  // from it: whoever reads the member there allows for a missing one already.
-  const mayBeMissingBeside = (way: Reached, name: string): boolean =>
-    way.company.beside.some(
-      (other) =>
-        keepsMember(other.part, name) &&
-        types
-          .get(other.name)
-          ?.members.some(
-            (member) => memberName(member) === name && (other.part.optional || member.optional === true),
-          ) &&
-        !toldApart(way, other),
-    );
-  // Whether a way hands the member amid another member of an intersection
-  // that requires one of that name, or does not say which members it has:
-  // the member is then there whatever its own type says.
-  const isRequiredAmid = (way: Reached, name: string): boolean =>
-    way.company.required.includes(name) ||
-    way.company.amid.some((other) => {
-      const members = membersOf(other.name);
-      if (members === undefined) return true;
-      const member = keepsMember(other.part, name) ? members.get(name) : undefined;
-      return member !== undefined && !member.optional && !other.part.optional;
-    });
   const through = (member: CompatSymbol, required: boolean): string | undefined => {
     const ways = typeof member.ownerFqName === 'string' ? reached.get(member.ownerFqName) : undefined;
     const name = memberName(member);
@@ -639,7 +603,7 @@ function reachedFrom(
       (way) =>
         !way.across &&
         keepsMember(way.part, name) &&
-        !(required && (way.part.optional || mayBeMissingBeside(way, name) || isRequiredAmid(way, name))),
+        !(required && (way.part.optional || !standing.countsOn(way, name))),
     )?.callable;
   };
   return Object.assign(reachedBy, {
@@ -669,27 +633,182 @@ interface Reached {
 /** What a type stands with where a text names it (`PlacedType.beside`,
  *  `PlacedType.amid`). */
 interface Company {
-  /** The other members of the union, each with its part. */
-  beside: TakenType[];
-  /** The other declared types of the intersection, each with its part. */
-  amid: TakenType[];
-  /** The members the object types of the intersection require, by name. */
-  required: string[];
+  /** The other members of the union it stands in. */
+  beside: Alternatives;
+  /** The other members of the intersection it stands in. */
+  amid: Pick<Alternatives, 'types' | 'written'>;
   /** All of it as one text, to tell two ways a type is reached apart by. */
   key: string;
 }
 
 /** A type that stands with nothing. */
-const ALONE: Company = { beside: [], amid: [], required: [], key: '' };
+const ALONE: Company = {
+  beside: { types: [], written: [], opaque: false },
+  amid: { types: [], written: [] },
+  key: '',
+};
 
 /** What a name stands with, as its reader placed it. */
 function companyOf(found: Partial<PlacedType>): Company {
-  const beside = found.beside ?? [];
-  const amid = found.amid?.types ?? [];
-  const required = found.amid?.required ?? [];
-  if (beside.length === 0 && amid.length === 0 && required.length === 0) return ALONE;
-  const texts = (names: TakenType[]): string[] => names.map(partKey).sort();
-  return { beside, amid, required, key: JSON.stringify([texts(beside), texts(amid), [...required].sort()]) };
+  if (found.beside === undefined && found.amid === undefined) return ALONE;
+  return companyWith(found.beside ?? ALONE.beside, found.amid ?? ALONE.amid);
+}
+
+/** Two companies as one: what a type an alias stands for, or one a type
+ *  extends, stands with is what the alias or the subtype does, and what its
+ *  own text adds. */
+function withCompany(one: Company, other: Company): Company {
+  if (one === ALONE) return other;
+  if (other === ALONE) return one;
+  return companyWith(
+    {
+      types: [...one.beside.types, ...other.beside.types],
+      written: [...one.beside.written, ...other.beside.written],
+      opaque: one.beside.opaque || other.beside.opaque,
+    },
+    { types: [...one.amid.types, ...other.amid.types], written: [...one.amid.written, ...other.amid.written] },
+  );
+}
+
+function companyWith(beside: Alternatives, amid: Company['amid']): Company {
+  const names = (list: TakenType[]): string[] => list.map(partKey).sort();
+  const members = (list: WrittenMembers[]): string[] => list.map((written) => JSON.stringify([...written])).sort();
+  const key = JSON.stringify([
+    names(beside.types),
+    members(beside.written),
+    beside.opaque,
+    names(amid.types),
+    members(amid.written),
+  ]);
+  return { beside, amid, key };
+}
+
+/**
+ * What a reader can count on of a type that is handed out in company: beside
+ * the other members of a union, amid the other members of an intersection.
+ *
+ * Alone, a type hands out each member as it declares it. In company it does
+ * so only where nothing it stands with says otherwise:
+ *
+ *  - **Beside** another member of a union, the reader holds one or the
+ *    other. If it can tell the two apart, it reads the type as if alone:
+ *    by a member the type lists and the other has none of the name of
+ *    (`'id' in value`), or by a member both require with no literal in
+ *    common (`value.kind === 'cat'`). A class and an enum are told apart by
+ *    what they are. If it cannot, a member is as declared only where the
+ *    other has one of that name, required and of the same type text:
+ *    `Pet | Partial<Pet>`, `Pet | { id?: string; name?: string }` and
+ *    `Pet | Other` with `Other { name: string | undefined }` all hand out a
+ *    `name` a reader allows to be missing whatever `Pet` says.
+ *  - **Amid** another member of an intersection, a member is there as
+ *    declared unless the other requires one of that name (`Pet & { name:
+ *    string }`), and its type is the declared one only where the other has
+ *    none of that name or gives it the same type text (`Pet & { owner:
+ *    { name: string } }` hands out an `owner` that is more than an `Owner`).
+ *  - Where one of them **does not say** which members it has (a type whose
+ *    members the snapshot does not record whole, a type the SDK does not
+ *    declare, a `Record`), nothing is counted on.
+ */
+function standingIn(types: DeclaredTypes) {
+  type Members = WrittenMembers;
+  // The members a value of a type has, where the snapshot records them all
+  // (`recordedMembers`), asked once for each type.
+  const recorded = new Map<string, ReturnType<typeof recordedMembers>>();
+  const recordedOf = (name: string): ReturnType<typeof recordedMembers> => {
+    if (!recorded.has(name)) recorded.set(name, recordedMembers(types, name));
+    return recorded.get(name);
+  };
+  // The members of a declared type in the part it stands in.
+  const membersOf = ({ name, part }: TakenType): Members | undefined => {
+    const members = recordedOf(name);
+    if (members === undefined) return undefined;
+    const kept = new Map<string, { type: string; optional: boolean }>();
+    for (const [key, member] of members) {
+      if (keepsMember(part, key)) kept.set(key, { type: member.type, optional: member.optional || part.optional });
+    }
+    return kept;
+  };
+  // The members a type lists itself, in the part it is reached in: whatever
+  // else a value of it may carry, it carries these.
+  const listed = (way: Reached): Members => {
+    const members = new Map<string, { type: string; optional: boolean }>();
+    for (const member of types.get(way.name)?.members ?? []) {
+      const key = memberName(member);
+      const text = typeof member.resolvedType === 'string' ? member.resolvedType : member.typeRef?.name;
+      if (!keepsMember(way.part, key) || typeof text !== 'string' || members.has(key)) continue;
+      // A member whose optionality is not recorded is not one to tell by.
+      members.set(key, { type: text, optional: member.optional !== false || way.part.optional });
+    }
+    return members;
+  };
+  const toldApart = (mine: Members, theirs: Members): boolean => {
+    for (const [key, member] of mine) {
+      const twin = theirs.get(key);
+      if (twin === undefined) return true;
+      if (!member.optional && !twin.optional && shareNoLiteral(member.type, twin.type)) return true;
+    }
+    return false;
+  };
+  // What a way stands with, read once: the members of each other member of
+  // the union the reader cannot tell the type from, the members of each
+  // other member of the intersection, and whether one of them does not say.
+  const read = new Map<Reached, { unknown: boolean; mine: Members; beside: Members[]; amid: Members[] }>();
+  const of = (way: Reached): { unknown: boolean; mine: Members; beside: Members[]; amid: Members[] } => {
+    let answer = read.get(way);
+    if (answer !== undefined) return answer;
+    const { beside, amid } = way.company;
+    const mine = listed(way);
+    answer = { unknown: beside.opaque, mine, beside: [], amid: [...amid.written] };
+    for (const other of beside.types) {
+      const kind = types.get(other.name)?.symbol?.kind;
+      if (kind === 'service_accessor' || kind === 'enum') continue;
+      const theirs = membersOf(other);
+      if (theirs === undefined) answer.unknown = true;
+      else if (!toldApart(mine, theirs)) answer.beside.push(theirs);
+    }
+    for (const theirs of beside.written) if (!toldApart(mine, theirs)) answer.beside.push(theirs);
+    for (const other of amid.types) {
+      const theirs = membersOf(other);
+      if (theirs === undefined) answer.unknown = true;
+      else answer.amid.push(theirs);
+    }
+    read.set(way, answer);
+    return answer;
+  };
+  return {
+    /** Whether nothing a way stands with bears on what it hands out. */
+    isAlone: (way: Reached): boolean => {
+      if (way.company === ALONE) return true;
+      const { unknown, beside, amid } = of(way);
+      return !unknown && beside.length === 0 && amid.length === 0;
+    },
+    /** Whether a reader finds the member there whenever the type declares it
+     *  required. */
+    countsOn: (way: Reached, name: string): boolean => {
+      if (way.company === ALONE) return true;
+      const { unknown, mine, beside, amid } = of(way);
+      const text = mine.get(name)?.type;
+      return (
+        !unknown &&
+        beside.every((theirs) => {
+          const twin = theirs.get(name);
+          return twin === undefined || (!twin.optional && twin.type === text);
+        }) &&
+        amid.every((theirs) => theirs.get(name)?.optional !== false)
+      );
+    },
+    /** Whether a reader is handed the member's type as the type declares it. */
+    hands: (way: Reached, name: string): boolean => {
+      if (way.company === ALONE) return true;
+      const { unknown, mine, beside, amid } = of(way);
+      const text = mine.get(name)?.type;
+      const alike = (theirs: Members): boolean => {
+        const twin = theirs.get(name);
+        return twin === undefined || twin.type === text;
+      };
+      return !unknown && beside.every(alike) && amid.every(alike);
+    },
+  };
 }
 
 /** A literal as a type text writes one: a string in quotes, a number, a boolean. */

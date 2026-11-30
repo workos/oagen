@@ -598,21 +598,42 @@ export interface PlacedType extends TakenType {
    */
   arguments?: string[];
   /**
-   * The other names of the union the name stands in, each with its part:
-   * `Pet` and `Partial<Pet>` stand beside each other in `Pet | Partial<Pet>`.
-   * Whoever holds the value holds one or the other, so a member the one
-   * requires is only sure to be there if the other does not carry it as one
-   * that may be missing.
+   * The other members of the union the name stands in. Whoever holds the
+   * value holds one or the other, so a member the one requires is only sure
+   * to be there if no other may hand a member of that name out differently:
+   * `Pet | Partial<Pet>` and `Pet | { id?: string; name?: string }` hand out
+   * a `name` that may be missing whatever `Pet` says of its own.
    */
-  beside?: TakenType[];
+  beside?: Alternatives;
   /**
-   * The other members of the intersection the name stands in: the declared
-   * types, each with its part, and the names of the members an object type
-   * written in place requires. `Pet & { name: string }` hands out a `name`
-   * that is there whatever `Pet` says of its own, so a member of the one is
-   * read as declared only where no other requires a member of that name.
+   * The other members of the intersection the name stands in. `Pet & { name:
+   * string }` hands out a `name` that is there whatever `Pet` says of its
+   * own, so a member of the one is read as declared only where no other
+   * declares a member of that name another way.
    */
-  amid?: { types: TakenType[]; required: string[] };
+  amid?: Pick<Alternatives, 'types' | 'written'>;
+}
+
+/** The members of an object type written in place, by name
+ *  (`objectTypeMembers`). */
+export type WrittenMembers = ReadonlyMap<string, { type: string; optional: boolean }>;
+
+/** What a name stands with in a union or an intersection, as far as the text
+ *  says which members each of the others has. */
+export interface Alternatives {
+  /** The declared types among them, each with its part. */
+  types: TakenType[];
+  /** The object types written in place among them, each by its members. */
+  written: WrittenMembers[];
+  /**
+   * Whether one of them is neither, and nothing a value is told from by its
+   * kind either: a type the SDK does not declare (`Date`, a type parameter),
+   * a `Record`, an object type with an index signature. Not a value that is
+   * no object, an array, a function, a promise or a collection, which a
+   * reader tells from an object of the SDK's (`typeof`, `Array.isArray`,
+   * `instanceof`).
+   */
+  opaque: boolean;
 }
 
 /**
@@ -625,8 +646,8 @@ export interface PlacedType extends TakenType {
  * sure to hand whoever holds it, and so reads only what it can place:
  *
  *  - held, as the text itself is: a name alone, the members of a union (each
- *    with the others `beside` it) and the declared types of an intersection
- *    (each with the others `amid`), an array's element and a tuple's, the type
+ *    with what stands `beside` it) and the declared types of an intersection
+ *    (each with what it stands `amid`), an array's element and a tuple's, the type
  *    of a property or an index signature of an object type written in place,
  *    the result of a function type or a signature, the first argument of a
  *    promise or a collection (`handsBackItsArgument`), every argument of a
@@ -686,9 +707,14 @@ interface Placer {
   declares: (name: string) => boolean;
 }
 
-/** The members of one union as they are placed: one list for each, since a
- *  name path is placed with its segments. */
-type Union = PlacedType[][];
+/** A union as it is read: its members that are declared types, one list for
+ *  each since a name path is placed with its segments, and what the text
+ *  says of the others (`Alternatives`). */
+interface Union {
+  members: PlacedType[][];
+  written: WrittenMembers[];
+  opaque: boolean;
+}
 
 /**
  * Reads a text taken in `part`, a value of which is held or `taken`. `union`
@@ -709,14 +735,15 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
   if (UNPLACED.some((mark) => splitTopLevel(trimmed, mark)!.length > 1)) return;
   const members = splitTopLevel(trimmed, '|')!;
   if (members.length > 1) {
-    const together: Union = union ?? [];
+    const together: Union = union ?? { members: [], written: [], opaque: false };
     // Each member is shorter than the text, so this ends.
-    for (const member of members) place(member, part, taken, reader, together);
+    for (const member of members) placeAlternative(member, part, taken, reader, together);
     // The outermost union says who stands beside whom: `(A | B) | C` is one.
     if (union === undefined) {
-      for (const member of together) {
-        const others = together.filter((other) => other !== member).flat();
-        if (others.length > 0) for (const placed of member) placed.beside = others;
+      for (const member of together.members) {
+        const types = together.members.filter((other) => other !== member).flat();
+        if (types.length === 0 && together.written.length === 0 && !together.opaque) continue;
+        for (const placed of member) placed.beside = { types, written: together.written, opaque: together.opaque };
       }
     }
     return;
@@ -729,7 +756,13 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
   NAME_PATH.lastIndex = 0;
   const path = NAME_PATH.exec(trimmed)?.[0];
   if (path === undefined) return part === WHOLE_TYPE ? placeWritten(trimmed, taken, reader) : undefined;
-  if (path === trimmed) return placeName(path, part, taken, undefined, reader, union);
+  if (path === trimmed) {
+    // In a union, a name the SDK declares no type under stands for a value
+    // that is no object, or for a type whose members nothing here says.
+    const declared = [path, ...path.split(NAME_PATH_SEPARATOR)].some((name) => name !== '' && reader.declares(name));
+    if (union !== undefined && !declared && !NO_OBJECT.has(path)) union.opaque = true;
+    return placeName(path, part, taken, undefined, reader, declared ? union : undefined);
+  }
   const content =
     typeArgumentsEnd(trimmed, path.length) === trimmed.length
       ? trimmed.slice(trimmed.indexOf('<', path.length) + 1, -1)
@@ -755,6 +788,60 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
 }
 
 /**
+ * Reads one member of a union: a declared type at its top joins the union,
+ * an object type written in place joins it by its members, and anything else
+ * makes it `opaque` unless a value of it is told from an object by its kind.
+ * What the member holds is read as any text's is.
+ */
+function placeAlternative(text: string, part: TypePart, taken: boolean, reader: Placer, union: Union): void {
+  const member = withoutParentheses(text);
+  // A union in parentheses is this union.
+  if (splitTopLevel(member, '=>')?.length === 1 && (splitTopLevel(member, '|')?.length ?? 1) > 1) {
+    return place(member, part, taken, reader, union);
+  }
+  const written = objectTypeMembers(member);
+  if (written !== undefined) {
+    union.written.push(written);
+    return place(member, part, taken, reader);
+  }
+  const joined = union.members.length;
+  const opaque = union.opaque;
+  place(member, part, taken, reader, union);
+  if (union.members.length === joined && !opaque && !isToldByItsKind(member)) union.opaque = true;
+}
+
+/** Names a type text writes for a value that is no object: a reader tells
+ *  one from an object by `typeof` or by comparing. */
+const NO_OBJECT = new Set([
+  ...ABSENT_MEMBERS,
+  'void',
+  'never',
+  'string',
+  'number',
+  'boolean',
+  'bigint',
+  'symbol',
+  'true',
+  'false',
+]);
+
+/**
+ * Whether a value of a text that names no declared type at its top is told
+ * from an object of the SDK's by its kind: a value that is no object
+ * (`NO_OBJECT`, a literal), an array or a tuple (`Array.isArray`), a function
+ * (`typeof`), a promise, a collection or a map (`instanceof`).
+ */
+function isToldByItsKind(text: string): boolean {
+  if (NO_OBJECT.has(text) || /^(?:["'`]|-?\d)/.test(text)) return true;
+  if ((splitTopLevel(text, '=>')?.length ?? 1) > 1) return true;
+  if (text.endsWith('[]') || text.startsWith('readonly ') || (text.startsWith('[') && enclosed(text) !== undefined)) {
+    return true;
+  }
+  const generic = singleArgumentGeneric(text)?.generic ?? (text.endsWith('>') ? text.slice(0, text.indexOf('<')) : '');
+  return handsBackItsArgument(generic) || generic === 'Map' || generic === 'ReadonlyMap';
+}
+
+/**
  * Reads an intersection. Its members may each say another thing of one
  * member (`Pet & { name: string }`), so it is read only where each says which
  * members it has: a declared type at its top, alone or under a wrapper of a
@@ -766,30 +853,30 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
  */
 function placeIntersection(operands: string[], taken: boolean, reader: Placer, union: Union | undefined): void {
   const scratch: Placer = { placed: [], declares: reader.declares };
-  const types: Union = [];
-  const required: string[] = [];
+  const types: Union = { members: [], written: [], opaque: false };
+  const written: WrittenMembers[] = [];
   for (const operand of operands) {
     const text = withoutParentheses(operand);
     const members = objectTypeMembers(text);
     if (members !== undefined) {
-      for (const [name, member] of members) if (!member.optional) required.push(name);
+      written.push(members);
       continue;
     }
     if (splitTopLevel(text, '|')?.length !== 1 || splitTopLevel(text, '&')?.length !== 1) return;
     const placedBefore = scratch.placed.length;
-    const typesBefore = types.length;
+    const typesBefore = types.members.length;
     place(text, WHOLE_TYPE, taken, scratch, types);
     // One declared type at the top of the member, and nothing placed beside it.
-    const placedNow = types.slice(typesBefore).flat().length;
-    if (types.length !== typesBefore + 1 || placedNow !== scratch.placed.length - placedBefore) return;
+    const placedNow = types.members.slice(typesBefore).flat().length;
+    if (types.members.length !== typesBefore + 1 || placedNow !== scratch.placed.length - placedBefore) return;
   }
-  for (const member of types) {
-    const amid = { types: types.filter((other) => other !== member).flat(), required };
+  for (const member of types.members) {
+    const amid = { types: types.members.filter((other) => other !== member).flat(), written };
     for (const placed of member) placed.amid = amid;
   }
   reader.placed.push(...scratch.placed);
   // Each stands in the union the intersection is a member of as well.
-  union?.push(...types);
+  union?.members.push(...types.members);
 }
 
 /** A text without the parentheses that span it, however many: `((A | B))`
@@ -881,7 +968,7 @@ function placeName(
   const names = [...new Set([path, ...path.split(NAME_PATH_SEPARATOR)])].filter((name) => name !== '');
   const placed = names.map((name) => ({ name, part, taken, ...(args === undefined ? {} : { arguments: args }) }));
   reader.placed.push(...placed);
-  union?.push(placed);
+  union?.members.push(placed);
 }
 
 /**
