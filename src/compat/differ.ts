@@ -27,7 +27,14 @@ import {
   namesWithArguments,
   typeNamesIn,
 } from './type-names.js';
-import { declaredTypes, declaresSupertype, inputTypes, isObjectAlias, isRecordedByNameOnly } from './type-graph.js';
+import {
+  declaredTypes,
+  declaresSupertype,
+  inputTypes,
+  isObjectAlias,
+  isRecordedByNameOnly,
+  outputTypes,
+} from './type-graph.js';
 import type { DeclaredTypes } from './type-graph.js';
 import { acceptsEveryValue } from './parameter-types.js';
 import type { ParameterTypeAcceptance, ParameterTypeContext } from './parameter-types.js';
@@ -150,9 +157,23 @@ export function diffSnapshots(
   // The fields a reader may newly find missing with nothing in their type
   // text to say so (see `retypeKeepsAbsence`): required in the baseline and
   // optional in the candidate, where the candidate's language reads a field
-  // that was left out as a value that is not there.
+  // that was left out as a value that is not there, and something may read
+  // the field at all.
   const newlyLeftOut = new Set<string>();
   const leftOutReadsAsAbsent = OPTIONAL_FIELDS_READ_AS_ABSENT.has(recordedCandidate.source?.language);
+  // What the baseline SDK hands its callers, read from the whole of it as
+  // `takenBy` is: the readers that exist today read what it returns. Walked
+  // only when a field turns optional.
+  let handedTo: ReturnType<typeof outputTypes> | undefined;
+  // A field of a type callers only build: one they supply (`takenBy`), and
+  // nothing hands back to them as a member that is there (`outputTypes`). It
+  // has no reader to find it missing, and a field its builders may now leave
+  // out takes nothing from what they pass.
+  const isOnlyBuilt = (field: CompatSymbol): boolean => {
+    if (takenBy.member(field) === undefined) return false;
+    handedTo ??= outputTypes(context?.unscopedBaseline ?? recordedBaseline, wholeBaselineTypes);
+    return handedTo.requiredMember(field) === undefined;
+  };
 
   // Compare each baseline symbol against candidate
   for (const baseSym of baseline.symbols) {
@@ -167,7 +188,9 @@ export function diffSnapshots(
       if (callable !== undefined) changes.push(classifyFieldRequirednessIncrease(candSym, baseSym, callable));
     }
     if (leftOutReadsAsAbsent && candSym?.kind === 'field' && baseSym.kind === 'field') {
-      if (baseSym.optional === false && candSym.optional === true) newlyLeftOut.add(baseSym.fqName);
+      if (baseSym.optional === false && candSym.optional === true && !isOnlyBuilt(baseSym)) {
+        newlyLeftOut.add(baseSym.fqName);
+      }
     }
   }
 
@@ -277,7 +300,10 @@ const OPTIONAL_FIELDS_READ_AS_ABSENT: ReadonlySet<LanguageId | undefined> = new 
  *    do not, and
  *  - the field is not one a reader may newly find missing with nothing in
  *    either text to say so (`newlyLeftOut`): `failure: ErrorBody` →
- *    `failure?: ErrorBodyWithCode` on a TypeScript interface.
+ *    `failure?: ErrorBodyWithCode` on a TypeScript interface. Only a field
+ *    something may read is: one of a type callers only build (a callable
+ *    takes it, and nothing hands it back to them) has no reader, and
+ *    `create({ owner })` compiles as before when `owner` may be left out.
  *
  * A retype that changes either is more than a change of name. Code that
  * reads the value may no longer compile (`pet.failure.message` under
