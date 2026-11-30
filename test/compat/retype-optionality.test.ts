@@ -1922,6 +1922,8 @@ interface UseRow {
   reported: string[];
   /** Why the report is breaking where the call still compiles. */
   stricter?: string;
+  /** Why the report is soft-risk where the call no longer compiles. */
+  missed?: string;
 }
 
 /** `owner: Owner%` in the old SDK, `owner?: OwnerWithCode%` in the new one. */
@@ -1935,8 +1937,8 @@ const BUILD = `pets.create({ id: '1', owner: { name: 'Rex' } }); pets.create({ i
 const READ_BACK = `const read: string = pets.create({ id: '1', owner }).owner.name; void read;`;
 const MAY_TAKE =
   'a generic that is not known to only hold its argument may hand it back, so the field may have a reader';
-const MAY_BE_SUBCLASSED =
-  "a class a callable takes may be the caller's own subclass, whose methods are then handed what they take";
+const AN_OVERRIDE =
+  "a class's method is recorded the same whether callers call it or override it: what it takes counts as built";
 /** `CreatePetOptions%` is what the caller's handler is handed, and `on` takes the handler as `parameters`. */
 const handedBack = (name: string, parameters: string, call: string, more = ''): UseRow => ({
   name,
@@ -2248,6 +2250,36 @@ const USE_ROWS: UseRow[] = [
     sdk: (side) =>
       `${useOptions(side)}export declare abstract class PetListener% {\n  abstract onPet(event: CreatePetOptions%): void;\n}\n${useClient('subscribe(listener: PetListener%): void;')}`,
     call: `class Mine extends sdk.PetListener% { onPet(event: sdk.CreatePetOptions%): void { const n: string = event.owner.name; void n; } } pets.subscribe(new Mine());`,
+    reported: KEPT,
+    missed: AN_OVERRIDE,
+  },
+  {
+    name: 'a class nothing takes, subclassed to be called back by its own method',
+    sdk: (side) =>
+      `${useOptions(side)}export declare abstract class PetWorker% {\n  abstract onPet(event: CreatePetOptions%): void;\n  run(): void;\n}\n${useClient('ping(): void;')}`,
+    call: `class Mine extends sdk.PetWorker% { onPet(event: sdk.CreatePetOptions%): void { const n: string = event.owner.name; void n; } } new Mine().run();`,
+    reported: KEPT,
+    missed: AN_OVERRIDE,
+  },
+  {
+    name: 'only built, and under an index signature of another type a method takes',
+    sdk: (side) =>
+      `${useOptions(side)}export interface PetsByName% { [name: string]: CreatePetOptions% }\n${useClient('create(options: CreatePetOptions%): void;\n  createAll(all: PetsByName%): void;')}`,
+    call: `pets.create({ id: '1', owner }); pets.createAll({ rex: { id: '1', owner } });`,
+    reported: KEPT,
+  },
+  {
+    name: 'a property of a class with a function type, which the caller assigns',
+    sdk: (side) => `${useOptions(side)}${useClient('onPet: (event: CreatePetOptions%) => void;')}`,
+    call: `pets.onPet = ${HANDLE};`,
+    reported: KEPT,
+    missed: 'a member of a class that can be called is recorded as a method, whether the SDK or the caller writes it',
+  },
+  {
+    name: 'an interface the caller implements to be called back',
+    sdk: (side) =>
+      `${useOptions(side)}export interface PetObserver% { onPet(event: CreatePetOptions%): void }\n${useClient('subscribe(observer: PetObserver%): void;')}`,
+    call: `pets.subscribe({ onPet(event) { const n: string = event.owner.name; void n; } });`,
     reported: NOT_KEPT,
   },
   {
@@ -2255,8 +2287,23 @@ const USE_ROWS: UseRow[] = [
     sdk: (side) =>
       `${useOptions(side)}${useClient('create(options: CreatePetOptions%): void;')}export declare class Uploader% {\n  constructor(client: PetsClient%);\n}\n`,
     call: BUILD,
+    reported: KEPT,
+  },
+  {
+    name: 'only built, by a method of a resource class that takes the client and that the client holds',
+    sdk: (side) =>
+      `${useOptions(side)}export declare class PetsApi% {\n  constructor(client: PetsClient%);\n  create(options: CreatePetOptions%): void;\n}\nexport declare class PetsClient% {\n  readonly api: PetsApi%;\n  request(path: string): void;\n}\n`,
+    call: `pets.api.create({ id: '1', owner: { name: 'Rex' } }); pets.api.create({ id: '1', owner });`,
+    reported: KEPT,
+  },
+  {
+    name: 'only built, by a method of an interface the client holds',
+    sdk: (side) =>
+      `${useOptions(side)}export interface PetsApi% { create(options: CreatePetOptions%): void }\nexport declare class PetsClient% {\n  readonly api: PetsApi%;\n}\n`,
+    call: `pets.api.create({ id: '1', owner: { name: 'Rex' } }); pets.api.create({ id: '1', owner });`,
     reported: NOT_KEPT,
-    stricter: MAY_BE_SUBCLASSED,
+    stricter:
+      "an interface's method is a member with a function type, read whole where it is handed out: no callable takes the type",
   },
   {
     name: "a callback's result",
@@ -2368,7 +2415,7 @@ describe('#765 a field that becomes optional as it is retyped, by who reads the 
   it('builds the table from calls that compile against the old SDK', () => {
     expect(table.filter((entry) => !entry.compiledBefore).map((entry) => entry.row.name)).toEqual([]);
     expect(new Set(USE_ROWS.map((row) => row.name)).size).toBe(USE_ROWS.length);
-    expect(USE_ROWS.length).toBe(54);
+    expect(USE_ROWS.length).toBe(60);
   });
 
   it("keeps the downgrade on a type callers only build, and not on one that is also returned (the review's two rows)", () => {
@@ -2385,23 +2432,32 @@ describe('#765 a field that becomes optional as it is retyped, by who reads the 
     for (const { row, reported } of table) expect(reported, row.name).toEqual(row.reported);
   });
 
-  it('has a breaking line exactly where tsc refuses the call, but for the rows that say why the report is stricter', () => {
+  it('has a breaking line exactly where tsc refuses the call, but for the rows that say why not', () => {
     for (const { row, reportsBreak, breaksAfter } of table) {
       expect(reportsBreak === breaksAfter ? 'agrees with tsc' : 'differs', row.name).toBe(
-        row.stricter === undefined ? 'agrees with tsc' : 'differs',
+        row.stricter === undefined && row.missed === undefined ? 'agrees with tsc' : 'differs',
       );
     }
-    // Each row that differs is the report being the stricter of the two: none is a break it misses.
-    const differing = table.filter((entry) => entry.row.stricter !== undefined);
-    expect(differing.every((entry) => entry.reportsBreak && !entry.breaksAfter)).toBe(true);
-    expect(differing.map((entry) => entry.row.name)).toEqual([
+    // Where the report is the stricter of the two: a break it reports and no caller meets.
+    const stricter = table.filter((entry) => entry.row.stricter !== undefined);
+    expect(stricter.every((entry) => entry.reportsBreak && !entry.breaksAfter)).toBe(true);
+    expect(stricter.map((entry) => entry.row.name)).toEqual([
       'only built: Readonly',
       'only built: a record',
       "only built: the SDK's own generic that holds it",
-      'only built, by a method of a client another class takes in its constructor',
+      'only built, by a method of an interface the client holds',
       "a callback's result",
       'only built, the spelling in the type text',
       'only built, the spelling alone',
+    ]);
+    // Where it is the laxer: the one reader it does not count, a caller that writes a method of a
+    // class of the SDK's itself. The line stays in the report as soft-risk, with its hint.
+    const missed = table.filter((entry) => entry.row.missed !== undefined);
+    expect(missed.every((entry) => !entry.reportsBreak && entry.breaksAfter && entry.hint !== undefined)).toBe(true);
+    expect(missed.map((entry) => entry.row.name)).toEqual([
+      'a class the caller subclasses to be called back',
+      'a class nothing takes, subclassed to be called back by its own method',
+      'a property of a class with a function type, which the caller assigns',
     ]);
   });
 
