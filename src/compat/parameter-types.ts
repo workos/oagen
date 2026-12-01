@@ -33,6 +33,12 @@
  * A field of a type callers build is a value they pass one level down, and
  * `takesSuppliedValues` asks of its retype what this asks of a parameter's,
  * before the differ credits the retype for what a reader of the field finds.
+ *
+ * What a reader finds is the last question here, `keepsWhatWasRead`: a value
+ * callers read may move to a new type that has every field of the old one,
+ * and then each field it keeps has to hand back a type the old field's type
+ * takes. It is the shape rule asked the other way around, one field at a
+ * time, since a new type may add what it likes for a reader.
  */
 
 import type { CompatSymbol } from './ir.js';
@@ -343,6 +349,12 @@ interface ShapeContext {
   /** The pairs of different object types found to accept each other by
    *  their fields, for the report to name. */
   fields: Map<string, RetypedPair>;
+  /** Set where the walk is asked on behalf of code that reads the value
+   *  (`keepsWhatWasRead`): what weighs two object types there, in place of
+   *  `fieldsAccept`. The value is then the new SDK's and what takes it the
+   *  old SDK's, so `oldTypes` is the candidate's and `newTypes` the
+   *  baseline's. */
+  read?: (handed: string, expected: string) => boolean | undefined;
 }
 
 /**
@@ -691,8 +703,13 @@ function aliasText(types: TypeLookup, name: string): string | undefined {
  * says every `Old` is a `New`, and still a literal that names a field of
  * `Old` alone is refused where a `New` is expected, so the fields decide
  * with or without it.
+ *
+ * Where the walk is asked on behalf of code that reads the value
+ * (`ShapeContext.read`), the two are weighed by that question instead: a
+ * reader does not mind a field it never read, and minds a wider one.
  */
 function fieldsAccept(oldType: string, newType: string, context: ShapeContext): boolean | undefined {
+  if (context.read !== undefined) return context.read(oldType, newType);
   const oldFields = fieldsOf(oldType, context.oldTypes);
   const newFields = fieldsOf(newType, context.newTypes);
   if (oldFields === undefined && newFields === undefined) return undefined;
@@ -750,4 +767,341 @@ function fieldsTake(
  */
 function fieldsOf(member: string, types: TypeLookup): ReadonlyMap<string, RecordedMember> | undefined {
   return objectTypeMembers(member) ?? recordedMembers(types, member);
+}
+
+// ---------------------------------------------------------------------------
+// A value callers read
+// ---------------------------------------------------------------------------
+
+/** What `keepsWhatWasRead` reads beside the two types. */
+export interface ReadTypeContext {
+  /** `CompatPolicyHints.parameterTypesAreStructural` of the policy the diff
+   *  runs under, as it stands: `true` reads a field's two type texts by
+   *  shape, anything else by the types they name. */
+  structural: unknown;
+  /** The baseline's declared types as the diff compares them. The fields a
+   *  reader may have read on a type are the ones this lists for it: a field
+   *  a scope leaves out of the comparison is none the new type has to keep. */
+  baselineTypes: DeclaredTypes;
+  /** The whole baseline's declared types, where the compared one is a part
+   *  of it: where a type alias or an enum an old type text names is looked
+   *  up. */
+  wholeBaselineTypes: DeclaredTypes;
+  /** The candidate's declared types: what a reader is handed now. */
+  candidateTypes: DeclaredTypes;
+  /** Whether the differ reads two type texts of one member as one type: the
+   *  comparison the classifier makes of a field that changed in place, which
+   *  knows the spellings a language has for one type. */
+  sameType: (oldText: string, newText: string) => boolean;
+  /** Whether a field the builder of its type may leave out (`optional:
+   *  true`) is one a reader may find missing, with nothing in the field's
+   *  type text to say so. */
+  leftOutReadsAsAbsent: boolean;
+}
+
+/**
+ * Does a value of `newType` still hand a reader everything it read on a value
+ * of `oldType`? Asked of the two types a schema fork names, before the
+ * differ credits a `return_type_changed` or a `field_type_changed` between
+ * them as the swap of one type's name for another's.
+ *
+ * The fork rule answers by the fields' names: the new type has every field
+ * of the old one. A reader reads a field for its type as well. With
+ * `get(): Promise<Pet>` retyped to a new `PetRecord { id: string; name:
+ * string | number }`, `pet.name` is still there and
+ * `const name: string = pet.name` no longer compiles. So the new type keeps
+ * what was read when, for each field the baseline lists for the old type
+ * (`ReadTypeContext.baselineTypes`),
+ *
+ *  - it has a field of that name,
+ *  - which a reader may not newly find missing: not one the old type
+ *    required and the new one lets its builder leave out, where that is what
+ *    `optional` says (`leftOutReadsAsAbsent`), and
+ *  - whose type hands back nothing the old field's type did not: every value
+ *    of the new field's type is a value of the old field's type.
+ *
+ * The new type may add fields, required or not, and require what the old one
+ * let a builder leave out: a reader meets neither.
+ *
+ * The last point is read from the two fields' type texts, the resolved ones
+ * where both snapshots record the field's optionality, as the classifier
+ * compares them:
+ *
+ *  - Two texts the differ reads as one type (`sameType`) are one type. What
+ *    changed of a type under one name is reported on its own lines.
+ *  - **By shape, where parameter types are structural** (`structural: true`;
+ *    TypeScript). The two texts are asked what a retyped parameter's are
+ *    (`acceptsByShape`), with the two sides exchanged: each member of the
+ *    new field's union has to be one a member of the old field's union
+ *    takes, read through an array, a promise or a collection, a type alias
+ *    recorded by its text and an object type written in place. `name:
+ *    string` → `string | number` hands back a `number` nothing took;
+ *    `string | number` → `string` hands back less than before, and is kept.
+ *    Two object types are asked this question in turn, and not `fieldsAccept`
+ *    the other way around, which would ask the old type for every field the
+ *    new one adds.
+ *  - **By the types they name, anywhere else.** The two texts are one text
+ *    with a type's name swapped, and of the two types the new one keeps what
+ *    was read on the old one, asked in turn (`namedTypesHandBack`). No text
+ *    is read for what it holds beyond that: these languages have no one
+ *    reader of a union, so `name: str` → `name: str | int` is not kept, and
+ *    neither is the reverse.
+ *
+ * Two enums of different names are two types to a reader under either rule,
+ * whatever their values: code that compares the field with a member of the
+ * old enum does not compile against the new one, or no longer matches.
+ *
+ * Where the snapshots do not say, the answer is no: a kept field whose type
+ * text is not a text, two texts that differ and name a type neither snapshot
+ * lists a field for, the SDK's own generic around the name, a function type
+ * that changed, an old type with members no field lists (an index signature)
+ * that the new type does not record alike. A member that carries no type at
+ * all on either side is compared by its name alone, as the classifier
+ * compares it.
+ *
+ * Each pair of types is asked once however many fields lead to it, and a
+ * pair that leads back to itself (`Tree.children: Tree[]` →
+ * `TreeRecord.children: TreeRecord[]`) is taken to hold while its fields are
+ * weighed.
+ */
+export function keepsWhatWasRead(oldType: unknown, newType: unknown, context: ReadTypeContext): boolean {
+  if (typeof oldType !== 'string' || typeof newType !== 'string') return false;
+  const walk: ReadWalk = { context, asked: new Set([JSON.stringify([oldType, newType])]) };
+  if (context.structural === true) {
+    // The shape rule, the other way around: the value is what the new SDK
+    // hands back, and what takes it is the code written for the old one.
+    walk.shape = {
+      oldTypes: context.candidateTypes,
+      newTypes: context.wholeBaselineTypes,
+      verdicts: new Map(),
+      open: new Set(),
+      assumed: new Set(),
+      settledYes: [],
+      fields: new Map(),
+      read: (handed, expected) => fieldsHandBack(expected, handed, walk),
+    };
+  }
+  return fieldsHandBack(oldType, newType, walk) === true;
+}
+
+/** One question of `keepsWhatWasRead`, as it goes from type to type. */
+interface ReadWalk {
+  context: ReadTypeContext;
+  /** Where two type texts are read by shape: the walk a retyped parameter is
+   *  weighed by, which settles each pair of union members once and takes a
+   *  pair that is being weighed to hold. */
+  shape?: ShapeContext;
+  /** Where they are read by the types they name: the pairs of types asked so
+   *  far. A "no" ends the whole question where it is found, so a pair met
+   *  again either held or is being asked further up, where it holds unless
+   *  one of its fields says otherwise. */
+  asked: Set<string>;
+}
+
+/** A member of a type, as a reader meets it. Each key is as the snapshot
+ *  records it: a text or an optionality that is not one says nothing. */
+interface ReadMember {
+  /** Whether the member carries a type at all (`typeRef`). */
+  typed: boolean;
+  /** The type text every baseline holds (`typeRef.name`). */
+  text: unknown;
+  /** The checker's reading of it, where the snapshot records one beside the
+   *  text (`resolvedType`). */
+  resolved: unknown;
+  optional: unknown;
+  /** Whether the member is a class's property. Its optionality is recorded
+   *  nowhere: its type text says when it may be missing (`p?: T` is recorded
+   *  as `T | undefined`). */
+  ofClass: boolean;
+}
+
+/** What a reader finds where an optional member was left out, in the one
+ *  language whose texts are read by shape. */
+const LEFT_OUT = 'undefined';
+
+/**
+ * The object type `newType` hands a reader what `oldType` did: it has every
+ * field the old type lists, each handing back what the old one did
+ * (`memberHandsBack`), and it records the members no field lists as the old
+ * type did. Undefined when neither is a type whose fields are listed (see
+ * `membersRead`), which leaves the two to be read as texts; "no" when only
+ * one is.
+ *
+ * One text on both sides is one type here, whatever the two snapshots record
+ * under it: its own changes are reported on their own lines, and a fork is
+ * not asked about them a second time.
+ */
+function fieldsHandBack(oldType: string, newType: string, walk: ReadWalk): boolean | undefined {
+  if (oldType === newType) return true;
+  const { context } = walk;
+  const writtenInPlace = walk.shape !== undefined;
+  const oldMembers = membersRead(oldType, context.baselineTypes, writtenInPlace);
+  const newMembers = membersRead(newType, context.candidateTypes, writtenInPlace);
+  if (oldMembers === undefined && newMembers === undefined) return undefined;
+  if (oldMembers === undefined || newMembers === undefined) return false;
+  if (!keepsUnlistedMembers(oldType, newType, context)) return false;
+  // The fork rule pairs two fields by their names in lower case; a field of
+  // the very same name is preferred where the new type has one.
+  const inLowerCase = new Map<string, ReadMember>();
+  for (const [name, member] of newMembers) {
+    if (!inLowerCase.has(name.toLowerCase())) inLowerCase.set(name.toLowerCase(), member);
+  }
+  for (const [name, oldMember] of oldMembers) {
+    const newMember = newMembers.get(name) ?? inLowerCase.get(name.toLowerCase());
+    if (newMember === undefined || !memberHandsBack(oldMember, newMember, walk)) return false;
+  }
+  return true;
+}
+
+/**
+ * The fields a reader may read on a type, by each one's own name: an object
+ * type written in place, read from its text where texts are read by shape
+ * (`objectTypeMembers`), or the `field` and `property` symbols a snapshot
+ * lists for a declared type, which is the reading the fork rule compares two
+ * types by. Undefined for anything else, and for a type that lists no field:
+ * the fork rule has nothing to compare there either.
+ *
+ * Unlike `recordedMembers`, this asks nothing of how the type is recorded. A
+ * class, a type of a snapshot written before `optional` and a type with an
+ * index signature all list the fields a reader reads, each with its type
+ * text, which is all the question needs.
+ */
+function membersRead(
+  typeText: string,
+  types: TypeLookup,
+  writtenInPlace: boolean,
+): ReadonlyMap<string, ReadMember> | undefined {
+  const members = new Map<string, ReadMember>();
+  const written = writtenInPlace ? objectTypeMembers(typeText) : undefined;
+  if (written !== undefined) {
+    for (const [name, { type, optional }] of written) {
+      members.set(name, { typed: true, text: type, resolved: undefined, optional, ofClass: false });
+    }
+    return members.size > 0 ? members : undefined;
+  }
+  for (const symbol of types.get(typeText)?.members ?? []) {
+    if (typeof symbol.fqName !== 'string') continue;
+    const name = symbol.fqName.slice(symbol.fqName.lastIndexOf('.') + 1);
+    // A second symbol of a name (a snapshot put together by hand) adds
+    // nothing, as a second type symbol does not.
+    if (members.has(name)) continue;
+    const typeRef: unknown = symbol.typeRef;
+    members.set(name, {
+      typed: Boolean(typeRef),
+      text: typeof typeRef === 'object' && typeRef !== null ? (typeRef as { name?: unknown }).name : undefined,
+      resolved: symbol.resolvedType,
+      optional: symbol.optional,
+      ofClass: symbol.kind === 'property',
+    });
+  }
+  return members.size > 0 ? members : undefined;
+}
+
+/**
+ * Whether the new type records the members no field lists as the old type
+ * did: an index signature a reader reads any key through, a call signature
+ * it calls the value by (`unlistedMembers`). An old type that has none, or
+ * does not say, asks nothing; one that has some asks the new type for the
+ * same texts, and one that does not record them cannot be compared.
+ */
+function keepsUnlistedMembers(oldType: string, newType: string, context: ReadTypeContext): boolean {
+  const oldSymbol = context.baselineTypes.get(oldType)?.symbol;
+  if (oldSymbol?.hasUnlistedMembers !== true) return true;
+  const newSymbol = context.candidateTypes.get(newType)?.symbol;
+  const oldTexts: unknown = oldSymbol.unlistedMembers;
+  const newTexts: unknown = newSymbol?.unlistedMembers;
+  if (newSymbol?.hasUnlistedMembers !== true || !Array.isArray(oldTexts) || !Array.isArray(newTexts)) return false;
+  return (
+    oldTexts.length > 0 && oldTexts.length === newTexts.length && oldTexts.every((text, i) => text === newTexts[i])
+  );
+}
+
+/**
+ * Whether a field the new type keeps hands a reader what the old field did:
+ * a type the old field's type takes, and no value that is newly missing.
+ *
+ * The two types are compared by the texts the classifier compares a field
+ * that changed in place by: the resolved ones when both snapshots record the
+ * field's optionality, `typeRef.name` otherwise, and only when both members
+ * carry a type.
+ *
+ * A field is newly missing when the old type required it and the new one
+ * lets its builder leave it out, where a reader then finds no value
+ * (`leftOutReadsAsAbsent`). Optionality is read only where both snapshots
+ * say the field's: as `true` or `false`, or for a class's property in its
+ * type text, where it is all there is to say. A field that records none (one
+ * of a baseline written before the key) does not say it was required. Read
+ * by shape, leaving a member out comes to one more member of its union
+ * (`LEFT_OUT`), on either side: `name: string` → `name?: string` hands back
+ * an `undefined` nothing took, `name: string | undefined` → `name?: string`
+ * and `name?: string` → `name: string | undefined` hand back what there was.
+ * Read by name there is no union to add it to, so a field that is newly left
+ * out is refused as it stands.
+ */
+function memberHandsBack(oldMember: ReadMember, newMember: ReadMember, walk: ReadWalk): boolean {
+  const says = (member: ReadMember): boolean => typeof member.optional === 'boolean' || member.ofClass;
+  const recorded = says(oldMember) && says(newMember);
+  const leftOut = (member: ReadMember): boolean =>
+    walk.context.leftOutReadsAsAbsent && recorded && member.optional === true;
+  const newlyLeftOut = leftOut(newMember) && !leftOut(oldMember);
+  if (!oldMember.typed || !newMember.typed) return !newlyLeftOut;
+  const resolved = oldMember.optional !== undefined && newMember.optional !== undefined;
+  const textOf = (member: ReadMember): unknown =>
+    resolved && typeof member.resolved === 'string' ? member.resolved : member.text;
+  const oldText = textOf(oldMember);
+  const newText = textOf(newMember);
+  if (typeof oldText !== 'string' || typeof newText !== 'string') return false;
+  const sameType = oldText === newText || walk.context.sameType(oldText, newText);
+  if (walk.shape === undefined) return !newlyLeftOut && (sameType || namedTypesHandBack(oldText, newText, walk));
+  if (sameType && !newlyLeftOut) return true;
+  return membersAccept(
+    withLeftOut(membersBehindAliases(unionMembers(newText), walk.shape.oldTypes), leftOut(newMember)),
+    withLeftOut(membersBehindAliases(unionMembers(oldText), walk.shape.newTypes), leftOut(oldMember)),
+    walk.shape,
+  );
+}
+
+function withLeftOut(members: string[] | undefined, leftOut: boolean): string[] | undefined {
+  return members === undefined || !leftOut || members.includes(LEFT_OUT) ? members : [...members, LEFT_OUT];
+}
+
+/**
+ * Two type texts that differ, read by the types they name: where a value is
+ * accepted by the type it was declared as, no text is read for what it
+ * holds. The new one hands back what the old one did when
+ *
+ *  - the two are one text with a type's name swapped: with the name of a
+ *    type the baseline lists fields for written back where the new text has
+ *    the name of one the candidate lists fields for, the differ reads the
+ *    two as one type (`sameType`). `home: Home` → `home: HomeB` is, and so
+ *    are `list[Home]` → `list[HomeB]`, `[]Home` → `[]HomeB` and
+ *    `Optional[Home]` → `HomeB | None`; `Home` → `list[HomeB]` hands the
+ *    reader a list, and `Home` → `HomeB | None` a value that may be missing;
+ *  - and of the two types, the new one keeps what was read on the old one
+ *    (`fieldsHandBack`), each pair asked once.
+ *
+ * The names are every name the two texts mention (`everyNameIn`), so that
+ * each language's spelling of a list or a map is read through: the text
+ * around the name only has to be the same on both sides. What it is, is not
+ * weighed, as it is not for the two texts of the retype itself.
+ *
+ * Two names neither snapshot lists a field for cannot be compared: two
+ * primitives (`str` → `int`, `str` → `str | int`), and two enums, which are
+ * two types whatever their values.
+ */
+function namedTypesHandBack(oldText: string, newText: string, walk: ReadWalk): boolean {
+  const { context } = walk;
+  const listsFields = (types: TypeLookup) => (name: string) => (types.get(name)?.members.length ?? 0) > 0;
+  const oldTypes = everyNameIn(oldText).filter(listsFields(context.baselineTypes));
+  for (const newType of everyNameIn(newText).filter(listsFields(context.candidateTypes))) {
+    const around = piecesAround(newText, newType);
+    for (const oldType of oldTypes) {
+      if (oldType === newType || !context.sameType(oldText.trim(), around.join(oldType))) continue;
+      const pair = JSON.stringify([oldType, newType]);
+      if (walk.asked.has(pair)) return true;
+      walk.asked.add(pair);
+      return fieldsHandBack(oldType, newType, walk) === true;
+    }
+  }
+  return false;
 }

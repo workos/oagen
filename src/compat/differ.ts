@@ -36,8 +36,8 @@ import {
   outputTypes,
 } from './type-graph.js';
 import type { DeclaredTypes } from './type-graph.js';
-import { acceptsEveryValue, takesSuppliedValues } from './parameter-types.js';
-import type { ParameterTypeAcceptance, ParameterTypeContext } from './parameter-types.js';
+import { acceptsEveryValue, keepsWhatWasRead, takesSuppliedValues } from './parameter-types.js';
+import type { ParameterTypeAcceptance, ParameterTypeContext, ReadTypeContext } from './parameter-types.js';
 
 export {
   specDerivedNames,
@@ -230,13 +230,55 @@ export function diffSnapshots(
       suppliedFields.add(sym.fqName);
   }
   const supplied: SuppliedFields = { fields: suppliedFields, types: retypedTypes, verdicts: new Map() };
+  // What a schema fork is weighed with on behalf of the code that reads the
+  // value (see `forkKeepsWhatWasRead`). A field nothing reads is one callers
+  // supply and nothing hands back to them, in any part of its type: the walk
+  // `isOnlyBuilt` reads, asked for a member that is handed back at all. A
+  // reader of `Partial<Owner>` allows for a missing `pet`, and still reads
+  // `pet.name` for the type it had.
+  let baselineMembers: Map<string, CompatSymbol> | undefined;
+  const read: ReadValues = {
+    isNeverRead: (fieldName) => {
+      if (!suppliedFields.has(fieldName)) return false;
+      if (baselineMembers === undefined) {
+        baselineMembers = new Map();
+        for (const sym of baseline.symbols) {
+          if ((sym.kind === 'field' || sym.kind === 'property') && !baselineMembers.has(sym.fqName)) {
+            baselineMembers.set(sym.fqName, sym);
+          }
+        }
+      }
+      const field = baselineMembers.get(fieldName);
+      handedTo ??= outputTypes(context?.unscopedBaseline ?? recordedBaseline, wholeBaselineTypes);
+      return field !== undefined && handedTo.member(field) === undefined;
+    },
+    types: {
+      structural: retypedTypes.structural,
+      baselineTypes,
+      wholeBaselineTypes,
+      candidateTypes,
+      // Two type texts are one type where the classifier reports no retype
+      // between two members that carry them: it is what compares a field
+      // that changed in place, and knows the spellings a language has for
+      // one type.
+      sameType: (oldText, newText) =>
+        !classifySymbolChanges(
+          memberOfType(oldText),
+          memberOfType(newText),
+          effectivePolicy,
+          baseline.source.language,
+        ).some((change) => change.category === 'field_type_changed'),
+      leftOutReadsAsAbsent,
+    },
+    verdicts: new Map(),
+  };
 
   // Post-pass: attach spec-level remediation hints when recognized upstream
   // patterns are detected. Currently flags the "schema fork" antipattern —
   // a path's response type was redirected to a brand-new schema whose field
   // set is a superset of the prior schema, which forces a breaking SDK
   // signature change instead of an additive field on the existing schema.
-  detectForkedSchemas(changes, baseline, candidate, newlyLeftOut, supplied);
+  detectForkedSchemas(changes, baseline, candidate, newlyLeftOut, supplied, read);
 
   // Post-pass: detect type and enum *renames* — cases where a baseline
   // symbol disappears and a structurally-equivalent symbol takes its place
@@ -268,6 +310,7 @@ export function diffSnapshots(
     candidateTypes,
     supplied,
     newlyLeftOut,
+    read,
   );
 
   // Post-pass: a parameter retyped to a type that still takes every argument
@@ -393,6 +436,80 @@ function retypeTakesSuppliedValues(change: ClassifiedChange, supplied: SuppliedF
   return verdict;
 }
 
+/** What a schema fork is weighed with on behalf of the code that reads the
+ *  value. */
+interface ReadValues {
+  /** Whether nothing reads a baseline field (`fqName`): callers supply it,
+   *  and nothing hands it back to them in any part of its type. */
+  isNeverRead: (fieldName: string) => boolean;
+  /** What the two snapshots say of the types a fork names, and how two type
+   *  texts of one field are compared. */
+  types: ReadTypeContext;
+  /** The answer for each pair of types asked so far: a forked type is the
+   *  type of many fields and returns, and each is asked by two passes. */
+  verdicts: Map<string, boolean>;
+}
+
+/**
+ * Whether the new type of a schema fork still hands a reader what it read on
+ * the old one: the question the fork rule asks beside the two field sets,
+ * before it credits a `return_type_changed` or a `field_type_changed` as the
+ * swap of one type's name for another's.
+ *
+ * The fork rule compares the names of the two types' fields: the new type
+ * has every field of the old one. A reader reads a field for its type too.
+ * With `get(id: string): Promise<Pet>` retyped to a new
+ * `PetRecord { id: string; name: string | number }`, `pet.name` is still
+ * there, and `const name: string = pet.name` no longer compiles under
+ * `strict`. So each field the new type keeps has to hand back a type the old
+ * field's type takes (`keepsWhatWasRead`): the same type, or a narrower one
+ * (`name: string | number` → `name: string`), or another type that keeps
+ * what was read in turn (`data: Pet[]` → `data: PetRecord[]`, where
+ * `PetRecord` adds fields to `Pet`). A kept field that is wider (`string` →
+ * `string | number`, a union with a member more), of another type, or newly
+ * optional where a reader then finds it missing, is more than a change of
+ * name, and the fork is not credited: the change keeps its severity and gets
+ * no hint, since adding the new fields to the old type instead would have
+ * widened its field for the same readers.
+ *
+ * Asked of every return, and of every field something may read. A field of a
+ * type callers only build (a callable takes it, and nothing hands it back to
+ * them) has no reader: `CreatePetOptions.pet: Pet` → `PetRecord` keeps the
+ * downgrade, since the wider `name` takes every value callers pass, which is
+ * what `retypeTakesSuppliedValues` asks of that field. A field of a type
+ * both taken and returned is asked both questions.
+ *
+ * Only the fork rule asks it. A recorded rename is untouched: the pass that
+ * infers one through a renamed parent reads a kept field of another type as
+ * its very evidence. So is a declared subtype, which says by its declaration
+ * what a reader gets.
+ */
+function forkKeepsWhatWasRead(change: ClassifiedChange, oldT: string, newT: string, read: ReadValues): boolean {
+  if (change.category === 'field_type_changed' && read.isNeverRead(change.symbol)) return true;
+  const pair = JSON.stringify([oldT, newT]);
+  let verdict = read.verdicts.get(pair);
+  if (verdict === undefined) {
+    verdict = keepsWhatWasRead(oldT, newT, read.types);
+    read.verdicts.set(pair, verdict);
+  }
+  return verdict;
+}
+
+/** A member that carries one type text and nothing else: what the classifier
+ *  is handed to compare two texts as it compares a field's. */
+function memberOfType(typeText: string): CompatSymbol {
+  return {
+    id: '',
+    kind: 'field',
+    fqName: '',
+    displayName: '',
+    visibility: 'public',
+    stability: 'stable',
+    sourceKind: 'generated_model_constructor',
+    typeRef: { name: typeText },
+  };
+}
+
 /**
  * A snapshot's symbols, without the members of each type alias the other
  * snapshot records by name only.
@@ -439,6 +556,11 @@ function comparableSymbols(snapshot: CompatSnapshot, types: DeclaredTypes, other
  *     field `OldType` lacks breaks them, and the hint would tell the spec
  *     author to add that required field to `OldType` instead, which breaks
  *     them the same.
+ *  6. On a value something reads, each field `NewType` keeps hands back a
+ *     type the old field's type takes (`forkKeepsWhatWasRead`). With `name:
+ *     string` kept as `name: string | number`, the new schema is not the
+ *     old one with fields added, and widening `OldType.name` instead would
+ *     break the same readers.
  *
  * Mutates `changes` in place: sets `remediation` on the matching change.
  * Leaves the original category and severity alone — this is just a hint.
@@ -453,6 +575,7 @@ function detectForkedSchemas(
   candidate: CompatSnapshot,
   newlyLeftOut: ReadonlySet<string>,
   supplied: SuppliedFields,
+  read: ReadValues,
 ): void {
   // Build name → field-name set maps from each snapshot. A "type" here is any
   // symbol that owns field/property children (alias, service_accessor, enum).
@@ -507,6 +630,10 @@ function detectForkedSchemas(
     // On a field callers supply, the new type also has to take what they
     // supply for the old one.
     if (!retypeTakesSuppliedValues(change, supplied)) continue;
+
+    // On a value something reads, the fields the new type keeps also have
+    // to hand back what the old ones did.
+    if (!forkKeepsWhatWasRead(change, oldTypeBare, newTypeBare, read)) continue;
 
     change.remediation =
       `Schema "${newTypeBare}" looks like "${oldTypeBare}" with additional fields. ` +
@@ -832,7 +959,9 @@ function detectEnumRenames(
  * nothing more, so none of the three is, by any of these rules, when it also
  * changes when the value may be absent (`retypeKeepsAbsence`), or when it is
  * the retype of a field callers supply to a type that no longer takes what
- * they supply (`retypeTakesSuppliedValues`).
+ * they supply (`retypeTakesSuppliedValues`). A schema fork is not, either,
+ * when a field the new type keeps no longer hands a reader what the old one
+ * did (`forkKeepsWhatWasRead`).
  *
  * Each cascaded change gets a remediation pointing at the parent rename
  * so the reviewer can find the explanation in the report.
@@ -846,6 +975,7 @@ function cascadeRenameDowngrades(
   candidateTypes: DeclaredTypes,
   supplied: SuppliedFields,
   newlyLeftOut: ReadonlySet<string>,
+  read: ReadValues,
 ): void {
   // Lazy-built field-set maps for the structural-equivalence fallback used
   // by `*_type_changed`. Both maps are needed even when no renames were
@@ -868,14 +998,23 @@ function cascadeRenameDowngrades(
    * Structural equivalence: candidate type's field set is a non-strict
    * superset of baseline type's field set, AND the candidate type was
    * newly added in this diff (not a swap to a pre-existing type, which
-   * is a real signature break the consumer chose). When `New ⊇ Old` and
-   * `New` is new, every field the consumer accessed on the old type
-   * still exists on the value they receive — so the swap is non-breaking
-   * at the value level even though the declared type changed. This is
-   * the fork-detector's positive signal, applied as a severity
+   * is a real signature break the consumer chose), AND, on a value
+   * something reads, each field the candidate type keeps hands back a type
+   * the baseline field's type takes (`forkKeepsWhatWasRead`). When
+   * `New ⊇ Old`, `New` is new and its kept fields read as they did, every
+   * field the consumer accessed on the old type still exists on the value
+   * they receive, with a type their code already handles — so the swap is
+   * non-breaking at the value level even though the declared type changed.
+   * This is the fork-detector's positive signal, applied as a severity
    * downgrade in addition to the existing remediation hint.
+   *
+   * `Pet { id: string; name: string }` → a new `PetRecord { id: string;
+   * name: string; tag?: string }` is equivalent. A new `PetRecord { id:
+   * string; name: string | number }` is not, on a return or on a field of a
+   * type callers are handed: it keeps every name, and
+   * `const name: string = pet.name` no longer compiles.
    */
-  const isStructurallyEquivalent = (oldT: string, newT: string): boolean => {
+  const isStructurallyEquivalent = (change: ClassifiedChange, oldT: string, newT: string): boolean => {
     if (!oldT || !newT || oldT === newT) return false;
     const baselineFields = getBaselineFields();
     const candidateFields = getCandidateFields();
@@ -889,7 +1028,7 @@ function cascadeRenameDowngrades(
     for (const f of oldFields) {
       if (!newFields.has(f)) return false;
     }
-    return true;
+    return forkKeepsWhatWasRead(change, oldT, newT, read);
   };
 
   /**
@@ -955,7 +1094,7 @@ function cascadeRenameDowngrades(
         change.remediation =
           `Return type swap matches recorded rename "${oldT}" → "${newT}". ` +
           `The underlying field set is preserved (see the rename advisory on "${oldT}").`;
-      } else if (isStructurallyEquivalent(oldT, newT)) {
+      } else if (isStructurallyEquivalent(change, oldT, newT)) {
         // Downgrade severity for the structural-equivalence case (the
         // fork-detector's positive signal). Preserve any remediation
         // already attached by `detectForkedSchemas` — its message
@@ -990,7 +1129,7 @@ function cascadeRenameDowngrades(
         change.remediation =
           `Field type swap matches recorded rename "${oldT}" → "${newT}". ` +
           `On-the-wire shape is unchanged (see the rename advisory on "${oldT}").`;
-      } else if (isStructurallyEquivalent(oldT, newT)) {
+      } else if (isStructurallyEquivalent(change, oldT, newT)) {
         change.severity = 'soft-risk';
         if (!change.remediation) {
           change.remediation =
