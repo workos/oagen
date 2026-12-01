@@ -99,23 +99,27 @@ export function canonicalizePythonType(type: string): string {
 }
 
 /**
- * The members of the union a type text is, as the classifier reads the text:
- * what a comparison asks to know if one type holds every member of another
- * (`str | int | None` holds every member of `str | int`, and of `str`).
+ * Returns the members of the union that a type text is, as the classifier
+ * reads the text. A comparison uses them to learn if one type holds each
+ * member of a different type: `str | int | None` holds each member of
+ * `str | int`, and of `str`.
  *
- * For Python they are the members of the canonical text
- * (`canonicalizePythonType`), each once and in its one order:
- * `Optional[Union[str, int]]` has `int`, `None` and `str`. A text that is no
- * union is its one member, and so is a union inside an argument, which is a
- * part of that member: `list[str | int]` has one member, itself. A `Literal`
- * of several values is the union of the `Literal`s of each (PEP 586), so
- * `Literal["a", "b"]` has the members `Literal["a"]` and `Literal["b"]`. Only
- * where the text has each value as it is written: a `Literal` whose values
- * the canonical text does not order (see `orderUnionMembers`) is one member.
+ * For Python, the members are the members of the canonical text
+ * (`canonicalizePythonType`), each one time and in its one order.
+ * `Optional[Union[str, int]]` gives `int`, `None` and `str`.
  *
- * No other language has a reader of a union here. A text is its one member,
- * as it is one text to `normalizeType`, and so is every text when `language`
- * is absent.
+ * - A text that is no union is its one member.
+ * - A union in an argument is a part of that member: `list[str | int]` has
+ *   one member.
+ * - A `Literal` with two or more values is the union of the `Literal`s of
+ *   each value (PEP 586). `Literal["a", "b"]` gives `Literal["a"]` and
+ *   `Literal["b"]`. This applies only where the text has each value as the
+ *   source has it. A `Literal` whose values the canonical text does not put
+ *   in order (see `orderUnionMembers`) is one member.
+ *
+ * No other language has a reader of a union here. Each text is its one
+ * member, as it is one text for `normalizeType`. The same applies when
+ * `language` is absent.
  */
 export function canonicalUnionMembers(type: string, language?: LanguageId): string[] {
   if (language !== 'python') return [type];
@@ -261,10 +265,11 @@ function orderUnionMembers(text: string): string {
  * false for a text that may be a `Literal` whose values are not as they are
  * written: the first member of a group in parentheses.
  *
- * With `eachValue`, a `Literal` among the members is the union of its values:
- * one `Literal` for each (`canonicalUnionMembers`). Only where its values are
- * as they are written, and never for a `Literal` inside an argument, which
- * is a part of the member it stands in. The canonical text asks without it.
+ * With `eachValue`, a `Literal` among the members gives one `Literal` for
+ * each of its values (`canonicalUnionMembers`). This applies only where the
+ * values are as the source has them. It does not apply to a `Literal` in an
+ * argument, which is a part of its member. The canonical text does not use
+ * `eachValue`.
  */
 function unionMembers(text: string, verbatim: boolean, eachValue = false): string[] {
   const arms = text.includes('|') ? splitTrimmed(text, '|', true) : [];
@@ -278,7 +283,7 @@ function unionMembers(text: string, verbatim: boolean, eachValue = false): strin
   if (name === 'Literal') {
     if (!verbatim || head !== name) return [text];
     const values = inOneOrder(args);
-    // A `Literal` without a value is no union of any: it stays the one member it is.
+    // A `Literal` with no value is not a union: it stays one member.
     return eachValue && values.length > 0
       ? values.map((value) => `${head}[${value}]`)
       : [`${head}[${values.join(', ')}]`];

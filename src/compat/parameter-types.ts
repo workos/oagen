@@ -83,18 +83,18 @@ export interface ParameterTypeContext {
    *  texts use no such name, which is what a snapshot written before the key
    *  says of every text. */
   localNames?: LocalNamesOfBoth;
-  /** Whether the differ reads two type texts of one member as one type: the
-   *  comparison the classifier makes of a field that changed in place, which
-   *  knows the spellings a language has for one type. It is the comparison a
-   *  reader's question is given (`ReadTypeContext.sameType`). Asked of the two
-   *  texts of a field a type keeps, where a value is accepted by the type it
-   *  was declared as (`keptFieldTakes`). A caller that states none compares
-   *  the two texts as they are written. */
+  /** Tells if the differ reads two type texts of one member as one type. It
+   *  is the comparison that the classifier makes for a field that changed in
+   *  place, and it knows the spellings that a language has for one type. The
+   *  question of the reader gets the same comparison
+   *  (`ReadTypeContext.sameType`). `keptFieldTakes` asks it for the two texts
+   *  of a kept field. When a caller gives none, the question compares the two
+   *  texts as written. */
   sameType?: (oldText: string, newText: string) => boolean;
-  /** The members of the union a type text is, as the classifier reads the
-   *  text (`canonicalUnionMembers`), read beside `sameType` to know if a kept
-   *  field's new type holds every member of its old one. A caller that states
-   *  none has no reader of a union: a text is its one member. */
+  /** Returns the members of the union that a type text is, as the classifier
+   *  reads the text (`canonicalUnionMembers`). `holdsEveryMember` uses it to
+   *  learn if the new type of a kept field holds each member of the old type.
+   *  When a caller gives none, no union is read: a text is its one member. */
   unionMembers?: (typeText: string) => string[];
 }
 
@@ -190,11 +190,11 @@ export function acceptsEveryValue(
  *    is the migration the downgraded line stands for. What it built the old
  *    type from still has to build the new one (`requiresNoMore`): the type
  *    the new text names has every field of the type the old text names,
- *    requires none it did not require, and keeps each under a type that
- *    takes what the old field took (`keptFieldTakes`): the same type, a
- *    union with members more, or a model the two hold under another name
- *    that is asked the same in turn. `name: str` kept as `name: int` is
- *    refused, as it is for a reader.
+ *    requires none it did not require, and keeps each field under a type
+ *    that takes the values of the old field (`keptFieldTakes`). That type is
+ *    the same type, a union with more members, or a model that the two hold
+ *    under a different name and that gets the same question in turn.
+ *    `name: str` kept as `name: int` gets a "no", as it does for a reader.
  *
  * An enum has no field to require. Two enums are asked, under either rule
  * and without one, whether the new one has every value of the old one, by
@@ -228,8 +228,8 @@ export function takesSuppliedValues(oldText: unknown, newText: unknown, context:
  *
  *  - has every field of the old one,
  *  - requires none the old one did not require (`fieldsTake`), and
- *  - keeps each under a type that takes what callers supply for the old
- *    field (`keptFieldTakes`).
+ *  - keeps each field under a type that takes the values that callers
+ *    supply for the old field (`keptFieldTakes`).
  *
  * "No" where either type lists no fields the snapshot can vouch for
  * (`listedMembers`). Each pair is asked once: a "no" ends the whole question
@@ -249,45 +249,48 @@ function requiresNoMore(oldType: string, newType: string, context: ParameterType
 }
 
 /**
- * Whether a field the new type keeps still takes what callers supply for it:
- * every value of the old field's type is a value of the new field's type.
- * The mirror of what a reader is asked of the same field (`memberHandsBack`),
- * read from the same two type texts and by the same comparison
- * (`ParameterTypeContext.sameType`).
+ * Tells if a field that the new type keeps still takes the values that
+ * callers supply for it: each value of the type of the old field must be a
+ * value of the type of the new field. A reader gets the opposite question
+ * for the same field (`memberHandsBack`), from the same two type texts and
+ * with the same comparison (`ParameterTypeContext.sameType`).
  *
- * It does when
+ * The answer is "yes" in two cases.
  *
- *  - the new text holds every member of the old one (`holdsEveryMember`): the
- *    two are one type to the differ, or the new one is a union with members
- *    more. `Optional[str]` kept as `str | None` is one type; `name: str` kept
- *    as `name: str | int`, and `nick: str` kept as `nick: str | None`, take
- *    every value callers pass; or
- *  - it does so with a declared type's name swapped (`swappedTypes`), and of
- *    the two types the new one takes what callers supply for the old one in
- *    turn. Two enums are asked for their values (`enumKeepsEveryValue`); any
- *    other two types are asked `requiresNoMore`, so a model nested in the old
- *    type that the new one holds under another name is weighed as the two
- *    types are (`home: Home` → `home: HomeWithZip`, whose required `zip` a
- *    caller has to come up with as well), under whatever the language writes
- *    around the name (`dict[str, Home]` → `dict[str, HomeWithZip]`) and
- *    beside members more (`Home` → `HomeWithZip | None`). Where more than one
- *    name could have been swapped (`Home` → `HomeB | HomeC`), each of the
- *    types has to take the old one's values: the answer then does not turn
- *    on the order a union is written in, and a "no" ends the whole question,
- *    which is what lets `requiresNoMore` ask each pair once.
+ *  - The new text holds each member of the old text (`holdsEveryMember`).
+ *    The two are one type to the differ, or the new type is a union with
+ *    more members. `Optional[str]` kept as `str | None` is one type.
+ *    `name: str` kept as `name: str | int`, and `nick: str` kept as
+ *    `nick: str | None`, take each value that callers pass.
+ *  - The new text holds each member of the old text after the name of one
+ *    declared type is swapped (`swappedTypes`), and the new type of that
+ *    pair takes the values of the old type. Two enums get the question
+ *    about their values (`enumKeepsEveryValue`). All other pairs get
+ *    `requiresNoMore`. Thus a model that the two types hold under different
+ *    names gets the same question as the two types: `home: Home` →
+ *    `home: HomeWithZip` needs the required `zip` from a caller too. The
+ *    name can stand in any text (`dict[str, Home]` →
+ *    `dict[str, HomeWithZip]`) and near more members (`Home` →
+ *    `HomeWithZip | None`).
  *
- * Anything else takes less than callers supply, or cannot be told to take as
- * much: members fewer or others (`str | int` kept as `str`, `str` kept as
- * `int`), a list where one value was passed, a wider type inside an argument
- * (`list[str]` kept as `list[str | int]`: a list is written to as well as
- * read, and is no list of the wider type), and two names swapped at once. No
- * text is read for what it accepts beyond its members: `str` is not taken by
- * `Any` or `object`, nor `int` by `float`, which are other types to the
- * differ in place as well.
+ * When more than one name can be the swapped name (`Home` →
+ * `HomeB | HomeC`), each of the types must take the values of the old type.
+ * Then the answer does not change with the order of the members of a union.
+ * A "no" also stops the full question, and thus `requiresNoMore` can ask
+ * each pair one time.
  *
- * What says if a key may be left out is no part of the key's type
- * (`withoutKeyRequirement`): the snapshot records it as the field's
- * `optional`, which `fieldsTake` weighs on its own.
+ * All other kept fields get a "no": fewer members or different members
+ * (`str | int` kept as `str`, `str` kept as `int`), a list in the place of
+ * one value, a wider type in an argument, and two swapped names.
+ * `list[str]` kept as `list[str | int]` is such an argument: code writes to
+ * a list and reads it, so a list is not a list of the wider type. The
+ * function reads a text for its members only. `str` does not go into `Any`
+ * or `object`, and `int` does not go into `float`. The differ calls each of
+ * these a different type in place too.
+ *
+ * The form that tells if a key is optional is not a part of the type of the
+ * key (`withoutKeyRequirement`). The snapshot records it as the `optional`
+ * of the field, and `fieldsTake` reads that.
  */
 function keptFieldTakes(oldText: string, newText: string, context: ParameterTypeContext, asked: Set<string>): boolean {
   const declares = (name: string): boolean => context.baselineTypes.has(name) || context.candidateTypes.has(name);
@@ -311,52 +314,55 @@ function keptFieldTakes(oldText: string, newText: string, context: ParameterType
 }
 
 /**
- * Whether the type of `newText` holds every member of the type of `oldText`:
- * the two are one type to the differ (`ParameterTypeContext.sameType`), or
- * each member of the union the old text is, is a member of the union the new
- * text is (`ParameterTypeContext.unionMembers`). A text that is no union is
- * its one member, so `str` is held by `str | int` and by `Optional[str]`, and
- * `str | int` is not held by `str`.
+ * Tells if the type of `newText` holds each member of the type of
+ * `oldText`. This is true when the two are one type to the differ
+ * (`ParameterTypeContext.sameType`). It is also true when each member of
+ * the union of the old text is a member of the union of the new text
+ * (`ParameterTypeContext.unionMembers`). A text that is no union is its one
+ * member. Thus `str | int` and `Optional[str]` hold `str`, and `str` does
+ * not hold `str | int`.
  *
- * The members are compared as the reader hands them out, each a text in the
- * one form it has for a type. They are not handed to `sameType` again: a
- * member taken out of the text it stood in may read as another type there
- * than it was a part of. Where a caller states no reader of a union, a text
- * holds another only when the two are one type.
+ * The function compares the members as the reader gives them: each is a
+ * text in the one form that the reader has for a type. It does not give
+ * them to `sameType` again. A member that is read without the text around
+ * it can be a different type than the part that it was. When a caller gives
+ * no reader of a union, a text holds a second text only when the two are one
+ * type.
  */
 function holdsEveryMember(oldText: string, newText: string, context: ParameterTypeContext): boolean {
   if (oldText === newText || (context.sameType?.(oldText, newText) ?? false)) return true;
   if (context.unionMembers === undefined) return false;
   const oldMembers = context.unionMembers(oldText);
   const newMembers = new Set(context.unionMembers(newText));
-  // A text no member is read out of is held by none.
+  // No type holds a text that gives no member.
   return oldMembers.length > 0 && oldMembers.every((member) => newMembers.has(member));
 }
 
-/** The forms PEP 655 writes around the type of a `TypedDict` key to say
- *  whether the key may be left out. */
+/** The forms that PEP 655 puts around the type of a `TypedDict` key. They
+ *  tell if the key is optional. */
 const KEY_REQUIREMENT_FORMS = new Set(['Required', 'NotRequired']);
 
-/** The module paths under which a name is the `typing` form of that name:
- *  none, as the text imports it, and the two modules that define it. */
+/** The module paths under which a name is the `typing` form of that name: no
+ *  path (the text imports the name), and the two modules that define it. */
 const TYPING_MODULES = new Set(['', 'typing', 'typing_extensions']);
 
 /**
- * A key's type text without the form that says whether the key may be left
- * out: `NotRequired[str]` and `Required[str]` are `str`.
+ * Returns the type text of a key without the form that tells if the key is
+ * optional: `NotRequired[str]` and `Required[str]` give `str`.
  *
- * The Python extractor keeps the form in a `TypedDict` key's type text and
- * records what it says as the field's `optional`. So for the code that
- * builds the type, the form is no part of the key's type: `name: str` kept
- * as `name: NotRequired[str]` asks less of a builder and takes the same
- * values, and `fieldsTake` has weighed the first half.
+ * The Python extractor keeps the form in the type text of a `TypedDict`
+ * key, and records its meaning as the `optional` of the field. Thus, for
+ * the code that builds the type, the form is not a part of the type of the
+ * key. `name: str` kept as `name: NotRequired[str]` asks less of a builder
+ * and takes the same values, and `fieldsTake` reads the first part.
  *
- * Read where the form stands around the whole text, bare or under `typing.`
- * or `typing_extensions.`, and where neither snapshot declares a type of
- * that name: a `Required[T]` of the SDK's own is a type like any other.
- * Anything else is compared as it is written, the form included: under
- * `ReadOnly[...]` or `Annotated[..., …]`, in a quoted annotation, under a
- * module alias. Two such texts are one type only when they are the same.
+ * The function reads the form only where it is around the full text, with
+ * no module path or with `typing.` or `typing_extensions.`. It does not
+ * read the form when a snapshot declares a type of that name: a
+ * `Required[T]` of the SDK is a type as all others. In all other positions
+ * the text stays as written, with the form: in `ReadOnly[...]` or
+ * `Annotated[..., …]`, in a quoted annotation, with a module alias. Two
+ * such texts are one type only when they are the same text.
  */
 function withoutKeyRequirement(typeText: string, declares: (name: string) => boolean): string {
   let text = typeText.trim();
@@ -373,24 +379,26 @@ function withoutKeyRequirement(typeText: string, declares: (name: string) => boo
 }
 
 /**
- * The two declared types whose names two type texts differ in, when the
- * texts are one text with a type's name swapped: with `oldType` written back
- * where `newText` has `newType`, the two are `alike`. A reader asks for one
- * type (`sameType`), a writer for a type that holds every member of the old
- * one (`holdsEveryMember`). `Home` and `HomeB` for `home: Home` → `home:
- * HomeB`, and for `list[Home]` → `list[HomeB]`, `[]Home` → `[]HomeB` and
- * `Optional[Home]` → `HomeB | None`. None when no one name swapped makes
- * them alike: `Home` → `list[HomeB]`, two names swapped at once.
+ * Gives the pairs of declared types whose names make the difference between
+ * two type texts. A pair fits when the two texts are `alike` after `oldType`
+ * replaces `newType` in `newText`. A reader asks for one type (`sameType`).
+ * A writer asks for a type that holds each member of the old type
+ * (`holdsEveryMember`).
  *
- * The names are every name the two texts mention (`everyNameIn`), so that
- * each language's spelling of a list or a map is read through: the text
- * around the name only has to be alike on both sides. `isOldType` and
- * `isNewType` say which of them are types the question can ask about, in the
- * baseline and in the candidate.
+ * `home: Home` → `home: HomeB` gives `Home` and `HomeB`. So do `list[Home]`
+ * → `list[HomeB]`, `[]Home` → `[]HomeB` and `Optional[Home]` →
+ * `HomeB | None`. `Home` → `list[HomeB]` gives no pair, and neither do two
+ * swapped names.
  *
- * Each pair that fits is handed out once, in the order the new text names
- * its types. Two texts that have to be one type have one such pair; a text
- * that only has to hold the other's members may have several (`Home` →
+ * The function tries each name that the two texts contain (`everyNameIn`).
+ * Thus it reads through the spelling that each language has for a list or a
+ * map: only the text around the name must be alike on the two sides.
+ * `isOldType` and `isNewType` tell which names are types that the question
+ * can ask about, in the baseline and in the candidate.
+ *
+ * Each pair that fits comes one time, in the order in which the new text
+ * has its names. Two texts that must be one type have one such pair. A text
+ * that must only hold the members of the other text can have more (`Home` →
  * `HomeB | HomeC`).
  */
 function* swappedTypes(
@@ -1503,8 +1511,7 @@ function withLeftOut(members: UnionMember[] | undefined, leftOut: boolean): Unio
 function namedTypesHandBack(oldText: string, newText: string, walk: ReadWalk): boolean {
   const { context } = walk;
   const listsFields = (types: TypeLookup) => (name: string) => (types.get(name)?.members.length ?? 0) > 0;
-  // The first pair is the answer, as it always was: no second pair is asked
-  // after it.
+  // The first pair gives the answer, as before. The walk asks no second pair.
   const [swapped] = swappedTypes(
     oldText,
     newText,

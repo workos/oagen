@@ -272,12 +272,13 @@ export function diffSnapshots(
     }
   }
 
-  // Two type texts are one type where the classifier reports no retype
-  // between two members that carry them: it is what compares a field that
-  // changed in place, and knows the spellings a language has for one type.
-  // It is the one comparison of the two texts of a field a retype keeps, for
-  // the code that supplies the field (`retypeTakesSuppliedValues`) and for
-  // the code that reads it (`forkKeepsWhatWasRead`).
+  // Two type texts are one type when the classifier reports no retype
+  // between two members that have them. The classifier compares a field
+  // that changed in place, and it knows the spellings that a language has
+  // for one type. This is the one comparison for the two texts of a kept
+  // field: for the code that supplies the field
+  // (`retypeTakesSuppliedValues`) and for the code that reads it
+  // (`forkKeepsWhatWasRead`).
   const sameType = (oldText: string, newText: string): boolean =>
     !classifySymbolChanges(
       memberOfType(oldText),
@@ -293,8 +294,8 @@ export function diffSnapshots(
     baselineTypes: wholeBaselineTypes,
     candidateTypes,
     sameType,
-    // The members of a union, by the reader that `sameType` compares two
-    // texts with: the same language, so the two cannot disagree.
+    // The members of a union come from the reader that `sameType` uses,
+    // for the same language. Thus the two cannot disagree.
     unionMembers: (typeText) => canonicalUnionMembers(typeText, baseline.source.language),
   };
   // The baseline fields callers supply, to tell them from the ones they only
@@ -483,14 +484,15 @@ interface SuppliedFields {
  *
  * So on a field callers supply, the new type has to take what they supply
  * for the old one (`takesSuppliedValues`): by its shape where the language
- * accepts a value by its shape, and elsewhere by requiring no field the old
- * type did not require and keeping each field under a type that takes what
- * the old field took. A new type that only adds optional fields keeps the
- * downgrade, and so does one that keeps a field under a union with members
- * more (`name: str` → `name: str | None`). One that adds a required field,
- * makes an optional one required, keeps a field under another type (`name:
- * str` → `name: int`), or does not record which of its fields are required,
- * does not, and is not credited as a change of name.
+ * accepts a value by its shape. Elsewhere the new type must require no field
+ * that the old type did not require, and must keep each field under a type
+ * that takes the values of the old field. A new type that only adds optional
+ * fields keeps the downgrade. So does a new type that keeps a field under a
+ * union with more members (`name: str` → `name: str | None`). A new type
+ * does not keep the downgrade when it adds a required field, makes an
+ * optional field required, keeps a field under a different type (`name: str`
+ * → `name: int`), or does not record which of its fields are required. Such
+ * a retype is not credited as a change of name.
  *
  * The declared-subtype rule is asked it as the other two are. Its
  * declaration says what a reader gets and nothing of what a writer may give,
