@@ -662,7 +662,7 @@ describe('#711 a type list’s variants carry none of the limits an `allOf` memb
       }
       expect(lines.join('\n')).toMatchInlineSnapshot(`
         "a nullable oneOf around the \`$ref\`: (nullable<array<string>> | string) {"minItems":2} / {"minItems":2}
-        the same in an \`allOf\` member: (nullable<array<string>> | string) {"minItems":2} / {"minItems":2}
+        the same in an \`allOf\` member: (array<string> | string) {"minItems":2} / {"minItems":2}
         a limit beside the \`$ref\`: (nullable<array<string>> | string) {"minItems":2,"maxItems":5} / {"minItems":2,"maxItems":5}
         a limit beside the list: (nullable<array<string>> | string) {"maxItems":5,"minItems":2} / {"maxItems":5,"minItems":2}
         \`properties\` beside the \`allOf\`: (array<string> | NoteTags) {"minItems":2} / {"minItems":2}
@@ -671,12 +671,31 @@ describe('#711 a type list’s variants carry none of the limits an `allOf` memb
       expect(warn).not.toHaveBeenCalled();
     });
 
-    it('reads the nullable wrapper beside the list as the one in an `allOf` member: `oagen diff` reports nothing', async () => {
+    it('reads the limits of the nullable wrapper beside the list as those of the one in an `allOf` member: the two differ in the `null` alone (#785)', async () => {
       const wrapper = { oneOf: [ref('TagList'), { type: 'null' }] };
       const besideList = await parseJson(document('3.1.0', { type: LIST, ...wrapper }, schemas));
       const inMember = await parseJson(document('3.1.0', { type: LIST, allOf: [wrapper] }, schemas));
-      expect(tags(besideList)).toEqual(tags(inMember));
-      expectNoDiff(besideList, inMember, 'beside the list -> in a member');
+      const [beside, member] = [tags(besideList), tags(inMember)];
+      // The limits are the union's and the field's in both spellings, and no variant's.
+      expect(member.constraints).toEqual(beside.constraints);
+      expect(unionOf(member.type).constraints).toEqual(unionOf(beside.type).constraints);
+      expect(unionOf(member.type).variants.map(limitsOf)).toEqual(unionOf(beside.type).variants.map(limitsOf));
+      // The list names no `null`, so it rejects the `null` of the member its `allOf` is read as (#785),
+      // where the union written beside the list is the schema's own and keeps its `null` variant.
+      // Before, the member's `null` stood beside the list too: the two fields were equal, and `oagen
+      // diff` between the documents reported nothing.
+      expect(show(beside.type)).toBe('(nullable<array<string>> | string) {"minItems":2}');
+      expect(show(member.type)).toBe('(array<string> | string) {"minItems":2}');
+      const bare = (type: TypeRef): TypeRef =>
+        type.kind === 'nullable'
+          ? bare(type.inner)
+          : type.kind === 'union'
+            ? { ...type, variants: type.variants.map(bare) }
+            : type;
+      expect({ ...beside, type: bare(beside.type) }).toEqual({ ...member, type: bare(member.type) });
+      const changes = diffSpecs(besideList, inMember).changes;
+      expect(changes).toHaveLength(1);
+      expect(changes[0]).toMatchObject({ kind: 'model-modified', name: 'Note' });
     });
 
     it('reads a parameter as the field: its limits equal its type’s', async () => {
@@ -752,7 +771,7 @@ describe('#711 a type list’s variants carry none of the limits an `allOf` memb
         anyOf: (nullable<array<string>> | string) {"minItems":2}
         oneOf, \`null\` first: (nullable<array<string>> | string) {"minItems":2}
         the limit beside the list: (nullable<array<string>> | string) {"minItems":2}
-        in a member: (nullable<array<string>> | string) {"minItems":2}"
+        in a member: (array<string> | string) {"minItems":2}"
       `);
     });
   });
