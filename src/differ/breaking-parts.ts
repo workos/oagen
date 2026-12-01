@@ -1,0 +1,523 @@
+import type {
+  Change,
+  DiffApproval,
+  EnumModified,
+  EnumValueChange,
+  FieldChange,
+  ModelModified,
+  OperationModified,
+  ParamChange,
+  ReceivedRequestModified,
+  ResponseContentTypesChange,
+  ResponseHeaderChange,
+  ServerChange,
+  ServerModified,
+  ServerVariableChange,
+  VariantChange,
+} from './types.js';
+
+/**
+ * The parts of a change that break, and the vocabulary that names them
+ * (#754).
+ *
+ * The differ decides the classification of a change from a list of parts:
+ * one entry for each flag or nested entry that breaks. A change is
+ * `breaking` exactly when its list is not empty (`classified`). The list
+ * stays out of the report: a side table holds it (`breakingPartsOf`), so
+ * `diffSpecs` returns the same objects with or without it.
+ *
+ * `CHANGE_SCHEMA` is the one description of that vocabulary. The differ
+ * builds each part through it, and the approvals of `diff.allow` are
+ * validated and matched through it (`approvals.ts`). An approval can thus
+ * name only a part that the differ can record.
+ */
+
+/** A value of a key that names a change. `parents` holds the callbacks above a nested callback. */
+export type IdentityValue = string | number | ReadonlyArray<Readonly<Record<string, string>>>;
+
+/**
+ * The keys that name a change or a nested entry, as the report spells them:
+ * `kind` first when the node has one, then the keys of its schema in
+ * order. A key that the node does not carry is absent. Two nodes are the
+ * same node exactly when `JSON.stringify` gives the same text for both.
+ */
+export type PartIdentity = Readonly<Record<string, IdentityValue>>;
+
+/** One step from a change down to a part of it: a flag, or one entry of a list. */
+export type PartStep = { readonly flag: string } | { readonly list: string; readonly item: PartIdentity };
+
+/**
+ * The path from a change to one part of it that breaks. An empty path is
+ * the change as a whole: a change that has no smaller part, such as
+ * `model-removed`. A flag ends a path. A list entry ends a path, or has
+ * its own parts below it (`serverChanges` → `variableChanges`).
+ */
+export type BreakingPart = readonly PartStep[];
+
+/** The type of a key that names a node. */
+export interface KeySchema {
+  readonly key: string;
+  readonly type: 'string' | 'number' | 'parents';
+  /** `true` when every node of the kind carries the key. */
+  readonly required: boolean;
+}
+
+/** What names a change or a nested entry of one kind, and which parts of it can break. */
+export interface NodeSchema {
+  /** The keys that name the node, in the order an identity lists them. */
+  readonly keys: readonly KeySchema[];
+  /** The flags of the node that name a part that can break. */
+  readonly flags: readonly string[];
+  /** The lists of the node that hold entries that can break. */
+  readonly lists: Readonly<Record<string, ListSchema>>;
+  /** `false` for a kind that the differ always classifies as `additive`. */
+  readonly breaks: boolean;
+  /**
+   * Groups of keys of which a node carries exactly one, in full: the two
+   * ways to name the owner of a callback.
+   */
+  readonly oneOf?: readonly (readonly string[])[];
+}
+
+/** The entries of one list: a schema for each `kind`, or one schema when the entries have no `kind`. */
+export type ListSchema =
+  | { readonly kinds: Readonly<Record<string, NodeSchema>>; readonly node?: undefined }
+  | { readonly node: NodeSchema; readonly kinds?: undefined };
+
+type Classification = 'additive' | 'breaking';
+
+/** Each key of each member of a union. */
+type KeyOf<C> = C extends unknown ? keyof C & string : never;
+/** Each key of `C` that holds a flag. */
+type FlagOf<C> = C extends unknown
+  ? { [K in keyof C & string]-?: NonNullable<C[K]> extends boolean ? K : never }[keyof C & string]
+  : never;
+/** Each key of `C` that holds a list of entries. */
+type ListOf<C> = C extends unknown
+  ? { [K in keyof C & string]-?: NonNullable<C[K]> extends readonly object[] ? K : never }[keyof C & string]
+  : never;
+
+const text = <K extends string>(key: K, required = true) => ({ key, type: 'string', required }) as const;
+const count = <K extends string>(key: K, required = true) => ({ key, type: 'number', required }) as const;
+
+/**
+ * A schema for the nodes of type `C`. The type parameter makes the compiler
+ * check each key, flag and list name against the type of the report.
+ */
+function node<C>() {
+  return <const F extends FlagOf<C> = never, const L extends ListOf<C> = never>(spec: {
+    keys?: ReadonlyArray<KeySchema & { key: KeyOf<C> }>;
+    flags?: readonly F[];
+    lists?: Readonly<Record<L, ListSchema>>;
+    oneOf?: readonly (readonly KeyOf<C>[])[];
+  }): NodeSchema & {
+    readonly breaks: true;
+    readonly flags: readonly F[];
+    readonly lists: Readonly<Record<L, ListSchema>>;
+  } => ({
+    keys: spec.keys ?? [],
+    flags: spec.flags ?? [],
+    lists: spec.lists ?? ({} as Readonly<Record<L, ListSchema>>),
+    breaks: true,
+    ...(spec.oneOf ? { oneOf: spec.oneOf } : {}),
+  });
+}
+
+/** A list whose entries carry a `kind`: one schema for each member of the union `U`. */
+function kinds<U extends { kind: string }>(nodes: Readonly<Record<U['kind'], NodeSchema>>): ListSchema {
+  return { kinds: nodes };
+}
+
+/** A kind that never breaks: there is nothing to approve. */
+const ADDITIVE = { keys: [], flags: [], lists: {}, breaks: false } as const;
+
+const FIELD = node<FieldChange>()({ keys: [text('fieldName')] });
+/** A field of a model or of a list envelope, named by its change kind and field name. */
+const FIELD_CHANGES = kinds<FieldChange>({
+  'field-added': FIELD,
+  'field-removed': FIELD,
+  'field-type-changed': FIELD,
+  'field-format-changed': FIELD,
+  'field-required-changed': FIELD,
+  'field-access-changed': FIELD,
+  'field-deprecated-changed': FIELD,
+  'field-extensions-changed': FIELD,
+  'field-constraints-changed': FIELD,
+});
+
+const VARIANT = node<VariantChange>()({ keys: [text('variant')] });
+const VARIANT_CHANGES = kinds<VariantChange>({
+  'variant-added': VARIANT,
+  'variant-removed': VARIANT,
+  'discriminator-changed': VARIANT,
+  'composition-changed': VARIANT,
+  'variant-constraints-changed': VARIANT,
+});
+
+const ENUM_VALUE = node<EnumValueChange>()({ keys: [text('valueName')] });
+const VALUE_CHANGES = kinds<EnumValueChange>({
+  'value-added': ENUM_VALUE,
+  'value-removed': ENUM_VALUE,
+  'value-changed': ENUM_VALUE,
+  'value-deprecated-changed': ENUM_VALUE,
+});
+
+/** A parameter is named by its location and name together: a path `id` can sit beside a query `id`. */
+const PARAM = node<ParamChange>()({ keys: [text('paramName'), text('paramLocation')] });
+const PARAM_CHANGES = kinds<ParamChange>({
+  'param-added': PARAM,
+  'param-removed': PARAM,
+  'param-type-changed': PARAM,
+  'param-format-changed': PARAM,
+  'param-required-changed': PARAM,
+  'param-default-changed': PARAM,
+  'param-deprecated-changed': PARAM,
+  'param-name-changed': PARAM,
+  'param-content-type-changed': PARAM,
+  'param-constraints-changed': PARAM,
+});
+
+/** A response entry is named by its status code or its fallback key; a lone 2xx of a hand-built IR has neither. */
+const HEADER = node<ResponseHeaderChange>()({
+  keys: [text('headerName'), count('statusCode', false), text('fallback', false)],
+});
+const RESPONSE_HEADER_CHANGES = kinds<ResponseHeaderChange>({
+  'header-added': HEADER,
+  'header-removed': HEADER,
+  'header-type-changed': HEADER,
+  'header-format-changed': HEADER,
+  'header-required-changed': HEADER,
+  'header-name-changed': HEADER,
+  'header-deprecated-changed': HEADER,
+  'header-constraints-changed': HEADER,
+});
+
+const RESPONSE_CONTENT_TYPE_CHANGES: ListSchema = {
+  node: node<ResponseContentTypesChange>()({ keys: [count('statusCode', false), text('fallback', false)] }),
+};
+
+/** A variable change is named by its variable; an enum value change by its value too. */
+const VARIABLE = node<ServerVariableChange>()({ keys: [text('variableName'), text('value', false)] });
+const VARIABLE_CHANGES = kinds<ServerVariableChange>({
+  'variable-added': VARIABLE,
+  'variable-removed': VARIABLE,
+  'variable-default-changed': VARIABLE,
+  'variable-enum-added': VARIABLE,
+  'variable-enum-removed': VARIABLE,
+  'variable-enum-value-added': VARIABLE,
+  'variable-enum-value-removed': VARIABLE,
+});
+
+const NAMED = node<Extract<Change, { name: string }>>()({ keys: [text('name')] });
+const OPERATION = node<Extract<Change, { kind: 'operation-removed' }>>()({
+  keys: [text('serviceName'), text('operationName')],
+});
+const WEBHOOK = node<Extract<Change, { kind: 'webhook-removed' }>>()({ keys: [text('name'), text('httpMethod')] });
+const SCHEME = node<Extract<Change, { schemeName: string }>>()({ keys: [text('schemeName')] });
+const DOCUMENT = node<Change>()({});
+const SERVER_REMOVED = node<Extract<Change, { kind: 'server-removed' }>>()({ keys: [text('url')] });
+
+type CallbackChange = Extract<Change, { kind: 'callback-removed' | 'callback-modified' }>;
+/**
+ * A callback is named by its own triple and by its owner: an operation
+ * (`serviceName` + `operationName`) or a webhook (`webhookName` +
+ * `webhookMethod`), then the callbacks between the owner and itself
+ * (`parents`) when it is nested.
+ */
+const CALLBACK_KEYS = [
+  text('name'),
+  text('expression'),
+  text('httpMethod'),
+  text('serviceName', false),
+  text('operationName', false),
+  text('webhookName', false),
+  text('webhookMethod', false),
+  { key: 'parents', type: 'parents', required: false },
+] as const satisfies ReadonlyArray<KeySchema & { key: KeyOf<CallbackChange> }>;
+const CALLBACK_OWNERS = [
+  ['serviceName', 'operationName'],
+  ['webhookName', 'webhookMethod'],
+] as const;
+const CALLBACK_REMOVED = node<CallbackChange>()({ keys: CALLBACK_KEYS, oneOf: CALLBACK_OWNERS });
+
+/** `model-modified`: the model's own limits, each field change and each variant change. */
+export const MODEL_MODIFIED = node<ModelModified>()({
+  keys: [text('name')],
+  flags: ['constraintsChanged'],
+  lists: { fieldChanges: FIELD_CHANGES, variantChanges: VARIANT_CHANGES },
+});
+
+/** `enum-modified`: each value change. */
+export const ENUM_MODIFIED = node<EnumModified>()({ keys: [text('name')], lists: { valueChanges: VALUE_CHANGES } });
+
+/** `server-modified`: each variable change. Also the schema of the same change under `serverChanges`. */
+export const SERVER_MODIFIED = node<ServerModified>()({
+  keys: [text('url')],
+  lists: { variableChanges: VARIABLE_CHANGES },
+});
+
+/**
+ * The server changes of an operation are the document-level kinds, so each
+ * is named, and narrowed, as the document-level change is.
+ */
+const SERVER_CHANGES = kinds<ServerChange>({
+  'base-url-changed': DOCUMENT,
+  'server-added': ADDITIVE,
+  'server-removed': SERVER_REMOVED,
+  'server-modified': SERVER_MODIFIED,
+});
+
+/**
+ * `operation-modified`: each flag that the differ can classify as breaking,
+ * and each list whose entries carry a classification. A flag that only
+ * says that a list is not empty (`serversChanged`) is not a part: the
+ * entries of the list are. A flag that is always additive (`tagsChanged`)
+ * is not a part either.
+ */
+export const OPERATION_MODIFIED = node<OperationModified>()({
+  keys: [text('serviceName'), text('operationName')],
+  flags: [
+    'responseChanged',
+    'responseStatusCodeChanged',
+    'requestBodyChanged',
+    'requestBodyRequiredChanged',
+    'requestBodyEncodingChanged',
+    'requestBodyContentTypesChanged',
+    'httpMethodChanged',
+    'pathChanged',
+    'paginatedChanged',
+    'paginationStrategyChanged',
+    'paginationParamChanged',
+    'paginationLimitParamChanged',
+    'paginationDataPathChanged',
+    'paginationPageStartChanged',
+    'paginationEndOfIterationChanged',
+    'injectIdempotencyKeyChanged',
+    'errorsChanged',
+    'fallbackResponsesChanged',
+    'securityChanged',
+  ],
+  lists: {
+    paramChanges: PARAM_CHANGES,
+    responseContentTypeChanges: RESPONSE_CONTENT_TYPE_CHANGES,
+    responseHeaderChanges: RESPONSE_HEADER_CHANGES,
+    serverChanges: SERVER_CHANGES,
+    envelopeFieldChanges: FIELD_CHANGES,
+  },
+});
+
+/**
+ * What a `webhook-modified` and a `callback-modified` change share: the
+ * payload, the accepted responses, the security and each parameter change.
+ * The report gives one flag for the payload, so the payload is one part.
+ */
+export const RECEIVED_REQUEST = node<ReceivedRequestModified>()({
+  flags: ['requestBodyChanged', 'responsesChanged', 'securityChanged'],
+  lists: { paramChanges: PARAM_CHANGES },
+});
+
+const WEBHOOK_MODIFIED: NodeSchema & { readonly breaks: true } = { ...RECEIVED_REQUEST, keys: WEBHOOK.keys };
+const CALLBACK_MODIFIED: NodeSchema & { readonly breaks: true } = {
+  ...RECEIVED_REQUEST,
+  keys: CALLBACK_KEYS,
+  oneOf: CALLBACK_OWNERS,
+};
+
+/** `true` exactly when the type of the report lets a change of kind `K` be `breaking`. */
+type Breaks<K extends Change['kind']> = 'breaking' extends Extract<Change, { kind: K }>['classification']
+  ? true
+  : false;
+
+/** The kinds that can be `breaking`: the kinds an approval can name. */
+export type BreakingChangeKind = { [K in Change['kind']]: Breaks<K> extends true ? K : never }[Change['kind']];
+
+/**
+ * The schema of each kind of change. The mapped type makes the build fail
+ * when `Change` has a kind that has no entry here, and when `breaks` is
+ * not what the type of that kind says: a kind typed `classification:
+ * 'additive'` cannot be approved, and each other kind must have an
+ * identity.
+ */
+export const CHANGE_SCHEMA: { readonly [K in Change['kind']]: NodeSchema & { readonly breaks: Breaks<K> } } = {
+  'model-added': ADDITIVE,
+  'model-removed': NAMED,
+  'model-modified': MODEL_MODIFIED,
+  'enum-added': ADDITIVE,
+  'enum-removed': NAMED,
+  'enum-modified': ENUM_MODIFIED,
+  'service-added': ADDITIVE,
+  'service-removed': NAMED,
+  'operation-added': ADDITIVE,
+  'operation-removed': OPERATION,
+  'operation-modified': OPERATION_MODIFIED,
+  'base-url-changed': DOCUMENT,
+  'server-added': ADDITIVE,
+  'server-removed': SERVER_REMOVED,
+  'server-modified': SERVER_MODIFIED,
+  'security-changed': DOCUMENT,
+  'security-scheme-added': SCHEME,
+  'security-scheme-removed': SCHEME,
+  'security-scheme-modified': SCHEME,
+  'webhook-added': ADDITIVE,
+  'webhook-removed': WEBHOOK,
+  'webhook-modified': WEBHOOK_MODIFIED,
+  'callback-added': ADDITIVE,
+  'callback-removed': CALLBACK_REMOVED,
+  'callback-modified': CALLBACK_MODIFIED,
+};
+
+/**
+ * The kinds `DiffApproval` types are the kinds that can break, no more and
+ * no fewer: the assignment fails to compile when the two sets differ.
+ */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const approvalKindsAreTheBreakingKinds: Same<DiffApproval['kind'], BreakingChangeKind> = true;
+void approvalKindsAreTheBreakingKinds;
+
+/** The schema of one entry of a list: by its `kind`, or the one schema of a list without kinds. */
+export function itemSchema(list: ListSchema, kind: string | undefined): NodeSchema | undefined {
+  if (list.kinds === undefined) return list.node;
+  return kind !== undefined && Object.hasOwn(list.kinds, kind) ? list.kinds[kind] : undefined;
+}
+
+/**
+ * The identity of `source` under `schema`: `kind` first when given, then
+ * each key of the schema that `source` carries, in the schema's order. The
+ * object is new, so its key order never depends on how `source` was
+ * written.
+ */
+export function identityOf(schema: NodeSchema, source: object, kind?: string): PartIdentity {
+  const identity: Record<string, IdentityValue> = {};
+  if (kind !== undefined) identity.kind = kind;
+  const values = source as Record<string, unknown>;
+  for (const { key, type } of schema.keys) {
+    if (!Object.hasOwn(values, key) || values[key] === undefined) continue;
+    identity[key] =
+      type === 'parents'
+        ? (values[key] as ReadonlyArray<Record<string, string>>).map(({ name, expression, httpMethod }) => ({
+            name,
+            expression,
+            httpMethod,
+          }))
+        : (values[key] as string | number);
+  }
+  return identity;
+}
+
+/** The text that names one step. Two steps are the same step exactly when their texts are equal. */
+export function stepId(step: PartStep): string {
+  return 'flag' in step ? JSON.stringify([step.flag]) : JSON.stringify([step.list, step.item]);
+}
+
+/**
+ * The text that names a path, and each path it starts with: `ids[n]` names
+ * the first `n` steps, so `ids[0]` is the change as a whole and the last
+ * entry is the part itself. A JSON text has no line break, so the join is
+ * not ambiguous.
+ */
+export function prefixIds(part: BreakingPart): string[] {
+  const ids = [''];
+  let id = '';
+  for (const step of part) {
+    id = id === '' ? stepId(step) : `${id}\n${stepId(step)}`;
+    ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * A part as an approval spells it: `{}` for the change as a whole, `{
+ * flag: true }` for a flag, and `{ list: [{ …identity, …rest }] }` for a
+ * list entry with what follows below it. A copy of this object into an
+ * approval, beside its `kind` and identity, narrows the approval to the
+ * part.
+ */
+export function partFragment(part: BreakingPart): Record<string, unknown> {
+  const [step, ...rest] = part;
+  if (step === undefined) return {};
+  if ('flag' in step) return { [step.flag]: true };
+  return { [step.list]: [{ ...step.item, ...partFragment(rest) }] };
+}
+
+/** The change as a whole: the one part of a change that has no smaller part. */
+export const WHOLE: readonly BreakingPart[] = Object.freeze([Object.freeze([])]);
+const NONE: readonly BreakingPart[] = Object.freeze([]);
+
+/** The whole change when `breaks`, no part otherwise: the parts of a kind that has no smaller part. */
+export function wholeIf(breaks: boolean): readonly BreakingPart[] {
+  return breaks ? WHOLE : NONE;
+}
+
+/** The parts each change was classified from. Weak, so a change that is released takes its entry with it. */
+const PARTS = new WeakMap<object, readonly BreakingPart[]>();
+
+/** `C` without its classification, member by member. */
+type Unclassified<C> = C extends unknown ? Omit<C, 'classification'> : never;
+
+/**
+ * `change` with the classification its parts give it, as its last key:
+ * `breaking` when there is at least one part, `additive` when there is
+ * none. The parts are recorded for the returned object, so the two cannot
+ * disagree.
+ */
+export function classified<C extends { classification: Classification }>(
+  change: Unclassified<C>,
+  parts: readonly BreakingPart[],
+): C {
+  const out = { ...change, classification: parts.length > 0 ? 'breaking' : 'additive' } as unknown as C;
+  PARTS.set(out, parts);
+  return out;
+}
+
+/** `copy`, a change built from the keys of `source`, with the parts of `source` recorded for it. */
+export function withPartsOf<C extends object>(copy: C, source: object): C {
+  const parts = PARTS.get(source);
+  if (parts) PARTS.set(copy, parts);
+  return copy;
+}
+
+/**
+ * The parts `change` was classified from: empty for an additive change. A
+ * breaking change that has no recorded parts reads as one whole part, so
+ * it stays breaking and stays approvable; the differ records parts for
+ * each change it classifies as breaking, so this only applies to an object
+ * the differ did not build.
+ */
+export function breakingPartsOf(change: { classification: Classification }): readonly BreakingPart[] {
+  return PARTS.get(change) ?? wholeIf(change.classification === 'breaking');
+}
+
+/** The parts recorded for `change`, with no fallback: `undefined` when the differ recorded none. For tests. */
+export function recordedBreakingParts(change: object): readonly BreakingPart[] | undefined {
+  return PARTS.get(change);
+}
+
+/** One part for each flag that is `true`: `flags` maps each part flag of the kind to whether it breaks. */
+export function flagParts<F extends string>(flags: Readonly<Record<F, boolean>>): BreakingPart[] {
+  const parts: BreakingPart[] = [];
+  for (const flag of Object.keys(flags) as F[]) {
+    if (flags[flag]) parts.push([{ flag }]);
+  }
+  return parts;
+}
+
+/**
+ * The parts below the entries of one list of a node: for each entry that
+ * breaks, the entry itself, or — when the entry has parts of its own, as a
+ * `server-modified` under `serverChanges` has — each of those below it.
+ */
+export function listParts<L extends string>(
+  schema: { readonly lists: Readonly<Record<L, ListSchema>> },
+  list: L,
+  items: ReadonlyArray<{ kind?: string; classification: Classification }>,
+): BreakingPart[] {
+  const parts: BreakingPart[] = [];
+  for (const entry of items) {
+    const below = breakingPartsOf(entry);
+    if (below.length === 0) continue;
+    const kind = typeof entry.kind === 'string' ? entry.kind : undefined;
+    const item = identityOf(itemSchema(schema.lists[list], kind) ?? ADDITIVE, entry, kind);
+    for (const part of below) parts.push([{ list, item }, ...part]);
+  }
+  return parts;
+}

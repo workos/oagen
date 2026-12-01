@@ -1606,3 +1606,261 @@ export interface SecuritySchemeModified {
  * lists: added, then removed, then modified, each in its document's order.
  */
 export type SecuritySchemeChange = SecuritySchemeAdded | SecuritySchemeRemoved | SecuritySchemeModified;
+
+/**
+ * The `diff` section of `oagen.config.ts`, and the third argument of
+ * `diffSpecs` (#754). Without `allow`, a diff is the same with or without
+ * the section.
+ */
+export interface DiffConfig {
+  /**
+   * The breaking changes that are accepted. Each entry names one change of
+   * the report, with a reason. `oagen diff` exits `2` when a breaking
+   * change has a part that no active entry covers, when an active entry
+   * covers nothing, and when an entry is not valid. An empty list accepts
+   * nothing, and makes the report say what an entry for each breaking
+   * change must name.
+   */
+  allow?: DiffApproval[];
+}
+
+/** What each entry of `diff.allow` carries beside the change it names. */
+export interface DiffApprovalRecord {
+  /** Why the change is accepted. Required, and not blank. */
+  reason: string;
+  /** A reference to the issue or the decision behind the approval. Not blank when present. */
+  issue?: string;
+  /**
+   * `false` keeps the entry as a record without its effect: its shape is
+   * checked, it approves nothing, and it is never reported as unmatched.
+   * Default `true`.
+   */
+  approved?: boolean;
+  /**
+   * The version of the old document the entry applies to: `DiffReport.oldVersion`,
+   * the document's `info.version`, compared as written. An entry whose
+   * version is not that of the document approves nothing, so the run fails
+   * until the entry is removed.
+   */
+  oldVersion?: string;
+  /** The version of the new document the entry applies to (`DiffReport.newVersion`), as `oldVersion`. */
+  newVersion?: string;
+}
+
+/**
+ * One accepted breaking change of an `oagen diff` report (#754): the
+ * `kind` of the change, the keys that name a change of that kind, spelled
+ * as the report spells them, and optionally the parts of the change the
+ * entry accepts.
+ *
+ * Matching is exact. A string is compared as written, with no pattern, no
+ * wildcard and no case folding, and a key the change does not carry must
+ * be absent from the entry. One entry thus names one change. The report
+ * can carry two changes that share kind and keys only for a server URL
+ * template a document declares twice (`server-removed`, `server-modified`);
+ * an entry covers each of them.
+ *
+ * An entry that names no part covers every part of its change that breaks.
+ * An entry that names parts covers those parts only: a flag (`{
+ * responseStatusCodeChanged: true }`), or an entry of a list named by its
+ * own `kind` and name keys (`{ paramChanges: [{ kind: 'param-removed',
+ * paramName: 'limit', paramLocation: 'query' }] }`). A nested entry covers
+ * each entry of the list that carries its kind and keys. A change is
+ * approved only when an active entry covers each part of it that breaks,
+ * so an entry for a status code move does not accept a parameter removed
+ * later on the same operation. Each part an active entry names must cover
+ * a part that breaks in this report; if not, the run fails.
+ *
+ * A kind the differ always classifies as `additive` has no entry type, and
+ * a key or a part that is not known for the kind is an error: a typo never
+ * widens an approval.
+ */
+export type DiffApproval = DiffApprovalRecord & DiffApprovalTarget;
+
+/** The change a `DiffApproval` names, and the parts of it the entry accepts. */
+export type DiffApprovalTarget =
+  | { kind: 'model-removed' | 'enum-removed' | 'service-removed'; name: string }
+  | ({ kind: 'model-modified'; name: string } & ModelModifiedParts)
+  | ({ kind: 'enum-modified'; name: string } & EnumModifiedParts)
+  | { kind: 'operation-removed'; serviceName: string; operationName: string }
+  | ({ kind: 'operation-modified'; serviceName: string; operationName: string } & OperationModifiedParts)
+  | { kind: 'webhook-removed'; name: string; httpMethod: string }
+  | ({ kind: 'webhook-modified'; name: string; httpMethod: string } & ReceivedRequestParts)
+  | ({ kind: 'callback-removed'; name: string; expression: string; httpMethod: string } & CallbackSite)
+  | ({ kind: 'callback-modified'; name: string; expression: string; httpMethod: string } & CallbackSite &
+      ReceivedRequestParts)
+  /** Reported one time for each diff, so the kind names it. */
+  | { kind: 'base-url-changed' }
+  | { kind: 'server-removed'; url: string }
+  | ({ kind: 'server-modified'; url: string } & ServerModifiedParts)
+  /** The document's `security`, reported one time for each diff. */
+  | { kind: 'security-changed' }
+  | { kind: 'security-scheme-added' | 'security-scheme-removed' | 'security-scheme-modified'; schemeName: string };
+
+/** The parts of a `model-modified` change an entry can name. */
+export interface ModelModifiedParts {
+  /** The model's own limits (`ModelModified.constraintsChanged`). */
+  constraintsChanged?: true;
+  fieldChanges?: FieldChangeApproval[];
+  variantChanges?: VariantChangeApproval[];
+}
+
+/** The parts of an `enum-modified` change an entry can name. */
+export interface EnumModifiedParts {
+  valueChanges?: EnumValueChangeApproval[];
+}
+
+/**
+ * The parts of an `operation-modified` change an entry can name: each flag
+ * the differ can classify as breaking, and each list whose entries carry a
+ * classification. `serversChanged`, `responseHeadersChanged` and
+ * `responseContentTypesChanged` only say that their list is not empty, so
+ * an entry names the entries of the list. `tagsChanged`,
+ * `deprecatedChanged` and `extensionsChanged` are always additive.
+ */
+export interface OperationModifiedParts {
+  responseChanged?: true;
+  responseStatusCodeChanged?: true;
+  requestBodyChanged?: true;
+  requestBodyRequiredChanged?: true;
+  requestBodyEncodingChanged?: true;
+  /** The request body media types (`requestBodyContentTypeChange`), as one part. */
+  requestBodyContentTypesChanged?: true;
+  httpMethodChanged?: true;
+  pathChanged?: true;
+  paginatedChanged?: true;
+  paginationStrategyChanged?: true;
+  paginationParamChanged?: true;
+  paginationLimitParamChanged?: true;
+  paginationDataPathChanged?: true;
+  paginationPageStartChanged?: true;
+  paginationEndOfIterationChanged?: true;
+  injectIdempotencyKeyChanged?: true;
+  /** The error responses, as one part: the report does not list them one by one. */
+  errorsChanged?: true;
+  /** The `default` and range responses, as one part. */
+  fallbackResponsesChanged?: true;
+  securityChanged?: true;
+  paramChanges?: ParamChangeApproval[];
+  responseContentTypeChanges?: ResponseContentTypesChangeApproval[];
+  responseHeaderChanges?: ResponseHeaderChangeApproval[];
+  serverChanges?: ServerChangeApproval[];
+  envelopeFieldChanges?: FieldChangeApproval[];
+}
+
+/**
+ * The parts of a `webhook-modified` or a `callback-modified` change an
+ * entry can name. The report gives the payload one flag, so
+ * `requestBodyChanged` is one part: the payload's type, encoding,
+ * requiredness and media types together.
+ */
+export interface ReceivedRequestParts {
+  requestBodyChanged?: true;
+  responsesChanged?: true;
+  securityChanged?: true;
+  paramChanges?: ParamChangeApproval[];
+}
+
+/** The parts of a `server-modified` change an entry can name. */
+export interface ServerModifiedParts {
+  variableChanges?: ServerVariableChangeApproval[];
+}
+
+/** A `fieldChanges` or `envelopeFieldChanges` entry, named by its kind and field. */
+export type FieldChangeApproval = Pick<FieldChange, 'kind' | 'fieldName'>;
+/** A `variantChanges` entry, named by its kind and its `variant` label. */
+export type VariantChangeApproval = Pick<VariantChange, 'kind' | 'variant'>;
+/** A `valueChanges` entry, named by its kind and value name. */
+export type EnumValueChangeApproval = Pick<EnumValueChange, 'kind' | 'valueName'>;
+/** A `paramChanges` entry, named by its kind, name and location together. */
+export type ParamChangeApproval = Required<Pick<ParamChange, 'kind' | 'paramName' | 'paramLocation'>>;
+/** A `responseHeaderChanges` entry, named by its kind, header and response entry (`statusCode` or `fallback`). */
+export type ResponseHeaderChangeApproval = Pick<
+  ResponseHeaderChange,
+  'kind' | 'headerName' | 'statusCode' | 'fallback'
+>;
+/** A `responseContentTypeChanges` entry, named by its response entry (`statusCode` or `fallback`). */
+export type ResponseContentTypesChangeApproval = Pick<ResponseContentTypesChange, 'statusCode' | 'fallback'>;
+/** A `variableChanges` entry, named by its kind and variable, and by its `value` when the kind carries one. */
+export type ServerVariableChangeApproval = Pick<ServerVariableChange, 'kind' | 'variableName' | 'value'>;
+/** A `serverChanges` entry of an operation, named and narrowed as the document-level change of its kind is. */
+export type ServerChangeApproval =
+  | { kind: 'base-url-changed' }
+  | { kind: 'server-removed'; url: string }
+  | ({ kind: 'server-modified'; url: string } & ServerModifiedParts);
+
+/**
+ * What `diffSpecs` returns when `diff.allow` is given (#754): the report,
+ * with an `approval` on each breaking change, the approved and unapproved
+ * counts beside `summary.breaking`, and what is wrong with the entries.
+ * `changes` are otherwise the same, and `summary.breaking` still counts
+ * each breaking change, approved or not.
+ */
+export interface DiffReportWithApprovals extends Omit<DiffReport, 'changes' | 'summary'> {
+  changes: ReviewedChange[];
+  summary: DiffReport['summary'] & {
+    /** The breaking changes each breaking part of which an active entry covers. */
+    approvedBreaking: number;
+    /** The breaking changes that have at least one part no active entry covers. */
+    unapprovedBreaking: number;
+  };
+  approvals: DiffApprovals;
+}
+
+/** A change of a report with approvals: a breaking change carries `approval`, an additive one does not. */
+export type ReviewedChange = Change & { approval?: ChangeApproval };
+
+/** Whether a breaking change is approved, and by which entries. */
+export interface ChangeApproval {
+  /** `true` when an active entry covers each entry of `parts`. */
+  approved: boolean;
+  /**
+   * The `kind` of the change and the keys that name it: the start of an
+   * entry for this change. Add a `reason` to approve the change as a whole.
+   */
+  entry: Record<string, unknown>;
+  /** Each part of the change that breaks, one time each. Never empty. */
+  parts: BreakingPartApproval[];
+}
+
+/** One part of a breaking change, and the entries that cover it. */
+export interface BreakingPartApproval {
+  /**
+   * The part, as an entry names it: `{ responseStatusCodeChanged: true }`,
+   * `{ paramChanges: [{ kind: 'param-removed', paramName: 'limit',
+   * paramLocation: 'query' }] }`, or `{}` for a change that has no smaller
+   * part. Copy its keys into `entry` to narrow an approval to this part.
+   */
+  part: Record<string, unknown>;
+  approved: boolean;
+  /** The active entries that cover the part, by their position in `diff.allow`. */
+  approvedBy: Array<{ index: number; reason: string; issue?: string }>;
+}
+
+/** What is wrong with the entries of `diff.allow`, and which are records only. */
+export interface DiffApprovals {
+  /** Each active entry, or named part of one, that covers no breaking part of this report. */
+  unmatched: UnmatchedDiffApproval[];
+  /** Each entry that is not valid, and a `diff` section or an `allow` list that is not. */
+  invalid: InvalidDiffApproval[];
+  /** The positions of the entries with `approved: false`. */
+  inactive: number[];
+}
+
+/** An active entry, or one part it names, that approves nothing. */
+export interface UnmatchedDiffApproval {
+  /** The position of the entry in `diff.allow`. */
+  index: number;
+  /** The `kind` and the keys the entry names. */
+  entry: Record<string, unknown>;
+  /** The named part that covers nothing, when the entry itself matches a breaking change. */
+  part?: Record<string, unknown>;
+  /** Why the entry approves nothing. */
+  why: string;
+}
+
+/** An entry that is not valid. `index` is absent when the section or the list itself is not valid. */
+export interface InvalidDiffApproval {
+  index?: number;
+  errors: string[];
+}
