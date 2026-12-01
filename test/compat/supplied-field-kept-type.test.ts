@@ -1115,6 +1115,28 @@ describe('#787 on snapshots written by hand', () => {
         'Annotated[str, Field(alias="HomeB")]',
       ],
       ['the type swapped and a value with it', 'Home | Literal["Home"]', 'HomeB | Literal["HomeB"]'],
+      // A value can contain each character: its brackets open and close nothing.
+      ['a value after a value with a closing bracket', 'Literal["a]", "Home"]', 'Literal["a]", "HomeB"]'],
+      ['a value after a value with a closing parenthesis', "Literal['a)', 'Home']", "Literal['a)', 'HomeB']"],
+      ['a value after a value with an opening bracket', 'Literal["a[", "Home"]', 'Literal["a[", "HomeB"]'],
+      ['a value after a value with an escaped quote', 'Literal["a\\"]", "Home"]', 'Literal["a\\"]", "HomeB"]'],
+      [
+        'metadata after metadata with a closing bracket',
+        'Annotated[str, "a]", "Home"]',
+        'Annotated[str, "a]", "HomeB"]',
+      ],
+      ['a line break before the bracket of a Literal', 'Literal\n["Home"]', 'Literal\n["HomeB"]'],
+      ['a tab before the bracket of a Literal', 'Literal\t["Home"]', 'Literal\t["HomeB"]'],
+      ['a value on a line of its own', 'Literal[\n    "Home",\n]', 'Literal[\n    "HomeB",\n]'],
+      ['a value in parentheses', 'Literal[("Home")]', 'Literal[("HomeB")]'],
+      ['a Literal in a Literal', 'Literal[Literal["Home"], "x"]', 'Literal[Literal["HomeB"], "x"]'],
+      ['a Literal in the type of Annotated', 'Annotated[Literal["Home"], "doc"]', 'Annotated[Literal["HomeB"], "doc"]'],
+      [
+        'a Literal in an annotation that is quoted as a whole',
+        '"Literal[\'Home\'] | None"',
+        '"Literal[\'HomeB\'] | None"',
+      ],
+      ['a value of bytes', 'Literal[b"Home"]', 'Literal[b"HomeB"]'],
     ])('%s: `%s` → `%s` is breaking for the writer and for the reader', (_title, before, after) => {
       expect(suppliedAndRead(before, after, homes)).toEqual(['breaking', 'breaking']);
     });
@@ -1136,8 +1158,84 @@ describe('#787 on snapshots written by hand', () => {
       ['a type beside a Literal that keeps its value', 'Home | Literal["Home"]', 'HomeB | Literal["Home"]'],
       ['a type in a dict with a Literal key', 'dict[Literal["Home"], Home]', 'dict[Literal["Home"], HomeB]'],
       ['a type after a Literal in a tuple', 'tuple[Literal["a"], Home]', 'tuple[Literal["a"], HomeB]'],
+      ['a type after a value with a closing bracket', 'dict[Literal["a]"], Home]', 'dict[Literal["a]"], HomeB]'],
+      [
+        'a type before metadata with a closing bracket',
+        'Annotated[Home, "a]"] | None',
+        'Annotated[HomeB, "a]"] | None',
+      ],
+      ['a type on a line of its own', 'Optional[\n    Home\n]', 'Optional[\n    HomeB\n]'],
+      ['an annotation with brackets that is quoted as a whole', '"list[Home] | None"', '"list[HomeB] | None"'],
+      ['a typing form in an annotation that is quoted as a whole', '"Optional[Home]"', '"Optional[HomeB]"'],
+      ['a forward reference in an annotation that is quoted as a whole', '"\'Home\' | None"', '"\'HomeB\' | None"'],
+      ['a forward reference after a Literal', 'Literal["a"] | "Home"', 'Literal["a"] | "HomeB"'],
     ])('%s: `%s` → `%s` is a swap of the name', (_title, before, after) => {
       expect(suppliedAndRead(before, after, homes)).toEqual([FORK, FORK]);
+    });
+
+    it('holds for each value form in each place of a type, as Python 3.14.7 says of the same pairs', () => {
+      // `S/work/787/oracle/values-gen.py` evaluates these pairs: `new` with `HomeB` read as `Home`
+      // is `==` to `old` for each name in the place of a type, and for no name in a value.
+      const TYPES = ['$', '"$"', "'$'"];
+      const VALUES = [
+        'Literal["$"]',
+        "Literal['$']",
+        'Literal["$", "y"]',
+        'Literal["y", "$"]',
+        'Literal["a]", "$"]',
+        "Literal['a)', '$']",
+        'Literal["a, b", "$"]',
+        'Literal["a[", "$"]',
+        'Literal[b"$"]',
+        'Literal[("$")]',
+        'Literal[Literal["$"], "y"]',
+        'Literal ["$"]',
+        'typing.Literal["$"]',
+        'typing_extensions.Literal["$"]',
+        't.Literal["$"]',
+        'Annotated[str, "$"]',
+        'Annotated[str, "doc", "$"]',
+        'Annotated[str, "a]", "$"]',
+        'Annotated[str, Field(alias="$")]',
+        'Annotated[int, Field(gt=0), "$"]',
+        'typing.Annotated[str, "$"]',
+      ];
+      const WRAPPERS = [
+        '#',
+        'Optional[#]',
+        'list[#]',
+        'List[#]',
+        'dict[str, #]',
+        '# | None',
+        'None | #',
+        'Union[#, int]',
+        'tuple[#, int]',
+        "Annotated[#, 'doc']",
+        'Annotated[#, Field(gt=0)]',
+        'Callable[[#], None]',
+        '(# | int) | None',
+        'typing.Optional[#]',
+      ];
+      const lines = (atom: string, wrapper: string) => {
+        const text = (name: string) => wrapper.replace('#', atom.replace('$', name));
+        return suppliedAndRead(text('Home'), text('HomeB'), homes);
+      };
+      for (const wrapper of WRAPPERS) {
+        for (const atom of TYPES) expect(lines(atom, wrapper), `${wrapper} with ${atom}`).toEqual([FORK, FORK]);
+        for (const atom of VALUES) {
+          expect(lines(atom, wrapper), `${wrapper} with ${atom}`).toEqual(['breaking', 'breaking']);
+        }
+      }
+      expect(WRAPPERS.length * (TYPES.length + VALUES.length)).toBe(336);
+    });
+
+    it('takes a Literal with one more value as a wider type for the writer, and as a different type for the reader', () => {
+      expect(suppliedAndRead('Literal["Home"]', 'Literal["HomeB"] | Literal["Home"]', homes)).toEqual([
+        FORK,
+        'breaking',
+      ]);
+      expect(suppliedAndRead('Literal["Home"]', 'Literal["Home", "HomeB"]', homes)).toEqual([FORK, 'breaking']);
+      expect(suppliedAndRead('Literal["Home", "HomeB"]', 'Literal["HomeB"]', homes)).toEqual(['breaking', 'breaking']);
     });
 
     it('reads a string literal as a name only where the language reads the quoted text as the text', () => {
