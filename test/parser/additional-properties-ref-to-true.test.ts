@@ -700,19 +700,28 @@ describe.each(VERSIONS)('#767 `additionalProperties` written as a `$ref`, OpenAP
   it('reads a keyword written beside a `$ref` on the way by the document’s version, at every position', async () => {
     // OAS 3.1 applies a keyword beside a `$ref` with it, so the `$ref` is a schema with a keyword and stays the
     // reference it was: it reads as a `$ref` to a component that only annotates does (`Note`), whichever key
-    // stands beside it and whatever the `$ref` leads to. OAS 3.0 reads nothing beside a `$ref`, so there it is
-    // the schema it names, read as that schema written in its place.
+    // that only annotates stands beside it and whatever the `$ref` leads to. OAS 3.0 reads nothing beside a
+    // `$ref`, so there it is the schema it names, read as that schema written in its place.
+    // A `type` beside the `$ref` says what an instance is, and `true` and `{}` say nothing of it, so on OAS 3.1
+    // that form is the `type` (workos/oagen#790: it read as the `$ref` to `Note` does, the values `unknown`):
+    // `{ $ref: Named, type: 'integer' }` reads as `{ type: 'integer', allOf: [{ $ref: Named }] }` and as `{
+    // type: 'integer' }` do.
     const later = openapi !== '3.0.3';
+    const typedForm = 'a `type` beside the `$ref`';
     for (const [value, forms] of [
       [true, BESIDE],
       [{}, [BESIDE[0]!, BESIDE[2]!, BESIDE[7]!, BESIDE[9]!]],
     ] as const) {
       for (const [position, build] of table) {
-        const expected = await read(withSchemas(build(later ? ref('Note') : value), naming(value)));
+        const annotated = await read(withSchemas(build(later ? ref('Note') : value), naming(value)));
+        const typed = await read(withSchemas(build({ type: 'integer' }), naming(value)));
+        const twin = await read(withSchemas(build({ type: 'integer', allOf: [ref('Named')] }), naming(value)));
         for (const [form, written_, pointer] of forms) {
           const label = `${position}: ${form}, to ${JSON.stringify(value)}`;
+          const expected = later && form === typedForm ? typed : annotated;
           const reading = await read(withSchemas(build(written_), naming(value)));
           expect(reading.spec, label).toEqual(expected.spec);
+          if (later && form === typedForm) expect(reading.spec, label).toEqual(twin.spec);
           // A JSON Pointer that is typed is settled, and reported where it lands on no schema, as any pointer is.
           if (!(later && pointer)) expect(reading.warnings, label).toEqual(expected.warnings);
           expect(danglingReferences(reading.spec), label).toEqual([]);
@@ -1014,11 +1023,12 @@ describe('#767 a keyword written beside the `$ref` (review of #777)', () => {
         lines.push(`${openapi} ${label}: ${render(reading.spec)}`);
       }
     }
-    // The reviewer's rows. On OAS 3.1.0 every `$ref` with a key beside it reads as `{ description }` and
-    // `{ $ref: Note }` do, as on the base; before the review it read as `{ $ref: Any }` does (`Pet { name?:
-    // string, tags?: map<string> }`). A `type` beside the `$ref` keeps the field too; that the reference is
-    // then typed `unknown`, not `integer`, is the type builder's reading of a `$ref`, on the base and here.
-    // On OAS 3.0.3 nothing beside a `$ref` is read, so each is the `true` or the `{}` it names.
+    // The reviewer's rows. On OAS 3.1.0 every `$ref` with a key beside it that only annotates reads as `{
+    // description }` and `{ $ref: Note }` do, as on the base; before the review it read as `{ $ref: Any }` does
+    // (`Pet { name?: string, tags?: map<string> }`). A `type` beside the `$ref` keeps the field too, and types
+    // it: `{ $ref: Any, type: 'integer' }` is `{ type: 'integer' }` there (workos/oagen#790: the reference was
+    // typed `unknown`, `map<unknown>`, the type builder reading every schema that writes a `$ref` as the
+    // reference alone). On OAS 3.0.3 nothing beside a `$ref` is read, so each is the `true` or the `{}` it names.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "3.1.0 { description }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
       3.1.0 { $ref: Note }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
@@ -1029,7 +1039,7 @@ describe('#767 a keyword written beside the `$ref` (review of #777)', () => {
       3.1.0 { $ref: Any, $comment }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
       3.1.0 { $ref: Empty, description }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
       3.1.0 { type: integer }: Pet { name?: string, tags?: map<integer>, additionalProperties?: map<integer> }
-      3.1.0 { $ref: Any, type: integer }: Pet { name?: string, tags?: map<unknown>, additionalProperties?: map<unknown> }
+      3.1.0 { $ref: Any, type: integer }: Pet { name?: string, tags?: map<integer>, additionalProperties?: map<integer> }
       3.1.0 { $ref: Any }: Pet { name?: string, tags?: map<string> }
       3.1.0 { $ref: Empty }: Pet { name?: string, tags?: map<unknown> }
       3.1.0 { $ref: Never, description }: Pet { name?: string, tags?: map<string> }

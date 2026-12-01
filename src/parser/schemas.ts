@@ -84,12 +84,18 @@ let activeComponentSchemas: Record<string, SchemaObject> | undefined;
  * its version (`siblingDocsMode`, the one reading of it): with the `$ref`
  * in an OAS 3.1 document, where JSON Schema 2020-12 applies the keywords
  * beside a `$ref` too, and not at all in an OAS 3.0 one, where a Reference
- * Object has no field but `$ref`. Asked by `namedSchema`. Set by
+ * Object has no field but `$ref`. Asked by `namedSchema`, and by
+ * `saysWhatInstanceIs` (`documentRefSiblings`). Set by
  * `extractSchemas` from the document it is handed, cleared with the name
  * transform; outside a parse it is the reading of a version not
  * recognised, which is 3.1's.
  */
 let activeRefSiblings: SiblingDocs = siblingDocsMode(undefined);
+
+/** How the document being read takes what is written beside a `$ref` (`activeRefSiblings`), for a reader outside this module. */
+export function documentRefSiblings(): SiblingDocs {
+  return activeRefSiblings;
+}
 
 /**
  * The schema a `$ref` points at, from `componentSchemas` when given, else
@@ -2449,7 +2455,11 @@ export function isDeclaredProperty(
  * (#767): `extractModel` for a component's catch-all field,
  * `mapValueSchema` for the schema a map's values are typed from, and the
  * JSON Pointer walk that mirrors both (`pointerSteps`). A `$ref` anywhere
- * else is a reference, typed as one (`schemaToTypeRef`).
+ * else is a reference, typed as one (`schemaToTypeRef`). A `$ref` beside a
+ * keyword that says what an instance is (`{ $ref: Any, type: 'integer' }`)
+ * does not come here in an OAS 3.1 document: it is written as an `allOf`
+ * before the readers run (`refSiblingsAsAllOf`; workos/oagen#790), and is
+ * the `integer` its `type` says.
  */
 export function namedSchema(
   schema: unknown,
@@ -4904,6 +4914,14 @@ export type InlineSchemaKind = 'ref' | 'allOf' | 'union' | 'const' | 'enum' | 'a
  * this, so a schema carrying both `items` and `oneOf` is a union to all of
  * them and the models extracted are exactly the ones the type references.
  * Call it on a schema whose nullable wrappers are already removed.
+ *
+ * A schema that writes a `$ref` is the reference to every reader, whatever
+ * stands beside it. The one `$ref` that is read with the keywords beside
+ * it — in an OAS 3.1 document, a `$ref` to a schema that says nothing of
+ * what an instance is, beside a keyword that says what one is — never
+ * comes here as a `$ref`: `parseSpec` writes it as the `allOf` it is one
+ * schema with before any reader runs (`refSiblingsAsAllOf`;
+ * workos/oagen#790), so it is `allOf` here and to every site.
  */
 export function classifyInlineSchema(schema: SchemaObject): InlineSchemaKind {
   if (schema.$ref) return 'ref';

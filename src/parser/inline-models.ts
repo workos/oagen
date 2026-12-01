@@ -24,6 +24,7 @@ import {
   carryTypeListMarks,
   handedPastRef,
   documentComponentSchemas,
+  documentRefSiblings,
   declaredComponentProperty,
   declareUnder,
   landingOrigin,
@@ -98,6 +99,7 @@ import {
 } from './schema-refs.js';
 import { componentResponseBodySchema } from './operations.js';
 import { readSchemaSites, type SiteDirection } from './schema-sites.js';
+import type { SiblingDocs } from './reference-objects.js';
 
 /**
  * Whether `baseName` already carries `cleanParent` as its leading part and
@@ -4567,16 +4569,46 @@ function openedNullableUnion(
  * admits every instance, as `{}` does), or anything else a document
  * writes where a schema goes.
  *
+ * A `$ref` with keywords beside it says what an instance is by what it
+ * names, and, in a document that reads what stands beside a `$ref`
+ * (`siblings`: an OAS 3.1 one), by those keywords too (`saysBesideRef`;
+ * workos/oagen#790): `{ $ref: When, type: 'string' }` over `When: {
+ * format: 'date-time' }` says what an instance is there, as the `{ type:
+ * 'string', allOf: [{ $ref: When }] }` it is one schema with does. In an
+ * OAS 3.0 document nothing beside a `$ref` is read, and it says what `When`
+ * says: nothing.
+ *
  * What a schema says does not turn on the path it is reached by — one
  * that reaches itself says what an instance is from wherever it is read —
  * so each schema is read once per document (`instanceVerdicts`), and a
  * component many members name is answered for all of them.
  */
-export function saysWhatInstanceIs(schema: SchemaObject, componentSchemas?: Record<string, SchemaObject>): boolean {
-  // The answers are kept for the document's own components, and for this
-  // one reading where the caller resolves against a map of its own.
-  const kept = componentSchemas === undefined || componentSchemas === documentComponentSchemas();
+export function saysWhatInstanceIs(
+  schema: SchemaObject,
+  componentSchemas?: Record<string, SchemaObject>,
+  siblings: SiblingDocs = documentRefSiblings(),
+): boolean {
+  // The answers are kept for the document's own components and its own
+  // reading of a `$ref`, and for this one reading where the caller resolves
+  // against a map, or reads by a version, of its own.
+  const kept =
+    (componentSchemas === undefined || componentSchemas === documentComponentSchemas()) &&
+    siblings === documentRefSiblings();
   const verdicts = kept ? instanceVerdicts : new WeakMap<SchemaObject, boolean>();
+  return instanceReader(componentSchemas, siblings, verdicts)(schema);
+}
+
+/**
+ * `saysWhatInstanceIs` for one map of components and one reading of what
+ * stands beside a `$ref`, its answers kept in `verdicts`: the walk, which a
+ * reader that asks many schemas of one document makes with one memo
+ * (`refSiblingsAsAllOf`).
+ */
+function instanceReader(
+  componentSchemas: Record<string, SchemaObject> | undefined,
+  siblings: SiblingDocs,
+  verdicts: WeakMap<SchemaObject, boolean>,
+): (schema: SchemaObject) => boolean {
   const path = new Set<SchemaObject>();
   const says = (s: SchemaObject): boolean => {
     if (!isSchemaObject(s)) return false;
@@ -4587,7 +4619,7 @@ export function saysWhatInstanceIs(schema: SchemaObject, componentSchemas?: Reco
     let verdict: boolean;
     if (s.$ref !== undefined) {
       const target = componentSchemaOf(s.$ref, componentSchemas);
-      verdict = target === undefined || says(target);
+      verdict = target === undefined || says(target) || saysBesideRef(s, componentSchemas, siblings, says);
     } else {
       const members: readonly SchemaObject[] = Array.isArray(s.allOf) ? s.allOf : [];
       verdict = typesReadably(s) || members.some(says);
@@ -4596,7 +4628,7 @@ export function saysWhatInstanceIs(schema: SchemaObject, componentSchemas?: Reco
     verdicts.set(s, verdict);
     return verdict;
   };
-  return says(schema);
+  return says;
 }
 
 /**
@@ -4665,21 +4697,27 @@ let instanceVerdicts = new WeakMap<SchemaObject, boolean>();
  * does. So is an `allOf` written on a schema that writes a `$ref`, of
  * whatever value (`{ $ref: false, allOf: [...] }`): neither that schema
  * nor a member written inline is asked there, since such a schema is read
- * as its `$ref` and nothing of its `allOf` is read with it (#618). An
- * `allOf` that holds no list holds no such schema. A site handed the
- * members alone passes no `owner`, and they answer for themselves.
+ * as its `$ref` and nothing of its `allOf` is read with it (#618). (The
+ * `$ref` an OAS 3.1 document reads with the keywords beside it is written
+ * as the first member of that `allOf` before any reader runs,
+ * `refSiblingsAsAllOf`, so no reader hands such a schema in.) An `allOf`
+ * that holds no list holds no such schema. A site handed the members
+ * alone passes no `owner`, and they answer for themselves. `says` is the
+ * reading a member is asked by, `saysWhatInstanceIs` unless the question
+ * is part of that reading itself (`saysBesideRef`).
  */
 function allOfSaysWhatInstanceIs(
   members: readonly SchemaObject[],
   componentSchemas: Record<string, SchemaObject> | undefined,
   owner: SchemaObject | undefined,
+  says: (schema: SchemaObject) => boolean = (schema) => saysWhatInstanceIs(schema, componentSchemas),
 ): boolean {
   if (!Array.isArray(members)) return false;
   const seen = new Set<SchemaObject>();
   const names = (s: SchemaObject): boolean => {
     if (!isSchemaObject(s) || seen.has(s)) return false;
     seen.add(s);
-    if (s.$ref !== undefined) return saysWhatInstanceIs(s, componentSchemas);
+    if (s.$ref !== undefined) return says(s);
     const under = [s.allOf, s.oneOf, s.anyOf].flatMap((list): SchemaObject[] => (Array.isArray(list) ? list : []));
     return under.some(names);
   };
@@ -4687,8 +4725,8 @@ function allOfSaysWhatInstanceIs(
   // Beside a `$ref` on the schema nothing is asked: not the schema, and
   // not a member written inline (#618).
   if (owner !== undefined && (!isSchemaObject(owner) || owner.$ref !== undefined)) return false;
-  const says = saysBesideAllOf(owner) || members.some((member) => saysWhatInstanceIs(member, componentSchemas));
-  return says && members.every(readsAsWritten) && (owner === undefined || readsAsWritten(owner));
+  const said = saysBesideAllOf(owner) || members.some(says);
+  return said && members.every(readsAsWritten) && (owner === undefined || readsAsWritten(owner));
 }
 
 /** `isReadableSchema`, kept per schema: the document owns it, and every reader of an `allOf` asks (`allOfSaysWhatInstanceIs`). */
@@ -4710,11 +4748,209 @@ let readableSchemas = new WeakMap<SchemaObject, boolean>();
  * ['a', 'b'], allOf: [...] }`. Its `allOf` is not asked, the members
  * answering for themselves (`allOfSaysWhatInstanceIs`, which also asks
  * whether the readers can read it as written). A schema that is a `$ref`
- * is asked nothing, since nothing beside a `$ref` is read (#618). No
+ * is asked nothing here: it is read as the reference (#618), and what an
+ * OAS 3.1 document reads beside a `$ref` is asked by `saysBesideRef`. No
  * schema says nothing.
  */
 function saysBesideAllOf(owner: SchemaObject | undefined): boolean {
   return owner !== undefined && isSchemaObject(owner) && owner.$ref === undefined && typesReadably(owner);
+}
+
+/**
+ * Whether `schema`, a `$ref` with keywords beside it, says what an
+ * instance is by those keywords, in a document that reads them
+ * (`siblings`: `'override'`, an OAS 3.1 document, where `$ref` is an
+ * applicator and the keywords beside it apply with it; JSON Schema
+ * 2020-12 §8.2.3.1). `{ $ref: R, ...K }` is one schema with `{ ...K,
+ * allOf: [{ $ref: R }, ...K.allOf] }`, so it is asked what that `allOf`
+ * is asked (`allOfSaysWhatInstanceIs`): whether `K` says what an instance
+ * is by a keyword of its own — a `type`, a type list, `items`, an `enum`,
+ * a `const`, `properties`, a map, a `oneOf`/`anyOf` that types it — or a
+ * member of the `allOf` it writes beside the `$ref` does, where the
+ * readers can read `K` and those members as written. `says` is the
+ * reading the answer is part of (`instanceReader`).
+ *
+ * A `$ref` that leads to `false` says nothing whatever stands beside it:
+ * `false` admits no instance, and no keyword beside it makes it admit one
+ * (`isDeclaredProperty`; #746). Not asked in an OAS 3.0 document, where
+ * nothing beside a `$ref` applies.
+ */
+function saysBesideRef(
+  schema: SchemaObject,
+  componentSchemas: Record<string, SchemaObject> | undefined,
+  siblings: SiblingDocs,
+  says: (schema: SchemaObject) => boolean,
+): boolean {
+  if (siblings !== 'override' || typeof schema.$ref !== 'string') return false;
+  const { $ref, ...owner } = schema;
+  // The `$ref` alone says what it names says, which the caller has asked.
+  if (Object.keys(owner).length === 0) return false;
+  if (!isDeclaredProperty(schema, componentSchemas)) return false;
+  const members: SchemaObject[] = [{ $ref }, ...(Array.isArray(owner.allOf) ? owner.allOf : [])];
+  return allOfSaysWhatInstanceIs(members, componentSchemas, owner, says);
+}
+
+/**
+ * Whether `schema` is a `$ref` the document reads as a member of an
+ * `allOf` written on the keywords beside it (workos/oagen#790): `{ $ref:
+ * When, type: 'string' }` over `When: { format: 'date-time', description:
+ * 'When to remind.' }` as `{ type: 'string', allOf: [{ $ref: When }] }`.
+ * Every clause holds for such a `$ref`:
+ *
+ * 1. the document reads what stands beside a `$ref` (`siblings` is
+ *    `'override'`: OAS 3.1; in OAS 3.0 the keywords beside a Reference
+ *    Object are ignored, and the schema stays the reference);
+ * 2. the `$ref` is a string that names a schema of the document
+ *    (`componentSchemaOf`: a component, or the schema a JSON Pointer lands
+ *    on);
+ * 3. it does not lead to `false`, which stays the `false` it is whatever
+ *    stands beside it (`isDeclaredProperty`; #746);
+ * 4. what it names says nothing of what an instance is
+ *    (`saysWhatInstanceIs`: a component that only annotates or limits,
+ *    `{}`, `true`, an alias of one). A `$ref` to a schema that says what
+ *    an instance is keeps precedence over a `type` beside it, as before:
+ *    `{ $ref: Text, type: 'integer' }` is `Text`;
+ * 5. what stands beside it says what an instance is, and the readers can
+ *    read it as written (`saysBesideRef`, the test part A makes of the
+ *    schema an `allOf` is written on). Beside annotations, limits or a
+ *    `format` alone the schema stays the reference, documented and
+ *    limited by them (#569).
+ *
+ * `says` is the reading the fourth and fifth clause are part of; a reader
+ * that asks one schema passes none.
+ */
+export function refReadAsAllOfMember(
+  schema: unknown,
+  componentSchemas?: Record<string, SchemaObject>,
+  siblings: SiblingDocs = documentRefSiblings(),
+  says: (schema: SchemaObject) => boolean = (s) => saysWhatInstanceIs(s, componentSchemas, siblings),
+): boolean {
+  if (siblings !== 'override' || !isSchemaObject(schema) || typeof schema.$ref !== 'string') return false;
+  const target = componentSchemaOf(schema.$ref, componentSchemas);
+  return target !== undefined && !says(target) && saysBesideRef(schema, componentSchemas, siblings, says);
+}
+
+/**
+ * The document with every `$ref` that is read as a member of an `allOf`
+ * (`refReadAsAllOfMember`) written as that `allOf`: `{ $ref: R, ...K }`
+ * as `{ ...K, allOf: [{ $ref: R }, ...K.allOf] }`, the schema JSON Schema
+ * 2020-12 reads it as. Run once, on the document `parseSpec` is about to
+ * read and before any reader, so every reader — the type builder, the
+ * extractors, the pagination walk, the JSON Pointer walk, about a hundred
+ * functions that test `$ref` first — meets the `allOf`, and reads the two
+ * spellings as one by construction (workos/oagen#790: `{ $ref: When,
+ * type: 'string' }` was the reference to `When`, typed `unknown`, in
+ * every one of them).
+ *
+ * Read on the document as written, then rewritten. Which `$ref`s are read
+ * so is decided for every schema before one is rewritten, by the one test
+ * (`saysWhatInstanceIs`, which reads a `$ref` with a `type` beside it as
+ * typed), so the order of the components, and a chain of such `$ref`s, do
+ * not turn the answer.
+ *
+ * Only where a schema stands. The walk starts from every component of
+ * `components.schemas` and every schema the readers type something from
+ * (`schemaRootsOf`, the roots the contested-title walk reads), and goes
+ * down through the keywords a schema holds schemas under
+ * (`NAMED_SCHEMA_MAPS`, `SCHEMA_KEYWORDS`, `SCHEMA_LIST_KEYWORDS`: every
+ * step a JSON Pointer takes). A `default`, an `example`, a `const`, an
+ * `enum` member, an `x-*` value, a discriminator mapping and a
+ * `properties` map that names a property `$ref` are data, never read as a
+ * schema. Each object is read once, so a schema that holds itself ends
+ * the walk.
+ *
+ * The document handed in is never written to. It is returned itself where
+ * no `$ref` is read so — every OAS 3.0 document, and every document that
+ * writes none (`siblings` is the document's reading by its version,
+ * `siblingDocsMode`). Else the answer is a copy: every list and plain
+ * object of the document copied once, so what two sites share is still
+ * shared, with those schemas rewritten in it. A second run over the copy
+ * finds none and returns it.
+ */
+export function refSiblingsAsAllOf<T>(document: T, siblings: SiblingDocs): T {
+  if (siblings !== 'override' || !isRecord(document)) return document;
+  const components = isRecord(document['components']) ? document['components'] : undefined;
+  const declared = components?.['schemas'];
+  const schemas = (isRecord(declared) ? declared : {}) as Record<string, SchemaObject>;
+  const says = instanceReader(schemas, siblings, new WeakMap());
+  const read: SchemaObject[] = [];
+  const seen = new Set<unknown>();
+  const pending: unknown[] = [...Object.values(schemas), ...schemaRootsOf(document, components)];
+  while (pending.length > 0) {
+    const schema = pending.pop();
+    if (!isSchemaObject(schema) || seen.has(schema)) continue;
+    seen.add(schema);
+    let beside = false;
+    for (const keyword of Object.keys(schema)) {
+      if (keyword !== '$ref') beside = true;
+      const held: unknown = schema[keyword];
+      if (typeof held !== 'object' || held === null) continue;
+      if (NAMED_SCHEMA_MAPS.has(keyword)) {
+        if (!Array.isArray(held))
+          for (const name of Object.keys(held)) pending.push((held as Record<string, unknown>)[name]);
+      } else if (SCHEMA_KEYWORDS.has(keyword)) pending.push(held);
+      else if (SCHEMA_LIST_KEYWORDS.has(keyword) && Array.isArray(held))
+        for (const member of held) pending.push(member);
+    }
+    if (beside && refReadAsAllOfMember(schema, schemas, siblings, says)) read.push(schema);
+  }
+  if (read.length === 0) return document;
+  const { copy, copies } = copyOfDocument(document);
+  for (const schema of read) {
+    const twin = copies.get(schema) as SchemaObject | undefined;
+    if (twin === undefined) continue;
+    const { $ref, allOf } = twin;
+    delete twin.$ref;
+    delete twin.allOf;
+    twin.allOf = [{ $ref }, ...(Array.isArray(allOf) ? allOf : [])];
+  }
+  return copy;
+}
+
+/**
+ * A copy of `document`, and the copy each of its values was given: every
+ * list and every plain object copied once, however many places hold it, so
+ * what the document shares the copy shares, and a value that holds itself
+ * is copied once too. Anything else — a string, a number, an object of a
+ * class of its own — is the copy's as it is the document's. Keys are
+ * written as own properties, `__proto__` among them.
+ */
+function copyOfDocument<T>(document: T): { copy: T; copies: Map<object, object> } {
+  const copies = new Map<object, object>();
+  const open: object[] = [];
+  const copyOf = (value: unknown): unknown => {
+    if (typeof value !== 'object' || value === null) return value;
+    const made = copies.get(value);
+    if (made !== undefined) return made;
+    let fresh: object;
+    if (Array.isArray(value)) fresh = [];
+    else {
+      const prototype: unknown = Object.getPrototypeOf(value);
+      if (prototype !== Object.prototype && prototype !== null) return value;
+      fresh = prototype === null ? (Object.create(null) as object) : {};
+    }
+    copies.set(value, fresh);
+    open.push(value);
+    return fresh;
+  };
+  const copy = copyOf(document) as T;
+  while (open.length > 0) {
+    const source = open.pop()!;
+    const target = copies.get(source)!;
+    if (Array.isArray(source)) {
+      for (const item of source) (target as unknown[]).push(copyOf(item));
+      continue;
+    }
+    for (const key of Object.keys(source)) {
+      Object.defineProperty(target, key, {
+        value: copyOf((source as Record<string, unknown>)[key]),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+  }
+  return { copy, copies };
 }
 
 /**

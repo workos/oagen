@@ -285,8 +285,7 @@ describe('#715 an `allOf` member that is a `$ref` to a component that only annot
             { allOf: [Owner, Tag, { $ref: '#/components/schemas/Holder/properties/note/allOf/1' }] },
             { Holder: { type: 'object', properties: { note: { allOf: [string, { minLength: 1 }] } } } },
           ],
-          // Nothing beside a `$ref` is read, so the keywords beside it give it no vote either.
-          ['a `type` beside the `$ref`', { allOf: [Owner, Tag, { ...Described, type: 'object' }] }],
+          // A keyword beside the `$ref` that only annotates gives it no vote either.
           ['a `description` beside the `$ref`', { allOf: [Owner, Tag, { ...Described, description: 'Beside.' }] }],
         ]),
       ).toMatchInlineSnapshot(`
@@ -300,8 +299,31 @@ describe('#715 an `allOf` member that is a `$ref` to a component that only annot
         a wrapper that requires a field: nullable<PetOwner> { name, label }
         a JSON Pointer to a field that only annotates: nullable<PetOwner> { name, label }
         a JSON Pointer to a member of an \`allOf\`: nullable<PetOwner> { name, label }
-        a \`type\` beside the \`$ref\`: nullable<PetOwner> { name, label }
         a \`description\` beside the \`$ref\`: nullable<PetOwner> { name, label }"
+      `);
+      // A `type` beside the `$ref`. In an OAS 3.0 document nothing beside a `$ref` is read, so it gives the
+      // member no vote, as before. In an OAS 3.1 document it applies with the `$ref` (workos/oagen#790: this
+      // row stood in the table above for both versions): the `$ref` to `Described` still has no vote, and the
+      // `type` beside it votes as it does written inline. `object` names no `null`, so the merge admits none.
+      const besideRef = await table(openapi, [
+        ['a `type` beside the `$ref`', { allOf: [Owner, Tag, { ...Described, type: 'object' }] }],
+      ]);
+      expect(besideRef).toBe(
+        openapi === '3.0.3'
+          ? 'a `type` beside the `$ref`: nullable<PetOwner> { name, label }'
+          : 'a `type` beside the `$ref`: PetOwner { name, label }',
+      );
+      expect(
+        await table(openapi, [
+          [
+            'the `type` beside an `allOf` of the `$ref`',
+            { allOf: [Owner, Tag, { type: 'object', allOf: [Described] }] },
+          ],
+          ['the same keywords inline', { allOf: [Owner, Tag, { type: 'object', description: 'Any owner.' }] }],
+        ]),
+      ).toMatchInlineSnapshot(`
+        "the \`type\` beside an \`allOf\` of the \`$ref\`: PetOwner { name, label }
+        the same keywords inline: PetOwner { name, label }"
       `);
       expect(warnings()).toEqual([]);
     });

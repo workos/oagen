@@ -1431,11 +1431,19 @@ export interface TypeParam {
  * allOf: [{ $ref: Cat }] }` is, through a chain of such aliases (nothing
  * else an alias writes beside its `$ref` — `properties`, `required`, an
  * `allOf`, a union, a `discriminator` — is read, at any hop, as nothing
- * but annotations is read beside any `$ref`; only the `allOf` spelling
- * composes them) and into a component that itself composes; a `$ref` to it resolves to the alias
+ * but annotations is read beside a `$ref` to a schema that says what an
+ * instance is; only the `allOf` spelling composes them) and into a
+ * component that itself composes; a `$ref` to it resolves to the alias
  * (`{ kind: 'model', name: 'CatAlias' }`), never to `Cat`, at every site,
  * and as a union variant it pins what `Cat` pins (#618: it was a model with
- * no fields). A chain of bare `$ref`s that returns to itself names nothing:
+ * no fields). A component that is a `$ref` to a component that only
+ * annotates, with a keyword beside the `$ref` that says what an instance
+ * is, is no alias in an OAS 3.1 document: it is the schema `{ ...K, allOf:
+ * [{ $ref }] }` is (`Stamp: { $ref: When, type: 'string' }` a primitive
+ * component, `Shape: { $ref: When, type: 'object', properties }` the model
+ * `Shape`), where it was an alias of the annotating component, typed
+ * `unknown` (workos/oagen#790); in an OAS 3.0 document nothing beside a
+ * `$ref` is read, and it is the alias. A chain of bare `$ref`s that returns to itself names nothing:
  * each such component is a model with no fields, reported once. A component
  * whose OAS 3.1 type list names `object` beside other types (`Owner: {
  * type: ['object', 'string'], properties }`) is the model the object is,
