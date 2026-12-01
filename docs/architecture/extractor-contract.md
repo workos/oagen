@@ -75,7 +75,7 @@ Every extractor must provide a `hints: LanguageHints` object that tells the diff
 | ----------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------ |
 | `stripNullable(type)`               | Strip nullable wrapper                                           | `"string \| null"` → `"string"`                  | `"*Organization"` → `"Organization"` |
 | `isNullableOnlyDifference(a, b)`    | True if a and b differ only by nullability                       | `"string"` vs `"string \| null"` → true          |                                      |
-| `isUnionReorder(a, b)`              | True if same union members in different order                    | `"a" \| "b"` vs `"b" \| "a"` → true              | Always false (Go has no unions)      |
+| `isUnionReorder(a, b)`              | True if one type: same union members in different order (below)  | `"a" \| "b"` vs `"b" \| "a"` → true              | Always false (Go has no unions)      |
 | `isGenericTypeParam(type)`          | True if type is an unresolvable generic param                    | `"T"`, `"TCustomAttributes"` → true              |                                      |
 | `isExtractionArtifact(type)`        | True if type is an extraction artifact                           | `"any"` → true                                   | `"interface{}"` → true               |
 | `tolerateCategoryMismatch`          | Allow type alias ↔ interface/class mismatch                      | `true` (TS allows both forms)                    | `false`                              |
@@ -88,6 +88,8 @@ Every extractor must provide a `hints: LanguageHints` object that tells the diff
 | `modelBaseClasses?`                 | Base class names indicating a data model                         | `["BaseModel"]` (Python/Pydantic)                | —                                    |
 | `exceptionBaseClasses?`             | Base class names indicating an exception                         | `["Exception"]`                                  | —                                    |
 | `listResourcePatterns?`             | Type names for list/paginated wrappers                           | `["ListResource"]`                               | —                                    |
+
+`isUnionReorder` tells the surface differ (`diffSurfaces`) that two texts that differ are one type, and it then counts the field or the alias as preserved. The Python hint answers with the canonical text the classifier compares two annotations by (`canonicalizePythonType` in `src/compat/classify.ts`), so `diffSurfaces` and `compat-diff` give one answer. It is true for a union in another order at any depth (`list[str | int]` and `list[int | str]`), for a member that is written twice (`str | int | str` and `int | str`), and for two spellings the classifier reads as one type (`Optional[str]` and `None | str`, `List[str]` and `list[str]`). It is false for two types, however alike the two texts are: `Union[Tuple[A, B], Tuple[C, D]]` and `Union[Tuple[A, D], Tuple[C, B]]`.
 
 Use `resolveHints({...overrides})` to start from Node defaults and override only the methods that differ for your language:
 
@@ -151,7 +153,7 @@ When the language separates type definitions from method implementations. The pa
 When the AST co-locates methods inside classes (like Ruby), but the classification logic — deciding whether a parsed class becomes an `ApiClass`, `ApiInterface`, or `ApiEnum` — is complex enough to warrant its own file.
 
 - **PHP**: The parser returns `PhpClass[]` with methods, properties, and constants already attached. The surface builder classifies each class: resource classes (extends configured model base class via `hints.modelBaseClasses`) → `ApiInterface`, const-only classes → `ApiEnum`, PHP interface declarations → `ApiInterface`, service/exception classes → `ApiClass`.
-- **Python**: The parser returns `PythonClass[]`, `PythonTypeAlias[]`, and `__all__` exports. The surface builder classifies: `Protocol` subclasses → `ApiClass`, model base class subclasses (configured via `hints.modelBaseClasses`, e.g., `BaseModel` for Pydantic) → `ApiInterface`, `TypedDict` subclasses → `ApiInterface`, `Literal[...]` type aliases → `ApiEnum`, exception subclasses → `ApiClass`. Transitive base class resolution is needed (a class inheriting from another model class is also a model).
+- **Python**: The parser returns `PythonClass[]`, `PythonTypeAlias[]`, and `__all__` exports. The surface builder classifies: `Protocol` subclasses → `ApiClass`, model base class subclasses (configured via `hints.modelBaseClasses`, e.g., `BaseModel` for Pydantic) → `ApiInterface`, `TypedDict` subclasses → `ApiInterface` (`NotRequired[...]`, `Required[...]` and the `total` of the class give the optionality of each key; a class that extends a different `TypedDict` class keeps the unknown mark, see [Compatibility IR → Types and Their Members](../core/compatibility-ir.md#types-and-their-members)), `Literal[...]` type aliases → `ApiEnum`, exception subclasses → `ApiClass`. Transitive base class resolution is needed (a class inheriting from another model class is also a model, and a class inheriting from a `TypedDict` is one).
 
 | Language | Files                                                  | Why                                                                                                                                                               |
 | -------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -211,7 +213,7 @@ All tree-sitter parsers use `safeParse()` from `src/utils/tree-sitter.ts` to han
 
 - Uses tree-sitter-python to parse `.py` files, finding the source root via `src/` or top-level package directories (looks for `__init__.py`)
 - Parser extracts classes (with fields, methods, decorators, base classes), module-level type aliases, and `__all__` exports
-- Surface builder classifies: `Protocol` subclasses → `ApiClass` (canonical service), model base class subclasses (configured via `hints.modelBaseClasses`, e.g., `BaseModel` for Pydantic) → `ApiInterface`, `TypedDict` subclasses → `ApiInterface`, `Literal[...]` type aliases → `ApiEnum`, exception subclasses → `ApiClass`. Uses transitive base resolution for model and exception detection.
+- Surface builder classifies: `Protocol` subclasses → `ApiClass` (canonical service), model base class subclasses (configured via `hints.modelBaseClasses`, e.g., `BaseModel` for Pydantic) → `ApiInterface`, `TypedDict` subclasses → `ApiInterface`, `Literal[...]` type aliases → `ApiEnum`, exception subclasses → `ApiClass`. Uses transitive base resolution for model, `TypedDict` and exception detection.
 - Skips private modules (`_*.py` except `__init__.py`), test files, and `__pycache__`
 - Files: `src/compat/extractors/python.ts`, `python-parser.ts`, `python-surface.ts`
 

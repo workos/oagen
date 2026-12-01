@@ -89,11 +89,14 @@ export interface ApiInterface {
   /** True if the resource class defines its own constructFromResponse (not inherited). */
   hasCustomConstructor?: boolean;
   /** True when the extractor cannot tell which of the fields may be left out
-   *  and writes `optional: false` on each as a placeholder (a Python
-   *  `TypedDict`'s keys, a PHP class's declared properties). The compat
-   *  snapshot then records no optionality for these fields, so none of them
-   *  is ever reported as newly required. Absent when `optional` is as the
-   *  SDK declares it. */
+   *  and writes `optional: false` on each as a placeholder (a PHP class's
+   *  declared properties, the keys of a Python class that extends a
+   *  different `TypedDict` class, the keys of a `TypedDict` whose `total` is
+   *  not a literal). The compat snapshot then records no optionality for
+   *  these fields, so none of them is ever reported as newly required.
+   *  Absent when `optional` is as the SDK declares it. That is so for each
+   *  other `TypedDict`: the extractor reads `NotRequired[...]`,
+   *  `Required[...]` and `total=False`. */
   fieldOptionalityUnknown?: true;
   /** Whether a value of the type may carry members `fields` does not list:
    *  an index signature (`[key: string]: unknown`), a call or a construct
@@ -180,7 +183,10 @@ export interface LanguageHints {
   /** True if a and b differ only by nullability. */
   isNullableOnlyDifference(a: string, b: string): boolean;
 
-  /** True if a and b are union types with same members in different order. */
+  /** True if a and b are union types with same members in different order.
+   *  The surface differ then reads the two texts as one type. The Python hint
+   *  answers with the classifier's canonical text (`canonicalizePythonType`),
+   *  so it is true for every two texts the classifier reads as one type. */
   isUnionReorder(a: string, b: string): boolean;
 
   /** True if type is a generic type parameter the extractor can't resolve. */

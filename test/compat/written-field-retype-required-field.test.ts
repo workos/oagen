@@ -1304,10 +1304,12 @@ class PetsClient:
   it('does not say a type takes the old values where the extractor does not record what it requires', async () => {
     const dict = (keys: string) => `class OwnerWithCode(TypedDict):\n    name: str\n${keys}`;
     const oldOwner = 'class Owner(TypedDict):\n    name: str\n';
-    // A `TypedDict`'s keys carry no optionality (#750): `NotRequired` is not read.
+    // Since #786 the extractor reads `NotRequired`, `Required` and
+    // `total=False`, so a `TypedDict` key has its optionality. Only the fork
+    // with a new required key is breaking.
     expect(await lines(pythonPair(dict('    code: str\n'), { oldOwner }))).toEqual(['breaking', FORK]);
-    expect(await lines(pythonPair(dict('    code: NotRequired[str]\n'), { oldOwner }))).toEqual(['breaking', FORK]);
-    expect(await lines(pythonPair(dict(''), { oldOwner }))).toEqual(['breaking', FORK]);
+    expect(await lines(pythonPair(dict('    code: NotRequired[str]\n'), { oldOwner }))).toEqual([FORK, FORK]);
+    expect(await lines(pythonPair(dict(''), { oldOwner }))).toEqual([FORK, FORK]);
     // A PHP property declared in the class body: no optionality either.
     const php = (owner: string, extra: Files = {}): Files => ({
       'lib/Owner.php': phpClass('Owner', ['public readonly string $name']),

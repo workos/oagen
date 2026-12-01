@@ -19,7 +19,12 @@
  * shows (held by a value of the text, or taken by a function in it), with
  * `withTypeArguments` to write a generic's type parameters out as the
  * arguments they stand for, and `supertypeName` reads a declared supertype's
- * entry. Five more read a parameter's type, to ask whether its new text
+ * entry. Four read what an indexed access by a type parameter needs
+ * (`PetEvents[K]`): `withIndexedAccesses` writes each access out,
+ * `typeParameterConstraint` reads a constraint out of a type-parameter list,
+ * `constrainedKeys` reads the keys that constraint gives, and
+ * `indexSignature` reads an index signature a type records.
+ * Five more read a parameter's type, to ask whether its new text
  * accepts every value of its old one: `unionMembers` takes a union apart,
  * `objectTypeMembers` an object type written in place and
  * `singleArgumentGeneric` a generic, `soleTypeName` reads the name of a text
@@ -717,7 +722,11 @@ export interface Alternatives {
  *    that is read, each declared type is placed with the others `amid`
  *    which it stands, and what the object types hold is not;
  *  - a conditional type, a type predicate, an indexed access
- *    (`Pet["owner"]`), a mapped type's members, a generic function;
+ *    (`Pet["owner"]`, `PetEvents[K]`), a mapped type's members, a generic
+ *    function. This reader knows no member of a type and no constraint of a
+ *    type parameter. The walk that does (`certainOutputTypes`) writes an
+ *    access by a type parameter out before it reads the text
+ *    (`withIndexedAccesses`): one text for each member the access can name;
  *  - an `Omit` or a `Pick` whose keys the text does not spell, and what
  *    stands under a part and names no declared type
  *    (`Omit<{ a: Foo; }, "a">`, `Readonly<() => Foo>`): a part is a part of
@@ -1178,6 +1187,203 @@ export function withTypeArguments(typeText: string, bound: ReadonlyMap<string, s
     i = end;
   }
   return text;
+}
+
+/** A name alone, with no path: a type parameter, or a type a constraint names. */
+const PLAIN_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/** What follows a type that a name indexes: `[K]`. An array's `[]` and a
+ *  literal key (`["owner"]`) are not that. */
+const NAME_INDEX = /\[([A-Za-z_$][A-Za-z0-9_$]*)\]/y;
+
+/** A character a name path can continue with, in any script. */
+const NAME_PART = /[\p{ID_Continue}$.\\\u200c\u200d]/u;
+
+/**
+ * Whether the name path that starts at `at` is the end of a longer name: a
+ * character that a name can continue with stands before it, or half of a
+ * character outside the basic plane, which can be a letter.
+ */
+function continuesAName(text: string, at: number): boolean {
+  if (at === 0) return false;
+  const unit = text.charCodeAt(at - 1);
+  return (unit >= 0xd800 && unit <= 0xdfff) || NAME_PART.test(text[at - 1]);
+}
+
+/**
+ * A type text with its indexed accesses written out. `write` gets each access
+ * that a name indexes (`PetEvents[K]`: `PetEvents` and `K`). Its answer
+ * replaces the access, in parentheses unless the answer is a name alone. An
+ * access without an answer stays as it is.
+ *
+ * With `PetEvents[K]` written as `Pet`, `(payload: PetEvents[K]) => void` is
+ * `(payload: Pet) => void` and `PetEvents[K][]` is `Pet[]`. With
+ * `Pet | undefined`, `Promise<PetEvents[K]>` is `Promise<(Pet | undefined)>`.
+ * That is the text the type checker prints for the same access by a literal
+ * key, so `typesPlacedIn` reads it by the same rules.
+ *
+ * It reads whole names outside string literals, as `withTypeArguments` does,
+ * and makes one pass: it does not read an answer for accesses again. It does
+ * not know which names the text binds for itself (`[K in Keys]`, a function
+ * type's own `<K>`). `typesPlacedIn` reads none of those constructs, so an
+ * access that is written out inside one is not read.
+ */
+export function withIndexedAccesses(
+  typeText: string,
+  write: (type: string, index: string) => string | undefined,
+): string {
+  let text = '';
+  let i = 0;
+  while (i < typeText.length) {
+    const char = typeText[i];
+    if (char === '"' || char === "'" || char === '`') {
+      // Everything up to the partner of the quote stays as it is, brackets
+      // included: `"items[K]"` is a string and no access.
+      const end = quotedEnd(typeText, i) ?? i + 1;
+      text += typeText.slice(i, end);
+      i = end;
+      continue;
+    }
+    NAME_PATH.lastIndex = i;
+    const path = NAME_PATH.exec(typeText)?.[0];
+    if (path === undefined) {
+      text += char;
+      i++;
+      continue;
+    }
+    const end = i + path.length;
+    NAME_INDEX.lastIndex = end;
+    const index = continuesAName(typeText, i) ? null : NAME_INDEX.exec(typeText);
+    const written = index === null ? undefined : write(path, index[1]);
+    if (index === null || written === undefined) {
+      text += path;
+      i = end;
+    } else {
+      text += SUPERTYPE_NAME.test(written.trim()) ? written.trim() : `(${written})`;
+      i = end + index[0].length;
+    }
+  }
+  return text;
+}
+
+/**
+ * The index after the partner of the quote at `start`, whatever stands
+ * between the two. Undefined where the quote has no partner.
+ *
+ * `stringLiteralEnd` does not take a quoted run with a bracket in it for a
+ * string literal. That reading keeps two lifetimes of another language apart
+ * (`&'a Foo, &'b Bar`). This one leaves alone all that quotes can hold.
+ */
+function quotedEnd(text: string, start: number): number | undefined {
+  const quote = text[start];
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === quote) return i + 1;
+  }
+  return undefined;
+}
+
+/** One type parameter as a signature's list declares it: an optional `const`,
+ *  the name, and the constraint. The default is cut off before. */
+const TYPE_PARAMETER = /^(?:const\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+extends\s+([\s\S]+))?$/;
+
+/**
+ * The constraint of the type parameter `name`, read from the text of the list
+ * that declares it: `keyof PetEvents` for `K` in
+ * `<K extends keyof PetEvents = 'created', V = string>`. A default does not
+ * limit what a caller chooses, and is left out.
+ *
+ * The list must be the list of one signature, from `<` to `>`. Undefined for
+ * the list of a class, an interface or an alias (`class <K extends …>`),
+ * whose type arguments are not chosen call by call. Undefined also for two
+ * lists in one text, for a list that does not declare `name` exactly once,
+ * and for a parameter without a constraint.
+ */
+export function typeParameterConstraint(list: string, name: string): string | undefined {
+  const text = list.trim();
+  const content = text.startsWith('<') ? enclosed(text) : undefined;
+  const declared = content === undefined ? undefined : splitTopLevel(content, ',');
+  if (declared === undefined) return undefined;
+  const constraints: (string | undefined)[] = [];
+  for (const parameter of declared) {
+    const [declaration] = splitTopLevel(parameter, ' = ') ?? [];
+    const match = declaration === undefined ? null : TYPE_PARAMETER.exec(declaration.trim());
+    // A parameter that does not read as one can be the one that is asked for.
+    if (match === null) return undefined;
+    if (match[1] === name) constraints.push(match[2]);
+  }
+  return constraints.length === 1 ? constraints[0]?.trim() : undefined;
+}
+
+/** The keys a constraint lets a type parameter stand for (`constrainedKeys`). */
+export type ConstrainedKeys =
+  /** The string literals the constraint spells. */
+  | { keys: ReadonlySet<string> }
+  /** Every key of a type: `keyof Type`. With `strings`, only the keys that
+   *  are strings (`keyof Type & string`, `Extract<keyof Type, string>`). */
+  | { keyof: string; strings: boolean }
+  /** A name alone. The declaration of that name says which keys it has. */
+  | { name: string };
+
+/** `keyof Type`, with a plain name for the type. */
+const KEYOF = /^keyof\s+([A-Za-z_$][A-Za-z0-9_$]*)$/;
+
+/**
+ * The keys a type parameter can stand for, as the text of its constraint
+ * says them:
+ *
+ *  - string literals: `'created'`, `"created" | "updated"`;
+ *  - every key of a type: `keyof PetEvents`;
+ *  - the string keys of a type: `keyof PetEvents & string`,
+ *    `string & keyof PetEvents`, `Extract<keyof PetEvents, string>`. The name
+ *    `Extract` is TypeScript's unless the SDK declares a type of that name
+ *    (`declares`);
+ *  - a name alone (`EventName`), for the caller to look up.
+ *
+ * Undefined for every other text: `Exclude<keyof PetEvents, 'removed'>`, a
+ * conditional type, `keyof Events<Pet>`, `string`. A text that does not give
+ * a definite set of keys gives none.
+ */
+export function constrainedKeys(
+  constraint: string,
+  declares: (name: string) => boolean = () => false,
+): ConstrainedKeys | undefined {
+  const text = withoutParentheses(constraint);
+  const literals = listedKeys(text);
+  if (literals !== undefined) return literals.size > 0 ? { keys: literals } : undefined;
+  if (PLAIN_NAME.test(text)) return { name: text };
+  const whole = KEYOF.exec(text)?.[1];
+  if (whole !== undefined) return { keyof: whole, strings: false };
+  const operands = splitTopLevel(text, '&')?.map(withoutParentheses) ?? [];
+  if (operands.length === 2 && operands.filter((operand) => operand === 'string').length === 1) {
+    const type = KEYOF.exec(operands.find((operand) => operand !== 'string')!)?.[1];
+    return type === undefined ? undefined : { keyof: type, strings: true };
+  }
+  if (operands.length !== 1 || !text.startsWith('Extract<') || declares('Extract')) return undefined;
+  const content = enclosed(text.slice('Extract'.length));
+  const args = content === undefined ? undefined : splitTopLevel(content, ',');
+  if (args?.length !== 2 || args[1].trim() !== 'string') return undefined;
+  const type = KEYOF.exec(withoutParentheses(args[0]))?.[1];
+  return type === undefined ? undefined : { keyof: type, strings: true };
+}
+
+/**
+ * An index signature as a snapshot records one among the members no field
+ * lists (`CompatSymbol.unlistedMembers`): `[key: string]: Pet` has the key
+ * type `string` and the type `Pet`. A `readonly` in front is dropped.
+ *
+ * Undefined for a call or a construct signature (`(id: string): Pet`) and for
+ * the key of a mapped type (`[K in Keys]: Pet`).
+ */
+export function indexSignature(member: string): { key: string; type: string } | undefined {
+  const text = member.trim().replace(/^readonly\s+/, '');
+  const [head, ...rest] = splitTopLevel(text, ':') ?? [];
+  const parameter =
+    head !== undefined && rest.length > 0 && head.trim().startsWith('[') ? enclosed(head.trim()) : undefined;
+  const [name, ...key] = parameter === undefined ? [] : (splitTopLevel(parameter, ':') ?? []);
+  if (name === undefined || key.length !== 1 || !PLAIN_NAME.test(name.trim())) return undefined;
+  const type = text.slice(head.length + 1).trim();
+  return type === '' ? undefined : { key: key[0].trim(), type };
 }
 
 /** Reads a text each name of which is taken whole, but for what stands under
@@ -1712,7 +1918,7 @@ function enclosed(text: string): string | undefined {
  */
 function splitTopLevel(
   text: string,
-  separator: '|' | ',' | '&' | ';' | ':' | '=>' | '->' | ' extends ' | ' is ',
+  separator: '|' | ',' | '&' | ';' | ':' | '=>' | '->' | ' extends ' | ' is ' | ' = ',
 ): string[] | undefined {
   const parts: string[] = [];
   const expectedClosings: string[] = [];
