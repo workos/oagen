@@ -1306,6 +1306,117 @@ describe('#768 a property redeclared as a `$ref` to an array component', () => {
     `);
   });
 
+  describe('an array that comes back to itself under its own items', () => {
+    // Greptile, #784 review: the `$ref` was followed whatever its array held, so two `$ref`s to arrays
+    // that each hold themselves conjoined their items without end (`Maximum call stack size exceeded`),
+    // where the pair kept the first. Such an array has no end to write in the `$ref`'s place, and names
+    // no array to conjoin.
+    const obj = (properties: Doc) => ({ type: 'object', properties });
+    const loops: Doc = {
+      ...tags,
+      L1: arr(ref('L1')),
+      L2: arr(ref('L2')),
+      M1: arr(ref('M2')),
+      M2: arr(ref('M1')),
+      Hop: arr(arr(ref('Hop'))),
+      MaybeLoop: { type: ['array', 'null'], items: ref('MaybeLoop') },
+      WrappedLoop: { anyOf: [arr(ref('WrappedLoop')), nul] },
+      AliasLoop: arr(ref('AliasOfLoop')),
+      AliasOfLoop: ref('AliasLoop'),
+      Tree: arr(obj({ children: ref('Tree'), name: string })),
+      Forest: arr(obj({ children: ref('Forest'), label: string })),
+      Mapped: arr({ type: 'object', additionalProperties: ref('Mapped') }),
+      Mapped2: arr({ type: 'object', additionalProperties: ref('Mapped2') }),
+      Deep: arr(obj({ kids: arr(ref('Deep')), a: string })),
+      Deep2: arr(obj({ kids: arr(ref('Deep2')), b: string })),
+      Cross: arr(obj({ children: ref('Cross2'), a: string })),
+      Cross2: arr(obj({ children: ref('Cross'), b: string })),
+      // Arrays that end, around ones that do not.
+      Into: arr(ref('L1')),
+      Into2: arr(ref('L2')),
+      Outer: arr(obj({ trees: ref('Tree'), o: string })),
+      Outer2: arr(obj({ trees: ref('Forest'), p: string })),
+      // An array of a model that leads back to the array is no loop here: a `$ref` to a model is never opened.
+      Teams: arr(ref('Team')),
+      Team: obj({ id: string, owner: obj({ teams: ref('Teams') }) }),
+    };
+    const read = async (first: unknown, second: unknown): Promise<string> =>
+      originsLine(await parse(redeclared('3.1.0', first, second, { schemas: loops })));
+
+    it('keeps the first, the field still the base’s, whatever the other array is', async () => {
+      const pairs: Array<[string, unknown, unknown]> = [
+        ['two arrays of themselves (Greptile)', ref('L1'), ref('L2')],
+        ['two arrays of each other', ref('M1'), ref('M2')],
+        ['an array of itself, and of arrays of itself written in place', ref('L1'), ref('Hop')],
+        ['two nullable arrays of themselves', ref('MaybeLoop'), ref('WrappedLoop')],
+        ['an array of an alias of itself', ref('AliasLoop'), ref('L1')],
+        ['an array of itself, and an array that ends', ref('L1'), arr(arr(ref('Tag')))],
+        ['two that hold themselves in a property of their items', ref('Tree'), ref('Forest')],
+        ['one such, and an array of objects that ends', ref('Tree'), arr(obj({ extra: string }))],
+        ['two that hold themselves in the values of a map', ref('Mapped'), ref('Mapped2')],
+        ['two that hold themselves in an array a property writes', ref('Deep'), ref('Deep2')],
+        ['two that each hold the other', ref('Cross'), ref('Cross2')],
+      ];
+      const lines: string[] = [];
+      for (const [label, first, second] of pairs) {
+        const [forth, back] = [await read(first, second), await read(second, first)];
+        for (const line of [forth, back]) expect(line, label).toContain('<from=Pet>');
+        lines.push(`${label}: ${forth} / ${back}`);
+      }
+      // Each line: declared in the order named / in the other. All as before.
+      expect(lines.join('\n')).toMatchInlineSnapshot(`
+        "two arrays of themselves (Greptile): unknown[] <from=Pet>, PetOutput bases [Pet] / unknown[] <from=Pet>, PetOutput bases [Pet]
+        two arrays of each other: unknown[][] <from=Pet>, PetOutput bases [Pet] / unknown[][] <from=Pet>, PetOutput bases [Pet]
+        an array of itself, and of arrays of itself written in place: unknown[] <from=Pet>, PetOutput bases [Pet] / unknown[][] <from=Pet>, PetOutput bases [Pet]
+        two nullable arrays of themselves: unknown[] | null <from=Pet>, PetOutput bases [Pet] / unknown[] | null <from=Pet>, PetOutput bases [Pet]
+        an array of an alias of itself: unknown[] <from=Pet>, PetOutput bases [Pet] / unknown[] <from=Pet>, PetOutput bases [Pet]
+        an array of itself, and an array that ends: unknown[] <from=Pet>, PetOutput bases [Pet] / Tag[][] <from=Pet>, PetOutput bases [Pet]
+        two that hold themselves in a property of their items: TreeItem[] <from=Pet>, PetOutput bases [Pet] / ForestItem[] <from=Pet>, PetOutput bases [Pet]
+        one such, and an array of objects that ends: TreeItem[] <from=Pet>, PetOutput bases [Pet] / PetOutputTag[] <from=Pet>, PetOutput bases [Pet]; PetOutputTag bases [] { extra?: string }
+        two that hold themselves in the values of a map: Record<string, unknown>[] <from=Pet>, PetOutput bases [Pet] / Record<string, unknown>[] <from=Pet>, PetOutput bases [Pet]
+        two that hold themselves in an array a property writes: DeepItem[] <from=Pet>, PetOutput bases [Pet] / Deep2Item[] <from=Pet>, PetOutput bases [Pet]
+        two that each hold the other: CrossItem[] <from=Pet>, PetOutput bases [Pet] / Cross2Item[] <from=Pet>, PetOutput bases [Pet]"
+      `);
+    });
+
+    it('is conjoined around: an array that ends, whose items hold one that does not', async () => {
+      const inPlace = async (first: unknown, second: unknown): Promise<string> =>
+        tagLine(await parse(redeclared('3.1.0', first, second, { schemas: loops })));
+      // As the same arrays written in place: the pair inside keeps the first.
+      expect(await inPlace(ref('Into'), ref('Into2'))).toBe(await inPlace(loops.Into, loops.Into2));
+      expect(await inPlace(ref('Outer'), ref('Outer2'))).toBe(await inPlace(loops.Outer, loops.Outer2));
+      expect(await inPlace(ref('Outer'), ref('Outer2'))).toMatchInlineSnapshot(
+        `"PetOutputTag[]; PetOutputTag { trees?: TreeItem[], o?: string, p?: string }"`,
+      );
+      // And an array of a model that leads back to it conjoins as any other.
+      expect(await inPlace(arr(obj({ id: string, extra: string })), ref('Teams'))).toMatchInlineSnapshot(
+        `"PetOutputTag[]; PetOutputTag { id?: string, extra?: string, owner?: TeamOwner }"`,
+      );
+    });
+
+    it('`namedArraySchemaOf` names none of them', () => {
+      within(loops, () => {
+        for (const name of [
+          'L1',
+          'M1',
+          'M2',
+          'Hop',
+          'MaybeLoop',
+          'WrappedLoop',
+          'AliasLoop',
+          'Tree',
+          'Mapped',
+          'Deep',
+          'Cross',
+        ]) {
+          expect(namedArraySchemaOf(at(name)), name).toBeUndefined();
+          expect(namedArraySchemaOf({ anyOf: [at(name), nul] } as SchemaObject), name).toBeUndefined();
+        }
+        for (const name of ['Into', 'Outer', 'Teams']) expect(namedArraySchemaOf(at(name)), name).toBeDefined();
+      });
+    });
+  });
+
   it('`namedArraySchemaOf`: the array a `$ref` leads to, read from the document alone', () => {
     const schemas: Doc = {
       ...tags,

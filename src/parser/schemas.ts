@@ -1939,7 +1939,9 @@ export function arraySchemaOf(schema: SchemaObject): SchemaObject | undefined {
  * `arraySchemaOf` answers for, and for a `$ref` that leads to no such
  * array: one to a component whose type list names another type beside
  * `array`, which is a union (#730), to any other component, to nothing,
- * or back to a schema already read.
+ * or back to a schema already read; and for an array that is met again
+ * under its own items (`returnsToItself`), which has no end to write in
+ * the `$ref`'s place.
  *
  * Read from the document alone, never from the array components' plans
  * (`isArrayComponentRef`), which are decided after the first declarations
@@ -1949,6 +1951,12 @@ export function arraySchemaOf(schema: SchemaObject): SchemaObject | undefined {
  * could not read as written (`isReadableSchema`) names nothing.
  */
 export function namedArraySchemaOf(schema: SchemaObject): SchemaObject | undefined {
+  const named = arrayNamedBy(schema);
+  return named === undefined || returnsToItself(named) ? undefined : named;
+}
+
+/** The array `schema` names through a `$ref` (`namedArraySchemaOf`), whatever its items lead to. */
+function arrayNamedBy(schema: SchemaObject): SchemaObject | undefined {
   const seen = new Set<SchemaObject>();
   const read = (s: unknown, named: boolean): SchemaObject | undefined => {
     if (!isSchemaObject(s) || seen.has(s) || !isReadableSchema(s)) return undefined;
@@ -1959,6 +1967,66 @@ export function namedArraySchemaOf(schema: SchemaObject): SchemaObject | undefin
     return read(allOfReadAsMember(bare), named);
   };
   return read(schema, false);
+}
+
+/**
+ * Whether `array`, a named array (`arrayNamedBy`), is met again under its
+ * own items: wherever the conjunction of two declarations of a property
+ * goes down (`combineDeclarations`) — the items of an array, written in
+ * place or named in turn; the properties of an object written in place;
+ * a map's values; the members and variants a schema writes — and no
+ * further: a `$ref` to anything but an array is a reference there, never
+ * opened, so a component that comes back to the array through a model
+ * (`Teams: { type: 'array', items: { $ref: Team } }` over a `Team` whose
+ * `owner` has `teams: { $ref: Teams }`) does not return to itself here.
+ *
+ * `Tree: { type: 'array', items: { $ref: Tree } }` does, and so do two
+ * components that are each an array of the other, one whose items are an
+ * array of itself written in place, and one that holds itself in a
+ * property of its items (`Tree: { type: 'array', items: { properties: {
+ * children: { $ref: Tree }, name } } }`) or in the values of a map. Such
+ * an array has no end: the array written in the `$ref`'s place holds the
+ * `$ref` again, and its conjunction with an array that goes round the
+ * same way is a schema that names itself, which the parser has no place
+ * to write (no component is minted for a conjunction). So it names no
+ * array to conjoin (`namedArraySchemaOf`), and a pair that declares one
+ * keeps the first, as every pair that named its array did
+ * (workos/oagen#768). Decided from the array alone, never from what it is
+ * being conjoined with or from what was conjoined before, so the same two
+ * declarations combine alike wherever they meet (Greptile, #784 review:
+ * the `$ref` was followed whatever its array held, and two `$ref`s to
+ * arrays that each hold themselves conjoined their items without end,
+ * failing a parse that had kept the first with `Maximum call stack size
+ * exceeded`). Each array is told by the declaration it stands for
+ * (`sourceDeclaration`), since a nullable array is unwrapped into a copy.
+ */
+function returnsToItself(array: SchemaObject): boolean {
+  const start = sourceDeclaration(array);
+  const seen = new Set<SchemaObject>();
+  const unread: unknown[] = [array.items];
+  while (unread.length > 0) {
+    const schema = unread.pop();
+    if (!isSchemaObject(schema) || seen.has(schema)) continue;
+    seen.add(schema);
+    const held = arraySchemaOf(schema) ?? arrayNamedBy(schema);
+    if (held !== undefined) {
+      if (sourceDeclaration(held) === start) return true;
+      unread.push(held.items);
+      continue;
+    }
+    if (schema.$ref !== undefined) continue;
+    const written = schema as Record<string, unknown>;
+    for (const keyword of SCHEMA_LIST_KEYWORDS) {
+      const members = written[keyword];
+      if (Array.isArray(members)) unread.push(...members);
+    }
+    for (const keyword of SCHEMA_MAP_KEYWORDS) {
+      const named = written[keyword];
+      if (isSchemaObject(named)) unread.push(...Object.values(named));
+    }
+    for (const keyword of SCHEMA_KEYWORDS) unread.push(written[keyword]);
+  }
+  return false;
 }
 
 /**

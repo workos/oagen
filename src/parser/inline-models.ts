@@ -5274,6 +5274,11 @@ function composesObject(schema: SchemaObject, throughWrappers = true): boolean {
  * description: 'Every tag.', maxItems: 9 }`) — is the declaration's own,
  * and is laid over the component's, as the field of the `$ref` declared
  * alone reads it.
+ *
+ * The conjunction of two arrays goes down into their items, so the array
+ * a `$ref` names is one that ends: an array that comes back to itself
+ * under its own items names none (`namedArraySchemaOf`), and its pair
+ * keeps the first as it did, whatever the other declaration is.
  */
 function namedArrayOf(declaration: SchemaObject, other: SchemaObject): SchemaObject | undefined {
   if (!isReadableSchema(declaration) || !isReadableSchema(other)) return undefined;
