@@ -99,6 +99,16 @@ import { isComponentModelRef } from './schemas.js';
  *    that fits `Dog.name` alone, over `Cat.name: 'tom'`, is typed `'tom'`,
  *    the `Dog` branch admitting nothing. A named union with no variant at
  *    all is no base.
+ *    A named union of one variant has no `fields`, so one reading has
+ *    nothing to write it from. Where such a union types a declaration of
+ *    the model's own, it fits a base's field where it fit before, and
+ *    also where its variant's model does (`wrappedModel`, #793):
+ *    `PetOutput: { allOf: [{ $ref: Pet }, { properties: { tag: { $ref:
+ *    NullableTagOutput } } }] }` over `Pet.tag: Tag | null` keeps `Pet`
+ *    for `NullableTagOutput: { anyOf: [{ $ref: TagOutput }, { type:
+ *    'null' }] }`, as it does for `{ type: ['object', 'null'], allOf: [{
+ *    $ref: TagOutput }] }`. Where the union types the base's field, each
+ *    reading stays as it is.
  *    A fold that loosens a base after the model took its fields —
  *    `AnimalJson` declaring `name` optional beside `extra`, folded onto an
  *    `Animal` requiring `name`, under `Pet: { allOf: [{ $ref: Animal }] }`
@@ -120,11 +130,13 @@ export function settleBases(models: readonly Model[], enums: readonly Enum[] = [
   // A named union is written as the union of its variants by one emitter
   // and, from `fields` alone, as their merge by another, or as whichever
   // it carries: a fit has to hold under each reading (`FitContext.reading`).
+  const wrapped: FitContext['wrapped'] = new Map();
   const readings: FitContext[] = (['variants', 'fields', 'fieldsFirst'] as const).map((reading) => ({
     reading,
     byName,
     enumValues,
     leaves: new Map(),
+    wrapped,
     decided: new Map(),
   }));
   dropCircularBases(models, byName);
@@ -478,9 +490,10 @@ interface Settling {
  * read (`reading`), the models by name, each enum's values by name — for
  * a reference to a component enum, which carries none — each named
  * union's variants read through the unions among them (`leaves`, kept by
- * `unionLeaves`), and what `settled` has decided (`decided`) and is
- * deciding (`settling`) about the comparisons that can be asked more than
- * once.
+ * `unionLeaves`), the model each union of one variant names (`wrapped`,
+ * kept by `wrappedModel`, one map for the three readings), and what
+ * `settled` has decided (`decided`) and is deciding (`settling`) about the
+ * comparisons that can be asked more than once.
  *
  * `Model.fields` of a named union keeps the merge of its inline variants,
  * "so an emitter that does not read `variants` sees the same model as
@@ -491,12 +504,20 @@ interface Settling {
  * (`fieldsFirst`). A fit proved one way can fail `tsc` another, and two
  * unions under one field can each be read differently by the third, so a
  * fit is asked under each reading, every named union in it read that way.
+ *
+ * A named union of one variant with no `fields` (`isUnionOfOne`) is the
+ * exception, in a declaration of the model's own (#793). The second
+ * reading writes a model of no fields for it, and that model carries no
+ * field of the `TagOutput` that the union is. Such a union fits under
+ * each reading where that reading fit it before, or where the model its
+ * variant names fits (`typeFits`).
  */
 interface FitContext {
   reading: 'variants' | 'fields' | 'fieldsFirst';
   byName: ReadonlyMap<string, Model>;
   enumValues: ReadonlyMap<string, readonly Value[]>;
   leaves: Map<Model, readonly TypeRef[]>;
+  wrapped: Map<Model, Model | null>;
   decided: Verdicts;
   settling?: Settling;
 }
@@ -568,6 +589,16 @@ function fieldFits(own: Field, base: Field, context: FitContext): boolean {
  *   first, since the merge types `w` as an integer. A named union is a
  *   component any number of types can name, so each comparison with one
  *   is settled once (`settled`).
+ * - A named union of one variant with no fields (`isUnionOfOne`), as the
+ *   type `own`, fits where a reading fit it before. It also fits as its
+ *   type-list spelling's model fits (#793): where its variant names a
+ *   model (`wrappedModel`), by the fields of that model and the limits of
+ *   the union (`carriesEveryField`). Where its variant names no model, it
+ *   fits as that variant under each reading. `tag: { $ref:
+ *   NullableTagOutput }` over `tag: Tag | null` fits for
+ *   `NullableTagOutput: { anyOf: [{ $ref: TagOutput }, { type: 'null' }]
+ *   }`: each `NullableTagOutput` that is not `null` is a `TagOutput`. As
+ *   the type `base`, such a union stays as each reading reads it.
  * - A primitive fits the same primitive, and `integer` fits `number`,
  *   with the same `format` and limits at least as tight. A `format` under
  *   none, or under another, is no fit: a target language may type the two
@@ -600,10 +631,34 @@ function typeFits(own: TypeRef, base: TypeRef, context: FitContext, limits?: Con
     return variants !== undefined && variants.every((variant) => typeFits(variant, base, context));
   }
   const mine = own.kind === 'model' ? context.byName.get(own.name) : undefined;
-  if (mine && readAsUnion(mine, context)) {
+  if (mine && (readAsUnion(mine, context) || isUnionOfOne(mine))) {
     const leaves = unionLeaves(mine, context);
-    if (!leaves) return false;
-    return settled(mine, sideOf(base, context), context, () => leaves.every((leaf) => typeFits(leaf, base, context)));
+    const throughVariants = () => leaves !== undefined && leaves.every((leaf) => typeFits(leaf, base, context));
+    // Only the reading from `fields` does not read a union of one variant as a union.
+    const fromNoFields = !readAsUnion(mine, context);
+    const wrapped = wrappedModel(mine, context);
+    if (!wrapped && !fromNoFields) {
+      if (!leaves) return false;
+      return settled(mine, sideOf(base, context), context, throughVariants);
+    }
+    if (wrapped) {
+      // The variant names a model. The union fits as a union where the
+      // reading reads it so. If not, it goes on as a model, and
+      // `carriesEveryField` reads the fields of the model that it names.
+      if (!fromNoFields && throughVariants()) return true;
+    } else {
+      // The variant names no model, and the reading wrote the model of no
+      // fields. The union fits as its variant, or as that model fit. One
+      // verdict answers for a base that names a model. Other bases go on.
+      const theirs = base.kind === 'model' ? context.byName.get(base.name) : undefined;
+      const fits = settled(
+        mine,
+        sideOf(base, context),
+        context,
+        () => throughVariants() || (theirs !== undefined && carriesEveryField(mine, theirs, context)),
+      );
+      if (fits || base.kind === 'model') return fits;
+    }
   }
   switch (base.kind) {
     case 'nullable':
@@ -673,6 +728,53 @@ function readAsUnion(model: Model, context: FitContext): boolean {
   return context.reading === 'variants' || model.fields.length === 0;
 }
 
+/**
+ * Whether `model` is a named union of one variant with no fields of its
+ * own: a `oneOf` / `anyOf` component around one `$ref`, one inline
+ * `allOf`, one primitive, array, map or enum. A `null` variant beside
+ * that variant makes no difference to the model: the reference carries
+ * the `null`, so `oneOf: [X]` and `anyOf: [X, { type: 'null' }]` are one
+ * model. `Model.fields` keeps the merge of the inline variants'
+ * properties, so the reading that writes a union from its `fields` has
+ * nothing to write this union from.
+ */
+function isUnionOfOne(model: Model): boolean {
+  return model.variants?.length === 1 && model.fields.length === 0;
+}
+
+/**
+ * The model that a union of one variant (`isUnionOfOne`) names: the model
+ * of its variant, through unions of one in turn (`MaybePet: anyOf [OnePet,
+ * null]` over `OnePet: oneOf [Pet]` names `Pet`). `undefined` in each
+ * other case:
+ *
+ * - `union` is no union of one variant;
+ * - the variant names no model (a primitive, an array, a map, an enum, an
+ *   inline union), or names a union of two or more variants;
+ * - the variant is nullable itself (a chain of two nullable unions, a
+ *   nullable union around a nullable union): the model of such a union
+ *   admits `null`, and its variant's model does not;
+ * - unions of one name only each other.
+ *
+ * The answer does not depend on the reading, so one map
+ * (`FitContext.wrapped`) keeps it for the three readings.
+ */
+function wrappedModel(union: Model, context: FitContext): Model | undefined {
+  let wrapped = context.wrapped.get(union);
+  if (wrapped === undefined) {
+    const seen = new Set<Model>();
+    let model: Model | undefined = union;
+    while (model && isUnionOfOne(model) && !seen.has(model)) {
+      seen.add(model);
+      const variant: TypeRef | undefined = model.variants?.[0];
+      model = variant?.kind === 'model' ? context.byName.get(variant.name) : undefined;
+    }
+    wrapped = model && model !== union && !model.variants ? model : null;
+    context.wrapped.set(union, wrapped);
+  }
+  return wrapped ?? undefined;
+}
+
 /** The variants an inline union is read through (`typeFits`): none for one that carries limits of its own, which its variants do not, or for a union of nothing. */
 function inlineVariants(union: UnionType): readonly TypeRef[] | undefined {
   return union.constraints === undefined && union.variants.length > 0 ? union.variants : undefined;
@@ -682,7 +784,9 @@ function inlineVariants(union: UnionType): readonly TypeRef[] | undefined {
  * The variants a named union is read through (`typeFits`), in a reading
  * that writes it as a union: its own, with every union among them — an
  * inline one, a named one the reading writes as a union too
- * (`readAsUnion`), either under a nullable wrapper, which adds `null` —
+ * (`readAsUnion`) or a union of one variant (`isUnionOfOne`, which no
+ * reading has fields to write from), either under a nullable wrapper,
+ * which adds `null` —
  * replaced by that union's in turn, so what is left names no union to
  * read further and a union that names itself, or another that names it
  * back, is read once. A union among them that carries limits of its own
@@ -702,7 +806,8 @@ function unionLeaves(union: Model, context: FitContext): readonly TypeRef[] | un
     const within = (variant: TypeRef): readonly TypeRef[] | null | undefined => {
       if (variant.kind === 'union') return inlineVariants(variant);
       const nested = variant.kind === 'model' ? context.byName.get(variant.name) : undefined;
-      if (!nested?.variants || !readAsUnion(nested, context) || nested.constraints !== undefined) return undefined;
+      if (!nested?.variants || nested.constraints !== undefined) return undefined;
+      if (!readAsUnion(nested, context) && !isUnionOfOne(nested)) return undefined;
       if (seen.has(nested)) return null;
       seen.add(nested);
       return nested.variants;
@@ -811,13 +916,32 @@ function assumedToFit(settling: Settling, own: Side, base: Side, read: () => boo
  * `variants` to read instead. A named union reaches here only in the
  * reading that writes it from its `fields`, as the merge of its variants
  * (`typeFits` reads its variants in the other).
+ *
+ * A union of one variant (`isUnionOfOne`) as `own` is the exception
+ * (#793). It has no fields of its own. It carries the fields of `base`
+ * in two cases:
+ *
+ * - the reading writes it from its `fields`, and the model of no fields
+ *   carries them, as before (`base` has none);
+ * - the model that its variant names (`wrappedModel`) carries them, under
+ *   the limits the union writes itself. That is the model of the union's
+ *   type-list spelling (`{ type: ['object', 'null'], allOf: [{ $ref }] }`),
+ *   which carries its own limits and none of the limits of the component.
  */
 function carriesEveryField(own: Model, base: Model, context: FitContext): boolean {
-  if ((own.discriminator && !own.variants) || (base.discriminator && !base.variants)) return false;
-  if (own.typeParams || base.typeParams) return false;
+  if (!isUnionOfOne(own)) return carries(own, own, base, context);
+  if (context.reading === 'fields' && carries(own, own, base, context)) return true;
+  const wrapped = wrappedModel(own, context);
+  return wrapped !== undefined && carries(wrapped, own, base, context);
+}
+
+/** Whether the fields of `model`, under the limits `own` writes, are every field `base` ends with (`carriesEveryField`). `model` is `own`, or the model `own` names. */
+function carries(model: Model, own: Model, base: Model, context: FitContext): boolean {
+  if ((model.discriminator && !model.variants) || (base.discriminator && !base.variants)) return false;
+  if (model.typeParams || base.typeParams) return false;
   if (!limitsFit(own.constraints, base.constraints)) return false;
   const fields = new Map<string, Field>();
-  for (const field of own.fields) if (!fields.has(field.name)) fields.set(field.name, field);
+  for (const field of model.fields) if (!fields.has(field.name)) fields.set(field.name, field);
   return base.fields.every((field) => {
     const mine = fields.get(field.name);
     if (!mine) return false;
