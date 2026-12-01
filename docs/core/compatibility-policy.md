@@ -414,7 +414,7 @@ Where the snapshot cannot tell, the field is taken to have a reader and the rety
 
 One reader is not counted: a caller that overrides a method of one of the SDK's classes and reads there what the method is handed. With `abstract class PetListener { abstract onPet(event: PetEvent): void }` and `subscribe(listener: PetListener)`, the caller's own `onPet` reads a `PetEvent`, and a retyped field of it that turns optional keeps its downgrade though that caller no longer compiles. The snapshot records a class's method the same whether callers call it or implement it, with no `abstract` and none of the class's supertypes, and a class the SDK takes is as often one of its own that it holds (the client a resource class is constructed with) as one the caller writes: reading every such method as handed back would leave `create(options: CreatePetOptions)` with a reader in any SDK whose resource classes take the client. The same holds for a property of a class with a function type that the caller assigns (`pets.onPet = (event) => …`), which the snapshot records as a method. The line stays in the report as `soft-risk`, with its hint. An interface's method is another matter: `interface PetObserver { onPet(event: PetEvent): void }` is the caller's to write, it is recorded as a member with a function type, and it is read as any callback is.
 
-This is about the `?` alone. Spelled in the type text (`owner: Owner` → `owner: OwnerWithCode | undefined`), the same edit is `breaking` on a type callers only build as on any other: without the retype it is a `field_type_changed` that nothing downgrades, where `owner: Owner` → `owner?: Owner` is not reported at all.
+This is about the `?` alone. Spelled in the type text (`owner: Owner` → `owner: OwnerWithCode | undefined`), the same edit is `breaking` on a type callers only build as on any other: without the retype it is a `field_type_changed` that nothing downgrades, where `owner: Owner` → `owner?: Owner` is not reported at all on such a type.
 
 A field that stops being optional (`failure?: ErrorBody` → `failure: ErrorBodyWithCode`) keeps the downgrade. Code that reads it still compiles, the differ reports nothing for `failure?: ErrorBody` → `failure: ErrorBody` where callers only read the field, and where they build its type the field they must now supply is a breaking `field_requiredness_increased` on its own line.
 
@@ -523,6 +523,40 @@ A kept field of another declared type is how a fork usually nests: `PetList.data
 - in Node, what a retyped parameter is not credited for, the other way around: a generic that is not known to hand its argument back (the SDK's own `Page<Pet>` → `Page<PetRecord>`, `Record<string, …>`, `Partial<…>`), a function type whose text changed, a literal handed where its primitive was read (`string` → `'a' | 'b'`), and an old type with an index or a call signature that the new type does not record the same.
 
 **What it leaves as it was.** The rename rule: a new type that took the place of one that is gone is credited whatever its kept fields are, since the pass that infers a rename through a renamed parent reads a kept field of another type as its very evidence; the removal of the old type is the breaking line of that report. The declared-subtype rule: a new type that says it extends the old one is credited by its declaration, where the fork is refused as well. And what stands around the two names of the retype itself (see [How the two types are found](#how-the-two-types-are-found)).
+
+### A field that becomes optional on a type callers read
+
+Without a retype, `name: string` → `name?: string` on an interface or a type alias changes no type text: the snapshot records it as the field's `optional` going from `false` to `true`. On a type callers read it is a breaking `field_type_changed`, in the category the same edit has when it is written `name: string | undefined` or on a class property:
+
+```
+Compat report:
+  1 breaking, 0 soft-risk, 0 additive
+
+  Breaking:
+    [field_type_changed] Pet.name — Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing
+```
+
+An approval or a policy keyed by `field_type_changed` therefore covers the edit however the SDK spells it. The line carries no hint: nothing about the type's name changed.
+
+Where the rule above asks whether something _may_ read a field, to withhold a downgrade, this one asks whether the snapshot _shows_ a reader, since it adds a breaking line (`certainOutputTypes`; see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)). With `Pet.name` going required → optional:
+
+| `Pet` in the baseline                                                                                                       | Reported | A reader written for the old SDK                     |
+| --------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------- |
+| returned: `Pet`, `Promise<Pet>`, `Pet[]`, `Pet \| null`, `Record<string, Pet>`, `Readonly<Pet>`, `Page<Pet>`                | breaking | `(await pets.get()).name.length` no longer compiles  |
+| the type of a class's property: the client's, a thrown error's                                                              | breaking | `error.pet.name.length` no longer compiles           |
+| what a callback is handed: `on(handler: (event: Pet) => void)`, a callback among the options a method takes                 | breaking | the handler's `event.name.length` no longer compiles |
+| a type one of those holds, at any depth: `Owner.name` under a returned `Pet { owner: Owner }`                               | breaking | `pet.owner.name.length` no longer compiles           |
+| both returned and taken: `update(pet: Pet): Pet`                                                                            | breaking | the reader of the result no longer compiles          |
+| returned only in a part that hands no `name` that is sure to be there: `Partial<Pet>`, `Omit<Pet, 'name'>`, `Required<Pet>` | none     | compiles                                             |
+| only taken: `create(pet: Pet): void`, `each(build: () => Pet)`                                                              | none     | `pets.create({ id, name })` compiles                 |
+| handed out only by the candidate: a method the new SDK adds                                                                 | none     | there is no reader written for the old SDK           |
+| neither taken nor handed out by the SDK; under a generic class or a library's generic (`AsyncGenerator<Pet>`)               | none     | a reader may no longer compile: not seen             |
+
+The last row is what the rule gives up for never reporting a break no reader meets: the snapshot records nothing that shows the reader.
+
+A union and an intersection are read for what a reader can count on. Beside a type that may leave a member of that name out (`Pet | Partial<Pet>`, `Pet | Draft` with `name?`, `Pet | { id?: string; name?: string }`), a reader allows for a missing one already, unless it can tell the two apart: by a member only one of them has, by a member both require with no literal in common (`kind: 'cat'`, `kind: 'dog'`), or by what the other is (`Pet | null`, `Pet | string`, `Pet | Pet[]`, a class of the SDK). An intersection in the union is one alternative with the members of all its operands: `Pet | (Named & Tagged)`, with `Named { name?: string }` and `Tagged { id?: string }`, is not reported. Amid a type that requires a member of that name (`Pet & { name: string }`), the member is there whatever `Pet` says; `Pet & Tagged` and `Pet & { requestId: string }` leave `Pet.name` as `Pet` declares it. That holds as long as the other type requires the member: with `Pet & Named`, a `name` made optional on one of the two is not reported, and made optional on both it is reported on both. The same holds one level down: `Pet & { owner: { name: string } }` hands out an `owner` whose `name` is there whatever `Owner` says, so `Owner.name` is not reported through it and `Owner.email` is. Where what stands beside or amid the type does not say which members it has (`Pet | Date`, `Pet | Record<string, string>`, a type parameter), nothing is reported: the reader may no longer compile, and the snapshot does not show what it counted on. What an alias stands with is said of the alias's value and not of what that value holds: with `type Pets = Pet[]`, `Pets & { name: string }` still hands out elements whose `name` is `Pet`'s. What a member of a union holds is read only beside values that are no objects (`Pet[] | null`): the elements of `Pet[] | Draft[]` are either. A name the SDK declares for itself (`localNames`: a type parameter, an interface the entry point does not export) is not read as the exported type of that name.
+
+It is read in TypeScript and Elixir, where a field that is left out reads as a value that is not there, and by the candidate's language; a Python default (`name: str` → `name: str = "Rex"`), a PHP or Kotlin default and a Go `omitempty` tag record `optional` going from `false` to `true` as well and hand a reader a value as before. Both snapshots have to record the field's `optional`: against a baseline written before the key existed nothing is reported until the baseline is extracted again. The other direction is as it was: optional → required is a breaking `field_requiredness_increased` on a type callers build and is not reported on one they only read.
 
 ### Example: schema fork
 

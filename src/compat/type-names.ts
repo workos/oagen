@@ -15,7 +15,10 @@
  * names (a callback's parameter) where a plain text only holds them, which
  * is what tells a type callers are handed from one they only build.
  * `typeNamesIn` reads every name a text mentions, for following a type to the
- * types it is built from, and `supertypeName` reads a declared supertype's
+ * types it is built from, `typesPlacedIn` reads the ones whose place the text
+ * shows (held by a value of the text, or taken by a function in it), with
+ * `withTypeArguments` to write a generic's type parameters out as the
+ * arguments they stand for, and `supertypeName` reads a declared supertype's
  * entry. Five more read a parameter's type, to ask whether its new text
  * accepts every value of its old one: `unionMembers` takes a union apart,
  * `objectTypeMembers` an object type written in place and
@@ -497,7 +500,7 @@ export interface TakenType {
  */
 export function typesTakenIn(typeText: string, options: TakenTypesOptions = {}): TakenType[] {
   const reader: Reader = { taken: [], declares: options.declares ?? (() => false) };
-  const part = options.part ?? WHOLE_TYPE;
+  const part = options.member === true ? WHOLE_TYPE : (options.part ?? WHOLE_TYPE);
   if (part === WHOLE_TYPE) takeWhole(typeText, reader);
   else takePart(typeText, part, options.membersRecorded === true ? 'recorded' : 'whole', reader);
   return reader.taken;
@@ -512,6 +515,14 @@ export interface TakenTypesOptions {
   /** Whether the type the text stands for records its members. Read only
    *  where the text is taken in a part. */
   membersRecorded?: boolean;
+  /**
+   * Whether the text is one member of an object type and no type text of its
+   * own: an index signature (`[key: string]: Foo`) or a call or construct
+   * signature (`(id: string): Foo`), as a snapshot records the members no
+   * field lists. `typesTakenIn` reads every name of it, whatever the part
+   * its type is taken in; `typesPlacedIn` reads it as the member it is.
+   */
+  member?: boolean;
 }
 
 /** One reading: what it has found, and what it was told of the SDK. */
@@ -545,6 +556,628 @@ export function typeNamesIn(typeText: string): string[] {
   return typesTakenIn(typeText)
     .filter(({ part }) => part === WHOLE_TYPE)
     .map(({ name }) => name);
+}
+
+/**
+ * TypeScript's generics a value of which holds a value of every argument
+ * under a key: a `Record<K, Foo>` and a `Map<K, Foo>` hold a `Foo` for whoever
+ * holds them to read. Beside `VALUE_HOLDERS`, and apart from it: those are the
+ * generics a subtype may be read out of as its supertype, which a map that is
+ * written to is not known for. Read by their names, as TypeScript defines
+ * them, unless the SDK declares a type of that name itself.
+ */
+const KEYED_HOLDERS = new Set(['Record', 'Map', 'ReadonlyMap']);
+
+/** TypeScript's `Readonly<Foo>`: a `Foo` whose members are not assigned to. */
+const READONLY_WRAPPER = 'Readonly';
+
+/**
+ * The part a `Readonly` takes of its argument: every member, each as required
+ * as the type declares it. It keeps what `WHOLE_TYPE` keeps and is not that
+ * part: a wrapper of a part maps an object type's members, and a type that
+ * has none to map (a function, an array) is not what stands under it.
+ * `Readonly<() => Pet>` is no function, and hands out no `Pet`.
+ */
+const EVERY_MEMBER: TypePart = { keys: new Set(), only: false, optional: false };
+
+/** A name a type text mentions at a place the text shows: held by a value of
+ *  the text, or taken by a function in it. */
+export interface PlacedType extends TakenType {
+  /**
+   * Whether a value of the text takes a value of this type where it would
+   * hold one: the name stands in a parameter of a function type or of a
+   * signature. A parameter of a function that is itself a parameter is held
+   * again (`(listener: (pet: Pet) => void) => void` takes a listener and,
+   * through it, hands out a `Pet`).
+   */
+  taken: boolean;
+  /**
+   * The arguments the name is written with, each as a text, where the SDK
+   * declares the type itself (`Page<Pet>`). What becomes of them is in that
+   * type's declaration and not in this text, so they are handed on unread.
+   */
+  arguments?: string[];
+  /**
+   * The other members of the union the name stands in. Whoever holds the
+   * value holds one or the other, so a member the one requires is only sure
+   * to be there if no other may hand a member of that name out differently:
+   * `Pet | Partial<Pet>` and `Pet | { id?: string; name?: string }` hand out
+   * a `name` that may be missing whatever `Pet` says of its own.
+   */
+  beside?: Alternatives;
+  /**
+   * The other members of the intersection the name stands in. `Pet & { name:
+   * string }` hands out a `name` that is there whatever `Pet` says of its
+   * own, so a member of the one is read as declared only where no other
+   * declares a member of that name another way.
+   */
+  amid?: Pick<Alternatives, 'types' | 'written'>;
+  /**
+   * Whether the name stands for a value the text's own value holds, and not
+   * for that value itself: an array's or a tuple's element, the type of a
+   * member of an object type written in place, a function's parameter or
+   * result, the argument of a promise, a collection, a `Record` or a `Map`.
+   * `Pet[]` holds `Pet`s and is none. A name alone, a member of a union or
+   * an intersection, the argument of `Readonly`, `Partial`, `Pick` and `Omit`
+   * and a generic the SDK declares are each the value itself, whole or in
+   * part. Whoever knows what the text's value stands with (an alias in an
+   * intersection) may say the same of the names that are that value, and of
+   * no name it holds.
+   */
+  nested?: boolean;
+  /**
+   * Beside `nested`, where the text's value is an object type written in
+   * place and the name is held under one of its members: that member's name,
+   * or `true` where the member has none (an index signature holds its type
+   * under every key, a call signature under none). What stands with the
+   * text's value may have a member of that name, and then says something of
+   * what is held there (`{ value: Owner } & { value: { name: string } }`);
+   * what an array, a promise or a function holds is under no member's name.
+   */
+  under?: string | true;
+}
+
+/** The members of an object type written in place, by name
+ *  (`objectTypeMembers`). */
+export type WrittenMembers = ReadonlyMap<string, { type: string; optional: boolean }>;
+
+/** What a name stands with in a union or an intersection, as far as the text
+ *  says which members each of the others has. */
+export interface Alternatives {
+  /** The declared types among them, each with its part. */
+  types: TakenType[];
+  /** The object types written in place among them, each by its members. */
+  written: WrittenMembers[];
+  /**
+   * The intersections among them. Each entry keeps the operands of one
+   * intersection together: its declared types and its object types written
+   * in place. The alternative is the intersection as a whole. A value of
+   * `Named & Tagged` has the members of `Named` and the members of `Tagged`,
+   * so a reader tells `Pet` from that value by all of them.
+   */
+  joint: { types: TakenType[]; written: WrittenMembers[] }[];
+  /**
+   * Whether one of them is neither, and nothing a value is told from by its
+   * kind either: a type the SDK does not declare (`Date`, a type parameter),
+   * a `Record`, an object type with an index signature. Not a value that is
+   * no object, an array, a function, a promise or a collection, which a
+   * reader tells from an object of the SDK's (`typeof`, `Array.isArray`,
+   * `instanceof`).
+   */
+  opaque: boolean;
+  /**
+   * Whether one of them holds values and is no object with members of its
+   * own: an array, a function, a promise, a collection. A reader tells it
+   * from an object by its kind, and not from another value of that kind, so
+   * a type that turns out to hold values itself (an alias of an array) is
+   * not known from it.
+   */
+  held: boolean;
+}
+
+/**
+ * The names a type text mentions at a place the text shows, each with the
+ * part of that type it stands for and with whether a value of the text holds
+ * a value of it or takes one.
+ *
+ * `typesTakenIn` reads every name, wherever it stands, which is right for
+ * asking what a type may lead to. This answers what a value of the text is
+ * sure to hand whoever holds it, and so reads only what it can place:
+ *
+ *  - held, as the text itself is: a name alone, the members of a union (each
+ *    with what stands `beside` it; an intersection among them is one
+ *    alternative, `Alternatives.joint`) and the declared types of an intersection
+ *    (each with what it stands `amid`), which are the text's value itself,
+ *    and what that value holds in turn (`nested`): an array's element and a tuple's, the type
+ *    of a property or an index signature of an object type written in place,
+ *    the result of a function type or a signature, the first argument of a
+ *    promise or a collection (`handsBackItsArgument`), every argument of a
+ *    `Record` or a `Map`, and the argument of `Readonly`, `Partial`, `Pick`
+ *    and `Omit` in the part those take (see `typesTakenIn`);
+ *  - of what a member of a union holds that is no declared type itself (an
+ *    array, a promise, an object type written in place), only what is all a
+ *    reader finds there: beside values that are no objects (`Pet[] | null`,
+ *    where `Pet[] | Draft[]` hands out elements that are either), and of
+ *    several object types written in place a member the others have none of
+ *    the name of or give the same type text (`placeHeld`);
+ *  - taken, the other way around: the type of each parameter of a function
+ *    type (`(event: PetEvent) => void`, `new (pet: Pet) => Owner`), of a
+ *    method or a call signature. Whoever is handed the function passes those
+ *    in, and whoever writes it is handed them.
+ *
+ * A name the SDK declares a type under, written with arguments, is placed
+ * with them (`arguments`) and they are not read: `Page<Pet>` holds a `Pet`
+ * only if `Page` holds its parameter, and `Sink<Pet>` takes one. Any other
+ * generic is left out with all it names (`WritableStream<Pet>`,
+ * `Required<Pet>`), and so is everything else this cannot place:
+ *
+ *  - an intersection any member of which is neither a declared type at its
+ *    top nor an object type written in place with a name for every member
+ *    (`Pet & Promise<Owner>`), and an intersection taken in part. Of one
+ *    that is read, each declared type is placed with the others `amid`
+ *    which it stands, and what the object types hold is not;
+ *  - a conditional type, a type predicate, an indexed access
+ *    (`Pet["owner"]`), a mapped type's members, a generic function;
+ *  - an `Omit` or a `Pick` whose keys the text does not spell, and what
+ *    stands under a part and names no declared type
+ *    (`Omit<{ a: Foo; }, "a">`, `Readonly<() => Foo>`): a part is a part of
+ *    an object type's members, and this reads no members out of a text;
+ *  - a union under an `Omit` or a `Pick`, written there or through an alias:
+ *    the two take the keys every member has, as one object type, so
+ *    `Omit<Pet | null, "id">` is `{}` and holds no `Pet`;
+ *  - a text whose brackets do not pair up.
+ *
+ * Nor is a text read at all that a type stands for whose members the snapshot
+ * records (`membersRecorded`): those say what a value of it holds, each as
+ * the type gives it, where the text may name a type one of whose members it
+ * goes on to redeclare. A member no field lists (`member`) is read as one
+ * member of an object type written in place is, where its type is taken
+ * whole. What this leaves out it does not guess at, so the answer may miss a
+ * name and never places one where it does not stand.
+ *
+ * The function types and object types read are TypeScript's, as its checker
+ * prints them; another language's arrow (`(Pet) -> Void`) and its generics in
+ * square brackets (`list[Pet]`) are left out.
+ */
+export function typesPlacedIn(typeText: string, options: TakenTypesOptions = {}): PlacedType[] {
+  if (options.membersRecorded === true) return [];
+  const reader: Placer = { placed: [], declares: options.declares ?? (() => false) };
+  const part = options.part ?? WHOLE_TYPE;
+  // A member no field lists is a member of the type taken whole: a part maps
+  // a type's named members, and a function under one is no function.
+  if (options.member !== true) place(typeText, part, false, reader);
+  else if (part === WHOLE_TYPE) placeMember(typeText, false, reader);
+  return reader.placed;
+}
+
+/** One reading of `typesPlacedIn`: what it has placed, and what it was told
+ *  of the SDK. */
+interface Placer {
+  placed: PlacedType[];
+  declares: (name: string) => boolean;
+  /** Whether what is read now is held by the value of the text the reading
+   *  started from (`PlacedType.nested`). */
+  nested?: boolean;
+  /** The member of that value it is held under, where the value is an object
+   *  type written in place (`PlacedType.under`). */
+  under?: string | true;
+}
+
+/**
+ * The same reading, gone on to what the value read so far holds: under the
+ * member `under` of it, where it is an object type written in place. What is
+ * held already stays under the member it was first held under, or under none.
+ */
+function within(reader: Placer, under?: string | true): Placer {
+  if (reader.nested === true) return reader;
+  return { placed: reader.placed, declares: reader.declares, nested: true, ...(under === undefined ? {} : { under }) };
+}
+
+/** A union as it is read: its members that are declared types, one list for
+ *  each since a name path is placed with its segments, and what the text
+ *  says of the others (`Alternatives`). */
+interface Union {
+  members: PlacedType[][];
+  written: WrittenMembers[];
+  opaque: boolean;
+  /** How many members are anything but a value that is no object. */
+  somethings: number;
+  /** How many of those are told from an object by their kind (`Alternatives.held`). */
+  holders: number;
+  /** What the members that are no declared types hold, placed once every
+   *  member is known and only where a reader finds nothing else there. */
+  held: PlacedType[];
+  /** The object types written in place among the members, each to be read
+   *  for what it holds once every member is known (`placeHeld`): by its
+   *  members, or as a text where they have no names. */
+  inPlace: { text: string; members: WrittenMembers | undefined }[];
+  /** The intersections among the members. Each entry lists the operands of
+   *  one intersection: its entries of `members` and its object types written
+   *  in place (`Alternatives.joint`). */
+  joint: { lists: PlacedType[][]; written: WrittenMembers[] }[];
+}
+
+/** A union nothing has been read of yet. */
+const noUnion = (): Union => ({
+  members: [],
+  written: [],
+  opaque: false,
+  somethings: 0,
+  holders: 0,
+  held: [],
+  inPlace: [],
+  joint: [],
+});
+
+/**
+ * Reads a text taken in `part`, a value of which is held or `taken`. `union`
+ * is the union the text is a member of, where it is one: a name at the top
+ * of the text joins it.
+ */
+function place(text: string, part: TypePart, taken: boolean, reader: Placer, union?: Union): void {
+  const trimmed = text.trim();
+  // A function type is an arrow outside every bracket pair, and its `|` and
+  // `&` belong to what it returns.
+  const arrow = splitTopLevel(trimmed, '=>');
+  if (arrow === undefined) return;
+  if (arrow.length > 1) {
+    // A function has no members for a part to choose among.
+    if (part === WHOLE_TYPE) placeFunction(arrow[0], trimmed.slice(arrow[0].length + 2), taken, reader);
+    return;
+  }
+  if (UNPLACED.some((mark) => splitTopLevel(trimmed, mark)!.length > 1)) return;
+  const members = splitTopLevel(trimmed, '|')!;
+  if (members.length > 1) {
+    // `Pick` and `Omit` take the keys every member of a union has, as one
+    // object type that is none of the members: `Omit<Pet | null, "id">` is
+    // `{}`, and holds no `Pet`. (`Partial` and `Readonly` map each member.)
+    if (part.only || part.keys.size > 0) return;
+    const together: Union = union ?? noUnion();
+    // Each member is shorter than the text, so this ends.
+    for (const member of members) placeAlternative(member, part, taken, reader, together);
+    // The outermost union says who stands beside whom: `(A | B) | C` is one.
+    if (union === undefined) {
+      // An intersection is one alternative. Its operands stay together.
+      const operands = new Set(together.joint.flatMap((group) => group.lists));
+      for (const member of together.members) {
+        // The operands of the intersection of `member` are part of the same
+        // value. They are not alternatives to it: in `(Pet & Tagged) | null`
+        // a `Pet` stands beside no `Tagged`.
+        const types = together.members.filter((other) => other !== member && !operands.has(other)).flat();
+        const joint = together.joint
+          .filter((group) => !group.lists.includes(member))
+          .map((group) => ({ types: group.lists.flat(), written: group.written }));
+        const held = together.holders > 0;
+        const alone = types.length === 0 && together.written.length === 0 && joint.length === 0;
+        if (alone && !together.opaque && !held) continue;
+        for (const placed of member) {
+          placed.beside = { types, written: together.written, joint, opaque: together.opaque, held };
+        }
+      }
+      // What a member that is no declared type holds is all a reader finds
+      // there only beside values that are no objects: `Pet[] | null` hands
+      // out `Pet`s, and `Pet[] | Draft[]` elements that are either.
+      if (together.somethings === 1) reader.placed.push(...together.held);
+      if (together.somethings === together.inPlace.length) placeHeld(together, taken, reader);
+    }
+    return;
+  }
+  const operands = splitTopLevel(trimmed, '&')!;
+  if (operands.length > 1) return part === WHOLE_TYPE ? placeIntersection(operands, taken, reader, union) : undefined;
+  const group = trimmed.startsWith('(') ? enclosed(trimmed) : undefined;
+  if (group !== undefined) return place(group, part, taken, reader, union);
+
+  NAME_PATH.lastIndex = 0;
+  const path = NAME_PATH.exec(trimmed)?.[0];
+  if (path === undefined) return part === WHOLE_TYPE ? placeWritten(trimmed, taken, reader) : undefined;
+  if (path === trimmed) {
+    // In a union, a name the SDK declares no type under stands for a value
+    // that is no object, or for a type whose members nothing here says.
+    const declared = [path, ...path.split(NAME_PATH_SEPARATOR)].some((name) => name !== '' && reader.declares(name));
+    if (union !== undefined && !declared && !NO_OBJECT.has(path)) union.opaque = true;
+    return placeName(path, part, taken, undefined, reader, declared ? union : undefined);
+  }
+  const content =
+    typeArgumentsEnd(trimmed, path.length) === trimmed.length
+      ? trimmed.slice(trimmed.indexOf('<', path.length) + 1, -1)
+      : undefined;
+  const written = content === undefined ? undefined : splitTopLevel(content, ',');
+  if (content === undefined || written === undefined) {
+    return part === WHOLE_TYPE ? placeWritten(trimmed, taken, reader) : undefined;
+  }
+  // A generic. One the SDK declares is the SDK's, whatever its name means
+  // elsewhere, and the part is a part of it.
+  if ([path, ...path.split(NAME_PATH_SEPARATOR)].some((name) => name !== '' && reader.declares(name))) {
+    return placeName(path, part, taken, written.map(withoutParentheses), reader, union);
+  }
+  if (WRAPPERS_OF_A_PART.has(path)) {
+    const argument = wrapperArgument(path, content, part);
+    if (argument) place(argument.text, argument.part, taken, reader, union);
+  } else if (path === READONLY_WRAPPER) {
+    if (written.length === 1) place(written[0], part === WHOLE_TYPE ? EVERY_MEMBER : part, taken, reader, union);
+  } else if (part === WHOLE_TYPE) {
+    const held = within(reader);
+    if (handsBackItsArgument(path)) place(written[0], WHOLE_TYPE, taken, held);
+    else if (KEYED_HOLDERS.has(path)) for (const argument of written) place(argument, WHOLE_TYPE, taken, held);
+  }
+}
+
+/**
+ * Reads one member of a union: a declared type at its top joins the union,
+ * an object type written in place joins it by its members, and anything else
+ * makes it `opaque` unless a value of it is told from an object by its kind.
+ * What the member holds is read as any text's is.
+ */
+function placeAlternative(text: string, part: TypePart, taken: boolean, reader: Placer, union: Union): void {
+  const member = withoutParentheses(text);
+  // A union in parentheses is this union.
+  if (splitTopLevel(member, '=>')?.length === 1 && (splitTopLevel(member, '|')?.length ?? 1) > 1) {
+    return place(member, part, taken, reader, union);
+  }
+  // A value that is no object stands in no other member's way.
+  if (isNoObject(member)) return place(member, part, taken, reader, union);
+  union.somethings += 1;
+  const written = objectTypeMembers(member);
+  if (written !== undefined || (member.startsWith('{') && enclosed(member) !== undefined)) {
+    if (written !== undefined) union.written.push(written);
+    else union.opaque = true;
+    // What it holds a reader finds beside what the other members hold, so it
+    // is read when they are all known. A part of it holds nothing this reads.
+    if (part === WHOLE_TYPE) union.inPlace.push({ text: member, members: written });
+    return;
+  }
+  const joined = union.members.length;
+  const groups = union.joint.length;
+  const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested, under: reader.under };
+  place(member, part, taken, scratch, union);
+  // A declared type at the member's top stands in the union. Anything else
+  // the member names is what it holds, which waits for the whole union.
+  const own = new Set(union.members.slice(joined).flat());
+  for (const placed of scratch.placed) (own.has(placed) ? reader.placed : union.held).push(placed);
+  // An intersection that was read stands in the union as one alternative.
+  if (union.members.length > joined || union.joint.length > groups) return;
+  if (isToldByItsKind(member)) union.holders += 1;
+  else union.opaque = true;
+}
+
+/**
+ * Reads what the object types written in place among a union's members hold.
+ *
+ * A reader finds a member of one beside what the other members of the union
+ * hold under that name: with `{ a: Pet } | { a: Draft }`, `value.a` is a
+ * `Pet` or a `Draft`, and with `Pet | { owner: OwnerDraft }` what stands
+ * under `owner` is the `Pet`'s as well. So a member is read only where it is
+ * all a reader finds there: the union has no member beside the object types
+ * written in place but values that are no objects (the caller sees to that),
+ * and each of the others has no member of that name or gives it the same
+ * type text. One whose members have no names (an index signature, a method)
+ * is read where it is the only one.
+ */
+function placeHeld(union: Union, taken: boolean, reader: Placer): void {
+  for (const one of union.inPlace) {
+    const rest = union.inPlace.filter((other) => other !== one);
+    if (one.members === undefined) {
+      if (rest.length === 0) placeWritten(one.text, taken, reader);
+      continue;
+    }
+    if (rest.some((other) => other.members === undefined)) continue;
+    for (const [name, member] of one.members) {
+      const alike = rest.every((other) => (other.members!.get(name)?.type ?? member.type) === member.type);
+      if (alike) place(member.type, WHOLE_TYPE, taken, within(reader, name));
+    }
+  }
+}
+
+/** Names a type text writes for a value that is no object: a reader tells
+ *  one from an object by `typeof` or by comparing. */
+const NO_OBJECT = new Set([
+  ...ABSENT_MEMBERS,
+  'void',
+  'never',
+  'string',
+  'number',
+  'boolean',
+  'bigint',
+  'symbol',
+  'true',
+  'false',
+]);
+
+/** Whether a text writes a value that is no object: one of `NO_OBJECT`, or a literal. */
+function isNoObject(text: string): boolean {
+  return NO_OBJECT.has(text) || /^(?:["'`]|-?\d)/.test(text);
+}
+
+/**
+ * Whether a value of a text that names no declared type at its top is told
+ * from an object of the SDK's by its kind: a value that is no object
+ * (`NO_OBJECT`, a literal), an array or a tuple (`Array.isArray`), a function
+ * (`typeof`), a promise, a collection or a map (`instanceof`).
+ */
+function isToldByItsKind(text: string): boolean {
+  if (isNoObject(text)) return true;
+  if ((splitTopLevel(text, '=>')?.length ?? 1) > 1) return true;
+  if (text.endsWith('[]') || text.startsWith('readonly ') || (text.startsWith('[') && enclosed(text) !== undefined)) {
+    return true;
+  }
+  const generic = singleArgumentGeneric(text)?.generic ?? (text.endsWith('>') ? text.slice(0, text.indexOf('<')) : '');
+  return handsBackItsArgument(generic) || generic === 'Map' || generic === 'ReadonlyMap';
+}
+
+/**
+ * Reads an intersection. Its members may each say another thing of one
+ * member (`Pet & { name: string }`), so it is read only where each says which
+ * members it has: a declared type at its top, alone or under a wrapper of a
+ * part, or an object type written in place whose every member has a name.
+ * Each declared type is placed with the others it stands amid, for whoever
+ * knows their members to say which of them wins. Anything else among the
+ * members (a union, a function, a generic that holds its argument), and the
+ * intersection places nothing.
+ */
+function placeIntersection(operands: string[], taken: boolean, reader: Placer, union: Union | undefined): void {
+  const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested, under: reader.under };
+  const types: Union = noUnion();
+  const written: WrittenMembers[] = [];
+  for (const operand of operands) {
+    const text = withoutParentheses(operand);
+    const members = objectTypeMembers(text);
+    if (members !== undefined) {
+      written.push(members);
+      continue;
+    }
+    if (splitTopLevel(text, '|')?.length !== 1 || splitTopLevel(text, '&')?.length !== 1) return;
+    const placedBefore = scratch.placed.length;
+    const typesBefore = types.members.length;
+    place(text, WHOLE_TYPE, taken, scratch, types);
+    // One declared type at the top of the member, and nothing placed beside it.
+    const placedNow = types.members.slice(typesBefore).flat().length;
+    if (types.members.length !== typesBefore + 1 || placedNow !== scratch.placed.length - placedBefore) return;
+  }
+  for (const member of types.members) {
+    const amid = { types: types.members.filter((other) => other !== member).flat(), written };
+    for (const placed of member) placed.amid = amid;
+  }
+  reader.placed.push(...scratch.placed);
+  // Each declared type stands in the union of the intersection too. The
+  // union keeps the operands together: the intersection is one alternative.
+  union?.members.push(...types.members);
+  union?.joint.push({ lists: types.members, written });
+}
+
+/** A text without the parentheses that span it, however many: `((A | B))`
+ *  is `A | B`. An argument is written in them where it stands for a type
+ *  parameter (`withTypeArguments`), and is the same argument without. */
+function withoutParentheses(text: string): string {
+  const trimmed = text.trim();
+  const group = trimmed.startsWith('(') ? enclosed(trimmed) : undefined;
+  // What is enclosed is shorter than the text, so this ends.
+  return group === undefined ? trimmed : withoutParentheses(group);
+}
+
+/** What `place` reads none of, by what marks it: a conditional type, a type
+ *  predicate, and the arrow other languages write a function type with. */
+const UNPLACED = [' extends ', ' is ', '->'] as const;
+
+/** Reads a whole text that is no name and no generic: an array, a tuple or an
+ *  object type written in place. Anything else is left out. */
+function placeWritten(text: string, taken: boolean, reader: Placer): void {
+  if (text.endsWith('[]')) return place(text.slice(0, -2), WHOLE_TYPE, taken, within(reader));
+  // The array or the tuple that follows is the value itself.
+  if (text.startsWith('readonly ')) return place(text.slice('readonly '.length), WHOLE_TYPE, taken, reader);
+  const content = enclosed(text);
+  if (content === undefined) return;
+  if (text.startsWith('[')) {
+    for (const element of splitTopLevel(content, ',') ?? []) {
+      const [label, ...rest] = splitTopLevel(element, ':') ?? [];
+      // `name: Foo`, `name?: Foo`, `...Foo[]`, and an optional `Foo?`.
+      const type = rest.length > 0 ? element.slice(label.length + 1) : element.trim();
+      place(type.replace(/^\.\.\./, '').replace(/\?$/, ''), WHOLE_TYPE, taken, within(reader));
+    }
+  } else if (text.startsWith('{')) {
+    for (const member of splitTopLevel(content, ';') ?? []) placeMember(member, taken, reader);
+  }
+}
+
+/** Reads one member of an object type written in place: a property or an
+ *  index signature holds its type, a method or a call signature takes its
+ *  parameters and holds its result. */
+function placeMember(member: string, taken: boolean, reader: Placer): void {
+  const [head, ...rest] = splitTopLevel(member, ':') ?? [];
+  if (head === undefined || rest.length === 0) return;
+  const type = member.slice(head.length + 1);
+  const name = head.trim().replace(/^readonly\s+/, '');
+  // What a member holds or takes is held by the value the member is one of,
+  // under the member's name: what stands before a `?` or a parameter list.
+  const key = /^[^?([]+/.exec(name)?.[0].trim();
+  const held = within(reader, key === undefined || key === '' ? true : key);
+  // A key in brackets is an index signature, which holds its type under every
+  // key, or a mapped type's, which says what it holds nowhere in this text.
+  if (name.startsWith('[')) return name.includes(' in ') ? undefined : place(type, WHOLE_TYPE, taken, held);
+  const open = name.indexOf('(');
+  if (open === -1) return place(type, WHOLE_TYPE, taken, held);
+  // A signature with type parameters of its own names types this cannot tell
+  // from the SDK's.
+  const parameters = name.includes('<') ? undefined : enclosed(name.slice(open));
+  if (parameters === undefined) return;
+  placeParameters(parameters, !taken, held);
+  place(type, WHOLE_TYPE, taken, held);
+}
+
+/** Reads a function type, `head` being what stands before its arrow: its
+ *  parameters are taken where it is held, and its result is held with it. */
+function placeFunction(head: string, result: string, taken: boolean, reader: Placer): void {
+  const list = head.trim().replace(/^new\s+/, '');
+  // Anything but a parameter list is a function with type parameters of its own.
+  const parameters = list.startsWith('(') ? enclosed(list) : undefined;
+  if (parameters === undefined) return;
+  // What a function takes and what it returns is no function.
+  const held = within(reader);
+  placeParameters(parameters, !taken, held);
+  place(result, WHOLE_TYPE, taken, held);
+}
+
+/** Reads the type of each parameter of a list: what follows the first colon
+ *  after its name. One without a type says nothing. */
+function placeParameters(list: string, taken: boolean, reader: Placer): void {
+  for (const parameter of splitTopLevel(list, ',') ?? []) {
+    const name = splitTopLevel(parameter, ':')?.[0];
+    if (name !== undefined && name.length < parameter.length) {
+      place(parameter.slice(name.length + 1), WHOLE_TYPE, taken, reader);
+    }
+  }
+}
+
+/** Places a name path and each of its segments, as `takeName` records them,
+ *  as one member of the union they stand in. */
+function placeName(
+  path: string,
+  part: TypePart,
+  taken: boolean,
+  args: string[] | undefined,
+  reader: Placer,
+  union: Union | undefined,
+): void {
+  const names = [...new Set([path, ...path.split(NAME_PATH_SEPARATOR)])].filter((name) => name !== '');
+  const placed = names.map((name) => ({
+    name,
+    part,
+    taken,
+    ...(args === undefined ? {} : { arguments: args }),
+    ...(reader.nested === true ? { nested: true } : {}),
+    ...(reader.under === undefined ? {} : { under: reader.under }),
+  }));
+  reader.placed.push(...placed);
+  union?.members.push(placed);
+}
+
+/**
+ * A type text with each type parameter it names replaced by the argument the
+ * parameter is bound to: `T[]` with `T` bound to `Pet | null` is
+ * `(Pet | null)[]`. An argument that is more than a name goes in parentheses,
+ * unless the parameter is the whole text.
+ *
+ * It replaces whole names outside string literals, as `typeNamesIn` reads
+ * them, and knows no more of the text than that: a property or a parameter
+ * that happens to bear a type parameter's name is replaced as well. What
+ * stands for its type is where it was, so `typesPlacedIn` reads the same
+ * names out of the text, or none where it no longer reads as a member.
+ */
+export function withTypeArguments(typeText: string, bound: ReadonlyMap<string, string>): string {
+  const whole = bound.get(typeText.trim());
+  if (whole !== undefined) return whole;
+  let text = '';
+  let i = 0;
+  while (i < typeText.length) {
+    const char = typeText[i];
+    NAME_PATH.lastIndex = i;
+    const quoted = char === '"' || char === "'" || char === '`';
+    const end = quoted ? (stringLiteralEnd(typeText, i) ?? i + 1) : i + (NAME_PATH.exec(typeText)?.[0].length ?? 1);
+    const run = typeText.slice(i, end);
+    const argument = quoted ? undefined : bound.get(run);
+    text += argument === undefined ? run : SUPERTYPE_NAME.test(argument.trim()) ? argument.trim() : `(${argument})`;
+    i = end;
+  }
+  return text;
 }
 
 /** Reads a text each name of which is taken whole, but for what stands under
@@ -1077,7 +1710,10 @@ function enclosed(text: string): string | undefined {
  * counts all four kinds and skips the `>` of an arrow (`=>`, `->`). Split at
  * the arrow itself, it says whether a text is a function type.
  */
-function splitTopLevel(text: string, separator: '|' | ',' | '&' | ';' | ':' | '=>' | '->'): string[] | undefined {
+function splitTopLevel(
+  text: string,
+  separator: '|' | ',' | '&' | ';' | ':' | '=>' | '->' | ' extends ' | ' is ',
+): string[] | undefined {
   const parts: string[] = [];
   const expectedClosings: string[] = [];
   let quote: string | undefined;

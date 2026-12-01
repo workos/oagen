@@ -699,6 +699,56 @@ export function classifyFieldRequirednessIncrease(
   };
 }
 
+/**
+ * Classify a field its readers may now find missing: required in the
+ * baseline, optional in the candidate, and with one type text on both sides,
+ * so that `classifySymbolChanges` reports nothing for it.
+ *
+ * `name: string` → `name?: string` on a TypeScript interface hands a reader
+ * the `string | undefined` that `name: string | undefined` and a class's
+ * `name?: string` do, and those two are a `field_type_changed` by their text.
+ * This is the same change where the snapshot records it as the field's
+ * `optional` and not in the text, under the same category: one edit is
+ * reported one way however the SDK spells it. The two texts it carries are
+ * the ones the field is compared by, which are one text; `required` says what
+ * changed, and the message says it in words.
+ *
+ * The caller decides that the owning type is one callers read (see
+ * `certainOutputTypes`), that a field left out reads as a value that is not
+ * there in the SDK's language, and that the classifier has no
+ * `field_type_changed` of its own for the field. `handedBy` is the callable
+ * or the property whose type leads to the field's owner.
+ */
+export function classifyFieldMadeOptional(
+  baseline: CompatSymbol,
+  candidate: CompatSymbol,
+  handedBy: string,
+): ClassifiedChange {
+  const category: CompatChangeCategory = 'field_type_changed';
+  const owner = baseline.ownerFqName ?? '';
+  const field = baseline.fqName.startsWith(`${owner}.`) ? baseline.fqName.slice(owner.length + 1) : baseline.fqName;
+  const [oldType, newType] = baseline.typeRef && candidate.typeRef ? comparedTypeTexts(baseline, candidate) : [];
+  const text = (type: string | undefined): Record<string, string> => (typeof type === 'string' ? { type } : {});
+  const old: Record<string, string> = { ...text(oldType), required: 'true' };
+  return {
+    category,
+    severity: defaultSeverityForCategory(category),
+    symbol: baseline.fqName,
+    conceptualChangeId: buildConceptualChangeId(
+      category,
+      baseline.fqName,
+      old,
+      baseline.schemaName ?? candidate.schemaName,
+    ),
+    provenance: 'unknown',
+    old,
+    new: { ...text(newType), required: 'false', handedBy },
+    message:
+      `Field "${field}" became optional on "${owner}", which callers read through "${handedBy}": ` +
+      (typeof newType === 'string' ? `its value ("${newType}") may now be missing` : 'its value may now be missing'),
+  };
+}
+
 /** Summarize a list of classified changes by severity. */
 export function summarizeChanges(changes: ClassifiedChange[]): ClassificationResult['summary'] {
   let breaking = 0;
