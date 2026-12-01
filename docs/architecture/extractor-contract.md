@@ -75,7 +75,7 @@ Every extractor must provide a `hints: LanguageHints` object that tells the diff
 | ----------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------ |
 | `stripNullable(type)`               | Strip nullable wrapper                                           | `"string \| null"` → `"string"`                  | `"*Organization"` → `"Organization"` |
 | `isNullableOnlyDifference(a, b)`    | True if a and b differ only by nullability                       | `"string"` vs `"string \| null"` → true          |                                      |
-| `isUnionReorder(a, b)`              | True if same union members in different order                    | `"a" \| "b"` vs `"b" \| "a"` → true              | Always false (Go has no unions)      |
+| `isUnionReorder(a, b)`              | True if one type: same union members in different order (below)  | `"a" \| "b"` vs `"b" \| "a"` → true              | Always false (Go has no unions)      |
 | `isGenericTypeParam(type)`          | True if type is an unresolvable generic param                    | `"T"`, `"TCustomAttributes"` → true              |                                      |
 | `isExtractionArtifact(type)`        | True if type is an extraction artifact                           | `"any"` → true                                   | `"interface{}"` → true               |
 | `tolerateCategoryMismatch`          | Allow type alias ↔ interface/class mismatch                      | `true` (TS allows both forms)                    | `false`                              |
@@ -88,6 +88,8 @@ Every extractor must provide a `hints: LanguageHints` object that tells the diff
 | `modelBaseClasses?`                 | Base class names indicating a data model                         | `["BaseModel"]` (Python/Pydantic)                | —                                    |
 | `exceptionBaseClasses?`             | Base class names indicating an exception                         | `["Exception"]`                                  | —                                    |
 | `listResourcePatterns?`             | Type names for list/paginated wrappers                           | `["ListResource"]`                               | —                                    |
+
+`isUnionReorder` tells the surface differ (`diffSurfaces`) that two texts that differ are one type, and it then counts the field or the alias as preserved. The Python hint answers with the canonical text the classifier compares two annotations by (`canonicalizePythonType` in `src/compat/classify.ts`), so `diffSurfaces` and `compat-diff` give one answer. It is true for a union in another order at any depth (`list[str | int]` and `list[int | str]`), for a member that is written twice (`str | int | str` and `int | str`), and for two spellings the classifier reads as one type (`Optional[str]` and `None | str`, `List[str]` and `list[str]`). It is false for two types, however alike the two texts are: `Union[Tuple[A, B], Tuple[C, D]]` and `Union[Tuple[A, D], Tuple[C, B]]`.
 
 Use `resolveHints({...overrides})` to start from Node defaults and override only the methods that differ for your language:
 

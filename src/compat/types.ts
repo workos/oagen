@@ -180,7 +180,10 @@ export interface LanguageHints {
   /** True if a and b differ only by nullability. */
   isNullableOnlyDifference(a: string, b: string): boolean;
 
-  /** True if a and b are union types with same members in different order. */
+  /** True if a and b are union types with same members in different order.
+   *  The surface differ then reads the two texts as one type. The Python hint
+   *  answers with the classifier's canonical text (`canonicalizePythonType`),
+   *  so it is true for every two texts the classifier reads as one type. */
   isUnionReorder(a: string, b: string): boolean;
 
   /** True if type is a generic type parameter the extractor can't resolve. */
