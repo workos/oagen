@@ -3369,13 +3369,13 @@ describe('#750 the other extractors', () => {
       OWNER_ID_ADDITIVE('Pet', 'owner_id'),
     ],
     // A TypedDict's keys have no default; which may be left out is written
-    // elsewhere (NotRequired, total=False), and the surface does not know.
+    // elsewhere (NotRequired, total=False), which the extractor reads (#786).
     [
       'python: a TypedDict key',
       pythonExtractor,
       pythonSdk('class CreatePetOptions(TypedDict):\n    name: str\n'),
       pythonSdk('class CreatePetOptions(TypedDict):\n    name: str\n    owner_id: str\n'),
-      OWNER_ID_ADDITIVE('CreatePetOptions', 'owner_id'),
+      OWNER_ID_BREAKING('CreatePetOptions', 'owner_id'),
     ],
     [
       'python: a NotRequired TypedDict key',
@@ -3549,7 +3549,7 @@ describe('#750 the other extractors', () => {
         pythonSdk('class CreatePetOptions(TypedDict, total=False):\n    name: str\n    owner_id: NotRequired[str]\n'),
         'CreatePetOptions',
       ),
-    ).toEqual({ name: undefined, owner_id: undefined });
+    ).toEqual({ name: true, owner_id: true });
     expect(
       await optionality(
         phpExtractor,
