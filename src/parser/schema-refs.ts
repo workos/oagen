@@ -83,8 +83,10 @@ export function schemaRefOf(tokens: readonly string[]): string {
  * The schema a `$ref` points at in `schemas`: the component it names by
  * key, or the schema a deeper pointer lands on inside one
  * (`schemaAtPointer`). `undefined` when the `$ref` points outside
- * `components/schemas`, at a key the map lacks, or at no schema. The one
- * walk every reader that follows a schema `$ref` makes — to merge an
+ * `components/schemas`, at a key the map lacks, or at no schema. The
+ * answer for a schema written `true` is `true` in the two spellings: a
+ * component (`Any: true`), and the place where a pointer lands (#788).
+ * The one walk every reader that follows a schema `$ref` makes — to merge an
  * `allOf` member's properties, read a variant's const, take a referenced
  * schema's `example` or `default` — so a pointer is followed to the schema
  * it names wherever a component ref is followed.
@@ -141,13 +143,35 @@ const SCHEMA_KEYWORDS: ReadonlyMap<string, 'one' | 'list' | 'map'> = new Map<str
  * (`Pet/properties/owner/properties/name` where `owner` is itself a `$ref`)
  * leads nowhere, as it does for any JSON Pointer evaluator; a pointer that
  * lands on a `$ref` schema is that schema, which the reader resolves in
- * turn. `undefined` for a token that names nothing, a value that is no
- * object, and a `true`/`false` boolean schema.
+ * turn.
+ *
+ * A pointer that lands on `true` gets the answer `true` (#788). `true` is
+ * a schema: it admits every instance. `schemaRefTarget` gives the same
+ * answer for a `$ref` that names a component written `true` (`Any:
+ * true`). Thus a pointer to a schema written `true` is one more spelling
+ * of that `$ref`, and every reader that follows a `$ref` reads the two
+ * spellings the same: a member that says nothing of the instance, a
+ * schema with no vote on `null`, a schema that declares no property.
+ * Before, the answer was no schema. Each reader then read the `$ref` as
+ * one that it could not follow, and the settle reported `no schema at
+ * that pointer`.
+ *
+ * Only a schema written `true` gets that answer. The walk goes through
+ * the keywords that hold schemas (`SCHEMA_KEYWORDS`). A `true` that is
+ * the value of a keyword (`nullable: true`, `uniqueItems: true`) is not
+ * on such a path. A `true` below a value (`const`, `default`, `example`,
+ * an `x-*` key) is not on such a path.
+ *
+ * The answer is `undefined` for a token that names nothing, for a value
+ * that is no schema (`null`, a number, a string, a list), and for a
+ * pointer that continues below a boolean. The answer is `undefined` for
+ * `false` also, as before: a property written `false` is no field of its
+ * model (#746), and a pointer to it names no field.
  */
 export function schemaAtPointer(root: SchemaObject, tokens: readonly string[]): SchemaObject | undefined {
   if (tokens.length === 0) return root;
   const landed = writtenAtPointer(root, tokens);
-  return isRecord(landed) ? (landed as SchemaObject) : undefined;
+  return isRecord(landed) || landed === true ? (landed as SchemaObject) : undefined;
 }
 
 /**
@@ -156,7 +180,11 @@ export function schemaAtPointer(root: SchemaObject, tokens: readonly string[]): 
  * last step names where a schema goes — a Schema Object, a JSON Schema
  * boolean, or anything else a document holds there. `undefined` for a
  * token that names nothing, and for a step that is not the last and lands
- * on no object.
+ * on no object. The walk goes through the keywords that hold schemas
+ * (`SCHEMA_KEYWORDS`) and no others. Thus a `true` in its answer is a
+ * schema written `true`: `properties/<name>`, `items`, `not`, a `$defs`
+ * entry. It is not a flag (`nullable: true`, `x-internal: true`) and not a
+ * value (`const: true`, `enum/0`).
  */
 function writtenAtPointer(root: SchemaObject, tokens: readonly string[]): unknown {
   let current: SchemaObject = root;
@@ -190,10 +218,11 @@ function writtenAtPointer(root: SchemaObject, tokens: readonly string[]): unknow
  * (`Never: false`, a property written `false`) or anything else a document
  * holds where a schema goes. `undefined` when the `$ref` names no place:
  * it points outside `components/schemas`, at a key the map lacks, or
- * through a token that names nothing. For the one reader that asks what
- * is written there before it asks for a schema (`isDeclaredProperty`):
- * `schemaRefTarget` answers a pointer that lands on a boolean as it
- * answers one that lands nowhere.
+ * through a token that names nothing. For the reader that asks what is
+ * written there before it asks for a schema (`namedSchema`, which
+ * `isDeclaredProperty` answers from): `schemaRefTarget` answers a pointer
+ * that lands on `false`, or on a value that is no schema, as it answers
+ * one that lands nowhere.
  */
 export function schemaRefValue(ref: unknown, schemas: Record<string, SchemaObject> | undefined): unknown {
   const tokens = schemaRefTokens(ref);

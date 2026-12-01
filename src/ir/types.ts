@@ -1574,7 +1574,14 @@ export interface Model {
    * `fields` does: `Pet: { allOf: [{ $ref: Animal }], properties: {
    * species: { type: 'string' } } }` over `Animal { name?: string,
    * species?: enum [cat, dog] }` has no `bases` and `name` its own, where
-   * `species: { const: 'cat' }` keeps `Animal`. The fit is read by the
+   * `species: { const: 'cat' }` keeps `Animal`. A field typed by a named
+   * union of one variant (`NullableTagOutput: { anyOf: [{ $ref:
+   * TagOutput }, { type: 'null' }] }`) is read through that variant
+   * (#793): it keeps the base that the type-list spelling of the
+   * component keeps. A union component of one variant has no `fields`
+   * of its own when its variant is a `$ref`, so an emitter writes it
+   * from `variants`. Written from its empty `fields`, the kept base
+   * does not compile. The fit is read by the
    * values a type admits, as those two spellings are typed, and is
    * checked for no other (#713): a parent class in a language whose
    * member types are nominal (Java, C#, Kotlin, Swift, PHP) takes an

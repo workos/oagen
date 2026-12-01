@@ -112,6 +112,7 @@ const inPlace = (before: string, after: string) =>
 const FORK_READ = ['[return_type_changed] PetsClient.get (soft-risk, fork hint)', 'exit 0'];
 const FORK_READ_BREAKING = ['[return_type_changed] PetsClient.get (breaking)', 'exit 1'];
 const FORK_SUPPLIED = ['[field_type_changed] CreatePetRequest.pet (soft-risk, fork hint)', 'exit 0'];
+const FORK_SUPPLIED_BREAKING = ['[field_type_changed] CreatePetRequest.pet (breaking)', 'exit 1'];
 const RETYPE_IN_PLACE = ['[field_type_changed] Pet.name (breaking)', 'exit 1'];
 const NO_CHANGE = ['exit 0'];
 
@@ -190,20 +191,20 @@ describe('#789 a Python union whose members only change order', () => {
       expect(linesOf(result)).toEqual(NO_CHANGE);
     });
 
-    // A member that is replaced, added or removed is a change, as it was. The fork of a field
-    // callers supply does not weigh its kept fields in Python (#787), so that row is soft-risk
-    // before and after this change.
+    // A member that is replaced, added or removed is a change, as it was. On a field callers
+    // supply, the new type of a kept field has to take every value of the old one (#787): a
+    // union with a member more does, so that fork keeps its downgrade, and no other row does.
     it.each([
-      ['a member replaced', 'str | int', 'str | float'],
-      ['a member added', 'str | int', 'str | int | None'],
-      ['a member removed', 'str | int', 'str'],
-      ['the arguments of a dict swapped', 'Dict[str, int]', 'dict[int, str]'],
-      ['the arguments of a tuple swapped', 'Tuple[str, int]', 'tuple[int, str]'],
-      ['a value of a Literal replaced', 'Literal["a", "b"]', 'Literal["a", "c"]'],
-    ])('%s stays a change: `%s` → `%s`', async (_, a, b) => {
+      ['a member replaced', 'str | int', 'str | float', FORK_SUPPLIED_BREAKING],
+      ['a member added', 'str | int', 'str | int | None', FORK_SUPPLIED],
+      ['a member removed', 'str | int', 'str', FORK_SUPPLIED_BREAKING],
+      ['the arguments of a dict swapped', 'Dict[str, int]', 'dict[int, str]', FORK_SUPPLIED_BREAKING],
+      ['the arguments of a tuple swapped', 'Tuple[str, int]', 'tuple[int, str]', FORK_SUPPLIED_BREAKING],
+      ['a value of a Literal replaced', 'Literal["a", "b"]', 'Literal["a", "c"]', FORK_SUPPLIED_BREAKING],
+    ])('%s stays a change: `%s` → `%s`', async (_, a, b, supplied) => {
       expect(linesOf(await forkRead(a, b))).toEqual(FORK_READ_BREAKING);
       expect(linesOf(await inPlace(a, b))).toEqual(RETYPE_IN_PLACE);
-      expect(linesOf(await forkSupplied(a, b))).toEqual(FORK_SUPPLIED);
+      expect(linesOf(await forkSupplied(a, b))).toEqual(supplied);
     });
 
     it('prints the two annotations of a real change as they are written', async () => {

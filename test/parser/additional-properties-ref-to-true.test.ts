@@ -749,6 +749,9 @@ describe.each(VERSIONS)('#767 `additionalProperties` written as a `$ref`, OpenAP
     // On the base a `$ref` to either gave each component here that has `properties` the field
     // `additionalProperties?: map<unknown>`, typed every map with a pattern `map<unknown>`, and typed a site
     // that points at such an `additionalProperties` from the field or the values the `$ref` then gave.
+    // #788: a pointer to an `additionalProperties` written `true` lands on `true`, so the `true` half of each
+    // `pointer:` row prints nothing (it said `no schema at that pointer`). The types and the `{}` halves are
+    // as they were.
     const lines: string[] = [];
     for (const [position, build] of table) {
       const [yes, empty] = [await read(build(true)), await read(build({}))];
@@ -900,16 +903,16 @@ describe.each(VERSIONS)('#767 `additionalProperties` written as a `$ref`, OpenAP
         true: Pet { name?: string }; PetList { data?: Pet[], list_metadata?: PetListListMetadata }; PetListListMetadata { after?: string }; listPets(query after: string) -> PetList paged cursor of PetList
         {}:   Pet { name?: string }; PetList { data?: Pet[], list_metadata?: PetListListMetadata }; PetListListMetadata { after?: string }; listPets(query after: string) -> PetList paged cursor of PetList
       pointer: to the catch-all, from a response body
-        true: Pet { name?: string }; Box { id?: string }; getPet(path petId: string) -> unknown !! Unresolved schema $ref "#/components/schemas/Box/additionalProperties" in Pets.getPet.response: no schema at that pointer — typing the site as unknown
+        true: Pet { name?: string }; Box { id?: string }; getPet(path petId: string) -> unknown
         {}:   Pet { name?: string }; Box { id?: string }; getPet(path petId: string) -> unknown !! Unresolved schema $ref "#/components/schemas/Box/additionalProperties" in Pets.getPet.response: the values are typed from another schema than "additionalProperties" — typing the site as unknown
       pointer: to the catch-all, from a property
-        true: Pet { name?: string, again?: unknown }; Box { id?: string } !! Unresolved schema $ref "#/components/schemas/Box/additionalProperties" in Pet.again: no schema at that pointer — typing the site as unknown
+        true: Pet { name?: string, again?: unknown }; Box { id?: string }
         {}:   Pet { name?: string, again?: unknown }; Box { id?: string } !! Unresolved schema $ref "#/components/schemas/Box/additionalProperties" in Pet.again: the values are typed from another schema than "additionalProperties" — typing the site as unknown
       pointer: to a patterned map's \`additionalProperties\`, from a response body
-        true: Pet { name?: string, tags?: map<string> }; getPet(path petId: string) -> unknown !! Unresolved schema $ref "#/components/schemas/Pet/properties/tags/additionalProperties" in Pets.getPet.response: no schema at that pointer — typing the site as unknown
+        true: Pet { name?: string, tags?: map<string> }; getPet(path petId: string) -> unknown
         {}:   Pet { name?: string, tags?: map<unknown> }; getPet(path petId: string) -> unknown
       pointer: to a patterned map's \`additionalProperties\`, from a property
-        true: Pet { name?: string, tags?: map<string>, again?: unknown } !! Unresolved schema $ref "#/components/schemas/Pet/properties/tags/additionalProperties" in Pet.again: no schema at that pointer — typing the site as unknown
+        true: Pet { name?: string, tags?: map<string>, again?: unknown }
         {}:   Pet { name?: string, tags?: map<unknown>, again?: unknown }
       pointer: to a patterned map's pattern, from a response body
         true: Pet { name?: string, tags?: map<string> }; getPet(path petId: string) -> string
@@ -918,13 +921,13 @@ describe.each(VERSIONS)('#767 `additionalProperties` written as a `$ref`, OpenAP
         true: Pet { name?: string, tags?: map<string> }; getPet(path petId: string) -> unknown !! Unresolved schema $ref "#/components/schemas/Pet/properties/tags/patternProperties/^n-" in Pets.getPet.response: the values are typed from another schema than "patternProperties/^n-" — typing the site as unknown
         {}:   Pet { name?: string, tags?: map<unknown> }; getPet(path petId: string) -> unknown !! Unresolved schema $ref "#/components/schemas/Pet/properties/tags/patternProperties/^n-" in Pets.getPet.response: the values are typed from another schema than "patternProperties/^n-" — typing the site as unknown
       pointer: to a plain map's \`additionalProperties\`, from a response body
-        true: Pet { name?: string, tags?: map<unknown> }; getPet(path petId: string) -> unknown !! Unresolved schema $ref "#/components/schemas/Pet/properties/tags/additionalProperties" in Pets.getPet.response: no schema at that pointer — typing the site as unknown
+        true: Pet { name?: string, tags?: map<unknown> }; getPet(path petId: string) -> unknown
         {}:   Pet { name?: string, tags?: map<unknown> }; getPet(path petId: string) -> unknown
       pointer: to a plain map's \`additionalProperties\`, from a property
-        true: Pet { name?: string, tags?: map<unknown>, again?: unknown } !! Unresolved schema $ref "#/components/schemas/Pet/properties/tags/additionalProperties" in Pet.again: no schema at that pointer — typing the site as unknown
+        true: Pet { name?: string, tags?: map<unknown>, again?: unknown }
         {}:   Pet { name?: string, tags?: map<unknown>, again?: unknown }
       pointer: to a map component's \`additionalProperties\`, from a response body
-        true: Pet { name?: string, extra?: Extra }; Extra {  }; getPet(path petId: string) -> unknown !! Unresolved schema $ref "#/components/schemas/Extra/additionalProperties" in Pets.getPet.response: no schema at that pointer — typing the site as unknown
+        true: Pet { name?: string, extra?: Extra }; Extra {  }; getPet(path petId: string) -> unknown
         {}:   Pet { name?: string, extra?: Extra }; Extra {  }; getPet(path petId: string) -> unknown !! Unresolved schema $ref "#/components/schemas/Extra/additionalProperties" in Pets.getPet.response: model "Extra" is no map to read "additionalProperties" from — typing the site as unknown"
     `);
   }, 120_000);
@@ -1703,7 +1706,8 @@ describe('#767 the schema a `$ref` names', () => {
     const lines: string[] = [];
     const end = (schema: SchemaObject, path: string[]): string => {
       const steps = pointerSteps(schema, path, schemas);
-      return 'problem' in steps ? steps.problem : 'a schema';
+      // #788: a pointer that lands on `true` resolves, and is told from one that ends at a Schema Object.
+      return 'problem' in steps ? steps.problem : 'landsOn' in steps ? '`true`' : 'a schema';
     };
     for (const [label, additional] of SPELLINGS) {
       const box = written({ type: 'object', properties: { id: string }, additionalProperties: additional });
@@ -1723,24 +1727,25 @@ describe('#767 the schema a `$ref` names', () => {
     // Each `$ref` row is the row of the schema it names, one apart: a `$ref` to `false` in a map with no pattern
     // is still the value schema (#746), where `false` written there is no schema. A `$ref` to `true` or `{}`
     // with a keyword beside it is a schema with a keyword here, as in an OAS 3.1 document: the `{ description }`
-    // row.
+    // row. #788: the four spellings of `true` end on `true`, which the settle types `unknown` and does not
+    // report (each ended at `no schema at that pointer`); `false` and `1.5` end where they did.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "true
-        beside \`properties\`: no schema at that pointer
-        beside a pattern: no schema at that pointer; the pattern: a schema
-        alone: no schema at that pointer
+        beside \`properties\`: \`true\`
+        beside a pattern: \`true\`; the pattern: a schema
+        alone: \`true\`
       $ref to true
-        beside \`properties\`: no schema at that pointer
-        beside a pattern: no schema at that pointer; the pattern: a schema
-        alone: no schema at that pointer
+        beside \`properties\`: \`true\`
+        beside a pattern: \`true\`; the pattern: a schema
+        alone: \`true\`
       an alias of true
-        beside \`properties\`: no schema at that pointer
-        beside a pattern: no schema at that pointer; the pattern: a schema
-        alone: no schema at that pointer
+        beside \`properties\`: \`true\`
+        beside a pattern: \`true\`; the pattern: a schema
+        alone: \`true\`
       a pointer to true
-        beside \`properties\`: no schema at that pointer
-        beside a pattern: no schema at that pointer; the pattern: a schema
-        alone: no schema at that pointer
+        beside \`properties\`: \`true\`
+        beside a pattern: \`true\`; the pattern: a schema
+        alone: \`true\`
       $ref to true, a description beside it
         beside \`properties\`: a schema
         beside a pattern: a schema; the pattern: the values are typed from another schema than "patternProperties/^x-"

@@ -98,6 +98,34 @@ export function canonicalizePythonType(type: string): string {
   return orderUnionMembers(canonicalSpelling(type));
 }
 
+/**
+ * Returns the members of the union that a type text is, as the classifier
+ * reads the text. A comparison uses them to learn if one type holds each
+ * member of a different type: `str | int | None` holds each member of
+ * `str | int`, and of `str`.
+ *
+ * For Python, the members are the members of the canonical text
+ * (`canonicalizePythonType`), each one time and in its one order.
+ * `Optional[Union[str, int]]` gives `int`, `None` and `str`.
+ *
+ * - A text that is no union is its one member.
+ * - A union in an argument is a part of that member: `list[str | int]` has
+ *   one member.
+ * - A `Literal` with two or more values is the union of the `Literal`s of
+ *   each value (PEP 586). `Literal["a", "b"]` gives `Literal["a"]` and
+ *   `Literal["b"]`. This applies only where the text has each value as the
+ *   source has it. A `Literal` whose values the canonical text does not put
+ *   in order (see `orderUnionMembers`) is one member.
+ *
+ * No other language has a reader of a union here. Each text is its one
+ * member, as it is one text for `normalizeType`. The same applies when
+ * `language` is absent.
+ */
+export function canonicalUnionMembers(type: string, language?: LanguageId): string[] {
+  if (language !== 'python') return [type];
+  return inOneOrder(unionMembers(canonicalSpelling(type), true, true));
+}
+
 /** PEP 585 capitalized builtins that map to their lowercase spellings, so
  *  `List[str]` and `list[str]` compare equal. */
 const PEP585_BUILTINS: Record<string, string> = {
@@ -236,17 +264,30 @@ function orderUnionMembers(text: string): string {
  * unions in order. A text that is no union is its one member. `verbatim` is
  * false for a text that may be a `Literal` whose values are not as they are
  * written: the first member of a group in parentheses.
+ *
+ * With `eachValue`, a `Literal` among the members gives one `Literal` for
+ * each of its values (`canonicalUnionMembers`). This applies only where the
+ * values are as the source has them. It does not apply to a `Literal` in an
+ * argument, which is a part of its member. The canonical text does not use
+ * `eachValue`.
  */
-function unionMembers(text: string, verbatim: boolean): string[] {
+function unionMembers(text: string, verbatim: boolean, eachValue = false): string[] {
   const arms = text.includes('|') ? splitTrimmed(text, '|', true) : [];
-  if (arms.length > 1) return arms.flatMap((arm, index) => unionMembers(arm, verbatim || index > 0));
-  if (isOneGroup(text)) return unionMembers(text.slice(1, -1).trim(), false);
+  if (arms.length > 1) return arms.flatMap((arm, index) => unionMembers(arm, verbatim || index > 0, eachValue));
+  if (isOneGroup(text)) return unionMembers(text.slice(1, -1).trim(), false, eachValue);
   const open = text.indexOf('[');
   if (open === -1 || !text.endsWith(']')) return [text];
   const head = text.slice(0, open);
   const name = head.slice(head.lastIndexOf('.') + 1);
   const args = splitTrimmed(text.slice(open + 1, -1), ',', true);
-  if (name === 'Literal') return [verbatim && head === name ? `${head}[${inOneOrder(args).join(', ')}]` : text];
+  if (name === 'Literal') {
+    if (!verbatim || head !== name) return [text];
+    const values = inOneOrder(args);
+    // A `Literal` with no value is not a union: it stays one member.
+    return eachValue && values.length > 0
+      ? values.map((value) => `${head}[${value}]`)
+      : [`${head}[${values.join(', ')}]`];
+  }
   if (name === 'Annotated') return [`${head}[${[orderUnionMembers(args[0] ?? ''), ...args.slice(1)].join(', ')}]`];
   const ordered = args.map(orderUnionMembers);
   const isUnion = name === 'Union' && TYPING_QUALIFIERS.includes(head.slice(0, head.length - name.length));

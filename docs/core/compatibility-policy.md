@@ -439,25 +439,57 @@ This is asked beside [what the retype says of the value being absent](#a-retype-
 **Which rule decides** is the policy's `parameterTypesAreStructural`, as for a retyped parameter.
 
 - **By shape, where it is `true` (Node).** A caller writes the value in place, as an argument, so the field's two type texts are asked exactly what a retyped parameter's are ([above](#a-parameter-retyped-to-a-type-that-takes-every-old-argument)): the new type has every field of the old one, each with a type that accepts the old field's, and requires none the old one did not require, read through a union, an array and a promise or a collection.
-- **By what the type requires of its builder, where it is `false` (every other language).** A caller builds the value by naming its type (`Owner(name='Rex')`), and has to name the new one whatever it holds: that is the migration the `soft-risk` line stands for. What it built the old type from still has to build the new one, so the type the new text names has every field of the type the old text names, and requires none that type did not require. A model nested in the old type that the new one holds under another name is asked the same (`home: Home` → `home: HomeWithZip`, whose required `zip` a caller has to come up with too), and two enums nested that way are asked for their values. A field is required as [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members) says for each extractor: a Python model field or a PHP promoted property without a default, a `TypedDict` key with no `NotRequired[…]` in a class with no `total=False`, a Go field without `omitempty`, a Rust field that is no `Option`. Nothing else of a field's own type is weighed there, since these languages spell one type several ways (`Optional[str]`, `str | None`) and no text is read for what it accepts: `name: str` → `name: int` is not refused. Neither is what stands around the two names (see [How the two types are found](#how-the-two-types-are-found)).
+- **By what the type requires of its builder, where it is `false` (every other language).** A caller builds the value by naming its type (`Owner(name='Rex')`), and has to name the new one whatever it holds: that is the migration the `soft-risk` line stands for. What it built the old type from still has to build the new one, so the type the new text names has every field of the type the old text names, requires none that type did not require, and keeps each field under a type that takes every value of the old field's type ([below](#how-a-kept-field-of-a-supplied-type-is-weighed)). A field is required as [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members) says for each extractor: a Python model field or a PHP promoted property without a default, a `TypedDict` key with no `NotRequired[…]` in a class with no `total=False`, a Go field without `omitempty`, a Rust field that is no `Option`. What stands around the two names of the retype itself is not weighed there (see [How the two types are found](#how-the-two-types-are-found)).
 
-| `CreatePetOptions.owner` retyped from `Owner` to a new type that                                                 | Node      | The other languages |
-| ---------------------------------------------------------------------------------------------------------------- | --------- | ------------------- |
-| has the same fields, or those and optional ones more (`code?: string`, `code: str \| None = None`)               | soft-risk | soft-risk           |
-| has a required field more (`code: string`)                                                                       | breaking  | breaking            |
-| requires a field `Owner` let callers leave out (`nick?: string` → `nick: string`)                                | breaking  | breaking            |
-| holds a model that moved to a new type in turn, which requires a field more (`home: Home` → `home: HomeWithZip`) | breaking  | breaking            |
-| lets callers leave out a field `Owner` required                                                                  | soft-risk | soft-risk           |
-| gives a field a type that does not accept the old one's (`name: string` → `name: number`)                        | breaking  | soft-risk           |
-| gives a field a wider type (`name: string` → `name: string \| number`)                                           | soft-risk | soft-risk           |
-| is a list of the new type where one value was passed (`Owner` → `OwnerWithCode[]`)                               | breaking  | soft-risk           |
-| the same retype on a field callers only read, whatever the new type requires                                     | soft-risk | soft-risk           |
+| `CreatePetOptions.owner` retyped from `Owner` to a new type that                                                 | Node      | Python    | The other languages |
+| ---------------------------------------------------------------------------------------------------------------- | --------- | --------- | ------------------- |
+| has the same fields, or those and optional ones more (`code?: string`, `code: str \| None = None`)               | soft-risk | soft-risk | soft-risk           |
+| has a required field more (`code: string`)                                                                       | breaking  | breaking  | breaking            |
+| requires a field `Owner` let callers leave out (`nick?: string` → `nick: string`)                                | breaking  | breaking  | breaking            |
+| holds a model that moved to a new type in turn, which requires a field more (`home: Home` → `home: HomeWithZip`) | breaking  | breaking  | breaking            |
+| lets callers leave out a field `Owner` required, under the same type (`nick: str` → `nick: str = ""`)            | soft-risk | soft-risk | soft-risk           |
+| gives a field another type (`name: string` → `name: number`, `name: str` → `name: int`)                          | breaking  | breaking  | breaking            |
+| gives a field a wider type (`name: string` → `name: string \| number`, `nick: str` → `nick: str \| None = None`) | soft-risk | soft-risk | breaking            |
+| gives a field a narrower type (`name: str \| int` → `name: str`)                                                 | breaking  | breaking  | breaking            |
+| spells a field's type another way (`Optional[str]` → `str \| None`, `?string` → `string\|null`)                  | soft-risk | soft-risk | breaking            |
+| is a list of the new type where one value was passed (`Owner` → `OwnerWithCode[]`)                               | breaking  | soft-risk | soft-risk           |
+| the same retype on a field callers only read, whatever the new type requires                                     | soft-risk | soft-risk | soft-risk           |
 
 The table is what the code that writes the field is asked. Where something reads the field as well (a type that is also returned), the fork is also asked what its reader finds, and the wider `name` is `breaking` there: see [A schema fork that keeps a field under another type](#a-schema-fork-that-keeps-a-field-under-another-type).
 
 A declared subtype is asked the same as a fork. `interface OwnerWithCode extends Owner { code?: string }` is `soft-risk` on such a field whether `OwnerWithCode` is new (the fork rule credits it, since the snapshot lists the inherited `name` under it) or was there before (the declared-subtype rule does), and with `code: string` it is `breaking` either way. So a subtype is `breaking` on a field callers supply only when it asks them for more, as a fork is, and whether the type already existed decides the hint, never the severity.
 
 **An enum** has no field to require. Two enums are asked, in every language, whether the new one has every value of the old one, by the wire values the rename rule compares: a renamed enum keeps its downgrade, and a retype to an enum that lost a value does not.
+
+#### How a kept field of a supplied type is weighed
+
+Where `parameterTypesAreStructural` is `false`, a field the new type keeps has to take every value callers supply for the old one. With `CreatePetRequest.owner: Owner` retyped to a new `OwnerRecord` that keeps `name: str` as `name: int`, `OwnerRecord(name='Rex')` no longer fits, and the retype is `breaking` with no hint:
+
+```
+Compat report:
+  1 breaking, 0 soft-risk, 2 additive
+
+  Breaking:
+    [field_type_changed] CreatePetRequest.owner — Type changed for "CreatePetRequest.owner" from "Owner" to "OwnerRecord"
+```
+
+The two type texts of the field are compared as the differ compares a field that changed in place (see [A schema fork that keeps a field under another type](#a-schema-fork-that-keeps-a-field-under-another-type)). The new type takes the old one's values when one of these holds:
+
+- **The two texts are one type.** The same text, and in Python two spellings of one type (`Optional[str]` and `str | None`, `List[str]` and `list[str]`) and one union with its members in another order.
+- **The new type is a union that holds every member of the old one** (Python). `name: str` kept as `name: str | int` and `nick: str` kept as `nick: str | None = None` take every value callers pass. A type that is no union is its one member. A `Literal` of several values is the union of the `Literal`s of each (PEP 586), so `Literal["a"]` kept as `Literal["a", "b"]` is held, and `Literal["a", "b"]` kept as `Literal["a"]` is not.
+- **One of the two with a declared type's name swapped**, where the new type takes what callers supply for the old one, asked in turn: `home: Home` → `home: HomeWithZip`, `dict[str, Home]` → `dict[str, HomeWithZip]`, `Home` → `HomeWithZip | None`. Two enums swapped that way are asked for their values. Each pair of types is asked once, and two types that refer to themselves end. Where more than one name could have been swapped (`Home` → `HomeB | HomeC`), each of the types has to take the old one's values, so the answer does not turn on the order a union is written in.
+
+Any other kept field is refused: another type (`str` → `int`), a member less (`str | int` → `str`, `Optional[str]` → `str`), a list where one value was passed (`Home` → `list[Home]`), two names swapped at once. Nothing is read of a type but its members:
+
+- a union inside an argument is a part of that type, so `list[str]` kept as `list[str | int]` is refused: a list is written to as well as read, and is no list of the wider type;
+- no type is read as a supertype of another, so `str` kept as `Any` or `object`, and `int` kept as `float`, are refused;
+- a spelling the classifier does not read is another type: a qualified name (`typing.Optional[str]`), a module alias, a typing form inside an annotation that is quoted whole.
+
+This is the mirror of what a reader of the field is asked. A reader must be handed no value it did not handle, so a wider kept field is `breaking` for it. A writer's values must still fit, so a wider kept field is `soft-risk` on a type callers only build, and `breaking` on a type that is also returned.
+
+**A `TypedDict` key.** `NotRequired[...]` and `Required[...]` say whether the key may be left out. The snapshot records that as the key's `optional`, which the rule above weighs ("requires none that type did not require"). So the form is no part of the key's type: `name: str` kept as `name: NotRequired[str]` asks less of a builder and is `soft-risk`, `NotRequired[str]` kept as `NotRequired[int]` is `breaking`, and `NotRequired[str]` kept as `str` is `breaking` because the key is newly required. The form is read where it stands around the whole type, bare or under `typing.` or `typing_extensions.`, and where the SDK declares no type of that name. Under `ReadOnly[...]` or `Annotated[..., …]`, in a quoted annotation and under an alias, the two texts are compared as they are written: the same text on both sides is one type, and a form on one side only is `breaking`.
+
+**The other languages compare the exact text.** The classifier has one reading for the spellings of a type in Python only. In PHP, Go, Kotlin, C#, Rust, Swift, Ruby and Elixir, two texts are one type only when they are the same text, and no text is read for a union. So a kept field that is only respelled (`?string` → `string|null`, `List<String>` → `kotlin.collections.List<String>`) is `breaking` there, and so is one made optional in the language's own way (`String` → `String?`, `string` → `?string`). A name swapped under the same text (`[]Home` → `[]HomeWithZip`) is asked in turn as in Python.
 
 **Where the snapshots do not say, the retype stays `breaking`.** The question is whether callers break, and a type the snapshot does not record whole cannot be said to take their values:
 
