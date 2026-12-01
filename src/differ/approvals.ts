@@ -212,7 +212,10 @@ function readNode(
     if (value === undefined) continue;
     if (type === 'name') {
       if (isName(value)) keys[key] = value;
-      else errors.push(`${where}: \`${key}\` must be a string, not ${inWords(value)}.`);
+      else
+        errors.push(
+          `${where}: \`${key}\` must be a string, or the number or boolean that the report prints, not ${inWords(value)}.`,
+        );
     } else if (type === 'number') {
       if (typeof value === 'number' && Number.isFinite(value)) keys[key] = value;
       else errors.push(`${where}: \`${key}\` must be a number, not ${inWords(value)}.`);
@@ -266,11 +269,13 @@ function readNode(
 
 /** `parents` of a nested callback: a list of callbacks, each named by its triple. */
 function readParents(value: unknown, where: string, errors: string[]): Array<Record<string, string>> | undefined {
-  if (!Array.isArray(value) || value.length === 0) {
+  // The length of a list is read one time, in `ownEntries`.
+  const entries = Array.isArray(value) ? ownEntries(value) : undefined;
+  if (!Array.isArray(value) || !entries || entries.indexes.length + entries.holes === 0) {
     errors.push(`${where} must be a list of callbacks that is not empty, not ${inWords(value)}.`);
     return undefined;
   }
-  const { indexes, holes, others } = ownEntries(value);
+  const { indexes, holes, others } = entries;
   listShapeErrors(where, holes, others, errors);
   const parents: Array<Record<string, string>> = [];
   const triple = ['name', 'expression', 'httpMethod'];
@@ -298,11 +303,13 @@ function readParents(value: unknown, where: string, errors: string[]): Array<Rec
 
 /** The parts the entries of one list of an entry name: each entry itself, or the parts it names below it. */
 function readList(schema: ListSchema, value: unknown, where: string, list: string, errors: string[]): NamedPart[] {
-  if (!Array.isArray(value) || value.length === 0) {
+  // The length of a list is read one time, in `ownEntries`.
+  const entries = Array.isArray(value) ? ownEntries(value) : undefined;
+  if (!Array.isArray(value) || !entries || entries.indexes.length + entries.holes === 0) {
     errors.push(`${where} must be a list that is not empty, not ${inWords(value)}: name each entry it covers.`);
     return [];
   }
-  const { indexes, holes, others } = ownEntries(value);
+  const { indexes, holes, others } = entries;
   listShapeErrors(where, holes, others, errors);
   const parts: NamedPart[] = [];
   // Each part the list names, by the text of its path, with the position of
@@ -412,7 +419,7 @@ function compileEntry(raw: unknown, index: number): CompiledEntry | string[] {
     const value = own.get(key);
     if (value === undefined || typeof value === 'string') return value;
     if (typeof value === 'number' && Number.isFinite(value)) return value;
-    errors.push(`${where}: \`${key}\` must be a string, not ${inWords(value)}.`);
+    errors.push(`${where}: \`${key}\` must be a string, or the number that the report prints, not ${inWords(value)}.`);
     return undefined;
   };
   const oldVersion = version('oldVersion');
@@ -673,9 +680,19 @@ export function applyDiffApprovals(report: DiffReport, config: unknown): DiffRep
           why = 'The change has no such part that breaks.';
           break;
         }
+        // A name stands for a group of a known size. A list entry gives the
+        // size as its `count`. A flag has no count: it names the flag of
+        // each node of the group above, so it has to break in each of them.
+        // Above is one change, but for the few changes that share their kind
+        // and keys; there, an entry for the flag of one of them must not
+        // also cover the flag of the other when it breaks later.
         const size = below.members.size;
         if ('list' in step && size !== step.count) {
           why = `The change has ${size} such breaking ${size === 1 ? 'entry' : 'entries'}; the entry names ${step.count}.`;
+          break;
+        }
+        if ('flag' in step && size !== group.members.size) {
+          why = `The part breaks in ${size} of the ${group.members.size} changes that the entry names; name the changes without this part.`;
           break;
         }
         group = below;

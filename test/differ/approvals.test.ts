@@ -618,7 +618,7 @@ describe('diff approvals — the documents of #754', () => {
         '1: diff.allow[1]: `reason` is required.',
         '1: diff.allow[1]: `issue` must not be blank.',
         '1: diff.allow[1]: `approved` must be `true` or `false`, not "yes".',
-        '1: diff.allow[1]: `operationName` must be a string, not null.',
+        '1: diff.allow[1]: `operationName` must be a string, or the number or boolean that the report prints, not null.',
       ]);
     });
 
@@ -668,12 +668,12 @@ describe('diff approvals — the documents of #754', () => {
       [
         'a version that is not a string',
         { oldVersion: true },
-        ['diff.allow[0]: `oldVersion` must be a string, not true.'],
+        ['diff.allow[0]: `oldVersion` must be a string, or the number that the report prints, not true.'],
       ],
       [
         'a version that is a list',
         { newVersion: ['1.0.0'] },
-        ['diff.allow[0]: `newVersion` must be a string, not an array.'],
+        ['diff.allow[0]: `newVersion` must be a string, or the number that the report prints, not an array.'],
       ],
       [
         'a key set to undefined',
@@ -691,11 +691,17 @@ describe('diff approvals — the documents of #754', () => {
         { count: '2' },
         ['diff.allow[0]: `count` must be a whole number of 1 or more, not "2".'],
       ],
-      ['a key that is null', { serviceName: null }, ['diff.allow[0]: `serviceName` must be a string, not null.']],
+      [
+        'a key that is null',
+        { serviceName: null },
+        ['diff.allow[0]: `serviceName` must be a string, or the number or boolean that the report prints, not null.'],
+      ],
       [
         'a key that is a list',
         { operationName: ['createPet'] },
-        ['diff.allow[0]: `operationName` must be a string, not an array.'],
+        [
+          'diff.allow[0]: `operationName` must be a string, or the number or boolean that the report prints, not an array.',
+        ],
       ],
       [
         'an unknown key',
@@ -1026,6 +1032,7 @@ describe('diff approvals — the documents of #754', () => {
 
 describe('diff approvals — each kind that can break', () => {
   const reason = 'Accepted.';
+  const limitRemoved = { kind: 'param-removed', paramName: 'limit', paramLocation: 'query' };
   const onOperation = { serviceName: 'Pets', operationName: 'createPet' };
   const callbackKeys = { name: 'petAdopted', expression: '{$request.body#/callbackUrl}', httpMethod: 'post' };
 
@@ -1637,6 +1644,82 @@ describe('diff approvals — each kind that can break', () => {
       'The change has 2 such breaking entries; the entry names 1.',
     ]);
     expect(diffApprovalsFail(both)).toBe(true);
+  });
+
+  it('names a flag below two changes of one name only where it breaks in each of them', () => {
+    // An IR built by hand can hold two services whose names print alike:
+    // `'S'` and a `String` object of it. The differ keeps them apart, and
+    // the report prints two `operation-modified` changes for `S.getPet`.
+    const getPet = (overrides: Partial<ApiSpec['services'][number]['operations'][number]>) => ({
+      name: 'getPet',
+      httpMethod: 'get' as const,
+      path: '/pets',
+      pathParams: [],
+      queryParams: [],
+      headerParams: [],
+      response: { kind: 'primitive' as const, type: 'unknown' as const },
+      responseStatusCode: 200,
+      errors: [],
+      injectIdempotencyKey: false,
+      ...overrides,
+    });
+    const limit = [{ name: 'limit', type: { kind: 'primitive' as const, type: 'integer' as const }, required: false }];
+    // One object for the two documents: the differ pairs the services by this value.
+    const boxed = new String('S') as unknown as string;
+    const twoServices = (first: Parameters<typeof getPet>[0], second: Parameters<typeof getPet>[0]): ApiSpec => ({
+      ...baseSpec(),
+      servers: undefined,
+      baseUrl: '',
+      webhooks: [],
+      services: [
+        { name: 'S', operations: [getPet(first)] },
+        { name: boxed, operations: [getPet(second)] },
+      ],
+    });
+    const oldSpec = twoServices({ queryParams: limit }, { queryParams: limit });
+    // Day 1: the first moves its status code, the second loses a parameter.
+    const day1 = twoServices({ queryParams: limit, responseStatusCode: 201 }, {});
+    // Day 2: the second moves its status code too.
+    const day2 = twoServices({ queryParams: limit, responseStatusCode: 201 }, { responseStatusCode: 201 });
+
+    const open = JSON.parse(JSON.stringify(review(oldSpec, day1, { allow: [] }))) as DiffReportWithApprovals;
+    const { entry, parts } = open.changes[0].approval!;
+    expect(entry).toEqual({ kind: 'operation-modified', serviceName: 'S', operationName: 'getPet', count: 2 });
+    expect(parts.map(({ part }) => part)).toEqual([
+      { responseStatusCodeChanged: true },
+      { paramChanges: [{ kind: 'param-removed', paramName: 'limit', paramLocation: 'query' }] },
+    ]);
+
+    // The flag breaks in one of the two changes. An entry for it would stand
+    // for one flag now and for two when the other change moves its status
+    // code too, so it names nothing: a flag is named for each change of the
+    // group, or not at all.
+    const flag = { ...entry, responseStatusCodeChanged: true, reason };
+    const parameter = { ...entry, ...parts[1].part, reason };
+    const first = review(oldSpec, day1, { allow: [flag, parameter] });
+    expect(first.summary.unapprovedBreaking).toBe(2);
+    expect(first.approvals.unmatched).toEqual([
+      {
+        index: 0,
+        entry,
+        part: { responseStatusCodeChanged: true },
+        why: 'The part breaks in 1 of the 2 changes that the entry names; name the changes without this part.',
+      },
+    ]);
+    expect(diffApprovalsFail(first)).toBe(true);
+    // On day 2 the flag breaks in each of the two, and the entry names the two flags.
+    const second = review(oldSpec, day2, { allow: [flag, parameter] });
+    expect(second.approvals.unmatched).toEqual([]);
+    expect(second.summary).toMatchObject({ breaking: 2, approvedBreaking: 2, unapprovedBreaking: 0 });
+    // An entry without parts names the two changes, and approves them.
+    expect(diffApprovalsFail(review(oldSpec, day1, { allow: [{ ...entry, reason }] }))).toBe(false);
+    // Where the flag breaks in each of the two, it is a part of the group.
+    const both = twoServices({ responseStatusCode: 201 }, { responseStatusCode: 201 });
+    const all = review(oldSpec, both, {
+      allow: [flag, { ...parameter, paramChanges: [{ ...limitRemoved, count: 2 }] }],
+    });
+    expect(all.approvals.unmatched).toEqual([]);
+    expect(all.summary).toMatchObject({ breaking: 2, approvedBreaking: 2, unapprovedBreaking: 0 });
   });
 
   it('takes a name and a version as the report prints them, when a document writes one as a number', () => {

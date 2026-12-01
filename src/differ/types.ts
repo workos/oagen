@@ -1692,6 +1692,15 @@ export interface DiffApprovalCount {
  * on the same operation. Each part an active entry names must cover a part
  * that breaks in this report; if not, the run fails.
  *
+ * An entry approves by name. It names a change and its parts, with a
+ * count where one is needed; it does not record the old and the new
+ * value. While the entry stays, it thus also approves another break of
+ * the part it names: an entry for a `200` → `201` status code covers a
+ * later `200` → `202`, and an entry for the first of two `string`
+ * variants covers a later report in which the second one breaks in its
+ * place. `oldVersion` and `newVersion` hold an entry to one pair of
+ * documents.
+ *
  * A kind the differ always classifies as `additive` has no entry type, and
  * a key or a part that is not known for the kind is an error: a typo never
  * widens an approval. So is a key set to `undefined`: a value computed
@@ -1702,9 +1711,10 @@ export interface DiffApprovalCount {
  * Give each key the value the report prints, with its type. A name is a
  * string; where a document writes one as a YAML number or boolean (a
  * parameter `name: 789`), the report prints that value and an entry takes
- * it, though the types here say `string`. A value JSON cannot print (a
- * `statusCode` of `NaN` in an IR built by hand prints `null`) cannot be
- * named; approve such a change without parts.
+ * it, though the types here say `string`. A value that is not a string, a
+ * number or a boolean cannot be given: a `statusCode` of `NaN` in an IR
+ * built by hand (it prints `null`), a version that is a list. Approve such
+ * a change without parts or without a version.
  */
 export type DiffApproval = DiffApprovalRecord & DiffApprovalCount & DiffApprovalTarget;
 
