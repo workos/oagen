@@ -1339,10 +1339,13 @@ class PetsClient:
     expect(await lines(pythonPair(nested(''), { oldOwner }))).toEqual([FORK, FORK]);
   });
 
-  it('leaves what it does not weigh there as it was: a kept field retyped, a list where one value was passed', async () => {
-    // What a writer supplies is not weighed by the kept field's type there;
-    // what a reader finds is (#774), so the read `Pet.keeper` is breaking.
-    expect(await lines(pythonPair('class OwnerWithCode(BaseModel):\n    name: int\n'))).toEqual([FORK, 'breaking']);
+  it('refuses a kept field under another type, and leaves a list where one value was passed as it was', async () => {
+    // A kept field under another type takes none of what a writer supplies
+    // for the old one (#787), and hands a reader another type (#774).
+    expect(await lines(pythonPair('class OwnerWithCode(BaseModel):\n    name: int\n'))).toEqual([
+      'breaking',
+      'breaking',
+    ]);
     const optional = 'class OwnerWithCode(BaseModel):\n    name: str\n    code: str | None = None\n';
     const toList = compatDiff(
       pythonExtractor,
@@ -1383,14 +1386,15 @@ class PetsClient:
       [FORK, FORK],
       [SUBTYPE, SUBTYPE],
     ]);
-    // An inherited field's own type is not weighed here for the code that
-    // supplies it, for a subclass as for a fork. For the code that reads it
-    // the fork is refused (#774: `keeper.name` is an `int`), and the
-    // declaration credits the read line, as it does where both sides declare
-    // the subclass: whether the type is new decides the hint, never the severity.
+    // An inherited field the subclass gives another type takes none of what
+    // the code that supplies it passes, for a subclass as for a fork (#787).
+    // For the code that reads it the fork is refused (#774: `keeper.name` is
+    // an `int`), and the declaration credits the read line, as it does where
+    // both sides declare the subclass: whether the type is new decides the
+    // hint, never the severity.
     expect(await both('    name: int\n')).toEqual([
-      [FORK, SUBTYPE],
-      [SUBTYPE, SUBTYPE],
+      ['breaking', SUBTYPE],
+      ['breaking', SUBTYPE],
     ]);
   });
 
@@ -1561,10 +1565,10 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
     ['an optional field made required', { name: 'str', nick: '?str' }, { name: 'str', nick: 'str' }, 'breaking'],
     ['a required field made optional', { name: 'str', nick: 'str' }, { name: 'str', nick: '?str' }, FORK],
     ['every field optional on both sides', { name: '?str' }, { name: '?str', code: '?str' }, FORK],
-    // The fields' own types are not weighed where a value is not accepted by
-    // its shape, for the code that writes them. The code that reads `name`
-    // finds another type (#774), so the fork of the read field is refused.
-    ['a kept field retyped', { name: 'str' }, { name: 'int' }, FORK, 'breaking'],
+    // A kept field under another type takes none of what the code that
+    // writes it passes (#787). The code that reads `name` finds another type
+    // (#774), so the fork of the read field is refused as well.
+    ['a kept field retyped', { name: 'str' }, { name: 'int' }, 'breaking', 'breaking'],
     // Where the snapshot does not say whether a field is required, it does not say the values fit.
     ['a field more whose optionality is not recorded', { name: 'str' }, { name: 'str', code: '~str' }, 'breaking'],
     ['a kept field whose optionality the new type does not record', { name: 'str' }, { name: '~str' }, 'breaking'],
@@ -1633,11 +1637,11 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
     expect(nested(model('HomeB', { city: 'str', zip: 'str' }))).toEqual(['breaking', FORK]);
     // A reader of `keeper.home.city` finds no `city` (#774).
     expect(nested(model('HomeB', { zip: '?str' }))).toEqual(['breaking', 'breaking']);
-    // The name is read through a spelling and a list, as the field's own is.
-    // The reader of `keeper.home` finds a value that may be `None`, and a
-    // list, where it had a `Home` (#774).
+    // The name is read through a spelling. The reader of `keeper.home` finds
+    // a value that may be `None`, and a list, where it had a `Home` (#774).
     expect(nested(model('HomeB', { city: 'str', zip: 'str' }), 'Optional[HomeB]')).toEqual(['breaking', 'breaking']);
-    expect(nested(model('HomeB', { city: 'str', zip: '?str' }), 'list[HomeB]')).toEqual([FORK, 'breaking']);
+    // A list takes no `Home` a writer passed where one value was asked for (#787).
+    expect(nested(model('HomeB', { city: 'str', zip: '?str' }), 'list[HomeB]')).toEqual(['breaking', 'breaking']);
     // A type the snapshot lists no fields for is not taken to ask for no more.
     expect(nested(model('HomeB', { city: '~str' }))).toEqual(['breaking', FORK]);
     // Nor to hand a reader what `Home` did (#774).
@@ -1669,7 +1673,7 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
     expect(mutual({ tag: 'str' })).toEqual(['breaking', FORK]);
   });
 
-  it('asks two enums nested in the two types for their values, and does not weigh two names the SDK does not declare', () => {
+  it('asks two enums nested in the two types for their values, and compares two texts that name no type of the SDK', () => {
     const owner = [...enumOf('Kind', ['a', 'b']), ...model('Owner', { name: 'str', kind: 'Kind' })];
     const nested = (kindB: CompatSymbol[], kind = 'KindB') =>
       linesOf(forkPair(owner, [...owner, ...kindB, ...model('OwnerB', { name: 'str', kind })]));
@@ -1680,9 +1684,9 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
     expect(nested([], 'str')).toEqual(['breaking', 'breaking']);
     const plain = model('Owner', { name: 'str', tags: 'List[str]' });
     const respelled = model('OwnerB', { name: 'int', tags: 'list[str] | None' });
-    // Not weighed for the code that supplies the field; its reader finds an
-    // `int` and a list that may be `None` (#774).
-    expect(linesOf(forkPair(plain, [...plain, ...respelled]))).toEqual([FORK, 'breaking']);
+    // An `int` takes no `str` the code that supplies the field passes (#787);
+    // its reader finds an `int` and a list that may be `None` (#774).
+    expect(linesOf(forkPair(plain, [...plain, ...respelled]))).toEqual(['breaking', 'breaking']);
   });
 
   it('asks a declared subtype on a field callers supply before it is credited, and cannot tell where the fork cannot', () => {
@@ -1715,9 +1719,9 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
     const shaped = model('Owner', { name: 'str' }, whole);
     expect(pair(shaped, sub({ code: '?str' }, whole), 'node')).toEqual([SUBTYPE, SUBTYPE]);
     expect(pair(shaped, sub({ code: 'str' }, whole), 'node')).toEqual(['breaking', SUBTYPE]);
-    // And by shape an inherited field the subtype narrows is refused, where by what the type requires it is not weighed.
+    // And an inherited field the subtype narrows is refused by shape, as one it gives another type is by what the type requires (#787).
     expect(pair(shaped, sub({ name: '"Rex"' }, whole), 'node')).toEqual(['breaking', SUBTYPE]);
-    expect(pair(OLD_OWNER, sub({ name: 'int' }), 'python')).toEqual([SUBTYPE, SUBTYPE]);
+    expect(pair(OLD_OWNER, sub({ name: 'int' }), 'python')).toEqual(['breaking', SUBTYPE]);
   });
 
   it('reads the two names through the optional spellings, and asks beside what #765 asks of them', () => {
@@ -1830,14 +1834,14 @@ describe('#771 by what the new type requires of its builder, on snapshots writte
       ...whole('OwnerB', { name: 'str', code: '?str' }),
     ]);
     expect(linesOf(shaped, 'python', { parameterTypesAreStructural: true })).toEqual([FORK, FORK]);
-    // By shape a kept field's type is weighed, by what the type requires it is not.
+    // A kept field's type is weighed under either rule (#787).
     const retyped = forkPair(whole('Owner', { name: 'str' }), [
       ...whole('Owner', { name: 'str' }),
       ...whole('OwnerB', { name: 'int' }),
     ]);
     // The read `Pet.keeper` is refused under either (#774): its reader finds an `int`.
     expect(linesOf(retyped, 'python', { parameterTypesAreStructural: true })).toEqual(['breaking', 'breaking']);
-    expect(linesOf(retyped, 'python')).toEqual([FORK, 'breaking']);
+    expect(linesOf(retyped, 'python')).toEqual(['breaking', 'breaking']);
   });
 
   it('reads the old type from the whole baseline where the compared one is a part of it', () => {
@@ -1959,8 +1963,9 @@ describe('#771 takesSuppliedValues', () => {
     expect(ask(false, { name: 'string', code: 'string' })).toBe(false);
     expect(ask(false, { name: '?string' })).toBe(true);
     expect(ask(false, { code: '?string' })).toBe(false);
-    // Not weighed there: a field's own type, what stands around the name.
-    expect(ask(false, { name: 'number' })).toBe(true);
+    // A kept field under another type takes none of the old one's values (#787).
+    expect(ask(false, { name: 'number' })).toBe(false);
+    // Not weighed there: what stands around the name of the retype itself.
     expect(ask(false, { name: 'string' }, { newText: 'list[OwnerB]' })).toBe(true);
     expect(ask(false, { name: 'string' }, { listed: false })).toBe(true);
     expect(ask(false, { name: '~string' })).toBe(false);
