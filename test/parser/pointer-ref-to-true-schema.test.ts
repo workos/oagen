@@ -1057,6 +1057,9 @@ async function siteTable(openapi: Version): Promise<string> {
 
 describe('#788 every site a pointer to `true` stands at: read as a `$ref` to `Any: true` is read there', () => {
   it('OpenAPI 3.1.0', async () => {
+    // workos/oagen#790 moved two rows, for the pointer and for its twin `$ref: Any` alike (each row is still
+    // one IR with the twin): `a type beside the $ref` and `a type beside an allOf of the $ref` were `unknown`,
+    // the reference to what says nothing of an instance, and are the `string` the `type` says.
     expect(await siteTable('3.1.0')).toMatchInlineSnapshot(`
       "a property
         Note { name?: string, body?: unknown }
@@ -1067,7 +1070,7 @@ describe('#788 every site a pointer to `true` stands at: read as a `$ref` to `An
       a property, \`maxLength\` beside the \`$ref\`
         Note { name?: string, body?: unknown }
       a property, a \`type\` beside the \`$ref\`
-        Note { name?: string, body?: unknown }
+        Note { name?: string, body?: string }
       array items
         Note { name?: string, tags?: unknown[] }
       an array component's items
@@ -1149,7 +1152,7 @@ describe('#788 every site a pointer to `true` stands at: read as a `$ref` to `An
       a member of an \`allOf\` nested in an \`allOf\`
         Note { name?: string, nested?: string }
       a \`type\` beside an \`allOf\` of the \`$ref\`
-        Note { name?: string, typed?: unknown }
+        Note { name?: string, typed?: string }
       OAS 3.0 \`nullable: true\` beside an \`allOf\` of the \`$ref\`
         Note { name?: string, maybe?: unknown }
       an \`allOf\` member of array items
@@ -1196,6 +1199,8 @@ describe('#788 every site a pointer to `true` stands at: read as a `$ref` to `An
   }, 120_000);
 
   it('OpenAPI 3.0.3', async () => {
+    // workos/oagen#790 moved one row, for the pointer and for its twin alike: `a type beside an allOf of the
+    // $ref` was `unknown` and is `string`. Beside the `$ref` itself nothing is read in an OAS 3.0 document.
     expect(await siteTable('3.0.3')).toMatchInlineSnapshot(`
       "a property
         Note { name?: string, body?: unknown }
@@ -1286,7 +1291,7 @@ describe('#788 every site a pointer to `true` stands at: read as a `$ref` to `An
       a member of an \`allOf\` nested in an \`allOf\`
         Note { name?: string, nested?: string }
       a \`type\` beside an \`allOf\` of the \`$ref\`
-        Note { name?: string, typed?: unknown }
+        Note { name?: string, typed?: string }
       OAS 3.0 \`nullable: true\` beside an \`allOf\` of the \`$ref\`
         Note { name?: string, maybe?: unknown }
       an \`allOf\` member of array items

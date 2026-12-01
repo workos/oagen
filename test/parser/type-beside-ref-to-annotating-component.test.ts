@@ -1081,6 +1081,36 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
       `);
     });
 
+    it('reads a JSON Pointer `$ref` that lands on `true` as a `$ref` to `Any: true` is read (#788)', async () => {
+      // A pointer that lands on a property written `true` says nothing of what an instance is, as `Any: true`
+      // says nothing (#788), so a `type` beside it, or beside an `allOf` of it, types the schema.
+      const pointer = { $ref: '#/components/schemas/Holder/properties/any' };
+      const more = { Holder: { type: 'object', properties: { any: true } } };
+      const lines: string[] = [];
+      for (const openapi of VERSIONS) {
+        for (const [label, byPointer, byRef] of [
+          ['a `type` beside the `$ref`', { ...pointer, type: 'string' }, { ...ref('Any'), type: 'string' }],
+          [
+            'a `type` beside an `allOf` of the `$ref`',
+            { type: 'string', allOf: [pointer] },
+            { type: 'string', allOf: [ref('Any')] },
+          ],
+          ['a `type` as a member beside the `$ref`', { allOf: [string, pointer] }, { allOf: [string, ref('Any')] }],
+        ] as const) {
+          const spec = await expectOneIr(noteDoc(openapi, byPointer, more), noteDoc(openapi, byRef, more), label);
+          lines.push(`${openapi} ${label}: ${fieldLine(fieldOf(spec, 'Note', 'p'))}`);
+        }
+      }
+      expect(lines.join('\n')).toMatchInlineSnapshot(`
+        "3.1.0 a \`type\` beside the \`$ref\`: string
+        3.1.0 a \`type\` beside an \`allOf\` of the \`$ref\`: string
+        3.1.0 a \`type\` as a member beside the \`$ref\`: string
+        3.0.3 a \`type\` beside the \`$ref\`: unknown
+        3.0.3 a \`type\` beside an \`allOf\` of the \`$ref\`: string
+        3.0.3 a \`type\` as a member beside the \`$ref\`: string"
+      `);
+    });
+
     it('keeps the `null` the `type` beside the `$ref` names, and no other (#785)', async () => {
       const more = { NullableWhen: { ...when, nullable: true } };
       const rows: ReadonlyArray<readonly [string, Doc, Doc]> = [
