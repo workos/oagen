@@ -681,7 +681,9 @@ function enumComponentAdmitsNull(schema: SchemaObject): boolean {
  * (`allOfVetoesNull`): `Kind: { allOf: [{ type: ['string', 'null'], enum:
  * ['cat', 'dog', null] }, { not: { type: 'null' } }] }`, or with the `not`
  * beside the `allOf`, is the enum `Kind` that admits none, as the same
- * `allOf` on a field is the bare enum. Read level by level from the
+ * `allOf` on a field is the bare enum. So is `Kind: { type: 'string',
+ * allOf: [{ enum: ['cat', 'dog', null] }] }`: `null` fails the `type`
+ * (#785). Read level by level from the
  * component down, as the type builder reads the same schema, so what a
  * level says itself stands over a veto below it or beside it: a schema
  * that declares the members itself (a `not` beside an `enum:` list is not
@@ -872,7 +874,8 @@ function asNullable(ref: TypeRef): TypeRef {
  * `ref`, the type of the member `schema`'s `allOf` is read as
  * (`allOfReadAsMember`), as the `allOf` admits it: without its `nullable`
  * wrapper, and those of a union's variants (`withoutNull`), when the
- * `allOf` vetoes `null` (`allOfVetoesNull`; #716). A
+ * `allOf` vetoes `null` (`allOfVetoesNull`: by a `not`, #716, or by a
+ * `type` that names no `null`, #785). A
  * schema that wraps its own type in `nullable` (`wrapsOwnType`: a type
  * list naming `null` beside the `allOf`) says so itself, before its
  * `allOf` is read, and keeps the member's type as built. A member that is
@@ -2125,7 +2128,8 @@ export function unwrapCollapsedWrappers(schema: SchemaObject): SchemaObject {
  * non-null variant (`nullableUnionBranch`), an `allOf` read as a member
  * that does (`allOfReadAsMember`: `allOf: [{ type: ['array', 'null'] }]`)
  * and that vetoes no `null` (`allOfVetoesNull`: `allOf: [{ type: ['array',
- * 'null'] }, { not: { type: 'null' } }]` is the bare array; #716),
+ * 'null'] }, { not: { type: 'null' } }]` is the bare array, #716, and so
+ * is `{ type: 'array', allOf: [{ type: ['array', 'null'] }] }`, #785),
  * or an `allOf` merged into one model (`readInlineAllOf`: `'merged'`) whose
  * every member that types it admits `null` (`allOfAdmitsNull`: `allOf: [{
  * $ref: Owner }, { $ref: Tag }]` over two nullable components; #676: a
@@ -2266,7 +2270,9 @@ export function schemaAdmitsNull(schema: SchemaObject, path: Set<SchemaObject> =
  * its `not` and its `allOf` say (`allOfNullVote`): a `type` of its own
  * that names no `null` rejects it, whatever the schema composes — `{ type:
  * 'object', allOf: [{ $ref: Owner }] }` over a nullable `Owner` admits
- * none — and so does a `not` of its own whose subschema admits `null`
+ * none, and the type builder types it `Owner` (`rejectsNullItself`; #785:
+ * it typed it `nullable<Owner>`) — and so does a `not` of its own whose
+ * subschema admits `null`
  * (`vetoesNull`: `{ not: { type: 'null' } }`, written as a member of an
  * `allOf` or beside one; #716: a `not` was not read, so the member had no
  * vote and `{ allOf: [{ $ref: Owner }, { $ref: Tag }, { not: { type:
@@ -2639,9 +2645,49 @@ function allOfAdmitsNull(schema: SchemaObject, path: Set<SchemaObject> = new Set
  * `nullVote`'s: the schemas above the members.
  */
 function allOfNullVote(schema: SchemaObject, path: Set<SchemaObject>): NullVote {
-  if (schema.type !== undefined || vetoesNull(schema, path)) return 'rejects';
+  if (rejectsNullItself(schema, path)) return 'rejects';
   const cast = membersNullVote(schema, path);
   return cast === 'abstains' && typesItself(schema) ? 'rejects' : cast;
+}
+
+/**
+ * Whether a schema rejects `null` by its own word, whatever it composes:
+ * it writes a `type`, or a `not` that vetoes `null` (`vetoesNull`; #716).
+ * Ask this only of a schema that is no `$ref` and whose `type` names no
+ * `null` (`typeNamesNull`): a `type` it writes then names none.
+ *
+ * JSON Schema applies the `type` and the `not` to each instance. So `null`
+ * fails `{ type: 'array', allOf: [{ type: ['array', 'null'], items }] }`,
+ * as it fails `{ not: { type: 'null' }, allOf: [...] }`, whatever the
+ * members admit.
+ *
+ * This is the one reading of that word for the two readers of the `null`
+ * an `allOf` admits. The vote (`allOfNullVote`) settles an `allOf` merged
+ * into one model, and each declaration of a pair (`schemaAdmitsNull`).
+ * The veto (`allOfVetoesNull`, `conjoinsRejection`) settles an `allOf`
+ * read as one of its members. So the type builder types a declaration
+ * alone as the pair of two such declarations reads it.
+ *
+ * workos/oagen#785: the veto asked the `not` alone. So `{ type: 'array',
+ * allOf: [{ type: ['array', 'null'], items }] }` was `nullable<array>`
+ * declared once and the bare array declared by two `allOf` members, and
+ * `oagen diff` between the two documents exited 2. `path` is `nullVote`'s.
+ */
+function rejectsNullItself(schema: SchemaObject, path: Set<SchemaObject> = new Set()): boolean {
+  return schema.type !== undefined || vetoesNull(schema, path);
+}
+
+/**
+ * Whether the `type` a schema writes names `null`: `'null'` itself, a
+ * type list that names it, or OAS 3.0 `nullable: true` beside the `type`.
+ * Such a `type` is the word of the schema for `null` (`writesNull`), and
+ * never a rejection of it. A flag that is not `true` (`nullable: 'yes'`)
+ * names none, as `wrapsOwnType` and `writesNull` read it.
+ */
+function typeNamesNull(schema: SchemaObject): boolean {
+  const { type } = schema;
+  if (type === undefined) return false;
+  return type === 'null' || (Array.isArray(type) && type.includes('null')) || schema.nullable === true;
 }
 
 /**
@@ -2732,31 +2778,56 @@ function leadsBackTo(schema: SchemaObject, host: SchemaObject, seen: Set<SchemaO
 
 /**
  * Whether an `allOf` read as one of its members (`allOfReadAsMember`: a
- * reference, a lone member, the one typing member) vetoes the `null` that
- * member admits: the schema writes a `not` that vetoes it beside the
- * `allOf` (`vetoesNull`), or another member does, or conjoins one that
- * does (`conjoinsVeto`) — `{ not: { type: 'null' } }`, with or without
- * annotations beside it, or a wrapper around one (`{ allOf: [{ not }] }`,
- * `{ not, allOf: [{ description }] }`). The type the `allOf` is read as is
- * then the member's without its `nullable` wrapper (`withoutVetoedNull`):
- * `{ allOf: [{ $ref: Owner }, { not: { type: 'null' } }] }` over a
- * nullable `Owner` is `Owner`, a common way to write a use of a nullable
- * component that is never `null` (#716: `nullable<Owner>`, the `not`
- * unread). The member the `allOf` is read as is not asked: its type says
- * what it admits.
+ * reference, a lone member, the one typing member) rejects the `null`
+ * that member admits. It does when a schema beside that member rejects
+ * `null` by its own word (`rejectsNullItself`): a `type` that names no
+ * `null`, or a `not` that vetoes it. JSON Schema applies each keyword and
+ * each member to each instance, so the word counts in three places:
  *
- * Only a `not` is asked. A `type` beside the `allOf` that names no `null`
- * leaves the member its `null`, as before (`{ type: 'object', allOf: [{
- * $ref: Owner }] }` is `nullable<Owner>`), and so does a member that
- * rejects `null` by its `type` where the `allOf` is still read as another.
- * The one test for every reader of the `null` such an `allOf` takes from
- * its member: the type builder (`buildTypeRef`), `declaresNull`, a
- * component's entry (`isNullableModelComponentEntry`,
+ *   - beside the `allOf`: `{ type: 'array', allOf: [{ type: ['array',
+ *     'null'], items }] }`, `{ allOf: [...], not: { type: 'null' } }`;
+ *   - in another member, or in a schema that member conjoins
+ *     (`conjoinsRejection`): `{ allOf: [{ $ref: Tags }, { type: 'array' }]
+ *     }`, `{ allOf: [{ $ref: Owner }, { not: { type: 'null' } }] }`, a
+ *     wrapper around such a member (`{ allOf: [{ type: 'array' }] }`, `{
+ *     not, allOf: [{ description }] }`), a `$ref` to a component that
+ *     writes the `not` (`NotNull: { not: { type: 'null' } }`);
+ *   - on a wrapper that the readers splice open around the member
+ *     (`wrapperAroundRejectsNull`): `{ allOf: [{ type: 'object', allOf: [{
+ *     $ref: Owner }] }, { type: ['object', 'null'] }] }`.
+ *
+ * The type the `allOf` is read as is then the type of the member without
+ * its `nullable` wrapper (`withoutVetoedNull`). `{ type: 'object', allOf:
+ * [{ $ref: Owner }] }` over a nullable `Owner` is `Owner`. So is `{ allOf:
+ * [{ $ref: Owner }, { not: { type: 'null' } }] }`, a common way to write a
+ * use of a nullable component that is never `null`. The member the `allOf`
+ * is read as is not asked: its type says what it admits.
+ *
+ * #716: no `not` was read, so the second was `nullable<Owner>`.
+ * workos/oagen#785: no `type` was asked, so the first was
+ * `nullable<Owner>` declared once, where the vote rejects `null` for the
+ * same declaration in a pair (`schemaAdmitsNull`).
+ *
+ * A `type` that names `null` (`typeNamesNull`) is no rejection. It is the
+ * nullable wrapper that the readers take off the schema before they ask
+ * (`wrapsOwnType`), and it wraps what the `allOf` describes, whatever the
+ * member admits. Such a schema is asked for its `not` alone, as before.
+ *
+ * Only a `type` and a `not` are asked. A member can say what an instance
+ * is by another keyword: `{ enum: ['a'] }`, `{ items }`, `{
+ * additionalProperties }`. Such a member rejects `null` in the vote
+ * (`typesItself`), and leaves the member its `null` here, as before. JSON
+ * Schema admits `null` beside `items`, and the type builder reads none of
+ * these keywords where the `allOf` is read as another member.
+ *
+ * This is the one test for every reader of the `null` such an `allOf`
+ * takes from its member: the type builder (`buildTypeRef`),
+ * `declaresNull`, a component's entry (`isNullableModelComponentEntry`,
  * `enumComponentAdmitsNull`), the response path (`extractDirectResource`)
  * and the readers of the values a declaration pins (`declarationPin`,
  * `referencedPinnedValues`). An `allOf` merged into one model admits
  * `null` by its members' votes instead (`allOfAdmitsNull`), where the same
- * `not` rejects it.
+ * `type` and the same `not` reject it.
  *
  * So does an `allOf` read as its reference because another `$ref` adds
  * nothing beside it (`holdsReferenceAddingNothing`; workos/oagen#733): it
@@ -2775,10 +2846,43 @@ export function allOfVetoesNull(schema: SchemaObject): boolean {
   // a merge of the two, and admits `null` as that merge did: by its own
   // `type` and every member's vote, a `not` that vetoes it among them.
   if (holdsReferenceAddingNothing(schema)) return !allOfAdmitsNull(schema);
-  if (vetoesNull(schema)) return true;
+  // The schema's own word. A `type` that names `null` is its nullable
+  // wrapper and rejects nothing: such a schema is asked for its `not` alone.
+  if (typeNamesNull(schema) ? vetoesNull(schema) : rejectsNullItself(schema)) return true;
   const read = allOfReferenceMember(schema) ?? writtenTypingMember(schema);
+  if (read !== undefined && wrapperAroundRejectsNull(unsplicedAllOf(schema).allOf, read, new Set())) return true;
   const seen = new Set<SchemaObject>();
-  return (spliceNestedAllOf(schema).allOf ?? []).some((member) => member !== read && conjoinsVeto(member, seen));
+  return (spliceNestedAllOf(schema).allOf ?? []).some((member) => member !== read && conjoinsRejection(member, seen));
+}
+
+/**
+ * Whether a wrapper around `read` writes a `type` that names no `null`.
+ * `read` is the member an `allOf` is read as (`allOfVetoesNull`), and
+ * `members` are the members of that `allOf` as the document writes them.
+ * The walk looks through wrappers at any depth.
+ *
+ * The readers splice a bare `allOf` typed `object` open around a `$ref`
+ * (`spliceNestedAllOf`), and the spliced members keep no trace of that
+ * `type`. So the walk reads the members as they were before
+ * (`unsplicedAllOf`), as the vote does (`membersNullVote`). `{ allOf: [{
+ * type: 'object', allOf: [{ $ref: Owner }] }, { type: ['object', 'null']
+ * }] }` is read as the reference to `Owner`, and `null` fails the `type`
+ * of the wrapper.
+ *
+ * `undefined` when `read` is under none of `members`: it is one of them,
+ * or `members` is no list. The walk reads the objects of the document
+ * only and calls no reader. It reads each schema once (`seen`).
+ */
+function wrapperAroundRejectsNull(members: unknown, read: SchemaObject, seen: Set<SchemaObject>): boolean | undefined {
+  if (!Array.isArray(members)) return undefined;
+  for (const member of members) {
+    if (member === read) return false;
+    if (!isSchemaObject(member) || member.$ref !== undefined || seen.has(member)) continue;
+    seen.add(member);
+    const under = wrapperAroundRejectsNull(member.allOf, read, seen);
+    if (under !== undefined) return under || (member.type !== undefined && !typeNamesNull(member));
+  }
+  return undefined;
 }
 
 /**
@@ -2810,27 +2914,31 @@ function holdsReferenceAddingNothing(schema: SchemaObject): boolean {
 }
 
 /**
- * Whether `schema`, or a schema its `allOf` conjoins it with at any depth —
- * a member, as the vote reads them (`membersNullVote`), or the schema a
- * `$ref` names — vetoes `null` by its own `not` (`vetoesNull`), each
- * schema read once (`seen`). A schema that writes `null` itself
- * (`writesNull`) is read no further, as it is for its vote: its own word
- * admits `null` whatever it composes. So `nullVote` is `'rejects'` for
- * every schema this holds of; it tells the rejection a `not` makes from
- * the one a `type` makes, for the reader that takes away a member's `null`
- * for the first alone (`allOfVetoesNull`).
+ * Whether `schema`, or a schema its `allOf` conjoins it with at any depth,
+ * rejects `null` by its own word (`rejectsNullItself`): a `type` that
+ * names no `null`, or a `not` that vetoes it. The conjoined schemas are
+ * the members, as the vote reads them (`membersNullVote`), and the schema
+ * a `$ref` names. The walk reads each schema once (`seen`).
+ *
+ * A schema that writes `null` itself (`writesNull`) is read no further, as
+ * for its vote: its own word admits `null` whatever it composes. So
+ * `nullVote` is `'rejects'` for every schema this holds of. The walk tells
+ * the rejection a `type` or a `not` makes from the one a schema makes when
+ * another keyword says what an instance is (`typesItself`). The reader
+ * that takes the `null` of a member away asks for the first only
+ * (`allOfVetoesNull`).
  */
-function conjoinsVeto(schema: SchemaObject, seen: Set<SchemaObject>): boolean {
-  // A member, or a component a `$ref` names, that is no Schema Object writes no `not`, as it has no vote.
+function conjoinsRejection(schema: SchemaObject, seen: Set<SchemaObject>): boolean {
+  // A member, or a component a `$ref` names, that is no Schema Object writes no keyword, as it has no vote.
   if (!isSchemaObject(schema) || seen.has(schema)) return false;
   seen.add(schema);
   if (schema.$ref !== undefined) {
     const target = componentSchemaOf(schema.$ref);
-    return target !== undefined && conjoinsVeto(target, seen);
+    return target !== undefined && conjoinsRejection(target, seen);
   }
   if (writesNull(schema)) return false;
-  if (vetoesNull(schema)) return true;
-  return (foldBesideAllOf(unsplicedAllOf(schema)).allOf ?? []).some((member) => conjoinsVeto(member, seen));
+  if (rejectsNullItself(schema)) return true;
+  return (foldBesideAllOf(unsplicedAllOf(schema)).allOf ?? []).some((member) => conjoinsRejection(member, seen));
 }
 
 /**
@@ -4486,7 +4594,9 @@ function isNullableUnionSchema(schema: SchemaObject): boolean {
  * reference, wrapper included — unless that `allOf` vetoes `null`
  * (`allOfVetoesNull`; #716): `NonNullOwner: { allOf: [{ $ref: PetOwner },
  * { not: { type: 'null' } }] }` admits none, as the same `allOf` on a
- * field is the bare `PetOwner`, and neither does an alias of it. A bare
+ * field is the bare `PetOwner`, and neither does an alias of it. `Typed: {
+ * type: 'object', allOf: [{ $ref: PetOwner }] }` admits none either: the
+ * `type` names no `null` (#785). A bare
  * `$ref` admits what its target admits
  * and nothing the keywords beside it say, as nothing but annotations is
  * read beside a `$ref`: `B: { $ref: Cat, type: ['object', 'null'] }` (OAS

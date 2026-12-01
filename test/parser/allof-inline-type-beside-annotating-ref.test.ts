@@ -1221,7 +1221,9 @@ describe('#769 an `allOf` of an inline type and a `$ref` to a component that onl
           lines.push(`${position}:`, ...[...outcomes].map(([outcome, among]) => `  ${outcome}: ${among.join(', ')}`));
         }
         // `fails` is a document that failed before too (checked against the base row by row, on both versions).
-        // Every other row parsed before and parses now.
+        // Every other row parsed before and parses now. Where the component is `{ type: 'null' }`
+        // beside an inline `type`, the reference is the bare `Ann` (#785: `nullable<Ann>`; `null`
+        // fails the `type` the other member writes).
         expect(lines.join('\n')).toMatchInlineSnapshot(`
           "the member beside the \`$ref\`:
             unknown: true, false, a number, a string, an empty list, a list of \`null\`, {}, \`{ type: "null" }\`, a \`$ref\` that is a number
@@ -1302,16 +1304,14 @@ describe('#769 an `allOf` of an inline type and a `$ref` to a component that onl
           the component, beside an inline \`type\`:
             string: true, false, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to \`false\`, a \`$ref\` to \`true\`
             fails: null, a \`$ref\` to nothing
-            nullable<model Ann>: \`{ type: "null" }\`
-            model Ann: a \`$ref\` that is a number, a component that composes itself
+            model Ann: \`{ type: "null" }\`, a \`$ref\` that is a number, a component that composes itself
           the component, beside an inline object:
             model NoteRemindAt: true, false, a number, a string, an empty list, a list of \`null\`, {}, \`{ type: "null" }\`, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to \`false\`, a \`$ref\` to \`true\`
             fails: null, a \`$ref\` to nothing
           a member of the component’s \`allOf\`:
             string: true, false, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to \`false\`, a \`$ref\` to \`true\`
             fails: null, a \`$ref\` to nothing
-            nullable<model Ann>: \`{ type: "null" }\`
-            model Ann: a \`$ref\` that is a number, a component that composes itself
+            model Ann: \`{ type: "null" }\`, a \`$ref\` that is a number, a component that composes itself
           the component’s \`allOf\`:
             fails: true, false, null, a number, a string, a list of \`null\`, {}, \`{ type: "null" }\`, a \`$ref\` to nothing, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to \`false\`, a \`$ref\` to \`true\`
             string: an empty list
