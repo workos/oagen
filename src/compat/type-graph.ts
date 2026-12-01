@@ -941,6 +941,9 @@ function companyWith(beside: Alternatives, amid: Company['amid'], local = false)
  *    requires it. It is optional only if each operand that has it lets it be
  *    left out. So `Pet | (Named & Tagged)`, with `Named { name?: string }`
  *    and `Tagged { id?: string }`, hands out a `name` that can be absent.
+ *    The type texts of the operands do not change that. The member is as
+ *    declared there if one operand requires it and gives it the type's own
+ *    text: only that operand makes the value one of that type.
  *  - **Amid** another member of an intersection, a member is there as
  *    declared unless the other requires one of that name (`Pet & { name:
  *    string }`). The other holds it there only as long as it requires it:
@@ -960,9 +963,17 @@ function companyWith(beside: Alternatives, amid: Company['amid'], local = false)
 function standingIn(types: DeclaredTypes, later?: TypeLookup) {
   /** A member one of the others has: its type text, and the `localNames`
    *  of what carries that text (`true`, every name, where it is not known).
-   *  `several` is set for a member of an intersection whose operands give it
-   *  different type texts. Its type is then no one text. */
-  type Member = { type: string; optional: boolean; local?: unknown; several?: boolean };
+   *  A member of an intersection can have more than one text. `others` holds
+   *  the texts that are not `type`: the type of the member is then the
+   *  intersection of all these texts. `sure` holds the texts of the operands
+   *  that require the member. */
+  type Member = { type: string; optional: boolean; local?: unknown; others?: string[]; sure?: string[] };
+  // Each type text that an alternative gives a member.
+  const textsOf = (member: Member): string[] => [member.type, ...(member.others ?? [])];
+  // The type texts under which an alternative requires a member. A text of
+  // an operand that lets the member be left out is not one of them: an
+  // optional `name?: string` is a `string` or `undefined`.
+  const sureTextsOf = (member: Member): string[] => member.sure ?? (member.optional ? [] : [member.type]);
   type Members = ReadonlyMap<string, Member>;
   type Standing = { unknown: boolean; mine: Members; beside: Members[]; amid: Members[] };
   // The members a value of a type has, where the snapshot records them all
@@ -1018,15 +1029,19 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
     for (const [key, member] of mine) {
       const twin = theirs.get(key);
       if (twin === undefined) return true;
-      const literals = !member.optional && !twin.optional && twin.several !== true;
-      if (literals && shareNoLiteral(member.type, twin.type)) return true;
+      // The value of the member agrees with each text that the other gives
+      // it. One text with no literal in common is sufficient.
+      const required = !member.optional && !twin.optional;
+      if (required && textsOf(twin).some((text) => shareNoLiteral(member.type, text))) return true;
     }
     return false;
   };
   // The members of an intersection: each member of each operand. A member is
   // required if one operand requires it. It is optional only if each operand
-  // that has it lets it be left out. Undefined if one operand does not say
-  // which members it has.
+  // that has it lets it be left out. The type texts of the operands do not
+  // change that: they are all kept, with those of the operands that require
+  // the member apart. Undefined if one operand does not say which members it
+  // has.
   const together = (operands: (Members | undefined)[]): Members | undefined => {
     const all = new Map<string, Member>();
     for (const members of operands) {
@@ -1035,11 +1050,13 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
         const other = all.get(key);
         if (other === undefined) all.set(key, member);
         else {
+          const others = [...new Set([...textsOf(other), ...textsOf(member)])].filter((text) => text !== other.type);
           all.set(key, {
             type: other.type,
             optional: other.optional && member.optional,
             local: other.local ?? member.local,
-            several: other.several === true || member.several === true || other.type !== member.type,
+            ...(others.length > 0 ? { others } : {}),
+            sure: [...new Set([...sureTextsOf(other), ...sureTextsOf(member)])],
           });
         }
       }
@@ -1112,7 +1129,7 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
       const twin = members.get(name);
       if (twin === undefined) continue;
       // An intersection whose operands give the member different types.
-      if (twin.several === true) return undefined;
+      if (twin.others !== undefined) return undefined;
       if (twin.type === text) continue;
       const inPlace = twin.local === undefined ? objectTypeMembers(twin.type) : undefined;
       if (inPlace !== undefined) written.push(inPlace);
@@ -1161,7 +1178,10 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
         !unknown &&
         beside.every((theirs) => {
           const twin = theirs.get(name);
-          return twin === undefined || (!twin.optional && twin.several !== true && twin.type === text);
+          // The alternative must require the member under the type's own
+          // text. In an intersection, one operand must do both: only that
+          // operand makes the value one of that type, and never `undefined`.
+          return twin === undefined || (text !== undefined && sureTextsOf(twin).includes(text));
         }) &&
         amid.every((theirs) => theirs.get(name)?.optional !== false)
       );

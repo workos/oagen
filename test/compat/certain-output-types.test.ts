@@ -837,6 +837,14 @@ describe('#772 certainOutputTypes: the types the snapshot shows callers being ha
         type('Tagged'),
         field('Tagged', 'tag', 'string'),
       ];
+      const loose = [
+        type('LetteredLoose'),
+        field('LetteredLoose', 'name', '"a" | "b"', { optional: true }),
+        type('Undefined'),
+        field('Undefined', 'name', 'string | undefined'),
+        type('NumberOrUndefined'),
+        field('NumberOrUndefined', 'name', 'number | undefined'),
+      ];
       // Each operand has no member of one name of `Pet`. The intersection has both, each optional.
       expect(through('Pet | (Ownerless & Nameless)', ...operands)).toEqual(['yes', 'no', 'no', 'yes']);
       expect(through('Pet | (Nameless & Ownerless & Tagged)', ...operands)).toEqual(['yes', 'no', 'no', 'yes']);
@@ -859,8 +867,54 @@ describe('#772 certainOutputTypes: the types the snapshot shows callers being ha
       expect(through('Pet | ({ name: string; } & { owner: Owner; })', ...operands)).toEqual(ALL);
       // An intersection with no member of one name of `Pet` is told from it.
       expect(through('Pet | (Ownerless & Tagged)', ...operands)).toEqual(ALL);
-      // Operands that give the member different types: its type is no one text.
-      expect(through('Pet | (NameRequired & Lettered & Nameless)', ...operands)).toEqual(['yes', 'no', 'no', 'yes']);
+      // Operands that give the member different types: the member is required if one operand
+      // requires it, whatever the types. `Pet.name` counts if one operand requires the member
+      // and gives it the text of `Pet.name`: only that operand makes the value a `string`.
+      expect(through('Pet | (NameRequired & Lettered & Nameless)', ...operands)).toEqual(['yes', 'yes', 'no', 'yes']);
+      expect(through('Pet | (NameRequired & Undefined & Nameless)', ...operands, ...loose)).toEqual([
+        'yes',
+        'yes',
+        'no',
+        'yes',
+      ]);
+      // The operand with the text `string` lets the member be absent. The operand that requires
+      // the member gives it another text.
+      const ANOTHER = ['yes', 'no', 'no', 'yes'];
+      expect(through('Pet | (Ownerless & Lettered & Nameless)', ...operands)).toEqual(ANOTHER);
+      expect(through('Pet | (Ownerless & Undefined & Nameless)', ...operands, ...loose)).toEqual(ANOTHER);
+      expect(through('Pet | (Ownerless & NumberOrUndefined & Nameless)', ...operands, ...loose)).toEqual(ANOTHER);
+      expect(through('Pet | (Partial<NameRequired> & Lettered & Nameless)', ...operands)).toEqual(ANOTHER);
+      expect(through('Pet | (Ownerless & LetteredLoose & Nameless)', ...operands, ...loose)).toEqual([
+        'yes',
+        'no',
+        'no',
+        'yes',
+      ]);
+      // Two texts, each of which lets the value be `undefined`: a reader lets the value be absent already.
+      expect(through('Pet | (Undefined & NumberOrUndefined & Nameless)', ...operands, ...loose)).toEqual([
+        'yes',
+        'no',
+        'no',
+        'yes',
+      ]);
+      // A literal that one operand requires tells the intersection from a type with another literal.
+      const kinds = [
+        type('Cat'),
+        field('Cat', 'kind', '"cat"'),
+        field('Cat', 'name', 'string'),
+        type('Other'),
+        field('Other', 'kind', '"other"'),
+        field('Other', 'name', 'string', { optional: true }),
+        type('Kinded'),
+        field('Kinded', 'kind', 'string'),
+      ];
+      const catName = field('Cat', 'name', 'string');
+      const cat = (returns: string) =>
+        seen(...operands, ...kinds, method('Pets.get', returns)).requiredMember(catName) !== undefined;
+      expect(cat('Cat | (Other & Kinded)')).toBe(true);
+      expect(cat('Cat | (Other & Nameless)')).toBe(true);
+      // Without the literal, no member tells the two apart, and `name` can be absent there.
+      expect(cat('Cat | (Kinded & { name?: string; })')).toBe(false);
       // An operand that does not say which members it has.
       expect(through('Pet | (Ownerless & Unsaid)', ...operands)).toEqual(NONE);
       expect(through('Pet | (Ownerless & PetClass)', ...operands)).toEqual(NONE);

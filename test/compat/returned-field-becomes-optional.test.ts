@@ -348,8 +348,8 @@ const NOT_ALONE =
   'what a member of a union that is no declared type holds is read only beside values that are no objects';
 const NOT_CARRIED =
   "what the types an owner stands with give a member is not carried to what the member's own value holds, which is then not read";
-const NOT_ONE_TEXT =
-  'the operands of the intersection give the member two type texts, so the type of the member is no one text to compare';
+const ANOTHER_TEXT =
+  'the operands that require the member give it another type text than the type gives its own member, and the walk compares type texts';
 const REQUIRED = '`Required` hands out members that are there whatever the type declares, so it is not read at all';
 const NO_STATICS = 'the node extractor records no static member of a class';
 const NOT_A_HOLDER = 'a generic of a library that is not known to hold its argument';
@@ -864,6 +864,7 @@ export declare class Client% { get(): Pet% | (Named% & Kind%); }
     breaks: true,
     lines: ['breaking field_type_changed Pet%.name'],
   },
+  // The type texts of the operands do not change whether the intersection requires a member.
   pet(
     'returned in a union with an intersection whose operands give the member two types',
     'get(): Pet% | (Named% & Lettered%);',
@@ -872,7 +873,131 @@ export declare class Client% { get(): Pet% | (Named% & Kind%); }
     {
       also: () =>
         "export interface Named% { name: string }\nexport interface Lettered% { id: string; name: 'a' | 'b' }\n",
-      unseen: NOT_ONE_TEXT,
+    },
+  ),
+  pet(
+    'returned in a union with an intersection of three operands, two of which require the member with two types',
+    'get(): Pet% | (Named% & Lettered% & Tagged%);',
+    'const name: string = client.get().name;\n  void name;',
+    true,
+    {
+      also: () =>
+        "export interface Named% { name: string }\nexport interface Lettered% { name: 'a' | 'b' }\nexport interface Tagged% { id?: string }\n",
+    },
+  ),
+  pet(
+    'returned in a union with an intersection, two types for the member, one operand lets it be absent and one requires it',
+    'get(): Pet% | (Named% & Lettered% & Tagged%);',
+    'const name: string = client.get().name;\n  void name;',
+    true,
+    {
+      also: () =>
+        "export interface Named% { name?: string }\nexport interface Lettered% { name: 'a' | 'b' }\nexport interface Tagged% { id?: string }\n",
+      unseen: ANOTHER_TEXT,
+    },
+  ),
+  pet(
+    'returned in a union with an intersection, two types for the member, one of them unknown',
+    'get(): Pet% | (Vague% & Named% & Tagged%);',
+    'const name: string = client.get().name;\n  void name;',
+    true,
+    {
+      also: () =>
+        'export interface Vague% { name: unknown }\nexport interface Named% { name: string }\nexport interface Tagged% { id?: string }\n',
+    },
+  ),
+  pet(
+    'returned in a union with an intersection, one operand lets the value be undefined and one requires a string',
+    'get(): Pet% | (Loose% & Named% & Tagged%);',
+    'const name: string = client.get().name;\n  void name;',
+    true,
+    {
+      also: () =>
+        'export interface Loose% { name: string | undefined }\nexport interface Named% { name: string }\nexport interface Tagged% { id?: string }\n',
+    },
+  ),
+  pet(
+    'returned in a union with an intersection, two types for the member, one from an operand written in place',
+    "get(): Pet% | (Named% & Tagged% & { name: 'a' | 'b' });",
+    'const name: string = client.get().name;\n  void name;',
+    true,
+    { also: () => 'export interface Named% { name: string }\nexport interface Tagged% { id?: string }\n' },
+  ),
+  pet(
+    'returned in a union with an intersection, two types for the member, the intersection has no member of one name',
+    'get(): Pet% | (Named% & Lettered%);',
+    "const one = client.get();\n  if ('id' in one) one.name.length;",
+    true,
+    {
+      also: () => "export interface Named% { name?: string }\nexport interface Lettered% { name?: 'a' | 'b' }\n",
+      // The types let the new SDK pass for the old one: a `Pet%` without a `name` is the
+      // intersection as well. The reader that told the two apart with `in` does not compile.
+      typesBreak: false,
+    },
+  ),
+  pet(
+    'returned in a union with an intersection, the operand with a string lets the member be absent, the other requires a string or undefined',
+    'get(): Pet% | (Named% & Loose% & Tagged%);',
+    'const name: string | undefined = client.get().name;\n  void name;',
+    false,
+    {
+      also: () =>
+        'export interface Named% { name?: string }\nexport interface Loose% { name: string | undefined }\nexport interface Tagged% { id?: string }\n',
+      // The reader of the member lets the value be `undefined` already. The types see the
+      // caller that hands the whole value to something that requires the member.
+      typesBreak: true,
+    },
+  ),
+  pet(
+    'returned in a union with an intersection, the operand with a string lets the member be absent, the other requires a number or undefined',
+    'get(): Pet% | (Named% & Looser% & Tagged%);',
+    'const name: string | undefined = client.get().name;\n  void name;',
+    false,
+    {
+      also: () =>
+        'export interface Named% { name?: string }\nexport interface Looser% { name: number | undefined }\nexport interface Tagged% { id?: string }\n',
+    },
+  ),
+  pet(
+    'returned in a union with an intersection, two types for the member, each operand lets it be absent',
+    'get(): Pet% | (Named% & Lettered% & Tagged%);',
+    'client.get().name?.length;',
+    false,
+    {
+      also: () =>
+        "export interface Named% { name?: string }\nexport interface Lettered% { name?: 'a' | 'b' }\nexport interface Tagged% { id?: string }\n",
+    },
+  ),
+  {
+    name: 'returned in a union with an intersection, two types for the discriminant, one a literal that tells it apart',
+    source: (side) => `export interface Pet% { kind: 'pet'; name${inNew(side, '?')}: string }
+export interface Other% { kind: 'other'; name?: string }
+export interface Kinded% { kind: string }
+export declare class Client% { get(): Pet% | (Other% & Kinded%); }
+`,
+    reader: "const one = client.get();\n  if (one.kind === 'pet') one.name.length;",
+    breaks: true,
+    lines: ['breaking field_type_changed Pet%.name'],
+  },
+  pet(
+    'returned in a union with an intersection, two types for the member, each of which lets the value be undefined',
+    'get(): Pet% | (Loose% & Looser% & Tagged%);',
+    'const name: string | undefined = client.get().name;\n  void name;',
+    false,
+    {
+      also: () =>
+        'export interface Loose% { name: string | undefined }\nexport interface Looser% { name: number | undefined }\nexport interface Tagged% { id?: string }\n',
+    },
+  ),
+  pet(
+    "returned in a union with an intersection, two types for the member, neither the member's own type",
+    'get(): Pet% | (Lettered% & Marked% & Tagged%);',
+    'const name: string = client.get().name;\n  void name;',
+    true,
+    {
+      also: () =>
+        "export interface Lettered% { name: 'a' | 'b' }\nexport interface Marked% { name: 'a' | 'c' }\nexport interface Tagged% { id?: string }\n",
+      unseen: ANOTHER_TEXT,
     },
   ),
   // `Pick` and `Omit` take the keys every member of a union has, as one object type.
@@ -1404,6 +1529,20 @@ export declare class Client% { get(): Pet% | (Held% & Tagged%); }
     lines: [],
   },
   {
+    name: 'one level down, beside an intersection whose operands give the holding member two types',
+    source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
+export interface OwnerDraft% { name?: string }
+export interface Pet% { id: string; owner: Owner% }
+export interface Held% { owner: OwnerDraft% }
+export interface Marked% { owner: { tag?: string } }
+export interface Tagged% { id?: string }
+export declare class Client% { get(): Pet% | (Held% & Marked% & Tagged%); }
+`,
+    reader: 'client.get().owner.name?.length;',
+    breaks: false,
+    lines: [],
+  },
+  {
     name: 'one level down, the holder returned under Required',
     source: (side) => `export interface Owner% { name${inNew(side, '?')}: string }
 export interface Pet% { id: string; owner?: Owner% }
@@ -1824,7 +1963,14 @@ describe('#772 the matrix against tsc --strict: one member that becomes optional
       ['returned in a union with an alias of string literals', NOT_SAID],
       ['returned in an intersection with a class', NO_OPTIONALITY],
       ['returned in an alias of an array, in a union with a type that may leave the member out', NOT_KNOWN],
-      ['returned in a union with an intersection whose operands give the member two types', NOT_ONE_TEXT],
+      [
+        'returned in a union with an intersection, two types for the member, one operand lets it be absent and one requires it',
+        ANOTHER_TEXT,
+      ],
+      [
+        "returned in a union with an intersection, two types for the member, neither the member's own type",
+        ANOTHER_TEXT,
+      ],
       ['returned under Pick of the member, in a union with a type that requires it', NOT_DISTRIBUTED],
       ['returned in an array, in a union with a type of the SDK', NOT_ALONE],
       ['returned by a static method', NO_STATICS],
