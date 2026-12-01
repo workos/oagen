@@ -9,7 +9,7 @@
  */
 
 import type { ApiSurface, ApiMethod, LanguageHints, DiffResult, Violation, Addition } from './types.js';
-import type { CompatSnapshot, CompatSymbol } from './ir.js';
+import type { CompatSnapshot, CompatSymbol, LanguageId } from './ir.js';
 import type { CompatPolicyHints } from './policy.js';
 import type { ClassifiedChange, ClassificationResult } from './classify.js';
 import {
@@ -19,8 +19,22 @@ import {
   summarizeChanges,
 } from './classify.js';
 import { NAMED_TYPE_RE, typeExistsInSurface } from './language-hints.js';
-import { bareTypeName, genericWrapperOf, handsBackItsArgument, namesWithArguments, typeNamesIn } from './type-names.js';
-import { declaredTypes, declaresSupertype, inputTypes, isObjectAlias, isRecordedByNameOnly } from './type-graph.js';
+import {
+  admitSameAbsentValues,
+  bareTypeName,
+  genericWrapperOf,
+  handsBackItsArgument,
+  namesWithArguments,
+  typeNamesIn,
+} from './type-names.js';
+import {
+  declaredTypes,
+  declaresSupertype,
+  inputTypes,
+  isObjectAlias,
+  isRecordedByNameOnly,
+  outputTypes,
+} from './type-graph.js';
 import type { DeclaredTypes } from './type-graph.js';
 import { acceptsEveryValue } from './parameter-types.js';
 import type { ParameterTypeAcceptance, ParameterTypeContext } from './parameter-types.js';
@@ -140,16 +154,43 @@ export function diffSnapshots(
     return compared !== undefined && !isRecordedByNameOnly(compared) ? takenBy.requiredMember(field) : undefined;
   };
 
+  // The fields a reader may newly find missing with nothing in their type
+  // text to say so (see `retypeKeepsAbsence`): required in the baseline and
+  // optional in the candidate, where the candidate's language reads a field
+  // that was left out as a value that is not there, and something may read
+  // the field at all.
+  const newlyLeftOut = new Set<string>();
+  const leftOutReadsAsAbsent = OPTIONAL_FIELDS_READ_AS_ABSENT.has(recordedCandidate.source?.language);
+  // What the baseline SDK hands its callers, read from the whole of it as
+  // `takenBy` is: the readers that exist today read what it returns. Walked
+  // only when a field turns optional.
+  let handedTo: ReturnType<typeof outputTypes> | undefined;
+  // A field of a type callers only build: one they supply (`takenBy`), and
+  // nothing hands back to them as a member that is there (`outputTypes`). It
+  // has no reader to find it missing, and a field its builders may now leave
+  // out takes nothing from what they pass.
+  const isOnlyBuilt = (field: CompatSymbol): boolean => {
+    if (takenBy.member(field) === undefined) return false;
+    handedTo ??= outputTypes(context?.unscopedBaseline ?? recordedBaseline, wholeBaselineTypes);
+    return handedTo.requiredMember(field) === undefined;
+  };
+
   // Compare each baseline symbol against candidate
   for (const baseSym of baseline.symbols) {
     if (isServiceWrapperConstructor(baseSym, serviceAccessors)) continue;
     const candSym = candById.get(baseSym.id) ?? candByFqName.get(baseSym.fqName);
     changes.push(...classifySymbolChanges(baseSym, candSym, effectivePolicy, baseline.source.language));
-    // Optional → required, on a type callers build. Every other change of
-    // optionality is left unreported, as before the snapshot carried it.
+    // Optional → required, on a type callers build. No other change of
+    // optionality is reported on a line of its own, as before the snapshot
+    // carried it.
     if (candSym && baseSym.kind === 'field' && baseSym.optional === true) {
       const callable = requiredOfCallers(candSym, baseSym.ownerFqName);
       if (callable !== undefined) changes.push(classifyFieldRequirednessIncrease(candSym, baseSym, callable));
+    }
+    if (leftOutReadsAsAbsent && candSym?.kind === 'field' && baseSym.kind === 'field') {
+      if (baseSym.optional === false && candSym.optional === true && !isOnlyBuilt(baseSym)) {
+        newlyLeftOut.add(baseSym.fqName);
+      }
     }
   }
 
@@ -177,7 +218,7 @@ export function diffSnapshots(
   // a path's response type was redirected to a brand-new schema whose field
   // set is a superset of the prior schema, which forces a breaking SDK
   // signature change instead of an additive field on the existing schema.
-  detectForkedSchemas(changes, baseline, candidate);
+  detectForkedSchemas(changes, baseline, candidate, newlyLeftOut);
 
   // Post-pass: detect type and enum *renames* — cases where a baseline
   // symbol disappears and a structurally-equivalent symbol takes its place
@@ -200,7 +241,16 @@ export function diffSnapshots(
   // pair them on its own. Use the recorded parent rename + the field
   // typeRefs to derive the secondary rename.
   inferTransitiveTypeRenames(typeRenames, baseline, candidate, changes);
-  cascadeRenameDowngrades(changes, typeRenames, enumRenames, baseline, candidate, candidateTypes, takenBy);
+  cascadeRenameDowngrades(
+    changes,
+    typeRenames,
+    enumRenames,
+    baseline,
+    candidate,
+    candidateTypes,
+    takenBy,
+    newlyLeftOut,
+  );
 
   // Post-pass: a parameter retyped to a type that still takes every argument
   // callers pass today. It reads the two type texts and what the snapshots
@@ -218,6 +268,60 @@ export function diffSnapshots(
     changes,
     summary: summarizeChanges(changes),
   };
+}
+
+/**
+ * The languages in which a field the builder of its type may leave out
+ * (`optional: true`) is one a reader may find missing, with nothing in the
+ * field's type text to say so: TypeScript, where `failure?: ErrorBody` is
+ * recorded as `ErrorBody` and read as `ErrorBody | undefined`, and Elixir,
+ * whose extractor takes the `| nil` out of a key's type and records it as the
+ * field's optionality.
+ *
+ * Elsewhere `optional` says the field has a default (Python, PHP, Kotlin) or
+ * an `omitempty` tag (Go), and a reader gets a value as before. Where the
+ * value itself may be missing there, the type text says so (`Optional[X]`,
+ * `?X`, `X?`, `*X`), which is also what C#, Rust and Swift derive `optional`
+ * from, and the text is compared.
+ */
+const OPTIONAL_FIELDS_READ_AS_ABSENT: ReadonlySet<LanguageId | undefined> = new Set<LanguageId>(['node', 'elixir']);
+
+/**
+ * Whether a retype changes nothing about when the value may be absent: the
+ * question every rule asks before it credits a `return_type_changed` or a
+ * `field_type_changed` as the swap of one type's name for another's.
+ *
+ * It changes nothing when
+ *
+ *  - the two type texts admit the same absent values (`admitSameAbsentValues`):
+ *    `ErrorBody | undefined` → `ErrorBodyWithCode | undefined` and
+ *    `Optional[ErrorBody]` → `ErrorBodyWithCode | None` do, `ErrorBody` →
+ *    `ErrorBodyWithCode | null` and `ErrorBody | null` → `ErrorBodyWithCode`
+ *    do not, and
+ *  - the field is not one a reader may newly find missing with nothing in
+ *    either text to say so (`newlyLeftOut`): `failure: ErrorBody` →
+ *    `failure?: ErrorBodyWithCode` on a TypeScript interface. Only a field
+ *    something may read is: one of a type callers only build (a callable
+ *    takes it, and nothing hands it back to them) has no reader, and
+ *    `create({ owner })` compiles as before when `owner` may be left out.
+ *
+ * A retype that changes either is more than a change of name. Code that
+ * reads the value may no longer compile (`pet.failure.message` under
+ * `strict`), and where the value may no longer be absent, code that passes
+ * `null` for it no longer does. Without the retype the same change is a
+ * `*_type_changed` that nothing downgrades, and the retype is not credited
+ * beyond it.
+ *
+ * A field that stops being optional (`failure?: ErrorBody` → `failure:
+ * ErrorBodyWithCode`) keeps the downgrade: a reader of it still compiles,
+ * the differ reports nothing for that change on its own where callers only
+ * read the field, and a `field_requiredness_increased` where they build it.
+ */
+function retypeKeepsAbsence(change: ClassifiedChange, newlyLeftOut: ReadonlySet<string>): boolean {
+  if (change.category === 'return_type_changed') {
+    return admitSameAbsentValues(change.old.returnType ?? '', change.new.returnType ?? '');
+  }
+  return admitSameAbsentValues(change.old.type ?? '', change.new.type ?? '') && !newlyLeftOut.has(change.symbol);
 }
 
 /**
@@ -257,6 +361,10 @@ function comparableSymbols(snapshot: CompatSnapshot, types: DeclaredTypes, other
  *  3. `NewType.fields ⊇ OldType.fields` (every field on the old type still
  *     exists on the new one — the new schema is a strict superset, so the
  *     same fields could have been added to the existing schema additively).
+ *  4. The retype changes nothing about when the value may be absent
+ *     (`retypeKeepsAbsence`): `ErrorBody` → `ErrorBodyWithCode | undefined`
+ *     would break its readers with the fields added to `ErrorBody` as well,
+ *     so the hint has nothing to offer there.
  *
  * Mutates `changes` in place: sets `remediation` on the matching change.
  * Leaves the original category and severity alone — this is just a hint.
@@ -265,7 +373,12 @@ function comparableSymbols(snapshot: CompatSnapshot, types: DeclaredTypes, other
  * to the type name as it appears in `change.old.returnType` / `.type` and
  * `change.new.returnType` / `.type`.
  */
-function detectForkedSchemas(changes: ClassifiedChange[], baseline: CompatSnapshot, candidate: CompatSnapshot): void {
+function detectForkedSchemas(
+  changes: ClassifiedChange[],
+  baseline: CompatSnapshot,
+  candidate: CompatSnapshot,
+  newlyLeftOut: ReadonlySet<string>,
+): void {
   // Build name → field-name set maps from each snapshot. A "type" here is any
   // symbol that owns field/property children (alias, service_accessor, enum).
   const baselineTypeFields = collectTypeFieldSets(baseline);
@@ -293,6 +406,10 @@ function detectForkedSchemas(changes: ClassifiedChange[], baseline: CompatSnapsh
     // spellings around either (`Foo | undefined`, `?Foo`, `Optional[Foo]`).
     const oldTypeBare = bareTypeName(oldType);
     const newTypeBare = bareTypeName(newType);
+
+    // The spellings are read through for the name, and have to say the same
+    // on both sides for the retype to be a fork and nothing else.
+    if (!retypeKeepsAbsence(change, newlyLeftOut)) continue;
 
     // The new type must be newly introduced.
     if (baselineTypeNames.has(newTypeBare)) continue;
@@ -630,6 +747,10 @@ function detectEnumRenames(
  *     — every value of the new type is a value of the old. For a position
  *     callers read only: a return, and a field of a type no callable takes.
  *
+ * A `*_type_changed` is downgraded for being a change of the type's name and
+ * nothing more, so none of the three is, by any of these rules, when it also
+ * changes when the value may be absent (`retypeKeepsAbsence`).
+ *
  * Each cascaded change gets a remediation pointing at the parent rename
  * so the reviewer can find the explanation in the report.
  */
@@ -641,6 +762,7 @@ function cascadeRenameDowngrades(
   candidate: CompatSnapshot,
   candidateTypes: DeclaredTypes,
   takenBy: ReturnType<typeof inputTypes>,
+  newlyLeftOut: ReadonlySet<string>,
 ): void {
   // The baseline fields callers write, to tell them from the ones they only
   // read (see the `field_type_changed` branch): a field of a type a callable
@@ -751,6 +873,9 @@ function cascadeRenameDowngrades(
     if (change.category === 'return_type_changed') {
       const oldT = bareTypeName(change.old.returnType ?? '');
       const newT = bareTypeName(change.new.returnType ?? '');
+      // A return that may now be missing, or may no longer be: more than the
+      // swap of names every rule below credits.
+      if (!retypeKeepsAbsence(change, newlyLeftOut)) continue;
       if (typeRenames.get(oldT) === newT) {
         change.severity = 'soft-risk';
         change.remediation =
@@ -781,6 +906,7 @@ function cascadeRenameDowngrades(
     if (change.category === 'field_type_changed') {
       const oldT = bareTypeName(change.old.type ?? '');
       const newT = bareTypeName(change.new.type ?? '');
+      if (!retypeKeepsAbsence(change, newlyLeftOut)) continue;
       const renamedTo = typeRenames.get(oldT) ?? enumRenames.get(oldT);
       if (renamedTo === newT) {
         change.severity = 'soft-risk';
