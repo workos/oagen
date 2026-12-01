@@ -266,6 +266,98 @@ describe('#786 the rule, per class body (PEP 589, PEP 655)', () => {
     expect(await forked(fork)).toMatchObject({ lines, exit });
   });
 
+  // What the differ asks of a model (#776), it asks of a root `TypedDict`:
+  // through a list and an optional spelling, of a type nested in the two, and
+  // of a key that the fork keeps.
+  it.each<[string, string[], string[], string[], number, { field?: (owner: string) => string; nested?: string }?]>([
+    [
+      'through a list, with one more optional key',
+      ['name: str'],
+      ['name: str', 'code: NotRequired[str]'],
+      FORK,
+      0,
+      { field: (owner) => `list[${owner}]` },
+    ],
+    [
+      'through a list, with one more required key',
+      ['name: str'],
+      ['name: str', 'code: str'],
+      BREAKING,
+      1,
+      { field: (owner) => `list[${owner}]` },
+    ],
+    [
+      'on a `NotRequired` field, with one more optional key',
+      ['name: str'],
+      ['name: str', 'code: NotRequired[str]'],
+      FORK,
+      0,
+      { field: (owner) => `NotRequired[${owner}]` },
+    ],
+    [
+      'on a `NotRequired` field, with one more required key',
+      ['name: str'],
+      ['name: str', 'code: str'],
+      BREAKING,
+      1,
+      { field: (owner) => `NotRequired[${owner}]` },
+    ],
+    [
+      'on a field that can be `None`, with one more optional key',
+      ['name: str'],
+      ['name: str', 'code: NotRequired[str]'],
+      FORK,
+      0,
+      { field: (owner) => `${owner} | None` },
+    ],
+    ['a kept key that the fork makes optional', ['name: str'], ['name: NotRequired[str]'], FORK, 0],
+    ['a kept key that the fork makes required', ['name: NotRequired[str]'], ['name: str'], BREAKING, 1],
+    ['a fork without a key of the old type', ['name: str', 'tag: str'], ['name: str'], BREAKING, 1],
+    [
+      'a nested type with one more optional key',
+      ['name: str', 'home: Home'],
+      ['name: str', 'home: HomeWithZip'],
+      FORK,
+      0,
+      { nested: 'zip: NotRequired[str]' },
+    ],
+    [
+      'a nested type with one more required key',
+      ['name: str', 'home: Home'],
+      ['name: str', 'home: HomeWithZip'],
+      BREAKING,
+      1,
+      { nested: 'zip: str' },
+    ],
+    [
+      'a nested type on a `NotRequired` key, with one more required key',
+      ['name: str', 'home: NotRequired[Home]'],
+      ['name: str', 'home: NotRequired[HomeWithZip]'],
+      BREAKING,
+      1,
+      { nested: 'zip: str' },
+    ],
+  ])('asks a fork as it asks a fork of a model: %s', async (_name, oldKeys, forkKeys, lines, exit, options = {}) => {
+    const { field = (owner: string) => owner, nested } = options;
+    const home = nested === undefined ? [] : [cls('Home', 'TypedDict', 'city: str')];
+    const homeWithZip = nested === undefined ? [] : [cls('HomeWithZip', 'TypedDict', 'city: str', nested)];
+    const owner = cls('Owner', 'TypedDict', ...oldKeys);
+    const request = (type: string) => cls('CreatePetRequest', 'TypedDict', `owner: ${field(type)}`);
+    const result = await compatDiff(
+      sdk(TYPING, ...home, owner, request('Owner'), CREATE),
+      sdk(
+        TYPING,
+        ...home,
+        ...homeWithZip,
+        owner,
+        cls('OwnerWithCode', 'TypedDict', ...forkKeys),
+        request('OwnerWithCode'),
+        CREATE,
+      ),
+    );
+    expect(result).toMatchObject({ lines, exit });
+  });
+
   it('reads the forms under the module they are reached through, and under an import alias', async () => {
     const spellings: [string, string, string][] = [
       ['from typing_extensions import NotRequired, TypedDict', 'TypedDict', 'NotRequired'],
