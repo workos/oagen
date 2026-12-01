@@ -305,6 +305,7 @@ function keptFieldTakes(oldText: string, newText: string, context: ParameterType
       (name) => context.baselineTypes.has(name),
       (name) => context.candidateTypes.has(name),
       holds,
+      context.sameType ?? sameText,
     ),
   ];
   return (
@@ -312,6 +313,10 @@ function keptFieldTakes(oldText: string, newText: string, context: ParameterType
     swapped.every((pair) => enumKeepsEveryValue(...pair, context) ?? requiresNoMore(...pair, context, asked))
   );
 }
+
+/** The comparison for a caller that gives none: two texts are one type only
+ *  when they are the same text. */
+const sameText = (oldText: string, newText: string): boolean => oldText === newText;
 
 /**
  * Tells if the type of `newText` holds each member of the type of
@@ -396,6 +401,11 @@ function withoutKeyRequirement(typeText: string, declares: (name: string) => boo
  * `isOldType` and `isNewType` tell which names are types that the question
  * can ask about, in the baseline and in the candidate.
  *
+ * A name is swapped only where the name of a type can stand
+ * (`typePositions`). `Literal["Home"]` → `Literal["HomeB"]` is a change of a
+ * value: it gives no pair, with or without declared types `Home` and
+ * `HomeB`. `sameType` tells if the language reads a quoted name as the name.
+ *
  * Each pair that fits comes one time, in the order in which the new text
  * has its names. Two texts that must be one type have one such pair. A text
  * that must only hold the members of the other text can have more (`Home` →
@@ -407,14 +417,118 @@ function* swappedTypes(
   isOldType: (name: string) => boolean,
   isNewType: (name: string) => boolean,
   alike: (oldText: string, newText: string) => boolean,
+  sameType: (oldText: string, newText: string) => boolean,
 ): Generator<[oldType: string, newType: string]> {
   const oldTypes = everyNameIn(oldText).filter(isOldType);
+  const named = typePositions(newText, sameType, (name) => isOldType(name) || isNewType(name));
   for (const newType of everyNameIn(newText).filter(isNewType)) {
-    const around = piecesAround(newText, newType);
+    const around = piecesAround(newText, newType, (at) => named[at]);
+    // The name stands only in values: there is no name to swap.
+    if (around.length === 1) continue;
     for (const oldType of oldTypes) {
       if (oldType !== newType && alike(oldText.trim(), around.join(oldType))) yield [oldType, newType];
     }
   }
+}
+
+/** The characters that open a bracket pair, each with the character that
+ *  closes it. */
+const BRACKETS = new Map([
+  ['[', ']'],
+  ['(', ')'],
+  ['<', '>'],
+  ['{', '}'],
+]);
+const CLOSING_BRACKETS = new Set(BRACKETS.values());
+
+/** The form whose arguments are values (PEP 586), and the form whose
+ *  arguments after the first are values (PEP 593). */
+const LITERAL_FORM = 'Literal';
+const ANNOTATED_FORM = 'Annotated';
+
+/** The characters of type syntax. A run between two quote characters that
+ *  has one of them is not a string literal: the two quote characters are
+ *  apostrophes of a different meaning (Rust lifetimes, `&'a Foo, &'b Bar`).
+ *  `type-names.ts` reads a string literal with the same rule. */
+const TYPE_SYNTAX = /[<>()[\]{}&,]/;
+
+/**
+ * Tells, for each index of a type text, if the name of a type can stand
+ * there. `swappedTypes` swaps a name only at such an index.
+ *
+ * The name of a type cannot stand in a value:
+ *
+ *  - in the arguments of `Literal[...]`, which are values and not types:
+ *    `Literal["Home"]`, `typing.Literal[Color.RED]`;
+ *  - in the metadata of `Annotated[T, ...]`, which are all arguments after
+ *    the first: `Annotated[str, "Home"]`, `Annotated[str, Field(alias="x")]`;
+ *  - in a string literal, unless the language reads the quoted text as the
+ *    text itself. `sameType` gives the answer for each string literal. In
+ *    Python `"Home"` is the forward reference to `Home`, so the name can
+ *    stand there. In TypeScript `'Home'` is the type of one string value.
+ *
+ * A form is one of the two only when no snapshot declares a type of that
+ * name (`declares`): a `Literal[T]` of the SDK is a generic as all others.
+ * The form has its name with or without a module path (`typing.Literal`).
+ */
+function typePositions(
+  text: string,
+  sameType: (oldText: string, newText: string) => boolean,
+  declares: (name: string) => boolean,
+): boolean[] {
+  const positions = Array.from({ length: text.length }, () => true);
+  // One frame for each open bracket: `value` tells if its content is a value.
+  const frames: { value: boolean; annotated: boolean }[] = [];
+  const inValue = (): boolean => frames.some((frame) => frame.value);
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const end = char === '"' || char === "'" ? stringLiteralEnd(text, i) : undefined;
+    if (end !== undefined) {
+      const isName = !inValue() && sameType(text.slice(i, end), text.slice(i + 1, end - 1));
+      positions.fill(isName, i, end);
+      i = end - 1;
+      continue;
+    }
+    if (BRACKETS.has(char)) {
+      const form = char === '[' ? nameBefore(text, i) : '';
+      const typingForm = form !== '' && !declares(form);
+      frames.push({ value: typingForm && form === LITERAL_FORM, annotated: typingForm && form === ANNOTATED_FORM });
+    } else if (CLOSING_BRACKETS.has(char)) {
+      // The `>` of an arrow (`=>`, `->`) closes no bracket.
+      if (!(char === '>' && (text[i - 1] === '=' || text[i - 1] === '-'))) frames.pop();
+    } else if (char === ',') {
+      // The first argument of `Annotated[T, ...]` is the type. All arguments after it are values.
+      const frame = frames.at(-1);
+      if (frame?.annotated) frame.value = true;
+    }
+    positions[i] = !inValue();
+  }
+  return positions;
+}
+
+/** Returns the name immediately before index `at` of a text, without its
+ *  module path: `Literal` for the `[` of `typing.Literal[`. Spaces between
+ *  the name and `at` are ignored. Returns an empty text when no name is
+ *  there. */
+function nameBefore(text: string, at: number): string {
+  let end = at;
+  while (end > 0 && text[end - 1] === ' ') end--;
+  let start = end;
+  while (start > 0 && IDENTIFIER_CHARACTER.test(text[start - 1])) start--;
+  return text.slice(start, end);
+}
+
+/** Returns the index after the string literal that opens at `start`.
+ *  Returns undefined when the quote character there opens no string literal:
+ *  it has no partner, or the run between the two has type syntax
+ *  (`TYPE_SYNTAX`). */
+function stringLiteralEnd(text: string, start: number): number | undefined {
+  const quote = text[start];
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === quote) return TYPE_SYNTAX.test(text.slice(start + 1, i)) ? undefined : i + 1;
+  }
+  return undefined;
 }
 
 /**
@@ -486,8 +600,10 @@ function sameTextAround(oldText: string, oldName: string, newText: string, newNa
 }
 
 /** `text` cut at each whole-word occurrence of `name`: the pieces that stand
- *  before, between and after them. */
-function piecesAround(text: string, name: string): string[] {
+ *  before, between and after them. With `isName`, an occurrence is a cut only
+ *  when `isName` gives `true` for its index: the caller tells where the name
+ *  of a type can stand (`typePositions`). */
+function piecesAround(text: string, name: string, isName?: (at: number) => boolean): string[] {
   const pieces: string[] = [];
   let piece = '';
   let from = 0;
@@ -496,7 +612,8 @@ function piecesAround(text: string, name: string): string[] {
     const end = at + name.length;
     const wholeWord =
       !(at > 0 && IDENTIFIER_CHARACTER.test(text[at - 1])) &&
-      !(end < text.length && IDENTIFIER_CHARACTER.test(text[end]));
+      !(end < text.length && IDENTIFIER_CHARACTER.test(text[end])) &&
+      (isName?.(at) ?? true);
     piece += text.slice(from, at);
     if (wholeWord) {
       pieces.push(piece);
@@ -1517,6 +1634,7 @@ function namedTypesHandBack(oldText: string, newText: string, walk: ReadWalk): b
     newText,
     listsFields(context.baselineTypes),
     listsFields(context.candidateTypes),
+    context.sameType,
     context.sameType,
   );
   if (swapped === undefined) return false;

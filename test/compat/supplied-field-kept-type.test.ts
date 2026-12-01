@@ -412,6 +412,39 @@ const ROWS: Row[] = [
     supplied: 'breaking',
     read: 'breaking',
   },
+  // A name in a value is no name of a type: the SDK declares `Home$` and `HomeB$`, and the value changes.
+  {
+    title: 'a Literal whose value is the name of a nested model',
+    old: 'n: Literal["Home$"]',
+    new: 'n: Literal["HomeB$"]',
+    more: OPTIONAL_ZIP,
+    supplied: 'breaking',
+    read: 'breaking',
+  },
+  {
+    title: 'metadata of Annotated that is the name of a nested model',
+    old: 'n: Annotated[str, "Home$"]',
+    new: 'n: Annotated[str, "HomeB$"]',
+    more: OPTIONAL_ZIP,
+    supplied: 'breaking',
+    read: 'breaking',
+  },
+  {
+    title: 'a quoted forward reference to a nested model',
+    old: 'n: "Home$"',
+    new: 'n: "HomeB$"',
+    more: OPTIONAL_ZIP,
+    supplied: FORK,
+    read: FORK,
+  },
+  {
+    title: 'a nested model beside a Literal that keeps its value',
+    old: 'n: Home$ | Literal["Home$"]',
+    new: 'n: HomeB$ | Literal["Home$"]',
+    more: OPTIONAL_ZIP,
+    supplied: FORK,
+    read: FORK,
+  },
 ];
 
 const numbered = (text: string, n: number) => text.replaceAll('$', String(n));
@@ -871,6 +904,36 @@ function shapes(
   };
 }
 
+/**
+ * The lines of a fork whose kept field `name` goes from `before` to `after`:
+ * `Options.owner`, which `Pets.create` takes (supplied), and `Pet.keeper`,
+ * which `Pets.get` returns (read). `others` are declared on the two sides.
+ */
+function suppliedAndRead(
+  before: string,
+  after: string,
+  others: CompatSymbol[],
+  language: LanguageId = 'python',
+  policy: Partial<CompatPolicyHints> = {},
+): [supplied: string, read: string] {
+  const users = (owner: string) => [
+    ...taking(owner),
+    ...model('Pet', { keeper: owner }),
+    sym('Pets.get', 'callable', {
+      ownerFqName: 'Pets',
+      sourceKind: 'generated_service_wrapper',
+      parameters: [],
+      returns: { name: 'Pet' },
+    }),
+  ];
+  const owner = model('Owner', { name: before });
+  const diff = diffSnapshots(
+    snapshot(language, [...others, ...owner, ...users('Owner')], policy),
+    snapshot(language, [...others, ...owner, ...model('OwnerB', { name: after }), ...users('OwnerB')], policy),
+  );
+  return [lineOf(diff, 'Options.owner'), lineOf(diff, 'Pet.keeper')];
+}
+
 const KEPT = { fork: FORK, rename: RENAME, subtype: SUBTYPE };
 const REFUSED = { fork: 'breaking', rename: 'breaking', subtype: 'breaking' };
 
@@ -1023,6 +1086,96 @@ describe('#787 on snapshots written by hand', () => {
         },
       ),
     ).toEqual(REFUSED);
+  });
+
+  describe('a name in a value is no name of a type', () => {
+    // `HomeB` takes every value of `Home`: a swap of the two names fits wherever it is a swap.
+    const homes = [...model('Home', { city: 'str' }), ...model('HomeB', { city: 'str' })];
+
+    it.each([
+      ['the value of a Literal', 'Literal["Home"]', 'Literal["HomeB"]'],
+      ['the value of a Literal in single quotes', "Literal['Home']", "Literal['HomeB']"],
+      ['one of two values of a Literal', 'Literal["Home", "x"]', 'Literal["HomeB", "x"]'],
+      ['a Literal under a module path', 'typing.Literal["Home"]', 'typing.Literal["HomeB"]'],
+      [
+        'a Literal that is the first member of a group',
+        '(Literal["Home"] | None) | str',
+        '(Literal["HomeB"] | None) | str',
+      ],
+      ['a Literal with a space before its bracket', 'Literal ["Home"]', 'Literal ["HomeB"]'],
+      ['a Literal in a list', 'list[Literal["Home"]]', 'list[Literal["HomeB"]]'],
+      ['a Literal beside None', 'Optional[Literal["Home"]]', 'Literal["HomeB"] | None'],
+      ['a member of an enum as the value of a Literal', 'Literal[Home.A]', 'Literal[HomeB.A]'],
+      ['metadata of Annotated, a string', 'Annotated[str, "Home"]', 'Annotated[str, "HomeB"]'],
+      ['metadata of Annotated, a name', 'Annotated[str, Home]', 'Annotated[str, HomeB]'],
+      ['the second metadata of Annotated', 'Annotated[str, "doc", "Home"]', 'Annotated[str, "doc", "HomeB"]'],
+      [
+        'an argument of a call in the metadata',
+        'Annotated[str, Field(alias="Home")]',
+        'Annotated[str, Field(alias="HomeB")]',
+      ],
+      ['the type swapped and a value with it', 'Home | Literal["Home"]', 'HomeB | Literal["HomeB"]'],
+    ])('%s: `%s` → `%s` is breaking for the writer and for the reader', (_title, before, after) => {
+      expect(suppliedAndRead(before, after, homes)).toEqual(['breaking', 'breaking']);
+    });
+
+    it.each([
+      ['a plain name', 'Home', 'HomeB'],
+      ['a quoted forward reference', '"Home"', '"HomeB"'],
+      ['a forward reference in single quotes', "'Home'", "'HomeB'"],
+      ['a forward reference under Optional', 'Optional["Home"]', '"HomeB" | None'],
+      ['an annotation that is quoted as a whole', '"Home | None"', '"HomeB | None"'],
+      ['a forward reference in a list', 'List["Home"]', 'list["HomeB"]'],
+      ['the type of Annotated', 'Annotated[Home, "doc"]', 'Annotated[HomeB, "doc"]'],
+      ['the quoted type of Annotated', 'Annotated["Home", "doc"]', 'Annotated["HomeB", "doc"]'],
+      [
+        'a type in a dict that is the type of Annotated',
+        'Annotated[dict[str, Home], "doc"]',
+        'Annotated[dict[str, HomeB], "doc"]',
+      ],
+      ['a type beside a Literal that keeps its value', 'Home | Literal["Home"]', 'HomeB | Literal["Home"]'],
+      ['a type in a dict with a Literal key', 'dict[Literal["Home"], Home]', 'dict[Literal["Home"], HomeB]'],
+      ['a type after a Literal in a tuple', 'tuple[Literal["a"], Home]', 'tuple[Literal["a"], HomeB]'],
+    ])('%s: `%s` → `%s` is a swap of the name', (_title, before, after) => {
+      expect(suppliedAndRead(before, after, homes)).toEqual([FORK, FORK]);
+    });
+
+    it('reads a string literal as a name only where the language reads the quoted text as the text', () => {
+      // TypeScript's `'Home'` is the type of one string. Its reader goes by name under a policy with no hint.
+      const unstated = { parameterTypesAreStructural: undefined };
+      expect(suppliedAndRead("'Home'", "'HomeB'", homes, 'node', unstated)).toEqual(['breaking', 'breaking']);
+      expect(suppliedAndRead("'Home' | null", "'HomeB' | null", homes, 'node', unstated)).toEqual([
+        'breaking',
+        'breaking',
+      ]);
+      expect(suppliedAndRead('Home | null', 'HomeB | null', homes, 'node', unstated)).toEqual(['breaking', FORK]);
+      for (const language of ['php', 'ruby', 'go', 'kotlin'] as const) {
+        expect(suppliedAndRead("'Home'", "'HomeB'", homes, language), language).toEqual(['breaking', 'breaking']);
+        expect(suppliedAndRead('"Home"', '"HomeB"', homes, language), language).toEqual(['breaking', 'breaking']);
+        expect(suppliedAndRead('Home', 'HomeB', homes, language), language).toEqual([FORK, FORK]);
+      }
+      // Two apostrophes with type syntax between them are no string literal: Rust's lifetimes.
+      expect(suppliedAndRead("Pair<&'a Home, &'b str>", "Pair<&'a HomeB, &'b str>", homes, 'rust')).toEqual([
+        FORK,
+        FORK,
+      ]);
+    });
+
+    it('takes a `Literal` or an `Annotated` that the SDK declares for a generic as all others', () => {
+      for (const form of ['Literal', 'Annotated']) {
+        const own = model(form, { value: 'T' });
+        expect(suppliedAndRead(`${form}[Home]`, `${form}[HomeB]`, [...homes, ...own], 'go'), form).toEqual([
+          FORK,
+          FORK,
+        ]);
+        expect(suppliedAndRead(`${form}[str, Home]`, `${form}[str, HomeB]`, [...homes, ...own], 'go'), form).toEqual([
+          FORK,
+          FORK,
+        ]);
+      }
+      // Not declared, it is the form of `typing` in every language: the safe side.
+      expect(suppliedAndRead('Literal[Home]', 'Literal[HomeB]', homes, 'go')).toEqual(['breaking', 'breaking']);
+    });
   });
 
   it('asks two enums the two types hold for their values, beside members more', () => {
