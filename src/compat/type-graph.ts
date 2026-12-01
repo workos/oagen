@@ -1333,8 +1333,9 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
  *    that `X` lists and the type of each index signature of `X`
  *    (`[key: string]: Pet`). `keyof Y` for another type names the members of
  *    `Y`, where the snapshot records them all and `X` lists each of them.
- *    With string keys only, a member whose name can be a number or a symbol
- *    is left out, and so is an index signature whose key is not `string`.
+ *    With string keys only, a member whose name can be the name of a number
+ *    or of a symbol is left out (`isStringKey`), and so is an index signature
+ *    whose key is no string and no pattern of strings.
  *
  * An optional member is written with `| undefined`, as the checker prints it
  * for a literal key. A member whose text uses a name the SDK declares for
@@ -1400,9 +1401,28 @@ function indexedBy(types: DeclaredTypes) {
     // The text of an alias is the snapshot's own. It uses no local name.
     return text === undefined ? undefined : selected(constrainedKeys(text, declares), noLocalName, seen);
   };
-  // A member name that is a string key for sure: not a number, and not the
-  // name the extractor gives a member with a symbol for its key.
-  const isStringKey = (name: string): boolean => !/^(?:[-\d[]|__@)/.test(name);
+  // Whether a member's name is the name of a string key for sure.
+  //
+  // The snapshot records a member by the name the type checker gives it: the
+  // string, the number as JavaScript prints it (`1000` for `1e3`, `-1` for
+  // `[-1]`), or `__@name@id` for a symbol. That name does not say whether
+  // the source wrote `'404'` or `404`, so a name that is a number is left
+  // out. For an interface the extractor also records a name as the source
+  // writes it, where that is another text: a string literal in its quotes
+  // (`'2fa.created'`), a number in another form (`1e3`), a computed name
+  // (`[tag]`). A quoted name is a string key. A name in brackets and a name
+  // that reads as a numeric literal can be a number or a symbol, and are
+  // left out. An alias that extends no type records the checker's names only
+  // (`checkerNames`).
+  const isStringKey = (name: string, checkerNames: boolean): boolean => {
+    const quote = name[0];
+    if (name.length > 1 && (quote === '"' || quote === "'") && name.endsWith(quote)) return true;
+    // `Infinity` and `NaN` are names like any other: no member has a number
+    // that is not finite for its key.
+    const number = Number(name);
+    if (name.startsWith('__@') || (Number.isFinite(number) && String(number) === name)) return false;
+    return checkerNames || !(name.startsWith('[') || NUMERIC_LITERAL.test(name));
+  };
   const signaturesOf = (name: string): { key: string; type: string }[] => {
     const type = types.get(name);
     if (type?.symbol?.localNames !== undefined) return [];
@@ -1420,8 +1440,12 @@ function indexedBy(types: DeclaredTypes) {
     const constraint = list === undefined ? undefined : typeParameterConstraint(list, index);
     if (constraint === undefined || isLocal(type)) return undefined;
     const members = listedOf(type);
+    // The constraint is source text of the carrier. A name the carrier lists
+    // is the SDK's own there as well: a module's own `Extract` is not
+    // TypeScript's.
+    const declaresHere = (name: string): boolean => isLocal(name) || declares(name);
     const keys =
-      members === undefined ? undefined : selected(constrainedKeys(constraint, declares), isLocal, new Set());
+      members === undefined ? undefined : selected(constrainedKeys(constraint, declaresHere), isLocal, new Set());
     if (members === undefined || keys === undefined) return undefined;
     const ofItself = 'every' in keys && keys.every === type;
     const stringsOnly = 'every' in keys && keys.strings;
@@ -1432,8 +1456,14 @@ function indexedBy(types: DeclaredTypes) {
     const names = 'keys' in keys ? keys.keys : ofItself ? members.keys() : others?.keys();
     if (names === undefined) return undefined;
     const handed = new Map<string, string>();
+    // An alias records its members by the checker's names only: the
+    // extractor reads them off the resolved members and off no declaration.
+    // An alias that extends a type can have that type's record of a member
+    // beside its own, so only an alias that extends nothing is read so.
+    const keyed = 'every' in keys ? types.get(keys.every) : undefined;
+    const checkerNames = isObjectAlias(keyed) && supertypeEntries(keyed).length === 0;
     for (const name of names) {
-      if (stringsOnly && !isStringKey(name)) continue;
+      if (stringsOnly && !isStringKey(name, checkerNames)) continue;
       const member = members.get(name);
       // A key the type does not list: what the access is there is not known.
       if (member === undefined) return undefined;
@@ -1445,7 +1475,9 @@ function indexedBy(types: DeclaredTypes) {
     }
     if (ofItself) {
       for (const signature of signaturesOf(type)) {
-        if (!stringsOnly || signature.key === 'string') handed.set(`[${signature.key}]`, signature.type);
+        // The keys are strings, or a pattern of strings: a template literal.
+        const overStrings = signature.key === 'string' || signature.key.startsWith('`');
+        if (!stringsOnly || overStrings) handed.set(`[${signature.key}]`, signature.type);
       }
     }
     return handed;
@@ -1504,6 +1536,11 @@ function indexedBy(types: DeclaredTypes) {
     },
   };
 }
+
+/** A numeric literal as a source writes one, in any form: `404`, `1e3`,
+ *  `1_000`, `.5`, `0x10`. */
+const NUMERIC_LITERAL =
+  /^(?:0[xX][\da-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)$/;
 
 /** A literal as a type text writes one: a string in quotes, a number, a boolean. */
 const LITERAL = /^(?:"[^"]*"|'[^']*'|-?\d+(?:\.\d+)?|true|false)$/;

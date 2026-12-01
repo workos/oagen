@@ -27,6 +27,7 @@ import {
   LIBRARY_GENERIC,
   LITERAL_KEY_AFTER,
   NOT_A_PARAMETER,
+  NUMBER_NAME,
   NO_CONSTRAINT,
   NO_DEFINITE_KEYS,
   NO_MEMBER_LIST,
@@ -100,14 +101,35 @@ async function compatDiff(oldFiles: Record<string, string>, newFiles: Record<str
   };
 }
 
-/** `tsc --strict --noEmit` on one file: the line of each diagnostic. */
-function compile(file: string): number[] {
+/**
+ * `tsc --strict --noEmit` on one file: the line of each diagnostic. With
+ * `others`, the same for each of those files of the program, in that order.
+ */
+function compileEach(file: string, others: string[] = []): number[][] {
   const program = ts.createProgram([file], { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022 });
-  const source = program.getSourceFile(file)!;
-  return program
-    .getSemanticDiagnostics(source)
-    .map((diagnostic) => source.getLineAndCharacterOfPosition(diagnostic.start!).line + 1);
+  return [file, ...others].map((name) => {
+    const source = program.getSourceFile(name)!;
+    return program
+      .getSemanticDiagnostics(source)
+      .map((diagnostic) => source.getLineAndCharacterOfPosition(diagnostic.start!).line + 1);
+  });
 }
+const compile = (file: string): number[] => compileEach(file)[0];
+
+/**
+ * A caller compiled against each side of an SDK pair: the lines of its
+ * diagnostics against the old SDK and against the new one, and the lines of
+ * the diagnostics of the SDK's own `files` on each side, which has to compile.
+ */
+const compiled = (result: { oldRoot: string; newRoot: string }, files = ['src/index.ts']) => {
+  const side = (root: string) =>
+    compileEach(
+      join(root, 'caller.ts'),
+      files.map((file) => join(root, file)),
+    );
+  const [[callerBefore, ...sdkBefore], [callerAfter, ...sdkAfter]] = [side(result.oldRoot), side(result.newRoot)];
+  return { callerBefore, callerAfter, sdkErrors: [...sdkBefore, ...sdkAfter].flat() };
+};
 
 const TSCONFIG = JSON.stringify({ compilerOptions: { strict: true, target: 'ES2022' }, include: ['src'] });
 const nodeSdk = (source: string, more: Record<string, string> = {}): Record<string, string> => ({
@@ -189,8 +211,7 @@ describe("#791 the issue's SDKs: a field becomes optional on a type handed out a
         ['(payload: PetEvents[K]) => void', { K: '<K extends keyof PetEvents>' }],
       ]);
       // And the caller written for the old SDK no longer compiles.
-      expect(compile(join(result.oldRoot, 'caller.ts'))).toEqual([]);
-      expect(compile(join(result.newRoot, 'caller.ts'))).toEqual([4]);
+      expect(compiled(result)).toEqual({ callerBefore: [], callerAfter: [4], sdkErrors: [] });
     },
     PROGRAMS,
   );
@@ -213,8 +234,7 @@ describe("#791 the issue's SDKs: a field becomes optional on a type handed out a
       expect(latest.parameters!.map((parameter) => parameter.localNames)).toEqual([
         { K: '<K extends keyof PetEvents>' },
       ]);
-      expect(compile(join(result.oldRoot, 'caller.ts'))).toEqual([]);
-      expect(compile(join(result.newRoot, 'caller.ts'))).toEqual([4]);
+      expect(compiled(result)).toEqual({ callerBefore: [], callerAfter: [4], sdkErrors: [] });
     },
     PROGRAMS,
   );
@@ -226,8 +246,7 @@ describe("#791 the issue's SDKs: a field becomes optional on a type handed out a
         const result = await issueDiff(pair);
         expect(result.lines, pair).toEqual(['breaking field_type_changed Pet.name']);
         expect(result.exitCode, pair).toBe(1);
-        expect(compile(join(result.oldRoot, 'caller.ts')), pair).toEqual([]);
-        expect(compile(join(result.newRoot, 'caller.ts')), pair).toEqual([4]);
+        expect(compiled(result), pair).toEqual({ callerBefore: [], callerAfter: [4], sdkErrors: [] });
       }
       // Those three record the member's type, and no access.
       const recorded = async (pair: string, method: string) => {
@@ -306,7 +325,11 @@ async function buildMatrix(rows: Row[], check?: (oldRoot: string, newRoot: strin
   const files = (side: Side) => nodeSdk(sdk(side), { 'caller.ts': `${caller.join('\n')}\n` });
   const result = await compatDiff(files('old'), files('new'));
 
-  const brokenCallers = new Set(compile(join(result.newRoot, 'caller.ts')).map((line) => rowOfLine.get(line)));
+  // Each side of the SDK itself has to compile: a row is evidence of a valid SDK only.
+  const index = (root: string) => join(root, 'src/index.ts');
+  const [callerBefore, sdkBefore] = compileEach(join(result.oldRoot, 'caller.ts'), [index(result.oldRoot)]);
+  const [callerAfter, sdkAfter] = compileEach(join(result.newRoot, 'caller.ts'), [index(result.newRoot)]);
+  const brokenCallers = new Set(callerAfter.map((line) => rowOfLine.get(line)));
   let brokenTypes = new Set<number>();
   if (check !== undefined) {
     const checkRoot = writeSdk({ 'check.ts': check(result.oldRoot, result.newRoot) });
@@ -315,7 +338,8 @@ async function buildMatrix(rows: Row[], check?: (oldRoot: string, newRoot: strin
   }
   return {
     baseline: result.baseline,
-    compilesBefore: compile(join(result.oldRoot, 'caller.ts')),
+    sdkErrors: [sdkBefore, sdkAfter],
+    compilesBefore: callerBefore,
     rows: rows.map((row, index) => {
       const own = result.diff.changes.filter((change) => change.severity !== 'additive' && ofRow(change.symbol, index));
       return {
@@ -350,7 +374,8 @@ describe('#791 the matrix against tsc --strict: a member becomes optional, and a
   }, PROGRAMS + 60_000);
   const own = () => matrix.rows.slice(0, ROWS.length);
 
-  it('builds the table from callers that compile against the old SDK', () => {
+  it('builds the table from SDKs that compile, and from callers that compile against the old SDK', () => {
+    expect(matrix.sdkErrors).toEqual([[], []]);
     expect(matrix.compilesBefore).toEqual([]);
     expect(new Set(ROWS.map((row) => row.name)).size).toBe(ROWS.length);
   });
@@ -390,6 +415,7 @@ describe('#791 the matrix against tsc --strict: a member becomes optional, and a
       ['a type parameter that no parameter uses', NO_CONSTRAINT],
       ['a typed emitter that the client extends', CLASS_PARAMETER],
       ['a typed emitter that the client holds', CLASS_PARAMETER],
+      ["X an alias with the member '404', under keyof X & string", NUMBER_NAME],
       ['X a union of two types', NO_MEMBER_LIST],
       ['X an interface that extends an instantiation', NO_MEMBER_LIST],
       ['X written with type arguments', GENERIC_TYPE],
@@ -419,11 +445,11 @@ describe('#791 the matrix against tsc --strict: a member becomes optional, and a
       withALiteralTwin: twinned.length,
     }).toMatchInlineSnapshot(`
       {
-        "compiles": 32,
-        "missed": 18,
-        "reported": 66,
-        "rows": 116,
-        "withALiteralTwin": 72,
+        "compiles": 43,
+        "missed": 19,
+        "reported": 79,
+        "rows": 141,
+        "withALiteralTwin": 84,
       }
     `);
   });
@@ -484,6 +510,10 @@ describe('#791 every way a type text is written around the access, at every plac
   }, 300_000);
   const keyed = (index: number) => table.rows[index];
   const literal = (index: number) => table.rows[cells.length + index];
+
+  it('builds the grid from SDKs that compile', () => {
+    expect(table.sdkErrors).toEqual([[], []]);
+  });
 
   it('never reports a line where no code written for the old SDK can break', () => {
     expect(table.rows.filter((entry) => verdict(entry) === '!').map((entry) => entry.row.name)).toEqual([]);
@@ -562,7 +592,7 @@ describe('#791 every way a type text is written around the access, at every plac
         ". R . R  Sink<T>",
         "R R R R  Cell<T>",
         "R . R .  Emitter<T>",
-        ". . . .  Draft<T>",
+        ". . . .  Sketch<T>",
         ". R . R  Handler<T>",
         "R . R .  Maker<T>",
         "R . R .  Maybe<T>",
@@ -648,8 +678,105 @@ export declare class PetsClient {
       expect(created.typeRef).toEqual({ name: 'Pet' });
       expect(Object.keys(created.localNames as object)).toEqual(['Pet']);
       expect(result.lines).toEqual([]);
-      expect(compile(join(result.oldRoot, 'caller.ts'))).toEqual([]);
-      expect(compile(join(result.newRoot, 'caller.ts'))).toEqual([]);
+      expect(compiled(result, ['src/index.ts', 'src/events.ts', 'src/client.ts'])).toEqual({
+        callerBefore: [],
+        callerAfter: [],
+        sdkErrors: [],
+      });
+    },
+    PROGRAMS,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// A name in the constraint that the SDK declares for itself
+// ---------------------------------------------------------------------------
+
+describe('#791 a name in the constraint that the SDK declares for itself', () => {
+  const pet = (side: Side) => `export interface Pet { id: string; name${inNew(side, '?')}: string }\n`;
+  const EVENTS = `export interface Tombstone { id: string }
+export interface Events { created: Pet; removed: Tombstone }
+`;
+  const client = (constraint: string) =>
+    `export declare class PetsClient { on<K extends ${constraint}>(event: K, listener: (payload: Events[K]) => void): void; }\n`;
+  const REMOVED = "pets.on('removed', (gone) => gone.id.length);";
+  const CREATED = "pets.on('created', (pet) => pet.name.length);";
+  /** One SDK pair of its own: a name a module declares for itself is that name for the whole module. */
+  const pair = async (caller: string, files: (side: Side) => Record<string, string>) => {
+    const sdk = (side: Side) => ({ 'tsconfig.json': TSCONFIG, 'caller.ts': issueCaller(caller), ...files(side) });
+    const result = await compatDiff(sdk('old'), sdk('new'));
+    const on = result.baseline.symbols.find((sym) => sym.fqName === 'PetsClient.on')!;
+    return {
+      lines: result.lines,
+      lists: Object.keys((on.parameters![1].localNames ?? {}) as object),
+      ...compiled(result, Object.keys(files('old'))),
+    };
+  };
+  const compiles = { sdkErrors: [], callerBefore: [], callerAfter: [] };
+
+  it(
+    "does not read a module's own `Extract` as TypeScript's",
+    async () => {
+      // `Extract<keyof Events, string>` is `'removed'` here: no caller is handed a `Pet`.
+      const own = (side: Side) => ({
+        'src/index.ts': `${pet(side)}${EVENTS}type Extract<T, U> = 'removed';\n${client('Extract<keyof Events, string>')}`,
+      });
+      expect(await pair(REMOVED, own)).toEqual({ ...compiles, lines: [], lists: ['Extract', 'K'] });
+      // The same from another module of the SDK.
+      const imported = (side: Side) => ({
+        'src/index.ts': `${pet(side)}${EVENTS}export { PetsClient } from './client';\n`,
+        'src/util.ts': "export type Extract<T, U> = 'removed';\n",
+        'src/client.ts': `import type { Events } from './index';\nimport type { Extract } from './util';\n${client('Extract<keyof Events, string>')}`,
+      });
+      expect(await pair(REMOVED, imported)).toEqual({ ...compiles, lines: [], lists: ['Extract', 'K'] });
+      // And where the entry point exports it, so that the snapshot declares it.
+      const exported = (side: Side) => ({
+        'src/index.ts': `${pet(side)}${EVENTS}export type Extract<T, U> = 'removed';\n${client('Extract<keyof Events, string>')}`,
+      });
+      expect(await pair(REMOVED, exported)).toEqual({ ...compiles, lines: [], lists: ['K'] });
+    },
+    PROGRAMS,
+  );
+
+  it(
+    "reads TypeScript's `Extract`, and gives up a module's own that means the same",
+    async () => {
+      const builtIn = (side: Side) => ({
+        'src/index.ts': `${pet(side)}${EVENTS}${client('Extract<keyof Events, string>')}`,
+      });
+      expect(await pair(CREATED, builtIn)).toEqual({
+        ...compiles,
+        callerAfter: [4],
+        lines: ['breaking field_type_changed Pet.name'],
+        lists: ['K'],
+      });
+      // The text of the module's own `Extract` is not read for what it comes to.
+      const same = (side: Side) => ({
+        'src/index.ts': `${pet(side)}${EVENTS}type Extract<T, U> = T extends U ? T : never;\n${client('Extract<keyof Events, string>')}`,
+      });
+      expect(await pair(CREATED, same)).toEqual({ ...compiles, callerAfter: [4], lines: [], lists: ['Extract', 'K'] });
+    },
+    PROGRAMS,
+  );
+
+  it(
+    'does not follow a name to the alias or the type the snapshot declares, where a module has its own',
+    async () => {
+      // `client.ts` has an `EventName` of its own; the entry point exports another.
+      const alias = (side: Side) => ({
+        'src/index.ts': `${pet(side)}${EVENTS}export type EventName = keyof Events;\nexport { PetsClient } from './client';\n`,
+        'src/client.ts': `import type { Events } from './index';\ntype EventName = 'removed';\n${client('EventName')}`,
+      });
+      expect(await pair(REMOVED, alias)).toEqual({ ...compiles, lines: [], lists: ['EventName', 'K'] });
+      // `client.ts` has an `Events` of its own in the constraint, and indexes the exported one.
+      const type = (side: Side) => ({
+        'src/index.ts': `${pet(side)}${EVENTS}export { PetsClient } from './client';\n`,
+        'src/client.ts': `import type { Events as All } from './index';
+interface Events { removed: unknown }
+export declare class PetsClient { on<K extends keyof Events>(event: K, listener: (payload: All[K]) => void): void; }
+`,
+      });
+      expect(await pair(REMOVED, type)).toEqual({ ...compiles, lines: [], lists: ['Events', 'K'] });
     },
     PROGRAMS,
   );
@@ -1127,9 +1254,63 @@ describe('#791 certainOutputTypes: an indexed access by a type parameter', () =>
     expect(
       over(type('PetEvents', { hasUnlistedMembers: true, unlistedMembers: ['[key: number]: Pet'] })),
     ).toBeUndefined();
+    expect(over(type('PetEvents', { hasUnlistedMembers: true, unlistedMembers: ['[key: `on${string}`]: Pet'] }))).toBe(
+      'Pets.on',
+    );
+    expect(
+      over(type('PetEvents', { hasUnlistedMembers: true, unlistedMembers: ['[key: symbol]: Pet'] })),
+    ).toBeUndefined();
     // Each of them is a key under `keyof X`.
     expect(reads(type('PetEvents'), field('PetEvents', '0', 'Pet'), on())).toBe('Pets.on');
     expect(reads(type('PetEvents'), field('PetEvents', '__@iterator@34', 'Pet'), on())).toBe('Pets.on');
+  });
+
+  it('takes a member name for a string key only where no number and no symbol can have that name', () => {
+    const strings = { K: '<K extends keyof PetEvents & string>' };
+    /** Whether the member is handed out under `keyof X & string`: on an interface, and on an alias. */
+    const read = (name: string) =>
+      [type('PetEvents'), type('PetEvents', { aliasOf: '{ … }' })].map(
+        (events) => reads(events, field('PetEvents', name, 'Pet'), on(strings)) !== undefined,
+      );
+    // A string, whatever it starts with.
+    for (const name of [
+      'created',
+      'user.created',
+      'my-event',
+      '2fa.created',
+      '-created',
+      '404abc',
+      '$1',
+      'Infinity',
+      'NaN',
+    ]) {
+      expect(read(name), name).toEqual([true, true]);
+    }
+    // The name as a source writes a string literal: a string in both.
+    for (const name of ["'404'", '"404"', "'[created]'", "'1e3'"]) expect(read(name), name).toEqual([true, true]);
+    // The name of a number as JavaScript prints it, and the name of a symbol: a string in neither.
+    for (const name of ['0', '404', '1000', '-1', '1.5', '1e+21', '__@iterator@34']) {
+      expect(read(name), name).toEqual([false, false]);
+    }
+    // A text an interface can record for a number or a symbol as its source writes it. An alias
+    // records the type checker's names only, where each of these is a string.
+    for (const name of ['1e3', '0x10', '1_000', '.5', '1.', '0b11', '[tag]', '[-1]', '[created]']) {
+      expect(read(name), name).toEqual([false, true]);
+    }
+    // An alias that extends a type has that type's record of a member beside its own: the name
+    // an interface records for a symbol as its source writes it is no string key there either.
+    const extended = [
+      type('PetEvents', { aliasOf: 'Base & { … }', extends: ['Base'] }),
+      type('Base'),
+      field('Base', '[tag]', 'Pet'),
+      field('Base', '__@tag@7', 'Pet'),
+    ];
+    expect(reads(...extended, on(strings))).toBeUndefined();
+    expect(reads(...extended, on())).toBe('Pets.on');
+    // Under `keyof X`, each of them is a key.
+    for (const name of ['404', '1e3', '[tag]', '__@iterator@34']) {
+      expect(reads(type('PetEvents'), field('PetEvents', name, 'Pet'), on()), name).toBe('Pets.on');
+    }
   });
 
   it('leaves out a member whose text uses a name the SDK declares for itself, and reads the others', () => {
