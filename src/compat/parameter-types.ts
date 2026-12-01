@@ -439,7 +439,6 @@ const BRACKETS = new Map([
   ['<', '>'],
   ['{', '}'],
 ]);
-const CLOSING_BRACKETS = new Set(BRACKETS.values());
 
 /** The form whose arguments are values (PEP 586), and the form whose
  *  arguments after the first are values (PEP 593). */
@@ -462,14 +461,21 @@ const TYPE_SYNTAX = /[<>()[\]{}&,]/;
  *    `Literal["Home"]`, `typing.Literal[Color.RED]`;
  *  - in the metadata of `Annotated[T, ...]`, which are all arguments after
  *    the first: `Annotated[str, "Home"]`, `Annotated[str, Field(alias="x")]`;
- *  - in a string literal, unless the language reads the quoted text as the
- *    text itself. `sameType` gives the answer for each string literal. In
- *    Python `"Home"` is the forward reference to `Home`, so the name can
- *    stand there. In TypeScript `'Home'` is the type of one string value.
+ *  - in a string literal, unless the language reads a quoted name as the
+ *    name. `sameType` gives the answer: it tells if `"T"` and `T` are one
+ *    type. In Python `"Home"` is the forward reference to `Home`, so the
+ *    quote characters are ignored there and the name can stand in the
+ *    quoted text. In TypeScript `'Home'` is the type of one string value.
  *
  * A form is one of the two only when no snapshot declares a type of that
  * name (`declares`): a `Literal[T]` of the SDK is a generic as all others.
- * The form has its name with or without a module path (`typing.Literal`).
+ * The form has its name with or without a module path (`typing.Literal`),
+ * and white space can stand between the name and its bracket.
+ *
+ * A value can contain each character. In a value, a quote character always
+ * opens a string literal, and the brackets in that string literal open and
+ * close nothing: `Literal["a]", "Home"]` is one form with two values. A
+ * closing bracket closes only the bracket pair that it belongs to.
  */
 function typePositions(
   text: string,
@@ -477,23 +483,34 @@ function typePositions(
   declares: (name: string) => boolean,
 ): boolean[] {
   const positions = Array.from({ length: text.length }, () => true);
-  // One frame for each open bracket: `value` tells if its content is a value.
-  const frames: { value: boolean; annotated: boolean }[] = [];
+  // One frame for each open bracket: `closing` is the character that closes
+  // it, and `value` tells if its content is a value.
+  const frames: { closing: string; value: boolean; annotated: boolean }[] = [];
   const inValue = (): boolean => frames.some((frame) => frame.value);
+  // A quoted name is the name of a type in this language (a forward
+  // reference), or it is a value.
+  const quotedNameIsName = sameType('"T"', 'T');
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
-    const end = char === '"' || char === "'" ? stringLiteralEnd(text, i) : undefined;
+    // A string literal is a value in a value form, and in a language whose
+    // quoted names are values. In the two cases no name can stand in it.
+    const isValue = (char === '"' || char === "'") && (inValue() || !quotedNameIsName);
+    const end = isValue ? stringLiteralEnd(text, i, inValue()) : undefined;
     if (end !== undefined) {
-      const isName = !inValue() && sameType(text.slice(i, end), text.slice(i + 1, end - 1));
-      positions.fill(isName, i, end);
+      positions.fill(false, i, end);
       i = end - 1;
       continue;
     }
-    if (BRACKETS.has(char)) {
+    const closing = BRACKETS.get(char);
+    if (closing !== undefined) {
       const form = char === '[' ? nameBefore(text, i) : '';
       const typingForm = form !== '' && !declares(form);
-      frames.push({ value: typingForm && form === LITERAL_FORM, annotated: typingForm && form === ANNOTATED_FORM });
-    } else if (CLOSING_BRACKETS.has(char)) {
+      frames.push({
+        closing,
+        value: typingForm && form === LITERAL_FORM,
+        annotated: typingForm && form === ANNOTATED_FORM,
+      });
+    } else if (char === frames.at(-1)?.closing) {
       // The `>` of an arrow (`=>`, `->`) closes no bracket.
       if (!(char === '>' && (text[i - 1] === '=' || text[i - 1] === '-'))) frames.pop();
     } else if (char === ',') {
@@ -506,13 +523,16 @@ function typePositions(
   return positions;
 }
 
+/** White space, which can stand between the name of a form and its bracket. */
+const WHITE_SPACE = /\s/;
+
 /** Returns the name immediately before index `at` of a text, without its
- *  module path: `Literal` for the `[` of `typing.Literal[`. Spaces between
- *  the name and `at` are ignored. Returns an empty text when no name is
- *  there. */
+ *  module path: `Literal` for the `[` of `typing.Literal[`. White space
+ *  between the name and `at` is ignored. Returns an empty text when no name
+ *  is there. */
 function nameBefore(text: string, at: number): string {
   let end = at;
-  while (end > 0 && text[end - 1] === ' ') end--;
+  while (end > 0 && WHITE_SPACE.test(text[end - 1])) end--;
   let start = end;
   while (start > 0 && IDENTIFIER_CHARACTER.test(text[start - 1])) start--;
   return text.slice(start, end);
@@ -521,12 +541,13 @@ function nameBefore(text: string, at: number): string {
 /** Returns the index after the string literal that opens at `start`.
  *  Returns undefined when the quote character there opens no string literal:
  *  it has no partner, or the run between the two has type syntax
- *  (`TYPE_SYNTAX`). */
-function stringLiteralEnd(text: string, start: number): number | undefined {
+ *  (`TYPE_SYNTAX`). With `inValue`, the quote character stands in a value,
+ *  where it always opens a string literal: the run can have each character. */
+function stringLiteralEnd(text: string, start: number, inValue: boolean): number | undefined {
   const quote = text[start];
   for (let i = start + 1; i < text.length; i++) {
     if (text[i] === '\\') i++;
-    else if (text[i] === quote) return TYPE_SYNTAX.test(text.slice(start + 1, i)) ? undefined : i + 1;
+    else if (text[i] === quote) return !inValue && TYPE_SYNTAX.test(text.slice(start + 1, i)) ? undefined : i + 1;
   }
   return undefined;
 }
