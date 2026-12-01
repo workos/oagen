@@ -1903,10 +1903,12 @@ function loneUnionVariant(schema: SchemaObject): SchemaObject | undefined {
  * `isArraySchema`, the one test every site makes. So a list envelope's data
  * array, an array response body and an `allOf`-merged array property are
  * arrays here whatever wrapper they wear, as `schemaToTypeRef` types them
- * `nullable<array<…>>`. A `$ref` is a reference and is not looked through:
- * a `$ref` to an array component is typed as the array the component
- * declares by `schemaToTypeRef` itself, with the items the component pass
- * built (`isArrayComponentRef` says whether a property is one), a pointer
+ * `nullable<array<…>>`. A `$ref` is a reference and is not looked through
+ * (`namedArraySchemaOf` looks, for the one reader that conjoins two
+ * declarations of a property): a `$ref` to an array component is typed as
+ * the array the component declares by `schemaToTypeRef` itself, with the
+ * items the component pass built (`isArrayComponentRef` says whether a
+ * property is one), a pointer
  * deeper into a component is settled to the array the schema it lands on
  * is typed as (`isArrayPointerRef` says whether a property is one; #609),
  * and the explicit `dataPath` walk (`resolveBareSchema`) is the one place
@@ -1917,6 +1919,114 @@ export function arraySchemaOf(schema: SchemaObject): SchemaObject | undefined {
   if (isArraySchema(bare)) return bare;
   const member = allOfReadAsMember(bare);
   return member && arraySchemaOf(member);
+}
+
+/**
+ * The array schema `schema` names, where `arraySchemaOf` stops at a `$ref`:
+ * the array the schema its `$ref` leads to is — an array component (`{
+ * $ref: Tags }` over `Tags: { type: 'array', items: { $ref: Tag } }`), an
+ * alias of one at every hop of a chain, or the schema a JSON Pointer
+ * deeper into a component lands on (`componentSchemaOf`) — read through
+ * the wrappers `arraySchemaOf` reads through, on the declaration and on
+ * each schema on the way: a nullable wrapper of any spelling
+ * (`unwrapNullableSchema`) and an `allOf` read as one member
+ * (`allOfReadAsMember`), so `{ anyOf: [{ $ref: Tags }, { type: 'null' }]
+ * }` and `{ allOf: [{ $ref: Tags }] }` name what `{ $ref: Tags }` names.
+ * The array is one that declares `items`, as an array component is
+ * (`isArrayComponentSchema`): a component written `{ type: 'array' }` is
+ * the fieldless model it always was, and a `$ref` to it a reference to
+ * that model. `undefined` for an array written in place, which
+ * `arraySchemaOf` answers for, and for a `$ref` that leads to no such
+ * array: one to a component whose type list names another type beside
+ * `array`, which is a union (#730), to any other component, to nothing,
+ * or back to a schema already read; and for an array that is met again
+ * under its own items (`returnsToItself`), which has no end to write in
+ * the `$ref`'s place.
+ *
+ * Read from the document alone, never from the array components' plans
+ * (`isArrayComponentRef`), which are decided after the first declarations
+ * are combined: the one reader that asks, the conjunction of two arrays
+ * declared for one property (`conjoinTypedDeclarations`; workos/oagen#768),
+ * keeps what it combines per document. A schema on the way that a reader
+ * could not read as written (`isReadableSchema`) names nothing.
+ */
+export function namedArraySchemaOf(schema: SchemaObject): SchemaObject | undefined {
+  const named = arrayNamedBy(schema);
+  return named === undefined || returnsToItself(named) ? undefined : named;
+}
+
+/** The array `schema` names through a `$ref` (`namedArraySchemaOf`), whatever its items lead to. */
+function arrayNamedBy(schema: SchemaObject): SchemaObject | undefined {
+  const seen = new Set<SchemaObject>();
+  const read = (s: unknown, named: boolean): SchemaObject | undefined => {
+    if (!isSchemaObject(s) || seen.has(s) || !isReadableSchema(s)) return undefined;
+    seen.add(s);
+    const bare = unwrapNullableSchema(s);
+    if (bare.$ref !== undefined) return read(componentSchemaOf(bare.$ref), true);
+    if (isArraySchema(bare)) return named && bare.items !== undefined ? bare : undefined;
+    return read(allOfReadAsMember(bare), named);
+  };
+  return read(schema, false);
+}
+
+/**
+ * Whether `array`, a named array (`arrayNamedBy`), is met again under its
+ * own items: wherever the conjunction of two declarations of a property
+ * goes down (`combineDeclarations`) — the items of an array, written in
+ * place or named in turn; the properties of an object written in place;
+ * a map's values; the members and variants a schema writes — and no
+ * further: a `$ref` to anything but an array is a reference there, never
+ * opened, so a component that comes back to the array through a model
+ * (`Teams: { type: 'array', items: { $ref: Team } }` over a `Team` whose
+ * `owner` has `teams: { $ref: Teams }`) does not return to itself here.
+ *
+ * `Tree: { type: 'array', items: { $ref: Tree } }` does, and so do two
+ * components that are each an array of the other, one whose items are an
+ * array of itself written in place, and one that holds itself in a
+ * property of its items (`Tree: { type: 'array', items: { properties: {
+ * children: { $ref: Tree }, name } } }`) or in the values of a map. Such
+ * an array has no end: the array written in the `$ref`'s place holds the
+ * `$ref` again, and its conjunction with an array that goes round the
+ * same way is a schema that names itself, which the parser has no place
+ * to write (no component is minted for a conjunction). So it names no
+ * array to conjoin (`namedArraySchemaOf`), and a pair that declares one
+ * keeps the first, as every pair that named its array did
+ * (workos/oagen#768). Decided from the array alone, never from what it is
+ * being conjoined with or from what was conjoined before, so the same two
+ * declarations combine alike wherever they meet (Greptile, #784 review:
+ * the `$ref` was followed whatever its array held, and two `$ref`s to
+ * arrays that each hold themselves conjoined their items without end,
+ * failing a parse that had kept the first with `Maximum call stack size
+ * exceeded`). Each array is told by the declaration it stands for
+ * (`sourceDeclaration`), since a nullable array is unwrapped into a copy.
+ */
+function returnsToItself(array: SchemaObject): boolean {
+  const start = sourceDeclaration(array);
+  const seen = new Set<SchemaObject>();
+  const unread: unknown[] = [array.items];
+  while (unread.length > 0) {
+    const schema = unread.pop();
+    if (!isSchemaObject(schema) || seen.has(schema)) continue;
+    seen.add(schema);
+    const held = arraySchemaOf(schema) ?? arrayNamedBy(schema);
+    if (held !== undefined) {
+      if (sourceDeclaration(held) === start) return true;
+      unread.push(held.items);
+      continue;
+    }
+    if (schema.$ref !== undefined) continue;
+    const written = schema as Record<string, unknown>;
+    for (const keyword of SCHEMA_LIST_KEYWORDS) {
+      const members = written[keyword];
+      if (Array.isArray(members)) unread.push(...members);
+    }
+    for (const keyword of SCHEMA_MAP_KEYWORDS) {
+      const named = written[keyword];
+      if (isSchemaObject(named)) unread.push(...Object.values(named));
+    }
+    for (const keyword of SCHEMA_KEYWORDS) unread.push(written[keyword]);
+  }
+  return false;
 }
 
 /**

@@ -44,6 +44,7 @@ import {
   nullVote,
   schemaAdmitsNull,
   arraySchemaOf,
+  namedArraySchemaOf,
   mapSchemaOf,
   fieldSettings,
   combineConstraints,
@@ -2529,8 +2530,8 @@ export function declaresInlineProperties(schema: SchemaObject): boolean {
  * 'string' }] }], required: [name] }` over `MaybeOwner: { oneOf: [{
  * properties: { name } }, { type: 'null' }] }` is the merged model with
  * `name` required, as over `Owner` (Greptile, #732 review: the component
- * was asked as a `$ref` member's is, `contributesProperties`, which reads
- * no union, so the list was dropped with the merge).
+ * was asked as a `$ref` member's is, `contributesProperties`, which read
+ * no union then, so the list was dropped with the merge).
  */
 function declaresMergedProperties(schema: SchemaObject, componentSchemas?: Record<string, SchemaObject>): boolean {
   return declaresProperties(schema, (reference) => variantDeclaresProperties(reference, componentSchemas));
@@ -2817,13 +2818,20 @@ export type InlineAllOfReading = 'merged' | 'unwrapped' | 'reference';
  *     { $ref: Owner }]` was `Pet`, `Owner`'s fields gone; `allOf: [{ $ref:
  *     Pet }], required: [name]` was `Pet` with `name` optional). A
  *     `required` adds to the component only when the component declares
- *     properties the merge would read — its own, or its `allOf` chain's
- *     (`contributesProperties`): JSON Schema applies `required` to an
- *     object instance only, so beside a `$ref` to an array, a primitive, an
- *     enum or a union component it constrains nothing, and the reference
- *     stands (the same review: `{ allOf: [{ $ref: Pets }], required: [name] }`
- *     with `Pets` an array became an empty object model). A ref no
- *     component answers declares nothing here, and stays the reference.
+ *     properties the merge would read — its own, its `allOf` chain's, or
+ *     those of the one variant a nullable `oneOf`/`anyOf` wrapper it is
+ *     wraps (`contributesProperties`; workos/oagen#768: the wrapper was
+ *     not followed, so `{ allOf: [{ $ref: MaybeOwner }], required: [name]
+ *     }` over `MaybeOwner: { oneOf: [{ properties: { name } }, { type:
+ *     'null' }] }` dropped the list and was the reference, where over the
+ *     type-list spelling of `MaybeOwner` it was the merged model): JSON
+ *     Schema applies `required` to an object instance only, so beside a
+ *     `$ref` to an array, a primitive, an enum, a union of several
+ *     variants or a nullable wrapper around one of these it constrains
+ *     nothing, and the reference stands (the same review: `{ allOf: [{
+ *     $ref: Pets }], required: [name] }` with `Pets` an array became an
+ *     empty object model). A ref no component answers declares nothing
+ *     here, and stays the reference.
  *
  * A member that is itself an `allOf` is read by what it holds
  * (workos/oagen#675), since JSON Schema reads `{ allOf: [{ allOf: [A] }, B]
@@ -3257,23 +3265,113 @@ export function allOfWrapperLayer(wrapper: SchemaObject): SchemaObject {
 
 /**
  * Whether `schema` contributes properties to an `allOf` merge — declares
- * `properties` of its own, or through its `$ref` or its `allOf` chain (a
- * member's `$ref` followed the same way), the reading `mergeAllOfMembers`
- * makes of a member; a union a component carries is not read there, so it
- * does not count. False for a `$ref` to an array, a primitive, an enum, a
- * union-only component, and for a ref no component answers. A chain that
- * returns to a schema it has read declares nothing more.
+ * `properties` of its own, or through its `$ref`, its `allOf` chain (a
+ * member's `$ref` followed the same way) or the one variant of a nullable
+ * `oneOf`/`anyOf` wrapper it is (`nullableWrapperVariant`), the reading
+ * `mergeAllOfMembers` makes of a member, which reads such a variant in the
+ * member's own capacity. So `{ $ref: NullableTagOutput }` contributes
+ * `TagOutput`'s properties over `NullableTagOutput: { anyOf: [{ $ref:
+ * TagOutput }, { type: 'null' }] }` as it does over `NullableTagOutput: {
+ * type: ['object', 'null'], allOf: [{ $ref: TagOutput }] }`, the type-list
+ * spelling of the same component, whose `allOf` was always followed
+ * (workos/oagen#768: a union was never followed, so the reference to the
+ * one spelling was an object two declarations of a property conjoin, and
+ * one whose `required` list a merge adds to, and the reference to the
+ * other was neither). Any other union a component carries — two or more
+ * variants that are not `null`, a union of one with no `null` — is not
+ * read there, so it does not count. False for a `$ref` to an array, a
+ * primitive, an enum, a component that is such a union alone or a nullable
+ * wrapper around one of these, and for a ref no component answers. A chain
+ * that returns to a schema it has read declares nothing more.
+ *
+ * `throughWrappers: false` gives the reading before a wrapper was
+ * followed, for the one reader that must tell a pair it always conjoined
+ * from one it conjoins since (`conjoinTypedDeclarations`).
  */
-function contributesProperties(schema: SchemaObject, componentSchemas?: Record<string, SchemaObject>): boolean {
+function contributesProperties(
+  schema: SchemaObject,
+  componentSchemas?: Record<string, SchemaObject>,
+  throughWrappers = true,
+): boolean {
   const seen = new Set<SchemaObject>();
   const declares = (s: SchemaObject | undefined): boolean => {
     if (!s || seen.has(s)) return false;
     seen.add(s);
     if (s.$ref) return declares(componentSchemaOf(s.$ref, componentSchemas));
     if (Object.keys(s.properties ?? {}).length > 0) return true;
-    return (s.allOf ?? []).some(declares);
+    if ((s.allOf ?? []).some(declares)) return true;
+    return throughWrappers && declares(nullableWrapperVariant(s));
   };
   return declares(schema);
+}
+
+/**
+ * The variant the nullable `oneOf`/`anyOf` wrapper `schema` is collapses
+ * to, or `undefined` when it is no such wrapper: the question the two
+ * walks that ask what a component is made of put to every schema on the
+ * way (`contributesProperties`, `composedOf`). A schema that is a nullable
+ * wrapper is, `null` apart, the variant it wraps, as a schema that writes
+ * a nullable `type` beside an `allOf` is what the `allOf` describes, so
+ * each walk follows the variant as it follows the members of an `allOf`
+ * (workos/oagen#768).
+ *
+ * The wrapper is the one a declaration written in place is opened as
+ * (`openedNullableUnion`), by the one reading both make
+ * (`collapsedNullableUnions`, which asks `unwrapNullableSchema`): a `oneOf`
+ * or an `anyOf` that leaves one variant once every `null` variant is set
+ * aside — `{ type: 'null' }`, `{ const: null }`, `{ enum: [null] }`, or
+ * OAS 3.0 `nullable: true` standing for one beside the union — whatever
+ * nullable `type` is written beside it. The variant is the outermost
+ * wrapper's, as the document writes it: a wrapper around a wrapper is
+ * followed in turn by the walk. `undefined` for a schema that writes no
+ * union; for one that writes `properties` beside its union, an inline
+ * object as written (`isInlineObjectSchema`); for a union of two or more
+ * variants that are not `null`, a union of one with no `null`, a union of
+ * consts read as an enum and a union beside a type list naming several
+ * types, none of which is collapsed; and for a schema the readers cannot
+ * read as written (`readsAsWritten`), since the walks reach every
+ * component a `$ref` names, whatever it holds.
+ *
+ * A union written beside an `allOf` is a wrapper where that `allOf` only
+ * annotates or limits the schema (#613), which is asked of the members as
+ * written: each declares no type (`declaresType`). Beside any other
+ * `allOf` the union is not followed: one that types the schema makes the
+ * union a member of it, and telling the two apart takes the readers' own
+ * reading of the members (`allOfTypesSchema`), which asks
+ * `contributesProperties` of a member that composes an object — the walk
+ * this is asked from.
+ */
+function nullableWrapperVariant(schema: SchemaObject): SchemaObject | undefined {
+  if (!isSchemaObject(schema) || (schema.oneOf === undefined && schema.anyOf === undefined)) return undefined;
+  // Under its own name: a type guard that fails narrows what it was asked of away.
+  const wrapper: SchemaObject = schema;
+  if (isInlineObjectSchema(schema) || !readsAsWritten(wrapper)) return undefined;
+  if ((wrapper.allOf ?? []).some((member) => isSchemaObject(member) && declaresType(member))) return undefined;
+  return collapsedNullableUnions(wrapper).collapsed[0]?.variant;
+}
+
+/**
+ * Each nullable `oneOf`/`anyOf` wrapper `schema` is, outermost first, with
+ * the variant it collapses to, and `wrapped`, the schema under every one
+ * of them: what the one function that strips such a wrapper makes of it
+ * (`unwrapNullableSchema`, through its `carry`, which is called exactly
+ * where a union level collapses). No wrapper for a union that is none.
+ * The one reading of "this schema is a nullable wrapper" for the reader
+ * that opens a declaration written as one (`openedNullableUnion`) and for
+ * the walks that follow a component that is one
+ * (`nullableWrapperVariant`), each of which asks it only of a schema a
+ * reader can read as written.
+ */
+function collapsedNullableUnions(schema: SchemaObject): {
+  wrapped: SchemaObject;
+  collapsed: { wrapper: SchemaObject; variant: SchemaObject }[];
+} {
+  const collapsed: { wrapper: SchemaObject; variant: SchemaObject }[] = [];
+  const wrapped = unwrapNullableSchema(schema, (variant, wrapper) => {
+    collapsed.push({ wrapper, variant });
+    return variant;
+  });
+  return { wrapped, collapsed };
 }
 
 /**
@@ -3406,7 +3504,9 @@ export function resetCombinedDeclarations(): void {
  * earlier's; two arrays, each under a nullable wrapper of any spelling or
  * none (`arraySchemaOf`), merge as the bare arrays they wrap, so the `items`
  * land in the one array that is then read, whichever declaration wore the
- * wrapper: the two `items` combined by this same rule when both declare
+ * wrapper — an array a `$ref` names among them, read as the same array
+ * written in the `$ref`'s place (`namedArrayOf`; below) —: the two `items`
+ * combined by this same rule when both declare
  * them, else the one declared — so `data: User[]` is not downgraded in
  * either order by `items` that declare no type (`{ description }`, `{}`)
  * or by a declaration that only constrains the array (`minItems: 1`), two
@@ -3450,7 +3550,8 @@ export function resetCombinedDeclarations(): void {
  * where either is one no reader could read at every depth
  * (`isReadableSchema`), a later declaration meeting the conjunction under
  * the same condition (`novelConjunctions`); any two declarations that each
- * describe an object — an inline object, a `$ref` to an object component,
+ * describe an object — an inline object, a `$ref` to an object component
+ * or to a nullable `oneOf`/`anyOf` wrapper around one (below),
  * or an `allOf` that reaches one (`describesObject`, `composesObject`,
  * the component the document's: `componentSchemaOf`), written as it is or
  * under a nullable `oneOf`/`anyOf` wrapper (`openedNullableUnion`; below)
@@ -3527,7 +3628,8 @@ export function resetCombinedDeclarations(): void {
  * union describes an object too, its conjunction read as the same `allOf`
  * written by hand (the shared fields, the union left to the component:
  * `mergeAllOfMembers`, workos/oagen#429), and a `$ref` to an array, an
- * enum, a primitive or a union component is no object to conjoin. Any other pair
+ * enum or a primitive component, to a union of several variants or to a
+ * nullable wrapper around one of these is no object to conjoin. Any other pair
  * — an object beside a string, say — keeps the first as written, with no
  * warning, as two arrays of different items do — typed `object` where it
  * is a merge that admits `null` for its members' sake and the second
@@ -3574,11 +3676,42 @@ export function resetCombinedDeclarations(): void {
  * pair that holds a declaration no reader could read at every depth, the
  * wrapper or the other (`isReadableSchema`), which parsed with the first
  * kept and the second unread, and so does a later declaration that meets
- * a conjunction a wrapper opened (`novelConjunctions`). So does a
- * `$ref` to a component that is a nullable union itself, which names that
- * union, and a wrapper that writes `properties` beside its union, an
- * inline object as written (`isInlineObjectSchema`), is conjoined as that
- * object, as it was.
+ * a conjunction a wrapper opened (`novelConjunctions`). A wrapper that
+ * writes `properties` beside its union, an inline object as written
+ * (`isInlineObjectSchema`), is conjoined as that object, as it was.
+ *
+ * A `$ref` to a component that is such a wrapper itself describes what the
+ * wrapper wraps (`contributesProperties`, which follows the one variant
+ * as it follows the `allOf` of the type-list spelling), and is conjoined
+ * as the `$ref` to that spelling of the same component is, the reference
+ * a part of the conjunction: with `NullableTagOutput: { anyOf: [{ $ref:
+ * TagOutput }, { type: 'null' }] }`, `tag: { anyOf: [{ $ref: Tag }, {
+ * type: 'null' }] }` beside `tag: { $ref: NullableTagOutput }` is `{
+ * allOf: [{ $ref: Tag }, { $ref: NullableTagOutput }], type: ['object',
+ * 'null'] }`, which the readers type `NullableTagOutput | null` — every
+ * `NullableTagOutput` that is not `null` is a `Tag`, so `Tag` adds
+ * nothing to it (`extendsComponent`, whose chain follows the wrapper
+ * too) — as `tag: { $ref: NullableTagOutput }` declared once is, and as
+ * the pair is over `NullableTagOutput: { type: ['object', 'null'], allOf:
+ * [{ $ref: TagOutput }] }`; through an alias of the component and a JSON
+ * Pointer to a schema written so alike (workos/oagen#768: no walk
+ * followed a union, so the reference described no object, the pair kept
+ * the first and the field stayed a `Tag | null` for the one spelling of
+ * the component, where it was `NullableTagOutput | null` for the other).
+ * And a `$ref` that names an array — an array component, an alias of one,
+ * the schema a pointer lands on (`namedArraySchemaOf`), under the wrappers
+ * an array written in place is read through — is conjoined as that array,
+ * with the component's own keywords and what the declaration writes
+ * beside its `$ref` over them (`namedArrayOf`): `tag: { type: 'array',
+ * items: { $ref: Tag } }` beside `tag: { $ref: TagOutputList }`, over
+ * `TagOutputList: { type: 'array', items: { $ref: TagOutput } }`, is `{
+ * type: 'array', items: { allOf: [{ $ref: Tag }, { $ref: TagOutput }],
+ * type: 'object' } }`, a `TagOutput[]`, where it stayed a `Tag[]`; two
+ * `$ref`s that name one array add nothing to each other and keep the
+ * first. Each such pair kept the first before, the second unread, so it
+ * is conjoined only where a reader can read both declarations at every
+ * depth (`isReadableSchema`), and what it writes meets a later
+ * declaration on the same condition (`novelConjunctions`).
  *
  * A declaration the memo cannot hold (`keysMemo`) — a JSON Schema boolean,
  * `meta: true` beside another member's `meta: { type: 'string' }` — writes
@@ -3633,9 +3766,12 @@ function combineUnrecorded(held: SchemaObject, next: SchemaObject): SchemaObject
  * The conjunctions no reader made before the step that makes them did,
  * and every declaration combined from one since (`combineAfresh`): those
  * that exist because a nullable `oneOf`/`anyOf` wrapper was opened
- * (`openedNullableUnion`; workos/oagen#743), and those of two maps
- * (`conjoinMapDeclarations`; workos/oagen#744), whose first stood as
- * written before, whatever the second declared. Where one of these stands,
+ * (`openedNullableUnion`; workos/oagen#743), those of two maps
+ * (`conjoinMapDeclarations`; workos/oagen#744), and those of a pair one
+ * of whose declarations describes an object only through a nullable
+ * wrapper what it names is or composes, or names its array
+ * (`contributesProperties`, `namedArrayOf`; workos/oagen#768), whose
+ * first stood as written before, whatever the second declared. Where one of these stands,
  * the first declaration stood as written before, a wrapper that described
  * no object, and whatever a later member declared for the property was
  * read by no conjunction: `tag: { anyOf: [{ $ref: Tag }, { type: 'null' }]
@@ -3744,9 +3880,28 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
       ...(required.length > 0 && { required }),
     };
   }
-  const firstArray = arraySchemaOf(first);
-  const secondArray = firstArray && arraySchemaOf(second);
+  // An array is one written in place (`arraySchemaOf`) or one a `$ref`
+  // names (`namedArrayOf`): the array an array component declares, which
+  // the pair is conjoined as, as the same array written in the `$ref`'s
+  // place is (workos/oagen#768: a `$ref` was never looked through, so
+  // `tag: { type: 'array', items: { $ref: Tag } }` redeclared `{ $ref:
+  // TagOutputList }` kept the first and stayed a `Tag[]`, where the `$ref`
+  // alone is a `TagOutput[]`).
+  const firstWritten = arraySchemaOf(first);
+  const firstArray = firstWritten ?? namedArrayOf(first, second);
+  const secondWritten = firstArray && arraySchemaOf(second);
+  const secondArray = firstArray && (secondWritten ?? namedArrayOf(second, first));
   if (firstArray && secondArray) {
+    // Two declarations that name one array — two `$ref`s to one array
+    // component, or to it and to an alias of it — add nothing to each
+    // other, and keep the first, as two `$ref`s to one object component do
+    // below; unless the first admits a `null` the second rejects, which the
+    // conjunction then says.
+    const namesOneArray =
+      firstWritten === undefined &&
+      secondWritten === undefined &&
+      sourceDeclaration(firstArray) === sourceDeclaration(secondArray);
+    if (namesOneArray && (!schemaAdmitsNull(first) || schemaAdmitsNull(second))) return first;
     const items =
       firstArray.items && secondArray.items
         ? combineDeclarations(firstArray.items, secondArray.items)
@@ -3759,12 +3914,17 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
     // declaration was, so a nullable array redeclared as a plain one stayed
     // nullable where the same pair of maps beside it did not).
     const nullable = schemaAdmitsNull(first) && schemaAdmitsNull(second);
-    return {
+    const conjunction: SchemaObject = {
       ...firstBare,
       ...secondBare,
       ...(items !== undefined && { items }),
       type: nullable ? ['array', 'null'] : 'array',
     };
+    // No reader made the conjunction of a pair one of which names its array
+    // before, so it meets a later declaration only where a reader can read
+    // that one too (`novelConjunctions`).
+    if (firstWritten === undefined || secondWritten === undefined) novelConjunctions.add(conjunction);
+    return conjunction;
   }
   // Two maps conjoin their values as two arrays conjoin their `items`
   // (`conjoinMapDeclarations`; workos/oagen#744: neither an inline object
@@ -3786,7 +3946,18 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
   const secondOpened = openedNullableUnion(second, first);
   const firstObject = firstOpened?.wrapped ?? first;
   const secondObject = secondOpened?.wrapped ?? second;
-  if (describesObject(firstObject) && describesObject(secondObject)) {
+  const describe = describesObject(firstObject) && describesObject(secondObject);
+  // A declaration that describes an object only through a nullable wrapper
+  // what it names is or composes — `{ $ref: NullableTagOutput }` over
+  // `NullableTagOutput: { anyOf: [{ $ref: TagOutput }, { type: 'null' }] }`
+  // — described none before the wrapper was followed
+  // (`contributesProperties`; workos/oagen#768), so its pair kept the first
+  // and nothing in the second was read to conjoin it. Such a pair is
+  // conjoined where a reader can read both declarations at every depth
+  // (`isReadableSchema`), as a pair a wrapper written in place is opened
+  // for (`openedNullableUnion`), and keeps the first otherwise, as it did.
+  const sinceWrappers = describe && !(describesObject(firstObject, false) && describesObject(secondObject, false));
+  if (describe && (!sinceWrappers || (isReadableSchema(first) && isReadableSchema(second)))) {
     const held = conjunctionMembers(firstObject, firstOpened?.beside);
     const added = conjunctionMembers(secondObject, secondOpened?.beside);
     // A part the first already has — the same object, or a `$ref` to the
@@ -3875,7 +4046,7 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
       type,
       ...(required.length > 0 && { required }),
     };
-    if (firstOpened !== undefined || secondOpened !== undefined) novelConjunctions.add(conjunction);
+    if (firstOpened !== undefined || secondOpened !== undefined || sinceWrappers) novelConjunctions.add(conjunction);
     return conjunction;
   }
   return keptAsWritten(first, second);
@@ -4132,32 +4303,73 @@ function conjunctionType(first: SchemaObject, second: SchemaObject, nullable: bo
  * `oneOf`/`anyOf`'s the names any variant admits, when every variant says
  * something. A schema met again on the path being read (`path`) says
  * nothing through the loop.
+ *
+ * Each schema is read once per document (`admittedNames`) where its answer
+ * turned on no schema met again: with no loop under it, what a schema
+ * admits does not depend on the path it was reached by, so a component
+ * many members name is read for the first of them and answered for the
+ * rest. `T1: { allOf: [{ $ref: T0 }, { $ref: T0 }] }`, `T2` the same over
+ * `T1`, and so on, read `T0` twice per level, a million times for the
+ * twentieth component and without end for the fortieth — and so does the
+ * same tower with each level under a nullable `oneOf`/`anyOf`, which a
+ * property redeclared as a `$ref` to its top now reaches
+ * (workos/oagen#768: such a `$ref` described no object, the pair kept the
+ * first, and this was never asked of it). An answer read through a loop
+ * depends on where the loop was entered, and is read anew each time, as
+ * it was.
  */
 function admittedTypeNames(schema: SchemaObject, path: Set<SchemaObject> = new Set()): string[] | undefined {
-  if (path.has(schema)) return undefined;
+  return typeNamesRead(schema, path).names;
+}
+
+/** `admittedTypeNames`, with whether the answer turned on no schema met again on the path (`settled`), which is when it is kept. */
+function typeNamesRead(schema: SchemaObject, path: Set<SchemaObject>): AdmittedNames {
+  const kept = isSchemaObject(schema) ? admittedNames.get(schema) : undefined;
+  if (kept !== undefined) return kept;
+  if (path.has(schema)) return { names: undefined, settled: false };
   path.add(schema);
+  let settled = true;
+  const read = (under: SchemaObject): string[] | undefined => {
+    const answer = typeNamesRead(under, path);
+    settled &&= answer.settled;
+    return answer.names;
+  };
+  let names: string[] | undefined;
   try {
     if (schema.$ref !== undefined) {
       const target = componentSchemaOf(schema.$ref);
-      return target === undefined ? undefined : admittedTypeNames(target, path);
+      names = target === undefined ? undefined : read(target);
+    } else {
+      const said: string[][] = [];
+      if (schema.type !== undefined) {
+        said.push((Array.isArray(schema.type) ? schema.type : [schema.type]).filter((name) => name !== 'null'));
+      }
+      for (const member of schema.allOf ?? []) {
+        const admitted = read(member);
+        if (admitted !== undefined) said.push(admitted);
+      }
+      const variants = (schema.oneOf ?? schema.anyOf)?.map((variant) => read(variant));
+      if (variants !== undefined && variants.length > 0 && variants.every((admitted) => admitted !== undefined)) {
+        said.push([...new Set(variants.flatMap((admitted) => admitted ?? []))]);
+      }
+      names = said.length === 0 ? undefined : said.reduce((held, added) => namesBothAdmit(held, added));
     }
-    const said: string[][] = [];
-    if (schema.type !== undefined) {
-      said.push((Array.isArray(schema.type) ? schema.type : [schema.type]).filter((name) => name !== 'null'));
-    }
-    for (const member of schema.allOf ?? []) {
-      const names = admittedTypeNames(member, path);
-      if (names !== undefined) said.push(names);
-    }
-    const variants = (schema.oneOf ?? schema.anyOf)?.map((variant) => admittedTypeNames(variant, path));
-    if (variants !== undefined && variants.length > 0 && variants.every((names) => names !== undefined)) {
-      said.push([...new Set(variants.flatMap((names) => names ?? []))]);
-    }
-    return said.length === 0 ? undefined : said.reduce((held, added) => namesBothAdmit(held, added));
   } finally {
     path.delete(schema);
   }
+  const answer: AdmittedNames = { names, settled };
+  if (settled && isSchemaObject(schema)) admittedNames.set(schema, answer);
+  return answer;
 }
+
+/** What `typeNamesRead` answers: the names a schema admits, and whether no schema met again on the path decided them. */
+interface AdmittedNames {
+  names: string[] | undefined;
+  settled: boolean;
+}
+
+/** What each schema read so far admits (`admittedTypeNames`), by the schema, where no loop decided it. The answer follows a `$ref` to the document's components, so it is forgotten with the spliced schemas (`resetSplicedSchemas`). */
+let admittedNames = new WeakMap<SchemaObject, AdmittedNames>();
 
 /**
  * The parts a declaration brings to a conjunction
@@ -4223,7 +4435,9 @@ function conjunctionMembers(
  * wrapper, and is conjoined as written.
  *
  * The wrapper is the one every reader strips, asked of the one function
- * that strips it (`unwrapNullableSchema`): a `oneOf` or an `anyOf` that
+ * that strips it (`unwrapNullableSchema`, through `collapsedNullableUnions`,
+ * the reading the walks that follow a component that is such a wrapper
+ * make too: `nullableWrapperVariant`): a `oneOf` or an `anyOf` that
  * leaves one variant once every `null` variant is set aside — `{ type:
  * 'null' }`, `{ const: null }`, `{ enum: [null] }` (`isNullSchema`), or OAS
  * 3.0 `nullable: true` standing for one beside the union
@@ -4303,11 +4517,7 @@ function openedNullableUnion(
   }
   // Each wrapper the unwrap collapses, outermost first, with the variant
   // it collapses to; none when the union is no nullable wrapper.
-  const collapsed: { wrapper: SchemaObject; variant: SchemaObject }[] = [];
-  const wrapped = unwrapNullableSchema(declaration, (variant, wrapper) => {
-    collapsed.push({ wrapper, variant });
-    return variant;
-  });
+  const { wrapped, collapsed } = collapsedNullableUnions(declaration);
   const [outermost] = collapsed;
   if (outermost === undefined) return undefined;
   const { wrapper, variant } = outermost;
@@ -4947,6 +5157,7 @@ export function resetSplicedSchemas(): void {
   referencesInPlace = new WeakMap();
   componentChains = new WeakMap();
   typingReferenceLists = new WeakMap();
+  admittedNames = new WeakMap();
 }
 
 /** The schema each spliced copy was made from (`spliceNestedAllOf`), its `allOf` as it stood before any member was opened. Forgotten with the copies (`resetSplicedSchemas`). */
@@ -5012,10 +5223,13 @@ function splicesIntoAllOf(wrapper: SchemaObject, parts: readonly SchemaObject[])
  * kept the first). Asked of the schema as handed in: a declaration under a
  * nullable `oneOf`/`anyOf` wrapper is asked through its wrapper by the
  * caller (`openedNullableUnion`; workos/oagen#743), and a union of
- * several variants describes no object here.
+ * several variants describes no object here. `throughWrappers` is
+ * `contributesProperties`'s: `false` asks as the step asked before a
+ * `$ref`'s chain was followed through a nullable wrapper
+ * (workos/oagen#768).
  */
-function describesObject(schema: SchemaObject): boolean {
-  return isInlineObjectSchema(schema) || composesObject(schema);
+function describesObject(schema: SchemaObject, throughWrappers = true): boolean {
+  return isInlineObjectSchema(schema) || composesObject(schema, throughWrappers);
 }
 
 /**
@@ -5023,12 +5237,57 @@ function describesObject(schema: SchemaObject): boolean {
  * `allOf` — is an object whose properties an `allOf` merge reads
  * (`contributesProperties`): a `$ref` to a component that declares
  * properties, its own or its `allOf` chain's, or an `allOf` that reaches
- * one. A `$ref` to an array, a primitive, an enum or a union component, or
- * one no component answers, is not, so no object declaration beside it
- * turns it into an object merge (`combineDeclarations`).
+ * one — a component that is a nullable `oneOf`/`anyOf` wrapper around one
+ * among them, in either spelling of its `null`: `{ $ref: NullableTagOutput
+ * }` over `NullableTagOutput: { anyOf: [{ $ref: TagOutput }, { type:
+ * 'null' }] }` is the object `TagOutput` describes, as it is over the
+ * type-list spelling of the same component (workos/oagen#768). A `$ref` to
+ * an array, a primitive, an enum, a union of several variants or a
+ * nullable wrapper around one of these, or one no component answers, is
+ * not, so no object declaration beside it turns it into an object merge
+ * (`combineDeclarations`).
  */
-function composesObject(schema: SchemaObject): boolean {
-  return (schema.$ref !== undefined || schema.allOf !== undefined) && contributesProperties(schema);
+function composesObject(schema: SchemaObject, throughWrappers = true): boolean {
+  return (
+    (schema.$ref !== undefined || schema.allOf !== undefined) &&
+    contributesProperties(schema, undefined, throughWrappers)
+  );
+}
+
+/**
+ * The array a declaration names, for the reader that conjoins two arrays
+ * declared for one property (`conjoinTypedDeclarations`): the array the
+ * schema its `$ref` leads to is (`namedArraySchemaOf`), `undefined` for a
+ * declaration that names none. Such a pair kept the first before
+ * (workos/oagen#768), nothing in the second read to conjoin it, so the
+ * `$ref` is followed only where a reader can read both declarations at
+ * every depth (`isReadableSchema`), `other` being the declaration it would
+ * be conjoined with, as a nullable wrapper is opened only for such a pair
+ * (`openedNullableUnion`); else the pair keeps the first, as it did.
+ *
+ * The array is the one the component declares, with its own keywords, as
+ * the same array written in the `$ref`'s place: `{ $ref: TagOutputList }`
+ * over `TagOutputList: { type: 'array', items: { $ref: TagOutput },
+ * minItems: 2, description: 'The list.' }` brings the items, the limit and
+ * the text. What the declaration writes beside its `$ref` — the keywords a
+ * field reads from there (`declarationKeywords`: `{ $ref: TagOutputList,
+ * description: 'Every tag.', maxItems: 9 }`) — is the declaration's own,
+ * and is laid over the component's, as the field of the `$ref` declared
+ * alone reads it.
+ *
+ * The conjunction of two arrays goes down into their items, so the array
+ * a `$ref` names is one that ends: an array that comes back to itself
+ * under its own items names none (`namedArraySchemaOf`), and its pair
+ * keeps the first as it did, whatever the other declaration is.
+ */
+function namedArrayOf(declaration: SchemaObject, other: SchemaObject): SchemaObject | undefined {
+  if (!isReadableSchema(declaration) || !isReadableSchema(other)) return undefined;
+  const named = namedArraySchemaOf(declaration);
+  if (named === undefined || declaration.$ref === undefined) return named;
+  const beside = declarationKeywords(declaration);
+  // The copy stands for the array it was spread from (`derivedCopy`), so two
+  // declarations that name one array are still told to (`sourceDeclaration`).
+  return Object.keys(beside).length === 0 ? named : derivedCopy({ ...named, ...beside }, named);
 }
 
 /**
@@ -5051,9 +5310,10 @@ function namesOneComponent(
 /**
  * Whether the component the `$ref` `narrow` names extends the one the
  * `$ref` `wide` names: another component, which it reaches through its own
- * chain (`composedOf`) — its `$ref`, for an alias, and the members of its
- * `allOf`, each followed the same way at any depth — so that every
- * instance of the first is an instance of the second, and the second adds
+ * chain (`composedOf`) — its `$ref`, for an alias, the members of its
+ * `allOf`, and the one variant of a nullable `oneOf`/`anyOf` wrapper, each
+ * followed the same way at any depth — so that every instance of the
+ * first is, `null` apart, an instance of the second, and the second adds
  * nothing to a conjunction that holds the first. With `Tag { label?, color
  * }` and `TagOutput: { allOf: [{ $ref: Tag }, { required: ['label'] }] }`,
  * `{ $ref: TagOutput }` extends `{ $ref: Tag }`: JSON Schema applies every
@@ -5067,13 +5327,27 @@ function namesOneComponent(
  * model with `TagOutput`'s fields under the field's own name, one copy
  * for every model that narrows the property so).
  *
- * Only an `allOf` and a `$ref` are followed. A component that names
- * another under a `oneOf` or an `anyOf` — of several variants, of one, or
- * a nullable wrapper — or under a `not`, a property, `items` or a map's
- * values is not every time an instance of it, or is read by the model
- * readers as something else (the fields of a union of one variant are
- * branch-only, optional whatever the component requires), and does not
- * extend it. Neither do two components that each reach the other (`A: {
+ * A `$ref`, an `allOf` and a nullable `oneOf`/`anyOf` wrapper are
+ * followed, and nothing else. A wrapper is a union that leaves one variant
+ * once its `null` variants are set aside, as a declaration written in
+ * place is opened (`nullableWrapperVariant`): it is that variant, `null`
+ * apart, as the merge reads it (`mergeAllOfMembers`: in the member's own
+ * capacity) and as a nullable `type` beside an `allOf` is what the `allOf`
+ * describes — so `MaybeTagOutput: { anyOf: [{ $ref: TagOutput }, { type:
+ * 'null' }] }` extends `Tag` as `MaybeTagOutput: { type: ['object',
+ * 'null'], allOf: [{ $ref: TagOutput }] }` does, and so does `Maybe: {
+ * allOf: [{ anyOf: [{ $ref: Tag }, { type: 'null' }] }, { required:
+ * ['label'] }] }`, which writes the wrapper as a member (workos/oagen#768:
+ * no union was followed, so `{ allOf: [{ $ref: Tag }, { $ref:
+ * MaybeTagOutput }] }` was a copy of `TagOutput` for the one spelling of
+ * the component and the reference for the other, and so was the `allOf`
+ * a property redeclared as the `$ref` conjoins into). A component that
+ * names another under any other `oneOf` or `anyOf` — of several variants,
+ * or of one with no `null` — or under a `not`, a property, `items` or a
+ * map's values is not every time an instance of it, or is read by the
+ * model readers as something else (the fields of a union of one variant
+ * are branch-only, optional whatever the component requires), and does
+ * not extend it. Neither do two components that each reach the other (`A: {
  * allOf: [{ $ref: B }, …] }` beside `B: { allOf: [{ $ref: A }, …] }`):
  * neither is the narrower, and both stand. A `$ref` no schema answers
  * extends nothing and is extended by nothing, and so is one to a value
@@ -5110,7 +5384,8 @@ function namesOneComponent(
  * through an `allOf` that a member rejects, but the parser reads a
  * nullable `type` written beside an `allOf` as the nullable wrapper around
  * what the `allOf` describes, so `Loose: { type: ['object', 'null'],
- * allOf: [{ $ref: Tag }] }` admits `null` to it where `Tag` admits none.
+ * allOf: [{ $ref: Tag }] }` admits `null` to it where `Tag` admits none,
+ * as `Loose: { anyOf: [{ $ref: Tag }, { type: 'null' }] }` does.
  * Whether a conjunction that holds both admits `null` is therefore still
  * settled by both: every member of an `allOf` votes, the `$ref` that adds
  * nothing among them (`allOfVetoesNull`).
@@ -5164,10 +5439,13 @@ interface ComponentChain {
 /**
  * The schemas `component` is made of through its own chain, itself among
  * them: the schema its `$ref` names, for an alias (nothing written beside
- * a `$ref` is read; #618), else the members of its `allOf`, and what each
- * of those is made of in turn — a `$ref` member's component, the members
- * of an inline member's own `allOf`. Every instance of the component is an
- * instance of each, as JSON Schema applies them all (`extendsComponent`).
+ * a `$ref` is read; #618), else the members of its `allOf` and the one
+ * variant of a nullable `oneOf`/`anyOf` wrapper it is
+ * (`nullableWrapperVariant`; workos/oagen#768), and what each of those is
+ * made of in turn — a `$ref` member's component, the members of an inline
+ * member's own `allOf`, the variant a member that is a wrapper wraps.
+ * Every instance of the component is, `null` apart, an instance of each,
+ * as JSON Schema applies them all (`extendsComponent`).
  * With them, whether any declares properties, the reading
  * `contributesProperties` makes of the same chain, and whether any says
  * an instance is something other than an object (`namesObjectAlone`).
@@ -5206,6 +5484,7 @@ function composedOf(
     if (isSchemaObject(schema.properties) && Object.keys(schema.properties).length > 0) declaresProperties = true;
     if (schema.enum !== undefined || !namesObjectAlone(schema.type)) namesOtherType = true;
     if (Array.isArray(schema.allOf)) for (const member of schema.allOf) unread.push(member);
+    unread.push(nullableWrapperVariant(schema));
   }
   // What the component is another name for, each once: a name that comes
   // back to one already read names nothing more.

@@ -573,19 +573,30 @@ describe('#743 a property redeclared as a nullable union of a `$ref`', () => {
     `);
   });
 
-  it('a `$ref` to a component that is a nullable union names that union, as before', async () => {
-    const schemas = { ...tags, MaybeTag: anyOfNull('Tag'), MaybeTagOutput: anyOfNull('TagOutput') };
-    expect(
-      await table('3.1.0', [
-        ['two `$ref`s to nullable unions', ref('MaybeTag'), ref('MaybeTagOutput'), schemas],
-        ['a wrapper, then a `$ref` to one', anyOfNull('Tag'), ref('MaybeTagOutput'), schemas],
-        ['a `$ref` to one, then a wrapper', ref('MaybeTag'), anyOfNull('TagOutput'), schemas],
-      ]),
-    ).toMatchInlineSnapshot(`
-      "two \`$ref\`s to nullable unions: MaybeTag | null <from=Pet>
-      a wrapper, then a \`$ref\` to one: Tag | null <from=Pet>
-      a \`$ref\` to one, then a wrapper: MaybeTag | null <from=Pet>"
+  it('a `$ref` to a component that is a nullable union is conjoined as the `$ref` to its type-list spelling (#768)', async () => {
+    // #768: each row kept the first declaration (`MaybeTag | null`, `Tag | null`, `MaybeTag | null`, the
+    // field `Pet`'s), where the same rows over the type-list spelling of the two components conjoined.
+    // The reference is a part of the conjunction in both spellings now, and the readers type it alike:
+    // the reference where it stands alone, the model of both where neither component is the other.
+    const rows = (schemas: Doc): Row[] => [
+      ['two `$ref`s to nullable unions', ref('MaybeTag'), ref('MaybeTagOutput'), schemas],
+      ['a wrapper, then a `$ref` to one', anyOfNull('Tag'), ref('MaybeTagOutput'), schemas],
+      ['a `$ref` to one, then a wrapper', ref('MaybeTag'), anyOfNull('TagOutput'), schemas],
+    ];
+    const union = await table(
+      '3.1.0',
+      rows({ ...tags, MaybeTag: anyOfNull('Tag'), MaybeTagOutput: anyOfNull('TagOutput') }),
+    );
+    expect(union).toMatchInlineSnapshot(`
+      "two \`$ref\`s to nullable unions: PetOutputTag | null { label: string, color: string }
+      a wrapper, then a \`$ref\` to one: MaybeTagOutput | null
+      a \`$ref\` to one, then a wrapper: PetOutputTag | null { label: string, color: string }"
     `);
+    const list = await table(
+      '3.1.0',
+      rows({ ...tags, MaybeTag: typeList('Tag'), MaybeTagOutput: typeList('TagOutput') }),
+    );
+    expect(list).toBe(union);
   });
 });
 
