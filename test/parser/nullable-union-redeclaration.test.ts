@@ -1279,6 +1279,10 @@ describe('#743 a document that parsed still parses', () => {
     // `fails / fails` is a document that failed before too: a walker that reads every schema of the
     // document met the value first. Every other row parsed with the wrapper dropped unread, and parses
     // now — conjoined where the wrapper is one a reader can read at every depth, else the first, as it was.
+    // #790: a `$ref` to a boolean schema written as a member of an `allOf` beside the union is the boolean
+    // in its place, since the union, a keyword beside the `allOf`, says what an instance is; it stood on the
+    // row of the first declaration kept (`Tag`), the `$ref` being the reference the `allOf` was read as, and
+    // stands on the row of `true` now.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "the union:
         Tag / Tag | null: true, false, null, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to a boolean schema
@@ -1293,9 +1297,9 @@ describe('#743 a document that parsed still parses', () => {
         fails / fails: true, false, null, a number, a string, a list of \`null\`, {}, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to a boolean schema
         TagOutput / TagOutput | null: an empty list
       a member beside the union:
-        TagOutput / TagOutput | null: true, false, a number, a string, an empty list, a list of \`null\`, {}
+        TagOutput / TagOutput | null: true, false, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to a boolean schema
         fails / fails: null
-        Tag / Tag | null: a \`$ref\` that is a number, a \`$ref\` to a boolean schema
+        Tag / Tag | null: a \`$ref\` that is a number
         PetOutputTag / PetOutputTag: a component that composes itself
       the variant’s \`allOf\`:
         fails / fails: true, false, null, a number, a string, a list of \`null\`, {}, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to a boolean schema
