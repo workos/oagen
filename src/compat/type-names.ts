@@ -649,6 +649,14 @@ export interface Alternatives {
   /** The object types written in place among them, each by its members. */
   written: WrittenMembers[];
   /**
+   * The intersections among them. Each entry keeps the operands of one
+   * intersection together: its declared types and its object types written
+   * in place. The alternative is the intersection as a whole. A value of
+   * `Named & Tagged` has the members of `Named` and the members of `Tagged`,
+   * so a reader tells `Pet` from that value by all of them.
+   */
+  joint: { types: TakenType[]; written: WrittenMembers[] }[];
+  /**
    * Whether one of them is neither, and nothing a value is told from by its
    * kind either: a type the SDK does not declare (`Date`, a type parameter),
    * a `Record`, an object type with an index signature. Not a value that is
@@ -677,7 +685,8 @@ export interface Alternatives {
  * sure to hand whoever holds it, and so reads only what it can place:
  *
  *  - held, as the text itself is: a name alone, the members of a union (each
- *    with what stands `beside` it) and the declared types of an intersection
+ *    with what stands `beside` it; an intersection among them is one
+ *    alternative, `Alternatives.joint`) and the declared types of an intersection
  *    (each with what it stands `amid`), which are the text's value itself,
  *    and what that value holds in turn (`nested`): an array's element and a tuple's, the type
  *    of a property or an index signature of an object type written in place,
@@ -782,6 +791,10 @@ interface Union {
    *  for what it holds once every member is known (`placeHeld`): by its
    *  members, or as a text where they have no names. */
   inPlace: { text: string; members: WrittenMembers | undefined }[];
+  /** The intersections among the members. Each entry lists the operands of
+   *  one intersection: its entries of `members` and its object types written
+   *  in place (`Alternatives.joint`). */
+  joint: { lists: PlacedType[][]; written: WrittenMembers[] }[];
 }
 
 /** A union nothing has been read of yet. */
@@ -793,6 +806,7 @@ const noUnion = (): Union => ({
   holders: 0,
   held: [],
   inPlace: [],
+  joint: [],
 });
 
 /**
@@ -823,17 +837,21 @@ function place(text: string, part: TypePart, taken: boolean, reader: Placer, uni
     for (const member of members) placeAlternative(member, part, taken, reader, together);
     // The outermost union says who stands beside whom: `(A | B) | C` is one.
     if (union === undefined) {
+      // An intersection is one alternative. Its operands stay together.
+      const operands = new Set(together.joint.flatMap((group) => group.lists));
       for (const member of together.members) {
-        // What a member stands amid is part of it, and no alternative to it:
-        // in `(Pet & Tagged) | null` a `Pet` stands beside no `Tagged`.
-        const partners = new Set(member.flatMap((placed) => placed.amid?.types ?? []));
-        const types = together.members
-          .filter((other) => other !== member && !other.some((placed) => partners.has(placed)))
-          .flat();
+        // The operands of the intersection of `member` are part of the same
+        // value. They are not alternatives to it: in `(Pet & Tagged) | null`
+        // a `Pet` stands beside no `Tagged`.
+        const types = together.members.filter((other) => other !== member && !operands.has(other)).flat();
+        const joint = together.joint
+          .filter((group) => !group.lists.includes(member))
+          .map((group) => ({ types: group.lists.flat(), written: group.written }));
         const held = together.holders > 0;
-        if (types.length === 0 && together.written.length === 0 && !together.opaque && !held) continue;
+        const alone = types.length === 0 && together.written.length === 0 && joint.length === 0;
+        if (alone && !together.opaque && !held) continue;
         for (const placed of member) {
-          placed.beside = { types, written: together.written, opaque: together.opaque, held };
+          placed.beside = { types, written: together.written, joint, opaque: together.opaque, held };
         }
       }
       // What a member that is no declared type holds is all a reader finds
@@ -909,13 +927,15 @@ function placeAlternative(text: string, part: TypePart, taken: boolean, reader: 
     return;
   }
   const joined = union.members.length;
+  const groups = union.joint.length;
   const scratch: Placer = { placed: [], declares: reader.declares, nested: reader.nested, under: reader.under };
   place(member, part, taken, scratch, union);
   // A declared type at the member's top stands in the union. Anything else
   // the member names is what it holds, which waits for the whole union.
   const own = new Set(union.members.slice(joined).flat());
   for (const placed of scratch.placed) (own.has(placed) ? reader.placed : union.held).push(placed);
-  if (union.members.length > joined) return;
+  // An intersection that was read stands in the union as one alternative.
+  if (union.members.length > joined || union.joint.length > groups) return;
   if (isToldByItsKind(member)) union.holders += 1;
   else union.opaque = true;
 }
@@ -1018,8 +1038,10 @@ function placeIntersection(operands: string[], taken: boolean, reader: Placer, u
     for (const placed of member) placed.amid = amid;
   }
   reader.placed.push(...scratch.placed);
-  // Each stands in the union the intersection is a member of as well.
+  // Each declared type stands in the union of the intersection too. The
+  // union keeps the operands together: the intersection is one alternative.
   union?.members.push(...types.members);
+  union?.joint.push({ lists: types.members, written });
 }
 
 /** A text without the parentheses that span it, however many: `((A | B))`

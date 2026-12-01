@@ -151,7 +151,17 @@ describe('#772 typesPlacedIn', () => {
         `{${[...members].map(([name, member]) => `${name}${member.optional ? '?' : ''}: ${member.type}`).join('; ')}}`,
     );
     const names = (others?.types ?? []).map((other) => `${other.name}${partText(other.part)}`);
-    return [...names, ...written, ...(found.beside?.opaque === true && of === 'beside' ? ['?'] : [])].join(', ');
+    // An intersection among the members of a union is one alternative: its operands in parentheses.
+    const joint = (of === 'beside' ? (found.beside?.joint ?? []) : []).map(
+      (group) =>
+        `(${[
+          ...group.types.map((other) => `${other.name}${partText(other.part)}`),
+          ...group.written.map((members) => `{${[...members.keys()].join('; ')}}`),
+        ].join(' & ')})`,
+    );
+    return [...names, ...written, ...joint, ...(found.beside?.opaque === true && of === 'beside' ? ['?'] : [])].join(
+      ', ',
+    );
   };
 
   it('says what each declared type of a union stands beside', () => {
@@ -214,6 +224,7 @@ describe('#772 typesPlacedIn', () => {
     expect(typesPlacedIn('Pet | Owner[]', { declares })[0].beside).toEqual({
       types: [],
       written: [],
+      joint: [],
       opaque: false,
       held: true,
     });
@@ -238,18 +249,32 @@ describe('#772 typesPlacedIn', () => {
     expect(amid('Page<Pet> & Owner')).toEqual(['Page: Owner', 'Owner: Page']);
     // In a union, each stands beside the union's other members as well, and
     // not beside what it stands amid: that is part of it, and no alternative.
+    // The intersection is one alternative of that union: its operands stay together.
     const beside = (text: string) =>
       typesPlacedIn(text, { declares })
         .filter(({ name }) => declares(name))
-        .map((found) => `${found.name}: ${found.beside?.types.map(({ name }) => name).join(', ') ?? 'alone'}`);
-    expect(beside('(Pet & Owner) | Page')).toEqual(['Pet: Page', 'Owner: Page', 'Page: Pet, Owner']);
+        .map((found) => `${found.name}: ${found.beside === undefined ? 'alone' : company(found, 'beside')}`);
+    expect(beside('(Pet & Owner) | Page')).toEqual(['Pet: Page', 'Owner: Page', 'Page: (Pet & Owner)']);
     expect(beside('(Pet & Owner) | null')).toEqual(['Pet: alone', 'Owner: alone']);
     expect(beside('(Pet & Partial<Pet>) | (Owner & Page)')).toEqual([
-      'Pet: Owner, Page',
-      'Pet: Owner, Page',
-      'Owner: Pet, Pet',
-      'Page: Pet, Pet',
+      'Pet: (Owner & Page)',
+      'Pet: (Owner & Page)',
+      'Owner: (Pet & Pet{less  optional})',
+      'Page: (Pet & Pet{less  optional})',
     ]);
+    expect(beside('Pet | (Owner & Page) | (Owner & Page<Pet>)')).toEqual([
+      'Pet: (Owner & Page), (Owner & Page)',
+      'Owner: Pet, (Owner & Page)',
+      'Page: Pet, (Owner & Page)',
+      'Owner: Pet, (Owner & Page)',
+      'Page: Pet, (Owner & Page)',
+    ]);
+    // An object type written in place is an operand as a declared type is.
+    expect(beside('Pet | (Owner & { id?: string; })')).toEqual(['Pet: (Owner & {id})', 'Owner: Pet']);
+    expect(beside('Pet | ({ name?: string; } & { id?: string; })')).toEqual(['Pet: ({name} & {id})']);
+    // An intersection that is not read does not say which members it has.
+    expect(beside('Pet | (Owner & Date)')).toEqual(['Pet: ?']);
+    expect(beside('Pet | (Owner & (Page | Date))')).toEqual(['Pet: ?']);
     // What an object type of the intersection holds is not read.
     expect(placed('Pet & { owner: Owner; }')).toBe('+Pet');
     // A member that does not say which members it has, and the intersection places nothing.
@@ -797,6 +822,57 @@ describe('#772 certainOutputTypes: the types the snapshot shows callers being ha
       const beside = (returns: string) => seen(...others, method('Pets.get', returns)).has('Owner');
       expect(beside('Pet | { name: string; owner: Owner | null; }')).toBe(false);
       expect(beside('{ name: string; owner: Owner | null; } | null')).toBe(true);
+    });
+
+    it('takes an intersection beside the type for one alternative, with the members of all its operands', () => {
+      const operands = [
+        type('Ownerless'),
+        field('Ownerless', 'name', 'string', { optional: true }),
+        type('Nameless'),
+        field('Nameless', 'owner', 'Owner', { optional: true }),
+        type('NameRequired'),
+        field('NameRequired', 'name', 'string'),
+        type('Lettered'),
+        field('Lettered', 'name', '"a" | "b"'),
+        type('Tagged'),
+        field('Tagged', 'tag', 'string'),
+      ];
+      // Each operand has no member of one name of `Pet`. The intersection has both, each optional.
+      expect(through('Pet | (Ownerless & Nameless)', ...operands)).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Pet | (Nameless & Ownerless & Tagged)', ...operands)).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Promise<(Pet | (Ownerless & Nameless))[] | null>', ...operands)).toEqual([
+        'yes',
+        'no',
+        'no',
+        'yes',
+      ]);
+      expect(through('Pet | (Ownerless & { owner?: Owner; })', ...operands)).toEqual(['yes', 'no', 'no', 'yes']);
+      expect(through('Pet | ({ name?: string; } & { owner?: Owner; })', ...operands)).toEqual([
+        'yes',
+        'no',
+        'no',
+        'yes',
+      ]);
+      // A member is required if one operand requires it, whatever the others say.
+      expect(through('Pet | (NameRequired & Nameless)', ...operands)).toEqual(['yes', 'yes', 'no', 'yes']);
+      expect(through('Pet | (NameRequired & Ownerless & Nameless)', ...operands)).toEqual(['yes', 'yes', 'no', 'yes']);
+      expect(through('Pet | ({ name: string; } & { owner: Owner; })', ...operands)).toEqual(ALL);
+      // An intersection with no member of one name of `Pet` is told from it.
+      expect(through('Pet | (Ownerless & Tagged)', ...operands)).toEqual(ALL);
+      // Operands that give the member different types: its type is no one text.
+      expect(through('Pet | (NameRequired & Lettered & Nameless)', ...operands)).toEqual(['yes', 'no', 'no', 'yes']);
+      // An operand that does not say which members it has.
+      expect(through('Pet | (Ownerless & Unsaid)', ...operands)).toEqual(NONE);
+      expect(through('Pet | (Ownerless & PetClass)', ...operands)).toEqual(NONE);
+      // The type of a member stands beside what the intersection gives the member.
+      const email = field('Owner', 'email', 'string');
+      const held = [type('Held'), field('Held', 'owner', 'Shelter')];
+      const handed = seen(...others, ...operands, ...held, method('Pets.get', 'Pet | (Held & Ownerless)'));
+      expect([handed.requiredMember(NAME), handed.requiredMember(email), handed.has('Shelter')]).toEqual([
+        undefined,
+        undefined,
+        true,
+      ]);
     });
 
     it('counts on nothing beside a type that does not say which members it has', () => {
