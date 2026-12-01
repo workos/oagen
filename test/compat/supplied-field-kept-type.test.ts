@@ -954,6 +954,49 @@ describe('#787 on snapshots written by hand', () => {
     expect(shapes({ home: 'Home' }, { home: 'list[Home]' }, { others: [home, home] })).toEqual(REFUSED);
   });
 
+  // Each of these was breaking before: the question read one name out of each
+  // text, and had no answer where the two names differed or one was no name.
+  it('keeps the downgrade of three kinds of kept field it could not read before, where the old values fit', () => {
+    const home = model('Home', { city: 'str' });
+    const pet = model('Pet', { id: 'str' });
+    const kind = enumOf('Kind', ['a']);
+    const fits = [...home, ...model('HomeB', { city: 'str', zip: '?=str' })];
+    const asksMore = [...home, ...model('HomeB', { city: 'str', zip: 'str' })];
+    // One type, under a spelling that is no name: a quoted forward reference.
+    for (const [before, after] of [
+      ['"Home"', 'Home'],
+      ['Optional["Home"]', 'Home | None'],
+      ['List["Home"]', 'list[Home]'],
+    ]) {
+      expect(shapes({ home: before }, { home: after }, { others: [home, home] }), `${before} → ${after}`).toEqual(KEPT);
+    }
+    // A union that holds the old type beside members more.
+    expect(shapes({ home: 'Home' }, { home: 'Home | str' }, { others: [home, home] })).toEqual(KEPT);
+    expect(
+      shapes(
+        { home: 'Home' },
+        { home: 'Home | Pet' },
+        {
+          others: [
+            [...home, ...pet],
+            [...home, ...pet],
+          ],
+        },
+      ),
+    ).toEqual(KEPT);
+    expect(shapes({ kind: 'Kind' }, { kind: 'Kind | str' }, { others: [kind, kind] })).toEqual(KEPT);
+    // A name swapped under such a spelling: the new type is asked in turn.
+    for (const [before, after] of [
+      ['"Home"', 'HomeB'],
+      ['Optional["Home"]', 'HomeB | None'],
+    ]) {
+      expect(shapes({ home: before }, { home: after }, { others: [home, fits] }), `${before} → ${after}`).toEqual(KEPT);
+      expect(shapes({ home: before }, { home: after }, { others: [home, asksMore] }), `${before} → ${after}`).toEqual(
+        REFUSED,
+      );
+    }
+  });
+
   it('asks each type that could have been swapped in, whatever the order the union is written in', () => {
     const home = model('Home', { city: 'str' });
     const homeB = (fits: boolean) => model('HomeB', { city: 'str', zip: fits ? '?=str' : 'str' });
