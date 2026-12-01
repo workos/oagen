@@ -360,7 +360,8 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *    requires one of that name and type as well: `Pet | Partial<Pet>`,
  *    `Pet | { id?: string; name?: string }` and `Pet | Draft` with a `Draft`
  *    that declares `name?` hand out a `name` whoever reads allows to be
- *    missing already. Amid a type that requires a member of that name
+ *    missing already. An intersection beside the type is one alternative,
+ *    with the members of all its operands. Amid a type that requires a member of that name
  *    (`Pet & { name: string }`), the member is there whatever `Pet` says,
  *    for as long as that type requires it: where `later`, the snapshot the
  *    answer is compared with, has the other's member optional or gone, the
@@ -846,21 +847,31 @@ function withoutLocalNames<Found extends TakenType & Partial<PlacedType>>(
   if (isLocal(found.name)) return undefined;
   if (found.amid?.types.some((other) => isLocal(other.name))) return undefined;
   const beside = found.beside;
-  const besideLocal = beside?.types.some((other) => isLocal(other.name)) === true;
+  const local = (other: TakenType): boolean => isLocal(other.name);
+  // An intersection with a local operand does not say which members it has.
+  const jointLocal = (group: Alternatives['joint'][number]): boolean => group.types.some(local);
+  const besideLocal = beside !== undefined && (beside.types.some(local) || beside.joint.some(jointLocal));
   const argumentsLocal = found.arguments?.some((argument) => identifiersIn(argument).some(isLocal)) === true;
   if (!besideLocal && !argumentsLocal) return found;
   return {
     ...found,
     ...(argumentsLocal ? { arguments: undefined } : {}),
     ...(besideLocal
-      ? { beside: { ...beside!, types: beside!.types.filter((other) => !isLocal(other.name)), opaque: true } }
+      ? {
+          beside: {
+            ...beside!,
+            types: beside!.types.filter((other) => !local(other)),
+            joint: beside!.joint.filter((group) => !jointLocal(group)),
+            opaque: true,
+          },
+        }
       : {}),
   };
 }
 
 /** A type that stands with nothing. */
 const ALONE: Company = {
-  beside: { types: [], written: [], opaque: false, held: false },
+  beside: { types: [], written: [], joint: [], opaque: false, held: false },
   amid: { types: [], written: [] },
   local: false,
   key: '',
@@ -883,6 +894,7 @@ function withCompany(one: Company, other: Company): Company {
     {
       types: [...one.beside.types, ...other.beside.types],
       written: [...one.beside.written, ...other.beside.written],
+      joint: [...one.beside.joint, ...other.beside.joint],
       opaque: one.beside.opaque || other.beside.opaque,
       held: one.beside.held || other.beside.held,
     },
@@ -897,6 +909,7 @@ function companyWith(beside: Alternatives, amid: Company['amid'], local = false)
   const key = JSON.stringify([
     names(beside.types),
     members(beside.written),
+    beside.joint.map((group) => JSON.stringify([names(group.types), members(group.written)])).sort(),
     beside.opaque,
     beside.held,
     names(amid.types),
@@ -923,6 +936,14 @@ function companyWith(beside: Alternatives, amid: Company['amid'], local = false)
  *    `Pet | Partial<Pet>`, `Pet | { id?: string; name?: string }` and
  *    `Pet | Other` with `Other { name: string | undefined }` all hand out a
  *    `name` a reader allows to be missing whatever `Pet` says.
+ *    An intersection beside the type is one alternative. It has the members
+ *    of all its operands (`together`). A member is required if one operand
+ *    requires it. It is optional only if each operand that has it lets it be
+ *    left out. So `Pet | (Named & Tagged)`, with `Named { name?: string }`
+ *    and `Tagged { id?: string }`, hands out a `name` that can be absent.
+ *    The type texts of the operands do not change that. The member is as
+ *    declared there if one operand requires it and gives it the type's own
+ *    text: only that operand makes the value one of that type.
  *  - **Amid** another member of an intersection, a member is there as
  *    declared unless the other requires one of that name (`Pet & { name:
  *    string }`). The other holds it there only as long as it requires it:
@@ -941,8 +962,18 @@ function companyWith(beside: Alternatives, amid: Company['amid'], local = false)
  */
 function standingIn(types: DeclaredTypes, later?: TypeLookup) {
   /** A member one of the others has: its type text, and the `localNames`
-   *  of what carries that text (`true`, every name, where it is not known). */
-  type Member = { type: string; optional: boolean; local?: unknown };
+   *  of what carries that text (`true`, every name, where it is not known).
+   *  A member of an intersection can have more than one text. `others` holds
+   *  the texts that are not `type`: the type of the member is then the
+   *  intersection of all these texts. `sure` holds the texts of the operands
+   *  that require the member. */
+  type Member = { type: string; optional: boolean; local?: unknown; others?: string[]; sure?: string[] };
+  // Each type text that an alternative gives a member.
+  const textsOf = (member: Member): string[] => [member.type, ...(member.others ?? [])];
+  // The type texts under which an alternative requires a member. A text of
+  // an operand that lets the member be left out is not one of them: an
+  // optional `name?: string` is a `string` or `undefined`.
+  const sureTextsOf = (member: Member): string[] => member.sure ?? (member.optional ? [] : [member.type]);
   type Members = ReadonlyMap<string, Member>;
   type Standing = { unknown: boolean; mine: Members; beside: Members[]; amid: Members[] };
   // The members a value of a type has, where the snapshot records them all
@@ -998,9 +1029,39 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
     for (const [key, member] of mine) {
       const twin = theirs.get(key);
       if (twin === undefined) return true;
-      if (!member.optional && !twin.optional && shareNoLiteral(member.type, twin.type)) return true;
+      // The value of the member agrees with each text that the other gives
+      // it. One text with no literal in common is sufficient.
+      const required = !member.optional && !twin.optional;
+      if (required && textsOf(twin).some((text) => shareNoLiteral(member.type, text))) return true;
     }
     return false;
+  };
+  // The members of an intersection: each member of each operand. A member is
+  // required if one operand requires it. It is optional only if each operand
+  // that has it lets it be left out. The type texts of the operands do not
+  // change that: they are all kept, with those of the operands that require
+  // the member apart. Undefined if one operand does not say which members it
+  // has.
+  const together = (operands: (Members | undefined)[]): Members | undefined => {
+    const all = new Map<string, Member>();
+    for (const members of operands) {
+      if (members === undefined) return undefined;
+      for (const [key, member] of members) {
+        const other = all.get(key);
+        if (other === undefined) all.set(key, member);
+        else {
+          const others = [...new Set([...textsOf(other), ...textsOf(member)])].filter((text) => text !== other.type);
+          all.set(key, {
+            type: other.type,
+            optional: other.optional && member.optional,
+            local: other.local ?? member.local,
+            ...(others.length > 0 ? { others } : {}),
+            sure: [...new Set([...sureTextsOf(other), ...sureTextsOf(member)])],
+          });
+        }
+      }
+    }
+    return all;
   };
   // What a way stands with, read once: the members of each other member of
   // the union the reader cannot tell the type from, the members of each
@@ -1031,6 +1092,17 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
     for (const written of beside.written) {
       if (!toldApart(mine, written)) answer.beside.push(writtenIn(written, local));
     }
+    // An intersection is one alternative with the members of all its
+    // operands: `Named & Tagged` has a `name` and an `id`, so no single
+    // operand tells a `Pet` from it.
+    for (const group of beside.joint) {
+      const theirs = together([
+        ...group.types.map(membersOf),
+        ...group.written.map((written) => writtenIn(written, local)),
+      ]);
+      if (theirs === undefined) answer.unknown = true;
+      else if (!toldApart(mine, theirs)) answer.beside.push(theirs);
+    }
     for (const other of amid.types) {
       // The type again, whole or in part, requires nothing the type does
       // not, unless it is a generic that may be written with other arguments.
@@ -1055,7 +1127,10 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
     const written: WrittenMembers[] = [];
     for (const members of theirs) {
       const twin = members.get(name);
-      if (twin === undefined || twin.type === text) continue;
+      if (twin === undefined) continue;
+      // An intersection whose operands give the member different types.
+      if (twin.others !== undefined) return undefined;
+      if (twin.type === text) continue;
       const inPlace = twin.local === undefined ? objectTypeMembers(twin.type) : undefined;
       if (inPlace !== undefined) written.push(inPlace);
       else if (types.has(twin.type) && !listsAsLocal(twin.local, twin.type)) {
@@ -1103,7 +1178,10 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
         !unknown &&
         beside.every((theirs) => {
           const twin = theirs.get(name);
-          return twin === undefined || (!twin.optional && twin.type === text);
+          // The alternative must require the member under the type's own
+          // text. In an intersection, one operand must do both: only that
+          // operand makes the value one of that type, and never `undefined`.
+          return twin === undefined || (text !== undefined && sureTextsOf(twin).includes(text));
         }) &&
         amid.every((theirs) => theirs.get(name)?.optional !== false)
       );
@@ -1127,7 +1205,7 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
       const others = [besideThem.types, besideThem.written, amidThem.types, amidThem.written];
       return others.every((list) => list.length === 0)
         ? ALONE
-        : companyWith({ ...besideThem, opaque: false, held: false }, amidThem);
+        : companyWith({ ...besideThem, joint: [], opaque: false, held: false }, amidThem);
     },
   };
 }
