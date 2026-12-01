@@ -32,8 +32,10 @@
 
 import type { CompatSnapshot, CompatSymbol } from './ir.js';
 import {
+  identifiersIn,
   keepsMember,
   mayTakeWhatItNames,
+  objectTypeMembers,
   supertypeName,
   typesPlacedIn,
   typesTakenIn,
@@ -359,14 +361,40 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *    `Pet | { id?: string; name?: string }` and `Pet | Draft` with a `Draft`
  *    that declares `name?` hand out a `name` whoever reads allows to be
  *    missing already. Amid a type that requires a member of that name
- *    (`Pet & { name: string }`), the member is there whatever `Pet` says.
- *    And a member's type is followed only where all of them give it the
- *    same one: `Pet & { owner: { name: string } }` hands out an `owner` that
- *    is more than an `Owner`. Where one of them does not say which members
- *    it has (a type the SDK does not declare, a `Record`, a type whose
- *    members the snapshot does not record whole), nothing is counted on and
- *    nothing followed. What an alias stands for and what a type extends are
- *    the type itself, and stand in the same company.
+ *    (`Pet & { name: string }`), the member is there whatever `Pet` says,
+ *    for as long as that type requires it: where `later`, the snapshot the
+ *    answer is compared with, has the other's member optional or gone, the
+ *    two may be left out together and the type's own is counted on. The
+ *    type of a member stands with what the others give a member of that
+ *    name, and the same is asked of it in turn: `Pet & { owner: { name:
+ *    string } }` hands out an `owner` that is an `Owner` amid `{ name:
+ *    string }`. What they give the member says more of what the member's
+ *    own value holds as well (`box: { value: Owner }` amid a `box:
+ *    StrongBox`), and that is not carried there, so it is then not read.
+ *    Where one of them does not say which members it has (a type
+ *    the SDK does not declare, a `Record`, a generic, a type whose members
+ *    the snapshot does not record whole), nothing is counted on and nothing
+ *    followed.
+ *  - The names that are the value of what an alias stands for, or of what a
+ *    type extends, are the type itself and stand in the same company
+ *    (`type Same = Pet`, `type MaybePet = Pet | null`). What that value
+ *    holds does not: the `name` that `Pets & { name: string }` requires is
+ *    the array's, and no element's of `type Pets = Pet[]`. It is read where
+ *    that is all a reader finds there (`holdsAlone`): beside nothing a
+ *    member does not tell the type from, beside no array, function or
+ *    promise unless the snapshot shows the type to be an object of named
+ *    members and nothing else, and amid no type with a member of the name
+ *    it is held under (`type Held = { value: Owner } | null` amid a `value:
+ *    StrongOwner`).
+ *  - A name the carrier of a text lists among the names the SDK declares
+ *    for itself (`localNames`: a type parameter in scope, an interface the
+ *    entry point does not export) is not the type the snapshot declares
+ *    under that name, and is left out. A return and a class's property carry
+ *    no such list. They are read under what the callable's own parameters
+ *    list, and under what the parameters of the class's other callables list
+ *    of the class and of its module; so a type parameter a method declares
+ *    for itself and takes in no parameter is read as the snapshot's type of
+ *    that name.
  *
  * Only what is reached on the callers' side is in the answer: a type they
  * build is walked for the callbacks it may hold, and is not one they are
@@ -381,15 +409,44 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
 export function certainOutputTypes(
   snapshot: CompatSnapshot,
   types: DeclaredTypes = declaredTypes(snapshot),
+  later?: TypeLookup,
 ): OutputTypes {
+  // A callable's return and a class's property carry no `localNames`. The
+  // parameters do, and list the type parameters in scope beside the SDK's
+  // own names their texts use. So a return is read under what the callable's
+  // own parameters list, and a return and a property under what the
+  // parameters of the class's other callables list of the class and of its
+  // module: everything but the type parameters each of those signatures
+  // declares for itself, which are in scope nowhere else.
+  const ofClass = new Map<string, unknown[]>();
+  for (const sym of snapshot.symbols) {
+    const lists = parametersOf(sym)?.local;
+    if (lists === undefined || typeof sym.ownerFqName !== 'string') continue;
+    const shared = ofClass.get(sym.ownerFqName) ?? [];
+    shared.push(...lists.map(withoutOwnTypeParameters));
+    ofClass.set(sym.ownerFqName, shared);
+  }
+  const inScope = (sym: CompatSymbol): unknown[] => [
+    mergedLocalNames([
+      ...(typeof sym.ownerFqName === 'string' ? (ofClass.get(sym.ownerFqName) ?? []) : []),
+      ...(parametersOf(sym)?.local ?? []),
+    ]),
+  ];
   const origins: Origin[] = [];
   for (const sym of snapshot.symbols) {
-    if (sym.kind === 'callable') origins.push({ name: sym.fqName, texts: [sym.returns?.name] });
-    else if (sym.kind === 'property') origins.push({ name: sym.fqName, texts: [sym.typeRef?.name] });
+    if (sym.kind === 'callable') origins.push({ name: sym.fqName, texts: [sym.returns?.name], local: inScope(sym) });
+    else if (sym.kind === 'property')
+      origins.push({ name: sym.fqName, texts: [sym.typeRef?.name], local: inScope(sym) });
     const parameters = parametersOf(sym);
     if (parameters !== undefined) origins.push({ ...parameters, across: true });
   }
-  return reachedFrom(types, origins, { read: typesPlacedIn, ownMembersFirst: true, unlistedMembers: true });
+  return reachedFrom(types, origins, {
+    read: typesPlacedIn,
+    ownMembersFirst: true,
+    unlistedMembers: true,
+    localNames: true,
+    later,
+  });
 }
 
 /** What a walk starts from: the type texts of one callable or property. */
@@ -397,6 +454,9 @@ interface Origin {
   /** The `fqName` the types these texts lead to are credited to. */
   name: string;
   texts: unknown[];
+  /** Beside each text, the names its carrier declares for itself
+   *  (`CompatParameter.localNames`); none where it lists none. */
+  local?: unknown[];
   /** Declared types the walk starts from by their names, each whole. */
   types?: string[];
   /** Whether a value of these texts goes the other way than the values the
@@ -413,7 +473,11 @@ function parameterTypes(snapshot: CompatSnapshot): Origin[] {
 function parametersOf(sym: CompatSymbol): Origin | undefined {
   if (sym.kind !== 'callable' && sym.kind !== 'constructor') return undefined;
   if (!Array.isArray(sym.parameters)) return undefined;
-  return { name: sym.fqName, texts: sym.parameters.map((param) => param?.type?.name) };
+  return {
+    name: sym.fqName,
+    texts: sym.parameters.map((param) => param?.type?.name),
+    local: sym.parameters.map((param) => param?.localNames),
+  };
 }
 
 /** What `reachedFrom` may be told beside where it starts. */
@@ -439,6 +503,85 @@ interface Walk {
   /** Whether the walk goes on from a type through the members no field
    *  lists (`CompatSymbol.unlistedMembers`) as well. */
   unlistedMembers?: boolean;
+  /**
+   * Whether a name is left out that the carrier of a text lists among the
+   * names the SDK declares for itself (`localNames`): a type parameter in
+   * scope, an interface a module does not export. It is not the type the
+   * snapshot declares under that name, whose members would be read for it.
+   * A declared type written with such a name among its arguments is reached
+   * without them, and one that stands beside or amid such a name stands with
+   * a type that does not say which members it has.
+   */
+  localNames?: boolean;
+  /**
+   * The types of the snapshot the walk's answer is compared with, where
+   * there is one. What a type stands amid holds a member there only as long
+   * as it requires the member: where this snapshot lists the other type's
+   * members and has that one optional or gone, the two may be left out
+   * together, and the other holds nothing.
+   */
+  later?: TypeLookup;
+}
+
+/** How one text is read on the walk, beside which way its value goes. */
+interface Reading {
+  /** The part of the text's value that is taken; all of it unless given. */
+  part?: TypePart;
+  /** Whether the text is one a type stands for that records its members. */
+  membersRecorded?: boolean;
+  /** The way the walk came by the text: a member of that type, what it
+   *  extends, what it stands for. */
+  from?: Reached;
+  /** Whether the text is a member no field lists. */
+  member?: boolean;
+  /** Whether the text's value is the value of `from`, and stands in its company. */
+  inCompany?: boolean;
+  /** What the text's value stands with beside what the text says: the types
+   *  the others of `from`'s company give the member the text is the type of. */
+  among?: Company;
+  /** The `localNames` of the symbol or parameter that carries the text. */
+  local?: unknown;
+}
+
+/**
+ * Whether a carrier of type texts lists `name` among the names it declares
+ * for itself (`CompatSymbol.localNames`, or several of them as one:
+ * `mergedLocalNames`). A value that is no list of names says the texts use
+ * such names and not which, so every name is one.
+ */
+function listsAsLocal(localNames: unknown, name: string): boolean {
+  if (localNames === undefined) return false;
+  if (localNames instanceof Set) return localNames.has(name);
+  if (typeof localNames !== 'object' || localNames === null || Array.isArray(localNames)) return true;
+  return Object.hasOwn(localNames, name);
+}
+
+/**
+ * A parameter's `localNames` less the type parameters its own signature
+ * declares, which the extractor lists by the list that declares them
+ * (`"<T extends string>"`; a class's is `"class <T>"`): what is left is in
+ * scope for the class's other members too. A value that is no list of names
+ * is kept as it is.
+ */
+function withoutOwnTypeParameters(localNames: unknown): unknown {
+  if (typeof localNames !== 'object' || localNames === null || Array.isArray(localNames)) return localNames;
+  const shared = Object.entries(localNames).filter(([, text]) => !(typeof text === 'string' && text.startsWith('<')));
+  return shared.length > 0 ? new Set(shared.map(([name]) => name)) : undefined;
+}
+
+/**
+ * Several `localNames` as one: every name one of them lists. Undefined where
+ * none lists any, and `true` (every name) where one is no list of names.
+ */
+function mergedLocalNames(lists: unknown[]): ReadonlySet<string> | true | undefined {
+  let names: Set<string> | undefined;
+  for (const list of lists) {
+    if (list === undefined) continue;
+    if (typeof list !== 'object' || list === null || Array.isArray(list)) return true;
+    names ??= new Set();
+    for (const name of list instanceof Set ? list : Object.keys(list)) names.add(name);
+  }
+  return names;
 }
 
 /**
@@ -475,13 +618,21 @@ const MAX_INSTANTIATIONS = 10_000;
  * (`Company`), a member of the type is not sure to be there as declared
  * through that way if what it stands with says otherwise, and the member's
  * type is followed only where what it stands with gives it the same one
- * (`standingIn`). The types an alias stands for and a type extends are
- * reached in the company the type itself stands in.
+ * (`standingIn`). The names that are the value of what an alias stands for
+ * or of what a type extends are reached in the company the type itself
+ * stands in, and the names that value holds (`PlacedType.nested`) are not.
  */
 function reachedFrom(
   types: DeclaredTypes,
   origins: Origin[],
-  { onText, read = typesTakenIn, ownMembersFirst = false, unlistedMembers = false }: Walk = {},
+  {
+    onText,
+    read = typesTakenIn,
+    ownMembersFirst = false,
+    unlistedMembers = false,
+    localNames = false,
+    later,
+  }: Walk = {},
 ): InputTypes {
   const reachedBy = new Map<string, string>();
   const reached = new Map<string, Reached[]>();
@@ -493,7 +644,7 @@ function reachedFrom(
   // A type the snapshot declares under the name of one of TypeScript's
   // wrappers is the SDK's own, and is read as any other of its types.
   const declares = (name: string): boolean => types.has(name);
-  const standing = standingIn(types);
+  const standing = standingIn(types, later);
   const arrive = (
     name: string,
     part: TypePart,
@@ -546,11 +697,7 @@ function reachedFrom(
     typeText: unknown,
     callable: string,
     across: boolean,
-    part: TypePart = WHOLE_TYPE,
-    membersRecorded = false,
-    from?: Reached,
-    member = false,
-    inCompany = false,
+    { part = WHOLE_TYPE, membersRecorded = false, from, member = false, inCompany = false, among, local }: Reading = {},
   ): void => {
     if (typeof typeText !== 'string') return;
     // A type parameter of the type the text belongs to stands for its
@@ -559,16 +706,40 @@ function reachedFrom(
     const text = bound === undefined ? typeText : withTypeArguments(typeText, bound);
     const depth = bound === undefined ? 0 : from!.depth + 1;
     onText?.(text, callable);
-    for (const found of read(text, { part, declares, membersRecorded, member })) {
+    // A name the text's carrier declares for itself is the SDK's own, and
+    // not the type the snapshot declares under that name.
+    const isLocal = (name: string): boolean => localNames && listsAsLocal(local, name);
+    const listsLocalNames = localNames && local !== undefined;
+    const declaresHere = listsLocalNames ? (name: string) => isLocal(name) || declares(name) : declares;
+    // What the text's value stands with from outside the text: the company
+    // of the type whose value it is, or what the others give the member.
+    const outer = inCompany ? from!.company : (among ?? ALONE);
+    for (const placed of read(text, { part, declares: declaresHere, membersRecorded, member })) {
+      const found = listsLocalNames ? withoutLocalNames(placed, isLocal) : placed;
+      if (found === undefined) continue;
       const at = found.taken === true ? !across : across;
-      const company = inCompany && at === across ? withCompany(from!.company, companyOf(found)) : companyOf(found);
-      arrive(found.name, found.part, callable, at, found.arguments, company, depth);
+      // That is said of the names that are the text's value (`type Same =
+      // Pet`, `Pet | null`), and of none that value holds: the `name` that
+      // `Pets & { name: string }` requires is the array's, and no element's
+      // of `type Pets = Pet[]`.
+      const itself = at === across && found.nested !== true;
+      if (!itself) {
+        // What the others give a member bears on what the member's own
+        // value holds (`box: { value: Owner }` amid a `box: StrongBox`), and
+        // is not carried there.
+        if (among !== undefined && among !== ALONE) continue;
+        // What the value of a type holds is the type's to hand out where
+        // that is all a reader finds there.
+        if (inCompany && !standing.holdsAlone(from!, found.under)) continue;
+      }
+      const own = companyOf(found, listsLocalNames);
+      arrive(found.name, found.part, callable, at, found.arguments, itself ? withCompany(outer, own) : own, depth);
     }
   };
 
   for (const origin of origins) {
     const across = origin.across === true;
-    for (const text of origin.texts) reach(text, origin.name, across);
+    origin.texts.forEach((text, i) => reach(text, origin.name, across, { local: origin.local?.[i] }));
     for (const name of origin.types ?? []) arrive(name, WHOLE_TYPE, origin.name, across);
     // Follow what this origin reaches before the next one starts, so each
     // type is credited to the first one that leads to it.
@@ -578,20 +749,35 @@ function reachedFrom(
       const type = types.get(name)!;
       for (const member of type.members) {
         const key = memberName(member);
-        if (keepsMember(part, key) && standing.hands(way, key)) {
-          reach(member.typeRef?.name, callable, at, WHOLE_TYPE, false, way);
-        }
+        // A member's type is the type's own to say only where it stands
+        // alone: in company it stands with what the others give the member.
+        const among = keepsMember(part, key) ? standing.aroundMember(way, key) : undefined;
+        if (among !== undefined)
+          reach(member.typeRef?.name, callable, at, { from: way, among, local: member.localNames });
       }
       // What a type inherits and what an alias stands for is the type itself,
       // in the company it stands in.
       const inherited = ownMembersFirst ? without(part, type.members.map(memberName)) : part;
-      for (const entry of supertypeEntries(type)) reach(entry, callable, at, inherited, false, way, false, true);
+      const local = type.symbol?.localNames;
+      for (const entry of supertypeEntries(type)) {
+        reach(entry, callable, at, { part: inherited, from: way, inCompany: true, local });
+      }
       // An alias that records its members has just been followed through
       // the ones the part keeps: the object type its text writes in place
       // holds the same members, the ones the part leaves out included.
-      reach(type.symbol?.aliasOf, callable, at, part, isObjectAlias(type), way, false, true);
-      if (unlistedMembers && standing.isAlone(way)) {
-        for (const text of unlistedMemberTexts(type)) reach(text, callable, at, part, false, way, true);
+      reach(type.symbol?.aliasOf, callable, at, {
+        part,
+        membersRecorded: isObjectAlias(type),
+        from: way,
+        inCompany: true,
+        local,
+      });
+      // A member no field lists is the type's to hand out wherever a reader
+      // knows it holds the type: an index signature holds its type under
+      // every key the types it stands amid do not name.
+      if (unlistedMembers && standing.isKnown(way)) {
+        for (const text of unlistedMemberTexts(type))
+          reach(text, callable, at, { part, from: way, member: true, local });
       }
     }
   }
@@ -637,21 +823,54 @@ interface Company {
   beside: Alternatives;
   /** The other members of the intersection it stands in. */
   amid: Pick<Alternatives, 'types' | 'written'>;
+  /** Whether the carrier of the text that says so lists names the SDK
+   *  declares for itself: a name an object type of the company writes may
+   *  then be one of them, and no type of the snapshot. */
+  local: boolean;
   /** All of it as one text, to tell two ways a type is reached apart by. */
   key: string;
 }
 
+/**
+ * A name as its reader placed it, less what the names its text's carrier
+ * declares for itself (`isLocal`) say nothing of: undefined where the name
+ * is one of them, or stands amid one (an intersection with a member that
+ * does not say which members it has is not read). Beside one it stands
+ * beside a type that does not say, and written with one among its arguments
+ * it is reached without them.
+ */
+function withoutLocalNames<Found extends TakenType & Partial<PlacedType>>(
+  found: Found,
+  isLocal: (name: string) => boolean,
+): Found | undefined {
+  if (isLocal(found.name)) return undefined;
+  if (found.amid?.types.some((other) => isLocal(other.name))) return undefined;
+  const beside = found.beside;
+  const besideLocal = beside?.types.some((other) => isLocal(other.name)) === true;
+  const argumentsLocal = found.arguments?.some((argument) => identifiersIn(argument).some(isLocal)) === true;
+  if (!besideLocal && !argumentsLocal) return found;
+  return {
+    ...found,
+    ...(argumentsLocal ? { arguments: undefined } : {}),
+    ...(besideLocal
+      ? { beside: { ...beside!, types: beside!.types.filter((other) => !isLocal(other.name)), opaque: true } }
+      : {}),
+  };
+}
+
 /** A type that stands with nothing. */
 const ALONE: Company = {
-  beside: { types: [], written: [], opaque: false },
+  beside: { types: [], written: [], opaque: false, held: false },
   amid: { types: [], written: [] },
+  local: false,
   key: '',
 };
 
-/** What a name stands with, as its reader placed it. */
-function companyOf(found: Partial<PlacedType>): Company {
+/** What a name stands with, as its reader placed it; `local` says whether
+ *  the text's carrier lists names the SDK declares for itself. */
+function companyOf(found: Partial<PlacedType>, local = false): Company {
   if (found.beside === undefined && found.amid === undefined) return ALONE;
-  return companyWith(found.beside ?? ALONE.beside, found.amid ?? ALONE.amid);
+  return companyWith(found.beside ?? ALONE.beside, found.amid ?? ALONE.amid, local);
 }
 
 /** Two companies as one: what a type an alias stands for, or one a type
@@ -665,22 +884,26 @@ function withCompany(one: Company, other: Company): Company {
       types: [...one.beside.types, ...other.beside.types],
       written: [...one.beside.written, ...other.beside.written],
       opaque: one.beside.opaque || other.beside.opaque,
+      held: one.beside.held || other.beside.held,
     },
     { types: [...one.amid.types, ...other.amid.types], written: [...one.amid.written, ...other.amid.written] },
+    one.local || other.local,
   );
 }
 
-function companyWith(beside: Alternatives, amid: Company['amid']): Company {
+function companyWith(beside: Alternatives, amid: Company['amid'], local = false): Company {
   const names = (list: TakenType[]): string[] => list.map(partKey).sort();
   const members = (list: WrittenMembers[]): string[] => list.map((written) => JSON.stringify([...written])).sort();
   const key = JSON.stringify([
     names(beside.types),
     members(beside.written),
     beside.opaque,
+    beside.held,
     names(amid.types),
     members(amid.written),
+    local,
   ]);
-  return { beside, amid, key };
+  return { beside, amid, local, key };
 }
 
 /**
@@ -702,15 +925,26 @@ function companyWith(beside: Alternatives, amid: Company['amid']): Company {
  *    `name` a reader allows to be missing whatever `Pet` says.
  *  - **Amid** another member of an intersection, a member is there as
  *    declared unless the other requires one of that name (`Pet & { name:
- *    string }`), and its type is the declared one only where the other has
- *    none of that name or gives it the same type text (`Pet & { owner:
- *    { name: string } }` hands out an `owner` that is more than an `Owner`).
+ *    string }`). The other holds it there only as long as it requires it:
+ *    where `later` lists the other type's members and has that one optional
+ *    or gone, the two may be left out together (`Pet & Named`, with both
+ *    `name`s made optional), and the type's own is counted on. A type amid
+ *    itself, whole or in part, adds nothing.
+ *  - The **type of a member** stands with what the others give a member of
+ *    that name (`aroundMember`): amid `{ owner: { name: string } }` a
+ *    `Pet.owner` is an `Owner` amid `{ name: string }`, and beside a `Draft`
+ *    a reader does not tell from the `Pet` it is an `Owner` beside what
+ *    `Draft.owner` is. So the same is asked of the member's type in turn.
  *  - Where one of them **does not say** which members it has (a type whose
  *    members the snapshot does not record whole, a type the SDK does not
- *    declare, a `Record`), nothing is counted on.
+ *    declare, a `Record`), nothing is counted on and no member is followed.
  */
-function standingIn(types: DeclaredTypes) {
-  type Members = WrittenMembers;
+function standingIn(types: DeclaredTypes, later?: TypeLookup) {
+  /** A member one of the others has: its type text, and the `localNames`
+   *  of what carries that text (`true`, every name, where it is not known). */
+  type Member = { type: string; optional: boolean; local?: unknown };
+  type Members = ReadonlyMap<string, Member>;
+  type Standing = { unknown: boolean; mine: Members; beside: Members[]; amid: Members[] };
   // The members a value of a type has, where the snapshot records them all
   // (`recordedMembers`), asked once for each type.
   const recorded = new Map<string, ReturnType<typeof recordedMembers>>();
@@ -719,19 +953,38 @@ function standingIn(types: DeclaredTypes) {
     return recorded.get(name);
   };
   // The members of a declared type in the part it stands in.
-  const membersOf = ({ name, part }: TakenType): Members | undefined => {
+  const membersOf = ({ name, part }: TakenType): Map<string, Member> | undefined => {
+    // A type's members are told by their texts, and a generic's name its
+    // parameters where the arguments it is written with here would stand.
+    const symbol = types.get(name)?.symbol;
+    if (symbol !== undefined && (typeParametersOf(symbol)?.length ?? 0) > 0) return undefined;
     const members = recordedOf(name);
     if (members === undefined) return undefined;
-    const kept = new Map<string, { type: string; optional: boolean }>();
+    const kept = new Map<string, Member>();
     for (const [key, member] of members) {
-      if (keepsMember(part, key)) kept.set(key, { type: member.type, optional: member.optional || part.optional });
+      if (!keepsMember(part, key)) continue;
+      kept.set(key, { type: member.type, optional: member.optional || part.optional, local: member.localNames });
     }
     return kept;
   };
+  // The same as long as the type requires them: a member the later snapshot
+  // lists as optional, or no longer lists, is not one the type holds there.
+  const stillRequired = (members: Map<string, Member>, name: string): Members => {
+    const after = later === undefined ? undefined : listedMembers(later, name);
+    if (after === undefined) return members;
+    for (const [key, member] of members) {
+      if (!member.optional && after.get(key)?.optional !== false) members.set(key, { ...member, optional: true });
+    }
+    return members;
+  };
+  // The members of an object type written in place; each may name a type the
+  // SDK declares for itself where the text's carrier lists any.
+  const writtenIn = (written: WrittenMembers, local: boolean): Members =>
+    local ? new Map([...written].map(([key, member]) => [key, { ...member, local: true }])) : written;
   // The members a type lists itself, in the part it is reached in: whatever
   // else a value of it may carry, it carries these.
   const listed = (way: Reached): Members => {
-    const members = new Map<string, { type: string; optional: boolean }>();
+    const members = new Map<string, Member>();
     for (const member of types.get(way.name)?.members ?? []) {
       const key = memberName(member);
       const text = typeof member.resolvedType === 'string' ? member.resolvedType : member.typeRef?.name;
@@ -752,13 +1005,22 @@ function standingIn(types: DeclaredTypes) {
   // What a way stands with, read once: the members of each other member of
   // the union the reader cannot tell the type from, the members of each
   // other member of the intersection, and whether one of them does not say.
-  const read = new Map<Reached, { unknown: boolean; mine: Members; beside: Members[]; amid: Members[] }>();
-  const of = (way: Reached): { unknown: boolean; mine: Members; beside: Members[]; amid: Members[] } => {
+  const read = new Map<Reached, Standing>();
+  const of = (way: Reached): Standing => {
     let answer = read.get(way);
     if (answer !== undefined) return answer;
-    const { beside, amid } = way.company;
+    const { beside, amid, local } = way.company;
     const mine = listed(way);
-    answer = { unknown: beside.opaque, mine, beside: [], amid: [...amid.written] };
+    answer = {
+      // Beside a value that is told from an object by its kind (an array, a
+      // function), the type is known only where the snapshot shows it to be
+      // an object of named members and nothing else: an interface that
+      // extends `Array<Pet>` is an array among arrays.
+      unknown: beside.opaque || (beside.held && recordedOf(way.name) === undefined),
+      mine,
+      beside: [],
+      amid: amid.written.map((written) => writtenIn(written, local)),
+    };
     for (const other of beside.types) {
       const kind = types.get(other.name)?.symbol?.kind;
       if (kind === 'service_accessor' || kind === 'enum') continue;
@@ -766,21 +1028,70 @@ function standingIn(types: DeclaredTypes) {
       if (theirs === undefined) answer.unknown = true;
       else if (!toldApart(mine, theirs)) answer.beside.push(theirs);
     }
-    for (const theirs of beside.written) if (!toldApart(mine, theirs)) answer.beside.push(theirs);
+    for (const written of beside.written) {
+      if (!toldApart(mine, written)) answer.beside.push(writtenIn(written, local));
+    }
     for (const other of amid.types) {
+      // The type again, whole or in part, requires nothing the type does
+      // not, unless it is a generic that may be written with other arguments.
+      if (other.name === way.name && way.arguments === undefined && membersOf(other) !== undefined) continue;
       const theirs = membersOf(other);
       if (theirs === undefined) answer.unknown = true;
-      else answer.amid.push(theirs);
+      else answer.amid.push(stillRequired(theirs, other.name));
     }
     read.set(way, answer);
     return answer;
   };
+  // What the others give a member of `name`, where it is not the type's own
+  // text: an object type written in place by its members, a declared type by
+  // its name. Undefined where one of them gives it anything else (a union,
+  // an array, a generic), or a text whose names may be the SDK's own.
+  const given = (
+    theirs: Members[],
+    name: string,
+    text: string | undefined,
+  ): Pick<Alternatives, 'types' | 'written'> | undefined => {
+    const declared: TakenType[] = [];
+    const written: WrittenMembers[] = [];
+    for (const members of theirs) {
+      const twin = members.get(name);
+      if (twin === undefined || twin.type === text) continue;
+      const inPlace = twin.local === undefined ? objectTypeMembers(twin.type) : undefined;
+      if (inPlace !== undefined) written.push(inPlace);
+      else if (types.has(twin.type) && !listsAsLocal(twin.local, twin.type)) {
+        declared.push({ name: twin.type, part: WHOLE_TYPE });
+      } else return undefined;
+    }
+    return { types: declared, written };
+  };
   return {
-    /** Whether nothing a way stands with bears on what it hands out. */
-    isAlone: (way: Reached): boolean => {
+    /** Whether a reader knows it holds the type, for what a value of it
+     *  holds beside its named members: every type it stands beside is one a
+     *  member tells it from, none of them holds values itself (an array is
+     *  not told from an alias of an array), and every type it stands with
+     *  says which members it has. */
+    isKnown: (way: Reached): boolean => {
+      if (way.company === ALONE) return true;
+      const { unknown, beside } = of(way);
+      return !unknown && beside.length === 0 && !way.company.beside.held;
+    },
+    /**
+     * Whether what a value of the type holds beside its named members (what
+     * the text it stands for holds, or the types it extends) is all a reader
+     * finds there: a reader knows it holds the type, and nothing the type
+     * stands amid says more of it. An object of named members says nothing
+     * of what an array, a promise or a function holds but under a numbered
+     * key, and of what an object type written in place holds under the
+     * member `under` where it has a member of that name itself.
+     */
+    holdsAlone: (way: Reached, under: string | true | undefined): boolean => {
       if (way.company === ALONE) return true;
       const { unknown, beside, amid } = of(way);
-      return !unknown && beside.length === 0 && amid.length === 0;
+      if (unknown || beside.length > 0 || way.company.beside.held) return false;
+      if (under === true) return amid.length === 0;
+      return amid.every((theirs) =>
+        under === undefined ? ![...theirs.keys()].some((key) => /^\d+$/.test(key)) : !theirs.has(under),
+      );
     },
     /** Whether a reader finds the member there whenever the type declares it
      *  required. */
@@ -797,16 +1108,26 @@ function standingIn(types: DeclaredTypes) {
         amid.every((theirs) => theirs.get(name)?.optional !== false)
       );
     },
-    /** Whether a reader is handed the member's type as the type declares it. */
-    hands: (way: Reached, name: string): boolean => {
-      if (way.company === ALONE) return true;
+    /**
+     * What the type of a member stands with where a reader finds the member
+     * through this way: nothing where the type stands alone, or the others
+     * have no member of that name or give it the same type text; otherwise
+     * what they give it, beside or amid which the member's own type then
+     * stands. Undefined where that cannot be said, and the member is then
+     * not followed.
+     */
+    aroundMember: (way: Reached, name: string): Company | undefined => {
+      if (way.company === ALONE) return ALONE;
       const { unknown, mine, beside, amid } = of(way);
+      if (unknown) return undefined;
       const text = mine.get(name)?.type;
-      const alike = (theirs: Members): boolean => {
-        const twin = theirs.get(name);
-        return twin === undefined || twin.type === text;
-      };
-      return !unknown && beside.every(alike) && amid.every(alike);
+      const besideThem = given(beside, name, text);
+      const amidThem = given(amid, name, text);
+      if (besideThem === undefined || amidThem === undefined) return undefined;
+      const others = [besideThem.types, besideThem.written, amidThem.types, amidThem.written];
+      return others.every((list) => list.length === 0)
+        ? ALONE
+        : companyWith({ ...besideThem, opaque: false, held: false }, amidThem);
     },
   };
 }
