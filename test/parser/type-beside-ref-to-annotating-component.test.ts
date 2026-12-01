@@ -777,12 +777,13 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
     const pOf = (doc: unknown): Doc =>
       (doc as { components: { schemas: { Note: { properties: { p: Doc } } } } }).components.schemas.Note.properties.p;
 
-    it('writes the `$ref` as the first member of an `allOf` on the keywords beside it', () => {
+    it('writes the `$ref` as the last member of an `allOf` on the keywords beside it', () => {
       const out = rewritten(noteDoc('3.1.0', { ...When, type: 'string', description: 'Own text.' }));
       expect(pOf(out)).toEqual({ type: 'string', description: 'Own text.', allOf: [When] });
-      // Before the members of an `allOf` the schema writes beside the `$ref`, which JSON Schema applies with it.
+      // After the members of an `allOf` the schema writes beside the `$ref`, which JSON Schema applies with it:
+      // no member the document wrote changes its place.
       expect(pOf(rewritten(noteDoc('3.1.0', { ...When, allOf: [string, ref('Limit')] })))).toEqual({
-        allOf: [When, string, ref('Limit')],
+        allOf: [string, ref('Limit'), When],
       });
       // At every depth, one schema under another.
       expect(pOf(rewritten(noteDoc('3.1.0', { ...When, type: 'array', items: { ...When, type: 'integer' } })))).toEqual(
@@ -1137,14 +1138,14 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
       `);
     });
 
-    it('reads an `allOf` written beside the `$ref` with it, as its members after the `$ref`', async () => {
+    it('reads an `allOf` written beside the `$ref` with it, the `$ref` one more member after its own', async () => {
       const rows: ReadonlyArray<readonly [string, Doc, Doc]> = [
-        ['{ $ref: When, allOf: [{ type: string }] }', { ...When, allOf: [string] }, { allOf: [When, string] }],
-        ['{ $ref: When, allOf: [{ $ref: Text }] }', { ...When, allOf: [ref('Text')] }, { allOf: [When, ref('Text')] }],
+        ['{ $ref: When, allOf: [{ type: string }] }', { ...When, allOf: [string] }, { allOf: [string, When] }],
+        ['{ $ref: When, allOf: [{ $ref: Text }] }', { ...When, allOf: [ref('Text')] }, { allOf: [ref('Text'), When] }],
         [
           '{ $ref: When, type: string, allOf: [{ $ref: Limit }] }',
           { ...When, type: 'string', allOf: [ref('Limit')] },
-          { type: 'string', allOf: [When, ref('Limit')] },
+          { type: 'string', allOf: [ref('Limit'), When] },
         ],
       ];
       const lines: string[] = [];
@@ -1198,6 +1199,60 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
         }),
       );
       expect(missing.error).toMatch(/Can't resolve \$ref/);
+    });
+
+    it('leaves a JSON Pointer into an `allOf` beside the `$ref` on the member it names in the document', async () => {
+      // The pass writes the `$ref` after the members the schema writes, so no index of the source moves
+      // (Greptile on #803: written first, it took `allOf/0`, and a pointer to that member named `When`).
+      const at = (pointer: string) => ({ $ref: `#/components/schemas/${pointer}` });
+      const pointed = (openapi: Version, alias: Doc, fields: Doc) =>
+        document(openapi, { Alias: alias, Note: { type: 'object', properties: { p: ref('Alias'), ...fields } } });
+      const line = async (doc: Doc) => {
+        const { spec, warned } = await read(doc);
+        const fields = modelOf(spec!, 'Note')!.fields.map((f) => `${f.name}: ${fieldLine(f)}`);
+        return `${fields.join(', ')}${warned.length ? ' ⚠' : ''}`;
+      };
+      const rows: ReadonlyArray<readonly [string, Doc, Doc]> = [
+        ['{ $ref: When, allOf: [{ $ref: Text }] }', { ...When, allOf: [ref('Text')] }, { q: at('Alias/allOf/0') }],
+        [
+          '{ $ref: When, allOf: [{ type: string }, { $ref: Limit }] }',
+          { ...When, allOf: [string, ref('Limit')] },
+          { q0: at('Alias/allOf/0'), q1: at('Alias/allOf/1') },
+        ],
+        [
+          '{ $ref: When, type: object, allOf: [{ properties: { x } }] }',
+          { ...When, type: 'object', allOf: [{ type: 'object', properties: { x: string } }] },
+          { x: at('Alias/allOf/0/properties/x') },
+        ],
+      ];
+      const lines: string[] = [];
+      for (const openapi of VERSIONS) {
+        for (const [label, alias, fields] of rows) {
+          lines.push(`${openapi} ${label}: ${await line(pointed(openapi, alias, fields))}`);
+          if (openapi === '3.0.3') continue;
+          // One IR with the `allOf` the schema is one schema with, whose members stand at the same indexes.
+          const { $ref, allOf, ...beside } = alias as { $ref: string; allOf: Schema[] };
+          await expectOneIr(
+            pointed(openapi, alias, fields),
+            pointed(openapi, { ...beside, allOf: [...allOf, { $ref }] }, fields),
+            label,
+          );
+        }
+      }
+      // `q`, `q0`, `q1` and `x` are the pointers. On OAS 3.1 `q` was `string` before this issue too, and `q1`
+      // `unknown` with the limit: each pointer reads the member it names, as it did. On OAS 3.0 every row is
+      // as it was.
+      expect(lines.join('\n')).toMatchInlineSnapshot(`
+        "3.1.0 { $ref: When, allOf: [{ $ref: Text }] }: p: string(date-time) "When to remind.", q: string
+        3.1.0 { $ref: When, allOf: [{ type: string }, { $ref: Limit }] }: p: string(date-time) "When to remind." {"maxLength":40}, q0: string(date-time) {"maxLength":40}, q1: unknown {"maxLength":40}
+        3.1.0 { $ref: When, type: object, allOf: [{ properties: { x } }] }: p: model Alias, x: string
+        3.0.3 { $ref: When, allOf: [{ $ref: Text }] }: p: unknown "When to remind.", q: string
+        3.0.3 { $ref: When, allOf: [{ type: string }, { $ref: Limit }] }: p: unknown "When to remind.", q0: unknown, q1: unknown {"maxLength":40} ⚠
+        3.0.3 { $ref: When, type: object, allOf: [{ properties: { x } }] }: p: unknown "When to remind.", x: unknown ⚠"
+      `);
+      // The one index the pass adds is a path the source does not have: the bundler fails such a document.
+      const added = await read(pointed('3.1.0', { ...When, allOf: [ref('Text')] }, { q: at('Alias/allOf/1') }));
+      expect(added.error).toMatch(/Can't resolve \$ref/);
     });
 
     describe('a component written so (#618 read it as an alias)', () => {

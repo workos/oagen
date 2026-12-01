@@ -4699,7 +4699,7 @@ let instanceVerdicts = new WeakMap<SchemaObject, boolean>();
  * nor a member written inline is asked there, since such a schema is read
  * as its `$ref` and nothing of its `allOf` is read with it (#618). (The
  * `$ref` an OAS 3.1 document reads with the keywords beside it is written
- * as the first member of that `allOf` before any reader runs,
+ * as the last member of that `allOf` before any reader runs,
  * `refSiblingsAsAllOf`, so no reader hands such a schema in.) An `allOf`
  * that holds no list holds no such schema. A site handed the members
  * alone passes no `owner`, and they answer for themselves. `says` is the
@@ -4762,7 +4762,7 @@ function saysBesideAllOf(owner: SchemaObject | undefined): boolean {
  * (`siblings`: `'override'`, an OAS 3.1 document, where `$ref` is an
  * applicator and the keywords beside it apply with it; JSON Schema
  * 2020-12 §8.2.3.1). `{ $ref: R, ...K }` is one schema with `{ ...K,
- * allOf: [{ $ref: R }, ...K.allOf] }`, so it is asked what that `allOf`
+ * allOf: [...K.allOf, { $ref: R }] }`, so it is asked what that `allOf`
  * is asked (`allOfSaysWhatInstanceIs`): whether `K` says what an instance
  * is by a keyword of its own — a `type`, a type list, `items`, an `enum`,
  * a `const`, `properties`, a map, a `oneOf`/`anyOf` that types it — or a
@@ -4786,7 +4786,7 @@ function saysBesideRef(
   // The `$ref` alone says what it names says, which the caller has asked.
   if (Object.keys(owner).length === 0) return false;
   if (!isDeclaredProperty(schema, componentSchemas)) return false;
-  const members: SchemaObject[] = [{ $ref }, ...(Array.isArray(owner.allOf) ? owner.allOf : [])];
+  const members: SchemaObject[] = [...(Array.isArray(owner.allOf) ? owner.allOf : []), { $ref }];
   return allOfSaysWhatInstanceIs(members, componentSchemas, owner, says);
 }
 
@@ -4833,7 +4833,7 @@ export function refReadAsAllOfMember(
 /**
  * The document with every `$ref` that is read as a member of an `allOf`
  * (`refReadAsAllOfMember`) written as that `allOf`: `{ $ref: R, ...K }`
- * as `{ ...K, allOf: [{ $ref: R }, ...K.allOf] }`, the schema JSON Schema
+ * as `{ ...K, allOf: [...K.allOf, { $ref: R }] }`, the schema JSON Schema
  * 2020-12 reads it as. Run once, on the document `parseSpec` is about to
  * read and before any reader, so every reader — the type builder, the
  * extractors, the pagination walk, the JSON Pointer walk, about a hundred
@@ -4847,6 +4847,13 @@ export function refReadAsAllOfMember(
  * (`saysWhatInstanceIs`, which reads a `$ref` with a `type` beside it as
  * typed), so the order of the components, and a chain of such `$ref`s, do
  * not turn the answer.
+ *
+ * The `$ref` is written after the members of an `allOf` the schema
+ * already writes beside it, never before them: a JSON Pointer into that
+ * `allOf` (`#/components/schemas/Alias/allOf/0`) names the member it named
+ * in the document as written, and the one index the rewrite adds is a
+ * path the source does not have, which no `$ref` of a document that
+ * bundles can name. Every other keyword stays where it stood.
  *
  * Only where a schema stands. The walk starts from every component of
  * `components.schemas` and every schema the readers type something from
@@ -4902,7 +4909,8 @@ export function refSiblingsAsAllOf<T>(document: T, siblings: SiblingDocs): T {
     const { $ref, allOf } = twin;
     delete twin.$ref;
     delete twin.allOf;
-    twin.allOf = [{ $ref }, ...(Array.isArray(allOf) ? allOf : [])];
+    // After the members the schema writes, so that no index of the source moves.
+    twin.allOf = [...(Array.isArray(allOf) ? allOf : []), { $ref }];
   }
   return copy;
 }
