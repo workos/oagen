@@ -437,11 +437,36 @@ export interface EnumModified {
 export interface EnumValueChange {
   kind: 'value-added' | 'value-removed' | 'value-changed' | 'value-deprecated-changed';
   valueName: string;
+  /**
+   * `value-removed` and `value-changed` are breaking and
+   * `value-deprecated-changed` additive, wherever the enum is used.
+   * `value-added` is judged by who has to take the value in (#762): breaking
+   * where the SDK reads the enum closed to it in the old document — a
+   * success, error, `default` or range body, a response header, a paginated
+   * list's item, or a webhook's or a callback's payload or parameter, at any
+   * depth of field, array, map and nullable the IR carries under one, a
+   * `writeOnly` field apart — since a client built for that document
+   * receives a value it has never seen, and whether or not a request takes
+   * the enum too; additive when only requests take the enum there, when
+   * nothing reaches it, when only the new document returns it, and when
+   * every place the SDK reads it is open to the value:
+   * the enum is a variant of a `oneOf`/`anyOf`, inline or a component's own,
+   * another variant of which is a primitive that admits the value — a
+   * `string` for a string, an `integer` or a `number` for an integer, a
+   * `number` for any other number, a schema the IR types `unknown` for all
+   * of them (`anyOf: [{ enum: ['cat', 'dog'] }, { type: 'string' }]`; see
+   * `buildEnumReadIndex` and `readsClosed`).
+   */
   classification: 'additive' | 'breaking';
   /** For `value-deprecated-changed`: the flag's two sides, old → new. */
   oldDeprecated?: boolean;
   newDeprecated?: boolean;
-  /** For `value-deprecated-changed`: `live → deprecated` or `deprecated → live`. */
+  /**
+   * For `value-deprecated-changed`: `live → deprecated` or `deprecated →
+   * live`. For `value-changed`: `value changed from 'a' to 'b'`. For a
+   * breaking `value-added`: `closed where the SDK reads it`, the reason it
+   * is not additive; an additive one carries none.
+   */
   details?: string;
 }
 

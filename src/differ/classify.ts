@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Extensions, Operation } from '../ir/types.js';
 import type { ConstraintsShift } from './constraints.js';
 import type { ModelDirection } from './direction.js';
-import type { FieldChange, ParamChange, RequestBodyEncoding, ResponseHeaderChange } from './types.js';
+import type { EnumValueChange, FieldChange, ParamChange, RequestBodyEncoding, ResponseHeaderChange } from './types.js';
 
 /**
  * How a limits change on a model's site — a field, the model's own
@@ -33,6 +33,27 @@ export function constraintsDetails(
   return shift.tightened && direction === 'response'
     ? `${shift.details}; tightened on a response-only model`
     : shift.details;
+}
+
+/**
+ * A value an enum gains, classified by who has to take it in (#762):
+ * breaking where the SDK reads the enum closed to the value in the old
+ * document (`readClosed`, from `readsClosed`: a response returns it, or a
+ * webhook or a callback delivers it), since a client built for that
+ * document receives a value it has never seen and the type a regenerated
+ * SDK reads it as gains a member, so a `switch` that covered every member
+ * no longer does; the entry
+ * then says `closed where the SDK reads it` in its `details`, as a required
+ * `field-added` softened by its direction says `required on a
+ * response-only model`. Additive otherwise, with no `details`: a caller may
+ * send the new value but need not, and a reader that already takes any
+ * value of its kind — the enum beside a `string` in an `anyOf` — sees
+ * nothing it did not admit.
+ */
+export function classifyEnumValueAdded(valueName: string, readClosed: boolean): EnumValueChange {
+  return readClosed
+    ? { kind: 'value-added', valueName, classification: 'breaking', details: 'closed where the SDK reads it' }
+    : { kind: 'value-added', valueName, classification: 'additive' };
 }
 
 /**

@@ -421,7 +421,7 @@ describe('end-to-end pipeline', () => {
         required: false,
       });
 
-      // Additive: add 'premium_plus' to WidgetKind
+      // Breaking: add 'premium_plus' to WidgetKind, which `Widget` returns closed (#762)
       widgetKind.values.push({ name: 'PremiumPlus', value: 'premium_plus' });
 
       // Additive: new WidgetStats model
@@ -505,13 +505,14 @@ describe('end-to-end pipeline', () => {
       }
     });
 
-    it('classifies enum value addition as additive', () => {
+    it('classifies enum value addition as breaking for an enum a response returns closed (#762)', () => {
       const diff = diffSpecs(v1, v2);
       const enumMod = diff.changes.find((c) => c.kind === 'enum-modified' && c.name === 'WidgetKind');
       if (enumMod?.kind === 'enum-modified') {
         const added = enumMod.valueChanges.find((vc) => vc.kind === 'value-added');
         expect(added).toBeDefined();
-        expect(added!.classification).toBe('additive');
+        expect(added!.classification).toBe('breaking');
+        expect(added!.details).toBe('closed where the SDK reads it');
       }
     });
 

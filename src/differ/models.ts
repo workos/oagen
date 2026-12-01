@@ -87,9 +87,10 @@ type UnionSource = Pick<Model, 'variants' | 'discriminator'> & Pick<UnionType, '
  * mapping names its variants (an allOf+oneOf dispatcher) is read as a union of
  * the mapping's targets (`dispatchedVariants`), so both forms report alike.
  *
- * An added variant is additive, like a new enum value, from either side of the
- * wire: a caller may now construct it but need not, and a reader may now
- * receive it as it may a new enum value; a required field the union model
+ * An added variant is additive from either side of the wire: a caller may now
+ * construct it but need not, and a reader may now receive it — no direction
+ * is consulted, as one is for a value an enum gains
+ * (`classifyEnumValueAdded`; #762); a required field the union model
  * itself gains is judged by `diffFields` on its own, by direction. A removed
  * variant is breaking, since callers may construct or match it.
  *
@@ -357,7 +358,7 @@ function quoteKeys(keys: readonly string[]): string {
  * variant is not a widening. Nor is a member added to an `allOf`, which
  * narrows it. Such a change is additive as a named union's `variant-added`
  * is, from either side of the wire: a caller may send the new variant but
- * need not, and a reader may receive it as it may a new enum value. A kept
+ * need not, and a reader may receive it. A kept
  * variant whose limits moved is still kept: `typeRefsEqual` passes over
  * limits, this reads none (`diffVariants` is called with `limits: false`),
  * and `diffFields` reports them beside the widening as a

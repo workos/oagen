@@ -914,12 +914,14 @@ describe("a later 2xx's secondary body is named for its status code, as its prim
 
         // A member added to the 202's enum changes that enum alone; the 203,
         // no longer of its members, is named for itself — an enum of the
-        // members it had, which the differ pairs by shape, so nothing breaks.
+        // members it had, which the differ pairs by shape, so the new name
+        // breaks nothing. The member itself does: the 202 returns its enum
+        // closed, so a client receives a value it has never seen (#762).
         const grown = await parseDocument(enums(['c', 'd', 'e']));
         expect(yamlOf(grown)).toEqual([`200: ${YAML}`, `201: ${YAML}201`, `202: ${YAML}202`, `203: ${YAML}203`]);
         expect(diff(spec, grown)).toEqual({
-          changes: [`additive enum-added ${YAML}203`, `additive enum-modified ${YAML}202`],
-          exit: 1,
+          changes: [`additive enum-added ${YAML}203`, `breaking enum-modified ${YAML}202`],
+          exit: 2,
         });
       });
 

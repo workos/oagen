@@ -17,8 +17,14 @@ import type {
   SecuritySchemeChanged,
 } from './types.js';
 import { diffAuthSchemes } from './auth.js';
-import { deprecationDetails, deprecationFlip, extensionsShift, type ExtensionsShift } from './classify.js';
-import { buildDirectionIndex } from './direction.js';
+import {
+  classifyEnumValueAdded,
+  deprecationDetails,
+  deprecationFlip,
+  extensionsShift,
+  type ExtensionsShift,
+} from './classify.js';
+import { buildDirectionIndex, buildEnumReadIndex, readsClosed, type EnumReadIndex } from './direction.js';
 import { diffModels } from './models.js';
 import { classifySecurityChange, securityEqual, type DocumentSecurity, type SecuritySide } from './security.js';
 import { diffServers } from './servers.js';
@@ -30,6 +36,10 @@ export function diffSpecs(oldSpec: ApiSpec, newSpec: ApiSpec): DiffReport {
   // Both specs seed the index so a model that was request-facing in either one
   // is still judged as request-facing here.
   const directions = buildDirectionIndex(oldSpec, newSpec);
+  // And the baseline seeds where the SDK reads each enum closed, so a value an
+  // enum gains is judged by who has to take it in (#762): only a client built
+  // for the old spec can receive a value it has never seen.
+  const read = buildEnumReadIndex(oldSpec);
   // The documents' default requirements travel along so an operation or
   // webhook is judged by what its requests actually carry, not by whether
   // it declares a list of its own.
@@ -48,7 +58,7 @@ export function diffSpecs(oldSpec: ApiSpec, newSpec: ApiSpec): DiffReport {
     // requirements name (#384).
     ...diffAuthSchemes(oldSpec, newSpec),
     ...diffModels(oldSpec.models, newSpec.models, directions),
-    ...diffEnums(oldSpec.enums, newSpec.enums),
+    ...diffEnums(oldSpec.enums, newSpec.enums, read),
     // The documents' servers travel along so an operation is judged by where
     // it is actually served from, not by whether it carries an override.
     ...diffServices(
@@ -352,7 +362,14 @@ function callbackSiteOf(change: CallbackModified): CallbackSite {
     : { webhookName: change.webhookName, webhookMethod: change.webhookMethod, ...parents };
 }
 
-function diffEnums(oldEnums: Enum[], newEnums: Enum[]): Change[] {
+/**
+ * `read` (from `buildEnumReadIndex`, over the old spec) lets a value an enum
+ * gains be judged by where the enum is used (#762): breaking where the SDK
+ * reads the enum closed to it in the old spec, additive otherwise. Without
+ * it every added value is additive, the classification of an enum nothing
+ * is known to deliver.
+ */
+function diffEnums(oldEnums: Enum[], newEnums: Enum[], read?: EnumReadIndex): Change[] {
   const changes: Change[] = [];
   const oldByName = new Map(oldEnums.map((e) => [e.name, e]));
   const newByName = new Map(newEnums.map((e) => [e.name, e]));
@@ -373,7 +390,7 @@ function diffEnums(oldEnums: Enum[], newEnums: Enum[]): Change[] {
     const oldEnum = oldByName.get(name);
     if (!oldEnum) continue;
 
-    const valueChanges = diffEnumValues(oldEnum, newEnum);
+    const valueChanges = diffEnumValues(oldEnum, newEnum, read);
     // A flipped flag alone is a change: the values are unchanged, but a
     // changelog has to say it.
     const deprecation = deprecationFlip(oldEnum, newEnum);
@@ -396,14 +413,23 @@ function diffEnums(oldEnums: Enum[], newEnums: Enum[]): Change[] {
   return changes;
 }
 
-function diffEnumValues(oldEnum: Enum, newEnum: Enum): EnumValueChange[] {
+function diffEnumValues(oldEnum: Enum, newEnum: Enum, read?: EnumReadIndex): EnumValueChange[] {
   const changes: EnumValueChange[] = [];
   const oldByName = new Map(oldEnum.values.map((v) => [v.name, v]));
   const newByName = new Map(newEnum.values.map((v) => [v.name, v]));
 
+  // The names the SDK reads closed, read once for the enum. Two values can
+  // share one name (`2` beside `'2'`), and an entry stands for each of them,
+  // so a name is closed when any value under it is, whichever the document
+  // lists last.
+  const closed = new Set<string>();
+  for (const { name, value } of newEnum.values) {
+    if (readsClosed(read, newEnum.name, value)) closed.add(name);
+  }
+
   for (const [name] of newByName) {
     if (!oldByName.has(name)) {
-      changes.push({ kind: 'value-added', valueName: name, classification: 'additive' });
+      changes.push(classifyEnumValueAdded(name, closed.has(name)));
     }
   }
 
