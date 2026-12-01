@@ -554,10 +554,11 @@ describe('#716 an `allOf` member `not: { type: null }` rejects `null`', () => {
       expect(warnings()).toEqual([]);
     });
 
-    it('leaves the member it is read as its `null` where nothing but a `type` rejects it', async () => {
+    it('takes the `null` of the member it is read as away where a `type` rejects it too (#785)', async () => {
       expect(
         await table(openapi, [
-          // The reading #706 left as it was: only a `not` takes the `null` of the one member away.
+          // A `type` that names no `null` rejects it as a `not` does, beside the `allOf` and in another
+          // member (#785: only a `not` took the `null` of the one member away, the reading #706 left).
           ['`type: object` beside the `allOf`', { type: 'object', allOf: [Owner] }],
           ['`type: object` beside the `allOf`, and the `not`', { type: 'object', allOf: [Owner, notNull] }],
           ['a member typed `string` beside the reference', { allOf: [Owner, string] }],
@@ -568,9 +569,9 @@ describe('#716 an `allOf` member `not: { type: null }` rejects `null`', () => {
           ['a union of limits holding the `not`', { allOf: [Owner, { anyOf: [notNull, notNull] }] }],
         ]),
       ).toMatchInlineSnapshot(`
-        "\`type: object\` beside the \`allOf\`: nullable<Owner>
+        "\`type: object\` beside the \`allOf\`: Owner
         \`type: object\` beside the \`allOf\`, and the \`not\`: Owner
-        a member typed \`string\` beside the reference: nullable<Owner>
+        a member typed \`string\` beside the reference: Owner
         that member with the \`not\` beside its \`type\`: Owner
         a union of limits holding the \`not\`: nullable<Owner>"
       `);
@@ -1511,15 +1512,16 @@ describe('#716 `nullVote` and the readers beside it', () => {
         { allOf: [{ type: ['string', 'null'] }, never] },
         { allOf: [{ type: ['string', 'null'] }, { description: 'Text.' }, never] },
         { type: 'object', allOf: [at('Owner'), never] },
+        // A `type` that names no `null` rejects it as the `not` does (#785: it was no veto, and the
+        // member kept its `null` beside one).
+        { type: 'object', allOf: [at('Owner')] },
+        { allOf: [at('Owner'), { type: 'string' }] },
       ];
       const not: SchemaObject[] = [
         { allOf: [at('Owner')] },
         { allOf: [at('Owner'), { description: 'Text.' }] },
         { allOf: [at('Owner'), { not: { type: 'string' } }] },
         { allOf: [at('Owner'), { not: never }] },
-        // A `type` that names no `null` is no veto: the member keeps its `null` beside one.
-        { type: 'object', allOf: [at('Owner')] },
-        { allOf: [at('Owner'), { type: 'string' }] },
         // The member the `allOf` is read as is not asked: its type says what it admits.
         { allOf: [at('NonNullOwner')] },
         { allOf: [at('FlagKind'), { description: 'Text.' }] },
