@@ -123,19 +123,43 @@
  * materialized them, with every error-only model they reach or are reached
  * from, and says so in a warning that prints both shapes with their types;
  * the fold then runs again without them, since a freed name may now suit
- * another group. One group is left that way without the warning (#778):
+ * another group. One group is not left, and gets no warning (#778, #792):
  * one that differs from the group of inline bodies holding its name only
  * in the components the bodies extend — the two name bases at the same
  * places, themselves and in every error body nested under them, and not
  * the same components at every one of those places
  * (`ModelKeys.differInComponentsAlone`). `allOf: [{ $ref: ValidationError
  * }, { properties: { code } }]` beside `allOf: [{ $ref: PetError }, {
- * properties: { code } }]` are two shapes the document means: `ErrorBody`
- * is the body on `PetError`, the other keeps
- * `CreatePetError400`, each with its base, as they were while the warning
- * was printed, and the warning's remedy — `give the two the same shape,
- * or rename one` — fits neither, since the two are not to be one shape
- * and neither has a name to change. The warning stays where the two
+ * properties: { code } }]` are two shapes the document means, and the
+ * warning's remedy — `give the two the same shape, or rename one` — fits
+ * neither, since the two are not to be one shape and neither has a name
+ * to change. Each is still one shape, and folds. `ErrorBody` is the body
+ * on `PetError`. The bodies on `ValidationError` share one model too,
+ * under the name that says what they extend: `ErrorBodyOnValidationError`
+ * (`extendingClause`). The clause is `On` and the components the bodies
+ * extend, joined by `And`: their own bases in order, then those of the
+ * error bodies nested under them (`ModelKeys.extended`). It follows the
+ * stem of the name: `ErrorBodyOnValidationErrorWithCode`,
+ * `ErrorBodyOnPetErrorAndRetryable`, `PetErrorErrorBodyOnValidationError`
+ * for bodies that pin `code: pet_error`, and
+ * `ErrorBodyDetailOnRetryableWithCodeRetryAfterInteger` for a nested
+ * body. The group
+ * whose key sorts first keeps the plain name; each other group spells its
+ * own components, a group of one body included, so a second body on a
+ * component renames no model. These names are given after every name
+ * read from fields and values, and no name an enum asks for is given to
+ * one (`enumNamesToCome`), so no model and no enum loses a name to one.
+ * A spelled name that anything holds — a component schema, an enum,
+ * another body's name — leaves the group as the parser built it, in
+ * silence, as the fold left every such group until #792. The error
+ * bodies under a group named this way are named from it as under any
+ * group (`ErrorBodyOnValidationErrorDetail`), and are told as under any
+ * group where something holds their name. One of a shape the document
+ * has elsewhere folds with the bodies of that shape. So each of these
+ * bodies is in the group
+ * of its shape again, and that group is read from all its bodies: its
+ * optional fields, its enums' values, and its name where the name reads
+ * pinned values. The warning stays where the two
  * differ in anything else; where they differ in something their author
  * may not have meant — a body that names a base where the other names
  * none, and two that name the same components at every place in another
@@ -369,20 +393,60 @@ interface NamingContext {
 }
 
 /**
+ * A group's name, read from its shape (`bodyName`, `nestedName`). With no
+ * argument it is the name the fields and values give. With a clause
+ * (`extendingClause`) it is that name with the clause after its stem:
+ * `ErrorBodyWithCode`, and `ErrorBodyOnValidationErrorWithCode` (#792).
+ */
+type Named = (on?: string) => string;
+
+/**
+ * How a name says the components the bodies of a group extend
+ * (`ModelKeys.extended`): `On`, then each component's name, joined by
+ * `And`. `OnValidationError` for `[ValidationError]`, and
+ * `OnPetErrorAndRetryable` for `[PetError, Retryable]`. The clause follows
+ * the stem of the name, before `With` (`Named`). A name read from fields
+ * has `With`, `Without`, `Empty` or nothing after its stem, so no field
+ * spells the clause there.
+ */
+function extendingClause(components: readonly string[]): string {
+  return components.length === 0 ? '' : `On${components.join('And')}`;
+}
+
+/**
  * One attempt at folding the error-only models `errorOnly`: the model list
  * with every group folded, or — when a shared name is taken by something of
  * another shape, or an inline enum's name by anything else (#612) — the
  * names of the models to leave as they are, so the caller can try again
  * without them. Every group left is announced with what holds its name
- * and a remedy (`leave`, `leaveEnum`), but one (#778): a group of inline
- * bodies whose name another such group holds, the two differing only in
- * the components they extend (`ModelKeys.differInComponentsAlone`), is
- * left with its models as the parser built them and nothing said, since
- * no edit the warning asks for is one its author means to make — `allOf:
- * [{ $ref: ValidationError }, { properties: { code } }]` beside `allOf:
- * [{ $ref: PetError }, { properties: { code } }]` parses without a
- * warning, as `CreatePetError400` on `ValidationError` and `ErrorBody` on
- * `PetError`, the models it gave with the warning.
+ * and a remedy (`leave`, `leaveEnum`). One group is not announced (#778):
+ * a group of inline bodies whose name another such group holds, the two
+ * differing only in the components they extend
+ * (`ModelKeys.differInComponentsAlone`). No edit the warning asks for is
+ * one its author means to make. Such a group is not left either (#792).
+ * It is still one shape, so it folds, under the name that says what its
+ * bodies extend (`extendingClause`). `createPet` and `deletePet` answer
+ * `400` with `allOf: [{ $ref: ValidationError }, { properties: { code }
+ * }]`, and `createPet` answers `422` with `allOf: [{ $ref: PetError }, {
+ * properties: { code } }]`. The document parses without a warning. The
+ * `422` body is `ErrorBody` with `bases: [PetError]`. The two `400`
+ * bodies are one `ErrorBodyOnValidationError` with `bases:
+ * [ValidationError]`, where each kept the model the parser gave it
+ * (`CreatePetError400`, `DeletePetError400`).
+ *
+ * The names are given in this order. First each group asks for the name
+ * its fields and values give, or the name its parent and field give
+ * (`claim`). A group whose name bodies on other components hold waits.
+ * Then each group that waits takes its name with the clause, when that
+ * name is free and no enum asks for it (`enumNamesToCome`), and the error
+ * bodies under it are named from it. Last the enums take their names. So
+ * a name that spells components never takes a name that a body or an enum
+ * has without it. A group whose spelled name is not free is left as the
+ * parser built it, and nothing is said: it differs from the group that
+ * holds its plain name in the components alone (#778), and the fold left
+ * every such group so before it gave these names. A group under one is a
+ * group as any other: where something holds its name, it is told
+ * (`leave`), or it folds onto a component of its shape.
  */
 function fold(
   errorOnly: ReadonlySet<string>,
@@ -476,6 +540,14 @@ function fold(
   const takers = new Map<string, Model>(); // shared name → the first member of the group that took it
   const absorbed = new Set<string>(); // group keys folded onto a component of their shape
   const seeds = new Set<string>(); // the models of the groups left as they are
+  // The groups whose name bodies on other components hold (`claim`), each
+  // with the name it asked for, until every other name is taken (#792).
+  const waiting: Array<{ named: Named; key: string; members: readonly Model[] }> = [];
+  const asked = new Set<string>(); // the keys of the groups that wait, or waited, for such a name
+  // The names the enums ask for further down, while the names that spell
+  // components are given: those names come after every other one, an
+  // enum's included (#792). Empty until then.
+  let reserved: ReadonlySet<string> = new Set();
   // The deprecated bodies, and the deprecated fields, a live component
   // took, announced once the fold is known to be kept: a name a group
   // cannot take — a model's, or an inline enum's (#612) — makes the pass
@@ -493,9 +565,10 @@ function fold(
     return left.length === 1 ? `model ${list} as it is` : `models ${list} as they are`;
   };
   // Leave a group whose shared name `holder` holds, and say so, with what
-  // would take its bodies: every group the fold leaves is told this way
-  // but the one `claim` sets aside without a word, whose difference from
-  // its holder is the components the two extend (#778).
+  // would take its bodies. Every group the fold leaves is told this way
+  // but one, which is set aside without a word (#778, #792): a group whose
+  // difference from its holder is the components the two extend, when the
+  // name that spells its components is not free.
   const leave = (
     name: string,
     holder: string,
@@ -512,14 +585,33 @@ function fold(
       `[oagen] Warning: The inline enum the shared error body ${shapeOf(left[0])} lists for "${field}" would be named "${name}", which ${holder} already holds — keeping ${leaving(left)}; rename one`,
     );
   };
-  const claim = (name: string, key: string, members: readonly Model[]): void => {
-    const taken = holders.get(name);
+  // Give the group `key` the free name `name`.
+  const take = (name: string, key: string, members: readonly Model[]): void => {
+    holders.set(name, `the shared error body "${name}" ${shapeOf(members[0])}`);
+    takers.set(name, members[0]);
+    canonical.set(key, name);
+  };
+  const claim = (named: Named, key: string, members: readonly Model[]): void => {
+    const name = named();
+    // A name under a group that spells its components (#792) is also held
+    // when an enum asks for it further down (`reserved`).
+    const taken = holders.get(name) ?? (reserved.has(name) ? `the shared enum "${name}"` : undefined);
     if (taken === undefined) {
-      holders.set(name, `the shared error body "${name}" ${shapeOf(members[0])}`);
-      takers.set(name, members[0]);
-      canonical.set(key, name);
+      take(name, key, members);
       return;
     }
+    // Two groups of inline bodies that differ only in the components they
+    // extend (`ModelKeys.differInComponentsAlone`) are two shapes the
+    // document means, not a clash its author can resolve: neither remedy
+    // applies, since the two are not to be given one shape and neither has
+    // a name to change. So nothing is said (#778), and the group is still
+    // one shape that folds (#792): it waits, and takes the name that spells
+    // its components once every other group has its name (below). A
+    // component that holds the name is told further down, whatever it
+    // extends: a component has a name to change, and `takers` holds no
+    // component.
+    const taker = takers.get(name);
+    const apart = taker !== undefined && keys.differInComponentsAlone(taker.name, members[0].name);
     // A body is told of the model component it is measured against, where
     // an enum component holds the name as well (`modelHolders`), with the
     // bases the component names when the body names some.
@@ -577,25 +669,34 @@ function fold(
       for (const { left: alike, why } of told.values()) leave(name, holder, alike, remediesFor(name, why));
       return;
     }
-    // Two groups of inline bodies that differ only in the components they
-    // extend (`ModelKeys.differInComponentsAlone`) are two shapes the
-    // document means, not a clash its author can resolve: neither remedy
-    // applies, since the two are not to be given one shape and neither has
-    // a name to change. The group is left as any group whose name is
-    // taken, its models as the parser built them, and nothing is said
-    // (#778). A component that holds the name is told above, whatever it
-    // extends: a component has a name to change.
-    const taker = takers.get(name);
-    if (taker !== undefined && keys.differInComponentsAlone(taker.name, members[0].name)) {
-      setAside(members);
+    if (apart) {
+      waiting.push({ named, key, members });
+      asked.add(key);
       return;
     }
     leave(name, holder, members);
   };
   const frozenOut = (members: readonly Model[]): boolean => members.some((member) => seeds.has(member.name));
+  // The name a group's own fields and pinned values give it (`bodyName`).
+  const ownName =
+    (key: string, members: readonly Model[]): Named =>
+    (on) =>
+      bodyName(members[0], pinnedByKey.get(key)!, naming, on);
+  // Whether every one of `members` stands under a group that waits for its
+  // name. Such a group is named once that group is: from it (`nestedName`),
+  // or from its own fields. A group with a body elsewhere is named now, as
+  // it always was, so it keeps the name its fields give.
+  const underWaiting = (members: readonly Model[]): boolean => {
+    if (waiting.length === 0) return false;
+    const reached = closure(
+      waiting.flatMap((group) => group.members.map((member) => member.name)),
+      byName,
+    );
+    return members.every((member) => reached.has(member.name));
+  };
   for (const [key, members] of orderedGroups) {
     if (!members.some((member) => topLevel.has(member.name))) continue;
-    claim(bodyName(members[0], pinnedByKey.get(key)!, naming), key, members);
+    claim(ownName(key, members), key, members);
   }
   // Every (parent, field) that reaches a nested error-only model, read on
   // the models before the fold.
@@ -611,28 +712,65 @@ function fold(
       }
     }
   }
-  for (let progressed = true; progressed;) {
-    progressed = false;
-    for (const [key, members] of orderedGroups) {
-      if (canonical.has(key) || frozenOut(members)) continue;
-      const candidates = members
-        .flatMap((member) => parentsOf.get(member.name) ?? [])
-        .map(({ parent, field }) => {
-          const parentName = canonical.get(keys.of(parent.name));
-          return parentName === undefined ? undefined : nestedName(parentName, parent, field, members[0], naming);
-        })
-        .filter((candidate): candidate is string => candidate !== undefined)
-        .sort();
-      if (candidates.length === 0) continue;
-      claim(candidates[0], key, members);
-      progressed = true;
+  // Name each group a named group reaches, from that parent and field.
+  const nameNested = (): void => {
+    for (let progressed = true; progressed;) {
+      progressed = false;
+      for (const [key, members] of orderedGroups) {
+        if (canonical.has(key) || asked.has(key) || frozenOut(members)) continue;
+        const candidates = members
+          .flatMap((member) => parentsOf.get(member.name) ?? [])
+          .flatMap(({ parent, field }) => {
+            const parentName = canonical.get(keys.of(parent.name));
+            if (parentName === undefined) return [];
+            const named: Named = (on) => nestedName(parentName, parent, field, members[0], naming, on);
+            return [{ name: named(), named }];
+          })
+          .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        if (candidates.length === 0) continue;
+        claim(candidates[0].named, key, members);
+        progressed = true;
+      }
     }
-  }
+  };
   // A group nothing named reaches — only through a cycle among error bodies,
-  // or through a group left as it is — is named from its own fields.
-  for (const [key, members] of orderedGroups) {
-    if (!canonical.has(key) && !frozenOut(members)) {
-      claim(bodyName(members[0], pinnedByKey.get(key)!, naming), key, members);
+  // or through a group left as it is — is named from its own fields. One
+  // whose every body stands under a group that waits for its name waits
+  // with it (#792).
+  const nameRest = (): void => {
+    for (const [key, members] of orderedGroups) {
+      if (canonical.has(key) || asked.has(key) || frozenOut(members) || underWaiting(members)) continue;
+      claim(ownName(key, members), key, members);
+    }
+  };
+  nameNested();
+  nameRest();
+
+  // Every group has the name its fields and values give, or waits. Now
+  // each group that lost its name to bodies on other components takes the
+  // name that says what its bodies extend (#792): `ErrorBody` is the body
+  // on `PetError`, `ErrorBodyOnValidationError` the bodies on
+  // `ValidationError`. These names come after every other name, so no
+  // model loses its name to one. No enum does either: the names the enums
+  // ask for below are held meanwhile (`reserved`). A spelled name that
+  // anything holds leaves the group as the parser built it, and nothing is
+  // said: the two differ in the components they extend alone (#778), and
+  // the group was left so before it had such a name. The error bodies
+  // under a group named this way are named from it, as under any group,
+  // and are told as under any group when something holds their name. A
+  // group among them that loses to bodies on other components spells its
+  // own in turn.
+  if (waiting.length > 0 && seeds.size === 0) {
+    reserved = enumNamesToCome(orderedGroups, pinnedByKey, absorbed);
+    while (waiting.length > 0 && seeds.size === 0) {
+      for (const { named, key, members } of waiting.splice(0)) {
+        const name = named(extendingClause(keys.extended(members[0].name)));
+        if (holders.has(name) || reserved.has(name)) setAside(members);
+        else take(name, key, members);
+      }
+      if (seeds.size > 0) break;
+      nameNested();
+      nameRest();
     }
   }
   if (seeds.size > 0) return { models: input.models, frozen: frozenClosure(seeds, errorOnly, byName) };
@@ -705,6 +843,7 @@ function fold(
     }
   }
   if (seeds.size > 0) return { models: input.models, frozen: frozenClosure(seeds, errorOnly, byName) };
+
   for (const { name, field, deprecated } of deprecatedFolds) {
     warnDeprecatedFold(name, field, deprecated, `component schema "${name}"`);
   }
@@ -870,6 +1009,11 @@ const EACH_IN_ANY_ORDER: BasesSpelling = (bases) =>
 class ModelKeys {
   private readonly keys = new Map<BasesSpelling, Map<string, string>>();
   private readonly visiting = new Set<string>();
+  /** The error bodies each model's key spells (`shape`), directly under the model, as the key read them. */
+  private readonly nested = new Map<string, string[]>();
+  /** The answers of `extended`, and the bodies it is in the middle of. */
+  private readonly extensions = new Map<string, string[]>();
+  private readonly extending = new Set<string>();
 
   constructor(
     private readonly errorOnly: ReadonlySet<string>,
@@ -937,7 +1081,41 @@ class ModelKeys {
     return alike(THAT_SOME) && !alike(EACH_IN_ANY_ORDER);
   }
 
-  /** A model's key apart from the bases it names itself (`spelled`); those of an error body nested under it are spelled as `bases` spells them. */
+  /**
+   * The components the body `name` extends, as its key holds them (`of`):
+   * its own bases, in order, then those of every error body the key
+   * spells under it, at any depth. The nested bodies are read in the order
+   * of their keys. So the answer is the same for every body of a group,
+   * whichever operation declares it and in whichever order it lists its
+   * fields. `[ValidationError]` for `allOf: [{ $ref: ValidationError }, {
+   * properties: { code } }]`. `[PetError, Retryable]` for a body on
+   * `PetError` whose required `detail` extends `Retryable`. A cycle among
+   * error bodies ends at the body on the cycle. This is what a name spells
+   * for a group that loses its name to bodies on other components
+   * (`extendingClause`; #792).
+   */
+  extended(name: string): string[] {
+    const known = this.extensions.get(name);
+    if (known !== undefined) return known;
+    if (this.extending.has(name)) return [];
+    this.extending.add(name);
+    // The key records the error bodies it spells under the model (`shape`).
+    this.of(name);
+    const under = [...(this.nested.get(name) ?? [])]
+      .map((child) => ({ child, key: this.of(child) }))
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const components = [...basesOf(this.byName.get(name)!), ...under.flatMap(({ child }) => this.extended(child))];
+    this.extending.delete(name);
+    this.extensions.set(name, components);
+    return components;
+  }
+
+  /**
+   * A model's key apart from the bases it names itself (`spelled`); those
+   * of an error body nested under it are spelled as `bases` spells them.
+   * The error bodies the key spells directly under the model are recorded
+   * (`nested`), so that `extended` reads the places the key reads.
+   */
   private shape(name: string, bases: BasesSpelling): string {
     let keys = this.keys.get(bases);
     if (keys === undefined) this.keys.set(bases, (keys = new Map()));
@@ -946,24 +1124,26 @@ class ModelKeys {
     if (this.visiting.has(name)) return `cycle:${name}`;
     this.visiting.add(name);
     const model = this.byName.get(name)!;
+    const nested: string[] = [];
     // Each named field's name, requiredness, domain name and type: exactly
     // what `bodyName` spells, so two keys never ask for one name (#515).
     const fields = namedFields(model)
       .map(
         (field) =>
-          `${field.name}${field.required ? '!' : '?'}${field.domainName === undefined ? '' : `~${field.domainName}`}=${this.type(field.type, true, bases)}`,
+          `${field.name}${field.required ? '!' : '?'}${field.domainName === undefined ? '' : `~${field.domainName}`}=${this.type(field.type, true, bases, nested)}`,
       )
       .sort()
       .join('|');
     const own = stableJson({
       typeParams: model.typeParams,
       compositionKind: model.compositionKind,
-      variants: model.variants?.map((variant) => this.type(variant, false, bases)).sort(),
-      discriminator: model.discriminator && this.discriminator(model.discriminator, bases),
+      variants: model.variants?.map((variant) => this.type(variant, false, bases, nested)).sort(),
+      discriminator: model.discriminator && this.discriminator(model.discriminator, bases, nested),
     });
     const key = `${fields}#${own}`;
     this.visiting.delete(name);
     keys.set(name, key);
+    this.nested.set(name, nested);
     return key;
   }
 
@@ -977,9 +1157,10 @@ class ModelKeys {
    * values are read sorted (`sortedEnumValues`), as the name spells them,
    * so reordering its entries moves no body. A nested error body's bases
    * are spelled as `bases` spells them: in order, unless
-   * `differInComponentsAlone` asks.
+   * `differInComponentsAlone` asks. Each nested error body the type
+   * spells is added to `nested`, when the caller gives one (`shape`).
    */
-  type(type: TypeRef, direct: boolean, bases: BasesSpelling = EACH_IN_ORDER): string {
+  type(type: TypeRef, direct: boolean, bases: BasesSpelling = EACH_IN_ORDER, nested?: string[]): string {
     switch (type.kind) {
       case 'literal':
         return direct && typeof type.value === 'string' ? 'S' : `L${JSON.stringify(type.value)}`;
@@ -989,18 +1170,18 @@ class ModelKeys {
       case 'primitive':
         return direct && type.type === 'string' && !type.format ? 'S' : `P:${type.type}:${type.format ?? ''}`;
       case 'model':
-        return this.errorOnly.has(type.name) ? `M{${this.spelled(type.name, bases)}}` : `R:${type.name}`;
+        return this.reference(type.name, bases, nested);
       case 'array':
-        return `A[${this.type(type.items, false, bases)}]`;
+        return `A[${this.type(type.items, false, bases, nested)}]`;
       case 'nullable':
-        return `N(${this.type(type.inner, direct, bases)})`;
+        return `N(${this.type(type.inner, direct, bases, nested)})`;
       case 'union': {
-        const variants = type.variants.map((variant) => this.type(variant, false, bases)).sort();
-        const discriminator = type.discriminator ? this.discriminator(type.discriminator, bases) : '';
+        const variants = type.variants.map((variant) => this.type(variant, false, bases, nested)).sort();
+        const discriminator = type.discriminator ? this.discriminator(type.discriminator, bases, nested) : '';
         return `U${type.compositionKind ?? ''}${discriminator}(${variants.join(',')})`;
       }
       case 'map':
-        return `Map(${type.keyType ? this.type(type.keyType, false, bases) : ''};${this.type(type.valueType, false, bases)})`;
+        return `Map(${type.keyType ? this.type(type.keyType, false, bases, nested) : ''};${this.type(type.valueType, false, bases, nested)})`;
     }
   }
 
@@ -1008,14 +1189,23 @@ class ModelKeys {
   private discriminator(
     discriminator: { property: string; mapping: Record<string, string> },
     bases: BasesSpelling,
+    nested?: string[],
   ): string {
     const entries = Object.entries(discriminator.mapping)
-      .map(
-        ([value, target]) =>
-          `${value}=${this.errorOnly.has(target) ? `M{${this.spelled(target, bases)}}` : `R:${target}`}`,
-      )
+      .map(([value, target]) => `${value}=${this.reference(target, bases, nested)}`)
       .sort();
     return `@${discriminator.property}{${entries.join(',')}}`;
+  }
+
+  /**
+   * How a key spells a reference to the model `name`: an error body by its
+   * own key (`spelled`), any other model by its name. The one place where
+   * a key reads a nested error body, so `nested` holds each of them.
+   */
+  private reference(name: string, bases: BasesSpelling, nested?: string[]): string {
+    if (!this.errorOnly.has(name)) return `R:${name}`;
+    nested?.push(name);
+    return `M{${this.spelled(name, bases)}}`;
   }
 }
 
@@ -1414,8 +1604,13 @@ function isPlainString(field: Field): boolean {
  * `code` or `error` — plus `With` and the tokens of any further fields, a
  * nested body's own fields left out.
  */
-function bodyName(representative: Model, pinned: ReadonlyMap<string, PinnedValues>, naming: NamingContext): string {
-  if (representative.fields.length === 0) return `${ERROR_BODY_BASE}Empty`;
+function bodyName(
+  representative: Model,
+  pinned: ReadonlyMap<string, PinnedValues>,
+  naming: NamingContext,
+  on = '',
+): string {
+  if (representative.fields.length === 0) return `${ERROR_BODY_BASE}${on}Empty`;
   const read = namedFields(representative);
   const optional = !read[0].required;
   const fields = [...read].sort(byFieldName);
@@ -1430,9 +1625,9 @@ function bodyName(representative: Model, pinned: ReadonlyMap<string, PinnedValue
     .map((field) => fieldToken(field, single === undefined, naming, new Set([representative.name])));
   const suffix = extras.length === 0 ? '' : `With${extras.join('')}`;
   const without = !oauth && !names.has('message') ? WITHOUT_MESSAGE : '';
-  if (single === undefined) return `${base}${suffix}${without}`;
+  if (single === undefined) return `${base}${on}${suffix}${without}`;
   const field = ERROR_CODE_FIELDS.includes(single.field) ? '' : toPascalCase(single.field);
-  return `${toPascalCase(single.value)}${field}${base}${suffix}${without}`;
+  return `${toPascalCase(single.value)}${field}${base}${on}${suffix}${without}`;
 }
 
 /**
@@ -1590,7 +1785,14 @@ function nestedPrefix(item: Model, naming: NamingContext, visiting: ReadonlySet<
  * `ErrorBodyDetailWithReason` for `{ message, detail?: { reason } }` — so
  * two items under one optional field never ask for one name.
  */
-function nestedName(parentName: string, parent: Model, field: Field, item: Model, naming: NamingContext): string {
+function nestedName(
+  parentName: string,
+  parent: Model,
+  field: Field,
+  item: Model,
+  naming: NamingContext,
+  on = '',
+): string {
   const word = toPascalCase(field.name);
   const inArray = unwrapNullable(field.type).kind === 'array';
   const itemWord = inArray ? singularizeTrailingWord(word) : word;
@@ -1598,9 +1800,9 @@ function nestedName(parentName: string, parent: Model, field: Field, item: Model
     inArray && itemWord !== word && parentName.endsWith(word)
       ? `${parentName.slice(0, -word.length)}${itemWord}`
       : `${parentName}${itemWord}`;
-  if (namedFields(parent).includes(field)) return base;
+  if (namedFields(parent).includes(field)) return `${base}${on}`;
   const own = nestedPrefix(item, naming, new Set([parent.name]));
-  return own.length === 0 ? base : `${base}With${own}`;
+  return own.length === 0 ? `${base}${on}` : `${base}${on}With${own}`;
 }
 
 /**
@@ -2086,6 +2288,34 @@ function sortedEnumValues(values: readonly (string | number)[]): (string | numbe
     if (typeof b === 'number') return 1;
     return a < b ? -1 : a > b ? 1 : 0;
   });
+}
+
+/**
+ * Every name the shared enums of `groups` ask for (`fold`): `ErrorBodyCode`
+ * for a string field some group pins to two or more values, and
+ * `ErrorBodyStatus404Or410` for every other inline enum a field lists
+ * (`inlineEnumSets`). The fold holds these names while it gives the names
+ * that spell components, which come after every other name (#792). It may
+ * hold one more than the enums take: an enum the document shares, or the
+ * enum of a group a component takes later, asks for none.
+ */
+function enumNamesToCome(
+  groups: ReadonlyArray<readonly [string, Model[]]>,
+  pinnedByKey: ReadonlyMap<string, ReadonlyMap<string, PinnedValues>>,
+  absorbed: ReadonlySet<string>,
+): Set<string> {
+  const names = new Set<string>();
+  for (const [key] of groups) {
+    if (absorbed.has(key)) continue;
+    for (const [field, { values }] of pinnedByKey.get(key)!) {
+      if (values.size >= 2) names.add(`${ERROR_BODY_BASE}${toPascalCase(field)}`);
+    }
+  }
+  for (const [field, sets] of inlineEnumSets(groups, pinnedByKey, absorbed)) {
+    for (const { values } of sets.values())
+      names.add(`${ERROR_BODY_BASE}${enumValuesToken(toPascalCase(field), values)}`);
+  }
+  return names;
 }
 
 /** One value set an inline enum lists under a field, sorted (`sortedEnumValues`), and the groups whose field lists it. */
