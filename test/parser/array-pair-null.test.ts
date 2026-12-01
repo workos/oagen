@@ -1033,6 +1033,10 @@ describe('#770 a document that parsed still parses', () => {
     // `fails` is a document that failed before too. Every other row parsed before and parses now,
     // and differs from before only where it is `Tag[]` and was `Tag[] | null`: two arrays of which
     // one admits `null`.
+    // #769: a `$ref` to `true` or `false` written as a member beside the nullable array in an `allOf`
+    // (`allOf: [array, { $ref: Anything }]`) is the boolean written in its place, since the array member
+    // says what an instance is; at that one position the two stood on the `unknown` row, the reference
+    // the `allOf` was read as, and stand on the row of `true` and `false` now.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "the declaration:
         Tag[] / Tag[] | null / Tag[] | null: true, false, null, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to \`false\`
@@ -1070,9 +1074,9 @@ describe('#770 a document that parsed still parses', () => {
         Tag[] / Tag[] | null / unknown: \`{ type: "null" }\`, a \`$ref\` that is a number, a \`$ref\` to \`false\`, a \`$ref\` to \`true\`
         Tag[] / Tag[] | null / Self: a component that composes itself
       a member beside the nullable array in an \`allOf\`:
-        Tag[] / Tag[] | null / Tag[] | null: true, false, a number, a string, an empty list, a list of \`null\`, {}
+        Tag[] / Tag[] | null / Tag[] | null: true, false, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to \`false\`, a \`$ref\` to \`true\`
         fails / fails / fails: null, a \`$ref\` to nothing
-        Tag[] / Tag[] | null / unknown: \`{ type: "null" }\`, a \`$ref\` that is a number, a \`$ref\` to \`false\`, a \`$ref\` to \`true\`
+        Tag[] / Tag[] | null / unknown: \`{ type: "null" }\`, a \`$ref\` that is a number
         Tag[] / Tag[] | null / Self: a component that composes itself
       a union beside the array:
         fails / fails / fails: true, false, a number, a string, a list of \`null\`, {}, \`{ type: "null" }\`, a \`$ref\` to nothing, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to \`false\`, a \`$ref\` to \`true\`

@@ -595,7 +595,8 @@ function isEnumComponentSchema(schema: SchemaObject): boolean {
  * one it always was, as the same schema inline is.
  */
 function flaggedNullableUnionBranch(schema: SchemaObject): SchemaObject | undefined {
-  if (schema.nullable !== true || (schema.allOf !== undefined && allOfTypesSchema(schema.allOf))) return undefined;
+  if (schema.nullable !== true || (schema.allOf !== undefined && allOfTypesSchema(schema.allOf, schema)))
+    return undefined;
   if (besideUnionsCompose(schema)) return undefined;
   const variants = schema.oneOf ?? schema.anyOf;
   if (variants === undefined || variants.length !== 1 || isNullSchema(variants[0]!)) return undefined;
@@ -708,7 +709,7 @@ function enumNullVetoed(schema: SchemaObject): boolean {
  * and no `properties` of its own.
  */
 function isConstUnionEnumSchema(schema: SchemaObject): boolean {
-  if (schema.allOf !== undefined && allOfTypesSchema(schema.allOf)) return false;
+  if (schema.allOf !== undefined && allOfTypesSchema(schema.allOf, schema)) return false;
   if (Object.keys(schema.properties ?? {}).length > 0) return false;
   return constUnionEnumMembers(schema) !== null;
 }
@@ -1851,7 +1852,7 @@ export function nullableAxisBranch(schema: SchemaObject, variants: readonly Sche
   // one, where the description beside the `oneOf` gave `Pet`
   // always-applying and an alias of the array). The branch keeps the
   // wrapper's own keys, as it did: the members' are not carried onto it.
-  if (schema.allOf && allOfTypesSchema(schema.allOf)) return undefined;
+  if (schema.allOf && allOfTypesSchema(schema.allOf, schema)) return undefined;
   const nonNull = variants.filter((v) => !isNullSchema(v));
   if (nonNull.length !== 1) return undefined;
   if (nonNull.length === variants.length && !unionFlaggedNullable(schema)) return undefined;
@@ -2775,7 +2776,8 @@ function membersNullVote(schema: SchemaObject, path: Set<SchemaObject>): NullVot
  * or only annotates it (`saysWhatInstanceIs`; #731), of the schema the
  * `$ref` names and of what that schema composes, so the `$ref`s read as
  * the keywords in their place are the ones that have no vote on `null`,
- * or cast the veto of a `not` alone.
+ * or cast the veto of a `not` alone — and of the members written inline
+ * beside such a `$ref` (`allOfSaysWhatInstanceIs`; #769).
  */
 export function typesItself(schema: SchemaObject): boolean {
   const { allOf: _allOf, oneOf, anyOf, ...own } = schema;
@@ -4684,7 +4686,7 @@ export type InlineSchemaKind = 'ref' | 'allOf' | 'union' | 'const' | 'enum' | 'a
  */
 export function classifyInlineSchema(schema: SchemaObject): InlineSchemaKind {
   if (schema.$ref) return 'ref';
-  if (schema.allOf && allOfTypesSchema(schema.allOf)) return 'allOf';
+  if (schema.allOf && allOfTypesSchema(schema.allOf, schema)) return 'allOf';
   if (besideUnionsCompose(schema)) return 'allOf';
   const variants = schema.oneOf ?? schema.anyOf;
   if (variants && unionTypesSchema(variants)) return 'union';
@@ -4751,10 +4753,12 @@ const TYPING_KEYWORDS: readonly string[] = [
  * union of two or more alone, so `allOf: [{ oneOf: [{ $ref: Pet }] }, {
  * oneOf: [{ $ref: Owner }] }]` typed nothing and the schema was
  * `unknown`, where the same schema as a component was the model of `name`
- * and `ownerId`).
+ * and `ownerId`). `owner` is the schema the `allOf` is written on, handed
+ * on to that one reading of the members (`splicedAllOfMembers`), which
+ * asks it only whether the readers can read it as written.
  */
-function allOfTypesSchema(members: readonly SchemaObject[]): boolean {
-  members = splicedAllOfMembers(members).members;
+function allOfTypesSchema(members: readonly SchemaObject[], owner: SchemaObject | undefined): boolean {
+  members = splicedAllOfMembers(members, undefined, owner).members;
   if (members.some((member) => member.$ref !== undefined || declaresInlineProperties(member))) return true;
   return allOfTypingMember(members) !== undefined || members.some((member) => conjoinsObjectMember(member));
 }
@@ -4898,6 +4902,7 @@ function foldBesideAllOf(schema: SchemaObject): SchemaObject {
   if (kind !== 'allOf' && kind !== 'union') return folded;
   const { properties, required, ...rest } = folded;
   const own: SchemaObject = { type: 'object', properties, ...(required && required.length > 0 && { required }) };
+  besideAllOfMembers.add(own);
   // The fold stands for the schema it was spread from (`derivedCopy`), so a
   // reader that guards by identity reads it as that declaration.
   if (kind === 'allOf') return derivedCopy({ ...rest, allOf: [own, ...(folded.allOf ?? [])] }, folded);
@@ -4954,7 +4959,7 @@ function foldBesideAllOf(schema: SchemaObject): SchemaObject {
  */
 function foldSiblingUnions(schema: SchemaObject): SchemaObject {
   if (schema.$ref) return schema;
-  const typed = schema.allOf !== undefined && allOfTypesSchema(schema.allOf);
+  const typed = schema.allOf !== undefined && allOfTypesSchema(schema.allOf, schema);
   if (!typed && !besideUnionsCompose(schema)) return schema;
   const unions = besideUnionMembers(schema);
   if (unions.length === 0) return schema;
@@ -4993,9 +4998,35 @@ function besideUnionMembers(schema: SchemaObject): SchemaObject[] {
     const variants = schema[keyword];
     if (!variants || !unionTypesSchema(variants)) continue;
     const discriminator = members.length === 0 && schema.discriminator ? { discriminator: schema.discriminator } : {};
-    members.push({ [keyword]: variants, ...discriminator, ...flag });
+    const member: SchemaObject = { [keyword]: variants, ...discriminator, ...flag };
+    besideAllOfMembers.add(member);
+    members.push(member);
   }
   return members;
+}
+
+/**
+ * The members an `allOf` is read with that the document did not write in
+ * it: the schema's own `properties` (`foldBesideAllOf`) and each typing
+ * `oneOf`/`anyOf` it writes beside the `allOf` (`besideUnionMembers`),
+ * which the readers read as one more member. Kept by the member, which a
+ * fold makes afresh, so nothing is to forget per document.
+ */
+const besideAllOfMembers = new WeakSet<SchemaObject>();
+
+/**
+ * Whether `member` is one an `allOf` is read with for what the schema
+ * writes beside it — its own `properties`, a typing union
+ * (`foldSiblingProperties`, `besideUnionMembers`) — and no member the
+ * document writes in the `allOf`. For the one reader that asks the members
+ * as written whether one of them says what an instance is
+ * (`allOfSaysWhatInstanceIs`; workos/oagen#769): what the schema writes
+ * beside its `allOf` is not asked there, so `{ properties: { at }, allOf:
+ * [{ $ref: When }] }` and `{ oneOf: [...], allOf: [{ $ref: When }] }` are
+ * read as they were.
+ */
+export function isWrittenBesideAllOf(member: SchemaObject): boolean {
+  return isSchemaObject(member) && besideAllOfMembers.has(member);
 }
 
 /**
@@ -5093,7 +5124,7 @@ export function besideUnionsCompose(schema: SchemaObject): boolean {
   // A union of string consts is an enum, decided before any composition.
   if (constUnionEnumMembers(schema) !== null) return false;
   const unions = besideUnionMembers(schema);
-  return unions.length === 2 && allOfTypesSchema([...(schema.allOf ?? []), ...unions]);
+  return unions.length === 2 && allOfTypesSchema([...(schema.allOf ?? []), ...unions], schema);
 }
 
 /**
@@ -5189,7 +5220,9 @@ export function allOfComposesComponent(schema: SchemaObject): boolean {
   if (schema.$ref !== undefined) return true;
   // A typing union beside an `allOf` that only annotates or limits the
   // schema, with no properties of its own, is the named union (#613).
-  return allOfTypesSchema(schema.allOf) || hasFoldableProperties(schema) || besideUnionMembers(schema).length === 0;
+  return (
+    allOfTypesSchema(schema.allOf, schema) || hasFoldableProperties(schema) || besideUnionMembers(schema).length === 0
+  );
 }
 
 /**
@@ -5449,7 +5482,7 @@ export function warnOnUnreadUnion(
   parentModelName?: string,
 ): void {
   if (schema.$ref !== undefined || schema.oneOf === undefined || schema.anyOf === undefined) return;
-  if (schema.allOf !== undefined && allOfTypesSchema(schema.allOf)) return;
+  if (schema.allOf !== undefined && allOfTypesSchema(schema.allOf, schema)) return;
   if (besideUnionMembers(schema).length < 2 || besideUnionsCompose(schema)) return;
   if (reportedUnreadUnions.has(schema.anyOf)) return;
   reportedUnreadUnions.add(schema.anyOf);

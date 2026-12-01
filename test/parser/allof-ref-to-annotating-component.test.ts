@@ -997,17 +997,10 @@ describe('#731 an `allOf` member that is a `$ref` to a component that only annot
             schemas,
           ],
           ['beside an inline limit', { allOf: [ref('Limits'), { maxProperties: 5 }] }, schemas],
-          ['beside an inline `type`', { allOf: [Described, string] }, schemas],
           ['beside a `type` on the `allOf`', { type: 'string', allOf: [Described] }, schemas],
           ['under a union of one', { allOf: [{ oneOf: [Described] }] }, schemas],
           // Two are the model with no fields two `$ref`s were (#715).
           ['two such `$ref`s', { allOf: [Described, ref('Limits')] }, schemas],
-          // And beside an inline object it is the merge it was, the object's fields alone.
-          [
-            'beside an inline object',
-            { allOf: [Described, { type: 'object', properties: { extra: string } }] },
-            schemas,
-          ],
           ['the `$ref` itself', Described, schemas],
         ]),
       ).toMatchInlineSnapshot(`
@@ -1015,13 +1008,40 @@ describe('#731 an `allOf` member that is a `$ref` to a component that only annot
         beside an inline annotation: unknown <deprecated=true>
         beside a \`description\` of the field’s own: unknown <description="Documented.">
         beside an inline limit: unknown <constraints={"minProperties":1,"maxProperties":5}>
-        beside an inline \`type\`: unknown
         beside a \`type\` on the \`allOf\`: unknown
         under a union of one: (unknown)
         two such \`$ref\`s: PetOwner {  }
-        beside an inline object: PetOwner { extra? }
         the \`$ref\` itself: unknown <description="Any owner.">"
       `);
+      expect(warnings()).toEqual([]);
+    });
+
+    // workos/oagen#769. These two rows stood in the table above, pinned as `unknown` and `PetOwner { extra? }`
+    // with no text: only a `$ref` was asked whether it says what an instance is. A member written inline says so
+    // as a `$ref` to the same schema does, so the `$ref` beside it only annotates, and is read in place there too.
+    it('reads it in place beside an inline member that says what an instance is (#769)', async () => {
+      const schemas = { Limits: { minProperties: 1 } };
+      const rows = [
+        ['beside an inline `type`', string],
+        ['beside an inline object', { type: 'object', properties: { extra: string } }],
+      ] as const;
+      expect(
+        await table(
+          openapi,
+          rows.map(([label, member]): Row => [label, { allOf: [Described, member] }, schemas]),
+        ),
+      ).toMatchInlineSnapshot(`
+        "beside an inline \`type\`: string <description="Any owner.">
+        beside an inline object: PetOwner { extra? } "Any owner." <description="Any owner.">"
+      `);
+      // Each is one IR with the keywords written in the `$ref`'s place.
+      for (const [label, member] of rows) {
+        await expectOneIr(
+          ownerDoc(openapi, { allOf: [Described, member] }, schemas),
+          ownerDoc(openapi, { allOf: [text, member] }, schemas),
+          label,
+        );
+      }
       expect(warnings()).toEqual([]);
     });
 
@@ -1429,7 +1449,13 @@ describe('#731 an `allOf` member that is a `$ref` to a component that only annot
       // No member names a schema that says what an instance is: read as before.
       expect(read([at('Described')])).toBe('reference');
       expect(read([at('Described'), at('Named')])).toBe('merged');
-      expect(read([at('Described'), { type: 'string' }])).toBe('reference');
+      // An inline member says what an instance is as a `$ref` to one does (#769: this was `'reference'`, the
+      // `$ref` to `Described` typing the `allOf` as `unknown`).
+      expect(read([at('Described'), { type: 'string' }])).toBe('unwrapped');
+      expect(read([{ type: 'string' }, at('Described')])).toBe('unwrapped');
+      expect(read([at('Described'), at('Named'), { type: 'string' }])).toBe('unwrapped');
+      // What the schema writes beside its `allOf` is not asked: the reference, as before.
+      expect(read([at('Described')], { type: 'string' })).toBe('reference');
     });
 
     it('reads a `$ref` to a JSON Schema boolean as the boolean in its place', () => {
