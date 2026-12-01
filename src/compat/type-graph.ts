@@ -450,6 +450,11 @@ export interface RecordedMember {
   type: string;
   /** Whether a caller that builds the type may leave the member out. */
   optional: boolean;
+  /** The names the member's type text uses that the SDK declares itself and
+   *  the snapshot does not record, as the member's symbol lists them
+   *  (`CompatSymbol.localNames`) and as they stand there, whatever the key
+   *  holds. Undefined when the symbol has no such key. */
+  localNames?: unknown;
 }
 
 /**
@@ -566,7 +571,13 @@ function ownListedMembers(type: DeclaredType | undefined, typeName: string): Map
     }
     // A second symbol of a name (a snapshot put together by hand) adds
     // nothing, as a second type symbol does not.
-    if (!members.has(name)) members.set(name, { type: text, optional: member.optional });
+    if (!members.has(name)) {
+      members.set(name, {
+        type: text,
+        optional: member.optional,
+        ...(member.localNames !== undefined ? { localNames: member.localNames } : {}),
+      });
+    }
   }
   return members;
 }

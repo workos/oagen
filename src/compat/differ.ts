@@ -37,7 +37,12 @@ import {
 } from './type-graph.js';
 import type { DeclaredTypes } from './type-graph.js';
 import { acceptsEveryValue, keepsWhatWasRead, takesSuppliedValues } from './parameter-types.js';
-import type { ParameterTypeAcceptance, ParameterTypeContext, ReadTypeContext } from './parameter-types.js';
+import type {
+  LocalNamesOfBoth,
+  ParameterTypeAcceptance,
+  ParameterTypeContext,
+  ReadTypeContext,
+} from './parameter-types.js';
 
 export {
   specDerivedNames,
@@ -175,11 +180,27 @@ export function diffSnapshots(
     return handedTo.requiredMember(field) === undefined;
   };
 
+  // What the two sides of each retype list as the SDK's own names, for the
+  // passes that weigh the retype: the two parameters, or the two fields. A
+  // change names its callable by `fqName`, which every overload shares.
+  const retypedNames = new Map<ClassifiedChange, LocalNamesOfBoth>();
+
   // Compare each baseline symbol against candidate
   for (const baseSym of baseline.symbols) {
     if (isServiceWrapperConstructor(baseSym, serviceAccessors)) continue;
     const candSym = candById.get(baseSym.id) ?? candByFqName.get(baseSym.fqName);
-    changes.push(...classifySymbolChanges(baseSym, candSym, effectivePolicy, baseline.source.language));
+    const found = classifySymbolChanges(baseSym, candSym, effectivePolicy, baseline.source.language);
+    for (const change of found) {
+      if (change.category === 'parameter_type_narrowed') {
+        retypedNames.set(change, {
+          baseline: parameterLocalNames(baseSym, change.old),
+          candidate: parameterLocalNames(candSym, change.new),
+        });
+      } else if (change.category === 'field_type_changed') {
+        retypedNames.set(change, { baseline: baseSym.localNames, candidate: candSym?.localNames });
+      }
+    }
+    changes.push(...found);
     // Optional → required, on a type callers build. No other change of
     // optionality is reported on a line of its own, as before the snapshot
     // carried it.
@@ -229,7 +250,12 @@ export function diffSnapshots(
     if ((sym.kind === 'field' || sym.kind === 'property') && takenBy.member(sym) !== undefined)
       suppliedFields.add(sym.fqName);
   }
-  const supplied: SuppliedFields = { fields: suppliedFields, types: retypedTypes, verdicts: new Map() };
+  const supplied: SuppliedFields = {
+    fields: suppliedFields,
+    types: retypedTypes,
+    localNames: retypedNames,
+    verdicts: new Map(),
+  };
   // What a schema fork is weighed with on behalf of the code that reads the
   // value (see `forkKeepsWhatWasRead`). A field nothing reads is one callers
   // supply and nothing hands back to them, in any part of its type: the walk
@@ -317,7 +343,7 @@ export function diffSnapshots(
   // callers pass today. It reads the two type texts and what the snapshots
   // record about the types they name, and nothing of the renames above: a
   // parameter's old and new type are not a rename the other passes may use.
-  creditAcceptedParameterTypes(changes, retypedTypes);
+  creditAcceptedParameterTypes(changes, retypedTypes, retypedNames);
 
   return {
     changes,
@@ -388,8 +414,12 @@ interface SuppliedFields {
   /** What the two snapshots say of the types a retype names, and the rule
    *  the policy asks for. */
   types: ParameterTypeContext;
+  /** What the two fields of a retype list as the SDK's own names
+   *  (`localNames`), by the change that reports the retype. */
+  localNames: ReadonlyMap<ClassifiedChange, LocalNamesOfBoth>;
   /** The answer for each pair of type texts asked so far: a renamed type is
-   *  the type of many fields, and each is asked by two passes. */
+   *  the type of many fields, and each is asked by two passes. A pair read
+   *  with the names a field lists is that field's own, and is not kept. */
   verdicts: Map<string, boolean>;
 }
 
@@ -424,9 +454,18 @@ interface SuppliedFields {
  * A field callers only read is not asked (a field of a type no callable
  * takes, or of a part that leaves the field out: `Omit<Options, 'owner'>`),
  * and neither is a return.
+ *
+ * The two texts are read with the names each field lists as the SDK's own
+ * (`localNames`), as a parameter's are: in `owner: Local | Owner` retyped to
+ * `Local | OwnerWithCode`, an unexported `Local` that changed is not taken
+ * for one type because the other member was renamed.
  */
 function retypeTakesSuppliedValues(change: ClassifiedChange, supplied: SuppliedFields): boolean {
   if (change.category !== 'field_type_changed' || !supplied.fields.has(change.symbol)) return true;
+  const localNames = supplied.localNames.get(change);
+  if (localNames?.baseline !== undefined || localNames?.candidate !== undefined) {
+    return takesSuppliedValues(change.old.type, change.new.type, { ...supplied.types, localNames });
+  }
   const pair = JSON.stringify([change.old.type, change.new.type]);
   let verdict = supplied.verdicts.get(pair);
   if (verdict === undefined) {
@@ -1168,17 +1207,46 @@ function declaredSubtypeRemediation(position: 'Return type' | 'Field type', oldT
  * to an equivalent type does: code that names the old type explicitly keeps
  * compiling but may want the new one.
  *
+ * The two type texts are read with the names each parameter lists as the
+ * SDK's own (`localNames`): `T` is the callable's type parameter on one
+ * method and another's on the next, and neither is in a snapshot's
+ * declarations.
+ *
  * Mutates `changes` in place. A retype the snapshots cannot settle keeps its
  * severity.
  */
-function creditAcceptedParameterTypes(changes: ClassifiedChange[], context: ParameterTypeContext): void {
+function creditAcceptedParameterTypes(
+  changes: ClassifiedChange[],
+  context: ParameterTypeContext,
+  localNames: ReadonlyMap<ClassifiedChange, LocalNamesOfBoth>,
+): void {
   for (const change of changes) {
     if (change.category !== 'parameter_type_narrowed' || change.severity !== 'breaking') continue;
-    const accepted = acceptsEveryValue(change.old.type, change.new.type, context);
+    const accepted = acceptsEveryValue(change.old.type, change.new.type, {
+      ...context,
+      localNames: localNames.get(change),
+    });
     if (accepted === undefined) continue;
     change.severity = 'soft-risk';
     change.remediation ??= acceptedParameterTypeRemediation(change.old.type, change.new.type, accepted);
   }
+}
+
+/** `localNames` of the parameter one side of a `parameter_type_narrowed`
+ *  describes, by its name and its type text, as the key stands in the
+ *  snapshot; undefined when the callable has no such parameter or the
+ *  parameter no such key. Of two parameters under one name (a snapshot put
+ *  together by hand) the last is the one the classifier compares. */
+function parameterLocalNames(callable: CompatSymbol | undefined, described: Record<string, string>): unknown {
+  const parameters: unknown = callable?.parameters;
+  if (!Array.isArray(parameters)) return undefined;
+  for (let index = parameters.length - 1; index >= 0; index--) {
+    const parameter = parameters[index];
+    if (parameter?.publicName === described.parameter && parameter?.type?.name === described.type) {
+      return parameter.localNames;
+    }
+  }
+  return undefined;
 }
 
 function acceptedParameterTypeRemediation(oldText: string, newText: string, accepted: ParameterTypeAcceptance): string {

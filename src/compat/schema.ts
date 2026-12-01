@@ -16,6 +16,12 @@ import type { CompatSnapshot } from './ir.js';
  * `field` symbols a type alias's members are written as: the differ reads
  * each only where both snapshots record it, so a snapshot written without
  * them diffs as it did, against one written with them as well.
+ *
+ * `localNames` is optional too, and read where one snapshot has it: it says
+ * a name in a type text is the SDK's own, and a snapshot without it cannot
+ * show the name to be the same type. Two snapshots written without it diff
+ * as they did; one without it against one with it keeps a parameter retyped
+ * over such a name breaking.
  */
 export const COMPAT_SCHEMA_VERSION = '1';
 
