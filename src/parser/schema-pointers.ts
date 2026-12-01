@@ -55,6 +55,15 @@
  * way (`schemaAtPointer`); a pointer that lands on a `$ref` schema is typed
  * as that `$ref` is.
  *
+ * A pointer that lands on a schema written `true` leads to a schema
+ * (#788). `true` admits every instance, and the parser types it `unknown`
+ * at every place. The settle thus gives the site the type `unknown`. It
+ * does not walk the IR, and it reports nothing, at each keyword where the
+ * pointer can end (`pointerSteps` answers `LANDS_ON_TRUE`). Every reader
+ * that follows a `$ref` reads such a pointer as it reads a `$ref` to a
+ * component `Any: true` (`schemaAtPointer`). For a pointer, `false` is no
+ * schema, as before.
+ *
  * The limits are settled with the type (#545 review). A `$ref` to a
  * primitive or array component gives the site the component's limits
  * conjoined with what is written beside the reference (`schemaConstraints`),
@@ -136,6 +145,7 @@ import {
   isArrayPointerRef,
   isDeclaredProperty,
   isNullSchema,
+  isSchemaObject,
   modelReferenceIdentity,
   namedSchema,
   OWN_MODEL,
@@ -523,6 +533,71 @@ export interface PointerStep {
 }
 
 /**
+ * The answer of `pointerSteps` for a pointer that lands on `true` (#788).
+ * `true` is a schema: it admits every instance. Thus the pointer resolves.
+ * The settle gives the site the type `unknown`, the type of `true` written
+ * there and of a `$ref` to a component `Any: true`, and it reports nothing
+ * (`PointerResolver.resolve`). `true` is no Schema Object, so no step
+ * leads to it. A `PointerStep` leads to a schema that has keywords, and no
+ * reader of the steps gets a boolean.
+ */
+export interface PointerToTrue {
+  landsOn: true;
+}
+
+/** The one `PointerToTrue`. */
+export const LANDS_ON_TRUE: PointerToTrue = Object.freeze({ landsOn: true });
+
+/** `true` at a place where a schema goes, as `components/schemas` holds it for a component written `true`. */
+const TRUE_SCHEMA = true as unknown as SchemaObject;
+
+/**
+ * Whether the pointer `path` lands on `true` from `component` (#788).
+ * `schemaAtPointer` decides: it is the one walk for this question, and
+ * the readers that follow a `$ref` use it too. The keyword of the last
+ * step does not change the answer: `properties/<name>`, `items`,
+ * `additionalProperties`, an `allOf`, `oneOf` or `anyOf` member, `not`,
+ * `prefixItems/<n>`, a `$defs` entry. The steps before the last one do
+ * not change it either (`not/properties/<name>`, the `null` variant of a
+ * union, a pattern beside named properties). The parser types a schema
+ * written `true` as `unknown` at every place, so the IR has nothing to
+ * add.
+ *
+ * A pointer that ends at an `additionalProperties` lands on `true` also
+ * when the schema written there names `true` (`namedSchema`): a `$ref` to
+ * `Any: true`, an alias of it, a JSON Pointer to a different `true`. The
+ * walk reads that step by the schema it names (#767). Thus the two
+ * spellings end at one place, as they did when the two ended at no
+ * schema.
+ *
+ * Nothing else lands on `true`. `false` admits no instance, and the walk
+ * reads it as before: no schema, and no field for a property written
+ * `false` (#746). A value that is no schema (`null`, a number, a string,
+ * a list) is no schema here. A `true` that is no schema is not on the
+ * path: `nullable: true`, `const: true`, an `x-*` flag, a `default` or an
+ * `example` that holds one. Each token of the path must be a place where
+ * a schema stands. A pointer that continues below a `true` names nothing.
+ */
+function landsOnTrue(
+  component: SchemaObject,
+  path: readonly string[],
+  schemas: Record<string, SchemaObject> | undefined,
+): boolean {
+  if (path.length === 0) return false;
+  const landed: unknown = schemaAtPointer(component, path);
+  if (landed === true) return true;
+  if (path[path.length - 1] !== 'additionalProperties') return false;
+  // The last token is that keyword, and not a name below `properties` or
+  // `$defs`, only when the tokens before it lead to a Schema Object.
+  const owner: unknown = schemaAtPointer(component, path.slice(0, -1));
+  return (
+    isSchemaObject(owner) &&
+    Object.hasOwn(owner, 'additionalProperties') &&
+    namedSchema(owner.additionalProperties, schemas) === true
+  );
+}
+
+/**
  * The steps a pointer `path` makes from `component`, read from the document
  * alone, or the reason the parser types nothing at the end of it: the one
  * grammar the settle walks (`PointerResolver.resolve`, which then reads the
@@ -560,31 +635,53 @@ export interface PointerStep {
  *
  * An `additionalProperties` step is read by what the schema written there
  * names (`namedSchema`), as `extractModel` and `mapValueSchema` read it
- * (#767): a `$ref` to `true` leads to no schema, as `true` written there
- * leads to none, and a `$ref` to `{}` is read as `{}` is — beside named
- * properties the values are typed from no schema of the model, and in a
- * map they are `unknown` — so the pointer ends where the same pointer to
- * the inline spelling ends, with the same report. A `$ref` with a keyword
- * beside it, in an OAS 3.1 document, is a schema with a keyword
- * (`namedSchema`): the step stands, and the values are the reference's.
+ * (#767): a `$ref` to `true` is the `true` it names, and a `$ref` to `{}`
+ * is read as `{}` is — beside named properties the values are typed from
+ * no schema of the model, and in a map they are `unknown` — so the pointer
+ * ends where the same pointer to the inline spelling ends, with the same
+ * report. A `$ref` with a keyword beside it, in an OAS 3.1 document, is a
+ * schema with a keyword (`namedSchema`): the step stands, and the values
+ * are the reference's.
+ *
+ * A pointer that lands on `true` resolves (`landsOnTrue`; #788). `true`
+ * admits every instance, so the site is `unknown`, as `true` written
+ * there and a `$ref` to a component `Any: true` are. The settle reports
+ * nothing. The keyword where the pointer ends does not change this, and
+ * an `additionalProperties` that names `true` through a `$ref` resolves
+ * too. The answer is `LANDS_ON_TRUE`, with no step, because a step leads
+ * to a Schema Object. The settle types the site from that answer
+ * (`PointerResolver.resolve`). A reader that looks for the Schema Object
+ * where a pointer lands finds none (`pointerLanding`), as before, and the
+ * reader that types the landing in the place of the pointer gets `true`
+ * (`pointerReadThrough`). (Before, `schemaAtPointer` gave no
+ * schema for a boolean, and the settle reported `true` as a pointer that
+ * leads nowhere: `no schema at that pointer`.) `false` is still no schema
+ * here. A property written `false` is no field of the model, and `false`
+ * at a different place has no type, so the settle reports a pointer to
+ * it as before. A pointer that continues below a `true` leads to no
+ * schema.
  */
 export function pointerSteps(
   component: SchemaObject,
   path: readonly string[],
   schemas: Record<string, SchemaObject> | undefined,
-): PointerStep[] | { problem: string } {
+): PointerStep[] | PointerToTrue | { problem: string } {
+  if (landsOnTrue(component, path, schemas)) return LANDS_ON_TRUE;
   const steps: PointerStep[] = [];
   let node = component;
   for (let index = 0; index < path.length; index++) {
     const keyword = path[index]!;
     const name = KEYED_STEP_KEYWORDS.has(keyword) ? path[++index] : undefined;
     const next = schemaAtPointer(node, name === undefined ? [keyword] : [keyword, name]);
-    if (!next) return { problem: 'no schema at that pointer' };
+    if (!isSchemaObject(next)) return { problem: 'no schema at that pointer' };
     switch (keyword) {
       case 'properties':
         // A property written as a `$ref` that names `false` is the `false`
         // it names (`isDeclaredProperty`; #746): no schema, as the same
-        // `false` written in its place is none (`schemaAtPointer`).
+        // `false` written in its place is none (`schemaAtPointer`). A
+        // property written `true` does not come here. A pointer that ends
+        // at it lands on `true` (`landsOnTrue`), and a pointer that
+        // continues below it found no Schema Object above.
         if (!isDeclaredProperty(next, schemas)) return { problem: 'no schema at that pointer' };
         break;
       case 'items':
@@ -605,7 +702,9 @@ export function pointerSteps(
         // nor `true` gives the model a catch-all field, beside a pattern,
         // which then types the values, and for `true` in a map with no
         // pattern (#746, #767). No schema to read the values from, as the
-        // boolean written there is none.
+        // boolean written there is none: `false`, or a `true` below which
+        // the pointer continues. A pointer that ends here lands on `true`
+        // (`landsOnTrue`).
         const says = keyword === 'additionalProperties' ? namedSchema(next, schemas) : next;
         if (!(says && typeof says === 'object') && (named || represented !== next))
           return { problem: 'no schema at that pointer' };
@@ -691,7 +790,11 @@ function memberNotReadAs(
  * the settle will walk (`pointerSteps`) — or `undefined` when the settle
  * types nothing at the end of it: a `$ref` into another section, to a
  * component the document lacks, to no schema, or to a schema the parser
- * builds no type for at that place. The one read for every reader that
+ * builds no type for at that place. The answer is `undefined` also for a
+ * pointer that lands on `true` (#788), because `true` is no Schema
+ * Object. The settle gives that site the type `unknown`, so each reader
+ * answers as it does for a pointer where the settle types nothing. The
+ * one read for every reader that
  * must know what a pointer settles to before a body is typed
  * (`pointerTypesAsUnknown`, `pointerTypesAsArray`), so each counts a
  * pointer as typed exactly when the settle types it.
@@ -720,7 +823,11 @@ function pointerLanding(ref: string, schemas: Record<string, SchemaObject> | und
   const component = schemas && Object.hasOwn(schemas, key!) ? schemas[key!] : undefined;
   if (!component) return undefined;
   const steps = pointerSteps(component, path, schemas);
-  if ('problem' in steps) return undefined;
+  // A pointer that lands on `true` lands on no Schema Object (#788). The
+  // settle gives it the type `unknown`. Each reader thus answers as it
+  // does for a pointer where the settle types nothing: `unknown`, no
+  // array, no model.
+  if (!Array.isArray(steps)) return undefined;
   if (steps.length === 0) return component;
   const last = steps[steps.length - 1]!;
   if (last.keyword !== 'properties') return last.next;
@@ -742,7 +849,12 @@ function pointerLanding(ref: string, schemas: Record<string, SchemaObject> | und
  * the settle's own walk ends on a type built from, nullability and limits
  * included, and `undefined` wherever the document alone does not tell
  * which that is: such a pointer stays the reference it is and is settled,
- * and reported, as before.
+ * and reported, as before. For a pointer that lands on `true`, the answer
+ * is that `true` (#788): the settle gives the site the type of `true`,
+ * and the reader types `true` in the place of the pointer, as it does for
+ * a `$ref` to a component `Any: true`. Thus a property declared as two
+ * such pointers by two variants, or as one and as `{ $ref: Any }`, is one
+ * declaration.
  *
  * The settle walks the IR (`PointerResolver.resolve`): a `properties` step
  * reads the field of the model at hand, an `items` step the items of the
@@ -790,6 +902,11 @@ export function pointerReadThrough(
   const component = schemas && Object.hasOwn(schemas, key!) ? schemas[key!] : undefined;
   if (!component) return undefined;
   const steps = pointerSteps(component, path, schemas);
+  // A pointer that lands on `true` settles to the type of `true` (#788).
+  // The answer is that `true`, as it is for a `$ref` to a component
+  // written `true`: the settle does not read the IR for it, so the
+  // conditions below do not apply.
+  if ('landsOn' in steps) return TRUE_SCHEMA;
   if ('problem' in steps) return undefined;
   const name = resolveSchemaName(key!);
   if (Object.keys(schemas!).some((other) => other !== key && resolveSchemaName(other) === name)) return undefined;
@@ -838,7 +955,8 @@ const pointersBeingRead = new Set<string>();
  * (`referenceTypesAsUnknown`, choosing the primary response: a `200` body
  * pointing at an untyped schema loses to a typed `201`, as the same schema
  * written inline would). True when the pointer leads nowhere (into another
- * section, to a component the document lacks, to no schema) or to a schema
+ * section, to a component the document lacks, to no schema), lands on
+ * `true` (#788), or leads to a schema
  * the parser builds no type for at that place (`pointerLanding`), and
  * otherwise exactly when the schema it lands on is typed `unknown` where
  * it stands, read as a body written there is (`referenceTypesAsUnknown`:
@@ -1106,6 +1224,11 @@ class PointerResolver {
     if (!component) return fail(`no component schema "${key}"`);
     const steps = pointerSteps(component, path, this.schemas);
     if ('problem' in steps) return fail(steps.problem);
+    // The pointer lands on `true`, which admits every instance. The site
+    // is `unknown`, as `true` written there is, and there is nothing to
+    // report (#788: before, the settle reported a pointer that leads
+    // nowhere).
+    if ('landsOn' in steps) return UNKNOWN;
 
     // The reference being settled: a type reached on the way that is itself
     // pending is settled first, in place, so the walk reads what it names.

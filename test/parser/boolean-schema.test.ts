@@ -1286,14 +1286,14 @@ describe('#728 what stays as it was', () => {
   });
   const pet = (extra: Record<string, unknown>) => ({ type: 'object', properties: { name: string, ...extra } });
 
-  it('lands a JSON Pointer on no schema where it lands on a boolean: `unknown`, with the warning', async () => {
+  it('lands a JSON Pointer on `true` where it lands on `true`: `unknown`, with no warning (#788)', async () => {
     const pointer = (value: unknown) =>
       document({ Pet: pet({ metadata: value, again: { $ref: '#/components/schemas/Pet/properties/metadata' } }) });
     const reading = await read(pointer(true));
     expect(render(reading.spec)).toBe('Pet { name?: string, metadata?: unknown, again?: unknown }');
-    expect(reading.warnings).toEqual([
-      '[oagen] Warning: Unresolved schema $ref "#/components/schemas/Pet/properties/metadata" in Pet.again: no schema at that pointer — typing the site as unknown',
-    ]);
+    // #788: `true` is a schema, so the pointer resolves. It was reported as one that leads nowhere
+    // (`Unresolved schema $ref … no schema at that pointer`).
+    expect(reading.warnings).toEqual([]);
     // The same type as with `{}` there, which the pointer does land on.
     expect(render((await read(pointer({}))).spec)).toBe(render(reading.spec));
   });

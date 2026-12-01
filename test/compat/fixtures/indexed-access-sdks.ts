@@ -131,6 +131,8 @@ export const LIBRARY_GENERIC = 'a generic of a library over a type parameter (`P
 export const NOT_A_PARAMETER = 'the index is not a type parameter alone (`K & keyof Events`)';
 export const TYPE_ARGUMENT =
   'the type parameter is an argument of a generic the SDK declares, and a generic written with a local name is read without its arguments';
+export const NUMBER_NAME =
+  "an alias records a member by the type checker's name, which is the same for the string `'404'` and the number `404`";
 export const SHADOWED =
   'the text of the method lists the name as one of its own (a type parameter), so the name is not read as the type the snapshot declares';
 
@@ -466,6 +468,57 @@ export type Events% = { [E in 'created']: Models%['pet'] };
     types: 'export interface Events% { [key: string]: Pet% }\n',
     client: on("'other'"),
     caller: "client.on('other', (pet) => pet.name.length);",
+  }),
+  // A name that is a string under `keyof X & string`, whatever it starts with.
+  ...["'2fa.created'", "'-created'", "'[created]'", "'404'", "'1e3'", "'user.created'"].flatMap((key) => [
+    reported(`X an interface with the member ${key}, under keyof X & string`, {
+      types: `${TOMBSTONE}export interface Events% { ${key}: Pet%; removed: Tombstone% }\n`,
+      client: on('keyof Events% & string'),
+      caller: `client.on(${key}, (pet) => pet.name.length);`,
+    }),
+    key === "'404'"
+      ? missed(`X an alias with the member ${key}, under keyof X & string`, NUMBER_NAME, {
+          types: `${TOMBSTONE}export type Events% = { ${key}: Pet%; removed: Tombstone% };\n`,
+          client: on('keyof Events% & string'),
+          caller: `client.on(${key}, (pet) => pet.name.length);`,
+        })
+      : reported(`X an alias with the member ${key}, under Extract<keyof X, string>`, {
+          types: `${TOMBSTONE}export type Events% = { ${key}: Pet%; removed: Tombstone% };\n`,
+          client: on('Extract<keyof Events%, string>'),
+          caller: `client.on(${key}, (pet) => pet.name.length);`,
+        }),
+  ]),
+  // A name that is a number, in any form: no string key selects the member.
+  ...['404', '1e3', '0x10', '[-1]', '[FIRST%]'].flatMap((key) => [
+    silent(`X an interface with the member ${key}, a number, under keyof X & string`, {
+      types: `${TOMBSTONE}export declare const FIRST%: 0;\nexport interface Events% { ${key}: Pet%; removed: Tombstone% }\n`,
+      client: on('keyof Events% & string'),
+      caller: GONE,
+      single: "'removed'",
+    }),
+    silent(`X an alias with the member ${key}, a number, under keyof X & string`, {
+      types: `${TOMBSTONE}export declare const FIRST%: 0;\nexport type Events% = { ${key}: Pet%; removed: Tombstone% };\n`,
+      client: on('keyof Events% & string'),
+      caller: GONE,
+      single: "'removed'",
+    }),
+  ]),
+  reported('X with a computed member that is a string constant, under keyof X & string', {
+    types: `${TOMBSTONE}export declare const CREATED%: 'created';\nexport interface Events% { [CREATED%]: Pet%; removed: Tombstone% }\n`,
+    client: on('keyof Events% & string'),
+    caller: READ,
+  }),
+  reported('X with an index signature over a pattern of strings, under keyof X & string', {
+    types: 'export interface Events% { [key: `on${string}`]: Pet% }\n',
+    client: on('keyof Events% & string'),
+    caller: "client.on('onCreated', (pet) => pet.name.length);",
+    single: "'onCreated'",
+  }),
+  silent('X with an index signature over symbols and a named member, under keyof X & string', {
+    types: `${TOMBSTONE}export interface Events% { [key: symbol]: Pet%; removed: Tombstone% }\n`,
+    client: on('keyof Events% & string'),
+    caller: GONE,
+    single: "'removed'",
   }),
   reported('X with a method', {
     types: 'export interface Events% { latest(): Pet% }\n',
@@ -854,7 +907,7 @@ const GENERICS = `export interface Page%<T> { data: T[]; next: () => Promise<Pag
 export interface Sink%<T> { accept: (value: T) => void }
 export interface Cell%<T> { value: T; set: (value: T) => void }
 export interface Emitter%<T> { on: (listener: (event: T) => void) => void }
-export interface Draft%<T> { value: Partial<T> }
+export interface Sketch%<T> { value: Partial<T> }
 export type Handler%<T> = (event: T) => void;
 export type Maker%<T> = () => T;
 export type Maybe%<T> = T | null;
@@ -915,7 +968,7 @@ export const WRITTEN: [name: string, write: (type: string) => string][] = [
   ['Sink<T>', (type) => `Sink%<${type}>`],
   ['Cell<T>', (type) => `Cell%<${type}>`],
   ['Emitter<T>', (type) => `Emitter%<${type}>`],
-  ['Draft<T>', (type) => `Draft%<${type}>`],
+  ['Sketch<T>', (type) => `Sketch%<${type}>`],
   ['Handler<T>', (type) => `Handler%<${type}>`],
   ['Maker<T>', (type) => `Maker%<${type}>`],
   ['Maybe<T>', (type) => `Maybe%<${type}>`],

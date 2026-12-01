@@ -137,9 +137,12 @@ describe('#539 schema $ref reading', () => {
       expect(schemaAtPointer(Pet, ['allOf', 'first'])).toBeUndefined();
     });
 
-    it('lands on no schema for a boolean schema', () => {
+    it('lands on `true` for a schema written `true`, and on no schema for `false` (#788)', () => {
+      // #788: `true` is a schema, and a pointer to it lands on it (it was answered as no schema).
       const open: SchemaObject = { type: 'object', additionalProperties: true };
-      expect(schemaAtPointer(open, ['additionalProperties'])).toBeUndefined();
+      expect(schemaAtPointer(open, ['additionalProperties'])).toBe(true);
+      const closed: SchemaObject = { type: 'object', additionalProperties: false };
+      expect(schemaAtPointer(closed, ['additionalProperties'])).toBeUndefined();
     });
   });
 });

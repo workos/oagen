@@ -890,10 +890,13 @@ describe('#770 pairs the fix does not move', () => {
 
   it('a declaration the predicate reads apart from the type builder rejects `null`, as in a pair of objects', async () => {
     // `schemaAdmitsNull` reads a `type` that names no `null` as rejecting it, whatever the schema
-    // composes, and `nullable` only when it is `true`. The type builder types each of these two
-    // declarations nullable when it stands alone; in a pair it rejects `null`, for two arrays as for
-    // two objects. Two maps keep the first declaration itself where the second adds nothing to it,
-    // so their answer turns on the member order (as before; not this issue's).
+    // composes, and `nullable` only when it is `true`. The type builder reads the first of these two
+    // declarations the same way when it stands alone (#785: it typed it nullable there, so the four
+    // cells of its array and its object differed, and `oagen diff` between the first two exited 2),
+    // and still types the second nullable alone, by its flag; in a pair that one rejects `null`, for
+    // two arrays as for two objects. Two maps keep the first declaration itself where the second adds
+    // nothing to it, so the second spelling's answer turns on the member order (as before; not this
+    // issue's).
     const odd: Record<string, Spelling> = {
       'a `type` beside an `allOf` of the type list': (schema) => ({ type: schema.type, ...all(typeList(schema)) }),
       '`nullable: "yes"`': (schema) => ({ ...schema, nullable: 'yes' }),
@@ -914,9 +917,9 @@ describe('#770 pairs the fix does not move', () => {
     }
     // Each line: alone / twice / before a nullable declaration / after one.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
-      "a \`type\` beside an \`allOf\` of the type list, array: Tag[] | null / Tag[] / Tag[] / Tag[]
-      a \`type\` beside an \`allOf\` of the type list, object: PetOutputTags | null / PetOutputTags / PetOutputTags / PetOutputTags
-      a \`type\` beside an \`allOf\` of the type list, map: Record<string, Tag> | null / Record<string, Tag> | null / Record<string, Tag> | null / Record<string, Tag>
+      "a \`type\` beside an \`allOf\` of the type list, array: Tag[] / Tag[] / Tag[] / Tag[]
+      a \`type\` beside an \`allOf\` of the type list, object: PetOutputTags / PetOutputTags / PetOutputTags / PetOutputTags
+      a \`type\` beside an \`allOf\` of the type list, map: Record<string, Tag> / Record<string, Tag> / Record<string, Tag> / Record<string, Tag>
       \`nullable: "yes"\`, array: Tag[] | null / Tag[] / Tag[] / Tag[]
       \`nullable: "yes"\`, object: PetOutputTags | null / PetOutputTags / PetOutputTags / PetOutputTags
       \`nullable: "yes"\`, map: Record<string, Tag> | null / Record<string, Tag> | null / Record<string, Tag> | null / Record<string, Tag>"
