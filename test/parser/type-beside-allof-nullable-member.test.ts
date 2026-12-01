@@ -1540,4 +1540,47 @@ describe('#785 every document that parsed before parses still', () => {
       }
     `);
   });
+
+  it('a wrapper the readers splice open around a `$ref` that reaches the wrapper’s own component again', async () => {
+    // The walk that finds the wrapper around the `$ref` follows no `$ref`, so a component that composes
+    // itself, outright or through another, ends it. The three rows of such components parsed before
+    // and have the type they had: such a component admits no `null` through the loop.
+    const beside = { type: ['object', 'null'] };
+    const wrapped = (name: string) => ({ allOf: [{ type: 'object', allOf: [ref(name)] }, beside] });
+    const spec = await parse({
+      openapi: '3.1.0',
+      info,
+      paths: { '/pets': { get: { operationId: 'listPets', responses: ok(ref('Pet')) } } },
+      components: {
+        schemas: {
+          Owner: { type: ['object', 'null'], properties: { name: string } },
+          Loop: { type: 'object', allOf: [ref('Loop')] },
+          Chain: { type: 'object', allOf: [ref('Chain'), ref('Owner')] },
+          First: { allOf: [ref('Second')] },
+          Second: { type: 'object', allOf: [ref('First')] },
+          Pet: {
+            type: 'object',
+            properties: {
+              loop: wrapped('Loop'),
+              chain: wrapped('Chain'),
+              mutual: wrapped('First'),
+              // The control: the same wrapper around a nullable component that reaches nothing again.
+              owner: wrapped('Owner'),
+              bare: { allOf: [ref('Owner'), beside] },
+            },
+          },
+        },
+      },
+    });
+    expect(Object.fromEntries(modelOf(spec, 'Pet')!.fields.map((f) => [f.name, typeOf(f.type)])))
+      .toMatchInlineSnapshot(`
+      {
+        "bare": "Owner | null",
+        "chain": "Chain",
+        "loop": "Loop",
+        "mutual": "First",
+        "owner": "Owner",
+      }
+    `);
+  });
 });
