@@ -1432,14 +1432,17 @@ describe('#744 a document that parsed still parses', () => {
       }
       lines.push(`${position}:`, ...[...outcomes].map(([outcome, among]) => `  ${outcome}: ${among.join(', ')}`));
     }
+    // #767: `additionalProperties` written as a `$ref` to a boolean schema (`Anything: true`) is the `true` it
+    // names, so the first map declares no values and takes the second map's, `map<Tag>`, as `true` written
+    // there does. It was `map<unknown>`: the `$ref` declared first stood as the values.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "the declaration:
         map<Tag>: true, false, null, a number, a string, an empty list, a list of \`null\`, {}
         unknown: a \`$ref\` that is a number, a \`$ref\` to a boolean schema
         LoopA: a component that composes itself
       \`additionalProperties\`:
-        map<Tag>: true, false, a number, a string, an empty list, a list of \`null\`, {}
-        map<unknown>: null, a \`$ref\` that is a number, a \`$ref\` to a boolean schema
+        map<Tag>: true, false, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to a boolean schema
+        map<unknown>: null, a \`$ref\` that is a number
         map<PetOutputTags>: a component that composes itself
       \`patternProperties\`:
         map<unknown>: true, false, null, a number, a string, an empty list, a list of \`null\`
