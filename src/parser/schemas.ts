@@ -2013,10 +2013,14 @@ export function unwrapCollapsedWrappers(schema: SchemaObject): SchemaObject {
  * is the component's to answer for and not followed here: the reference
  * carries the component's own wrapper (`componentTypeRef`).
  * The one test for the places the response path builds a TypeRef itself —
- * an array, a merged model (`nullableIf`) — or merges two array
- * declarations (`combineDeclarations`), which find the array through the
- * same wrappers (`arraySchemaOf`), and for a component whose model carries
- * no wrapper of its own (`isNullableModelComponentEntry`).
+ * an array, a merged model (`nullableIf`) — which find the array through
+ * the same wrappers (`arraySchemaOf`), and for a component whose model
+ * carries no wrapper of its own (`isNullableModelComponentEntry`). Whether
+ * the conjunction of two declarations of one property admits `null` is
+ * not settled by this test: it does when both declarations admit it
+ * (`schemaAdmitsNull`), two arrays as two objects and two maps
+ * (`conjoinTypedDeclarations`; #770), and the array it writes is then read
+ * here by the `type` it carries.
  */
 export function declaresNull(schema: SchemaObject): boolean {
   if (wrapsOwnType(schema)) return true;
