@@ -1637,14 +1637,36 @@ export interface DiffApprovalRecord {
    */
   approved?: boolean;
   /**
-   * The version of the old document the entry applies to: `DiffReport.oldVersion`,
-   * the document's `info.version`, compared as written. An entry whose
-   * version is not that of the document approves nothing, so the run fails
-   * until the entry is removed.
+   * The version of the old document the entry applies to: the value the
+   * report prints as `oldVersion`, the document's `info.version`, compared
+   * as written. That value is a string, or a number when the document
+   * writes its version as a YAML number (`version: 1.0` is `1`). An entry
+   * whose version is not that of the document approves nothing, so the run
+   * fails until the entry is removed.
    */
-  oldVersion?: string;
+  oldVersion?: string | number;
   /** The version of the new document the entry applies to (`DiffReport.newVersion`), as `oldVersion`. */
-  newVersion?: string;
+  newVersion?: string | number;
+}
+
+/**
+ * How many changes of the report an entry names, or how many entries of a
+ * list a nested entry names, when more than one carries its kind and keys.
+ * The default is 1.
+ *
+ * Almost each name stands for one thing, and `count` is absent. Two
+ * changes share their kind and keys only when a document declares one
+ * server URL template two times (`server-removed`, `server-modified`). Two
+ * entries of a list share theirs when the report cannot tell them apart by
+ * name: two `string` variants of one union that each have other limits
+ * (`variant-constraints-changed`, `variant: 'string'`). The report then
+ * prints `count: 2` in `approval.entry` or in the part, and an entry must
+ * give the same number. An entry for one thus does not accept a second
+ * one of the same name that a later document adds: the count is then
+ * another, and the entry approves nothing.
+ */
+export interface DiffApprovalCount {
+  count?: number;
 }
 
 /**
@@ -1653,29 +1675,31 @@ export interface DiffApprovalRecord {
  * as the report spells them, and optionally the parts of the change the
  * entry accepts.
  *
- * Matching is exact. A string is compared as written, with no pattern, no
+ * Matching is exact. A value is compared as written, with no pattern, no
  * wildcard and no case folding, and a key the change does not carry must
- * be absent from the entry. One entry thus names one change. The report
- * can carry two changes that share kind and keys only for a server URL
- * template a document declares twice (`server-removed`, `server-modified`);
- * an entry covers each of them.
+ * be absent from the entry. One entry thus names one change; where the
+ * report has two changes of one kind and one set of keys, the entry names
+ * them with `count` (`DiffApprovalCount`).
  *
  * An entry that names no part covers every part of its change that breaks.
  * An entry that names parts covers those parts only: a flag (`{
  * responseStatusCodeChanged: true }`), or an entry of a list named by its
  * own `kind` and name keys (`{ paramChanges: [{ kind: 'param-removed',
- * paramName: 'limit', paramLocation: 'query' }] }`). A nested entry covers
- * each entry of the list that carries its kind and keys. A change is
- * approved only when an active entry covers each part of it that breaks,
- * so an entry for a status code move does not accept a parameter removed
- * later on the same operation. Each part an active entry names must cover
- * a part that breaks in this report; if not, the run fails.
+ * paramName: 'limit', paramLocation: 'query' }] }`), with a `count` when
+ * the list has more than one such entry that breaks. A change is approved
+ * only when an active entry covers each part of it that breaks, so an
+ * entry for a status code move does not accept a parameter removed later
+ * on the same operation. Each part an active entry names must cover a part
+ * that breaks in this report; if not, the run fails.
  *
  * A kind the differ always classifies as `additive` has no entry type, and
  * a key or a part that is not known for the kind is an error: a typo never
- * widens an approval.
+ * widens an approval. So is a key set to `undefined`: a value computed
+ * from nothing must not read as a key left out. A nested entry of a kind
+ * that never breaks (`field-deprecated-changed`) is not an error of its
+ * shape; it covers nothing, so the run fails for it.
  */
-export type DiffApproval = DiffApprovalRecord & DiffApprovalTarget;
+export type DiffApproval = DiffApprovalRecord & DiffApprovalCount & DiffApprovalTarget;
 
 /** The change a `DiffApproval` names, and the parts of it the entry accepts. */
 export type DiffApprovalTarget =
@@ -1767,27 +1791,37 @@ export interface ServerModifiedParts {
 }
 
 /** A `fieldChanges` or `envelopeFieldChanges` entry, named by its kind and field. */
-export type FieldChangeApproval = Pick<FieldChange, 'kind' | 'fieldName'>;
-/** A `variantChanges` entry, named by its kind and its `variant` label. */
-export type VariantChangeApproval = Pick<VariantChange, 'kind' | 'variant'>;
+export type FieldChangeApproval = Pick<FieldChange, 'kind' | 'fieldName'> & DiffApprovalCount;
+/**
+ * A `variantChanges` entry, named by its kind and its `variant` label. Two
+ * variants can carry one label (two `string` variants, the literals `1`
+ * and `'1'`); `count` then says how many the entry names.
+ */
+export type VariantChangeApproval = Pick<VariantChange, 'kind' | 'variant'> & DiffApprovalCount;
 /** A `valueChanges` entry, named by its kind and value name. */
-export type EnumValueChangeApproval = Pick<EnumValueChange, 'kind' | 'valueName'>;
+export type EnumValueChangeApproval = Pick<EnumValueChange, 'kind' | 'valueName'> & DiffApprovalCount;
 /** A `paramChanges` entry, named by its kind, name and location together. */
-export type ParamChangeApproval = Required<Pick<ParamChange, 'kind' | 'paramName' | 'paramLocation'>>;
+export type ParamChangeApproval = Required<Pick<ParamChange, 'kind' | 'paramName' | 'paramLocation'>> &
+  DiffApprovalCount;
 /** A `responseHeaderChanges` entry, named by its kind, header and response entry (`statusCode` or `fallback`). */
 export type ResponseHeaderChangeApproval = Pick<
   ResponseHeaderChange,
   'kind' | 'headerName' | 'statusCode' | 'fallback'
->;
+> &
+  DiffApprovalCount;
 /** A `responseContentTypeChanges` entry, named by its response entry (`statusCode` or `fallback`). */
-export type ResponseContentTypesChangeApproval = Pick<ResponseContentTypesChange, 'statusCode' | 'fallback'>;
+export type ResponseContentTypesChangeApproval = Pick<ResponseContentTypesChange, 'statusCode' | 'fallback'> &
+  DiffApprovalCount;
 /** A `variableChanges` entry, named by its kind and variable, and by its `value` when the kind carries one. */
-export type ServerVariableChangeApproval = Pick<ServerVariableChange, 'kind' | 'variableName' | 'value'>;
+export type ServerVariableChangeApproval = Pick<ServerVariableChange, 'kind' | 'variableName' | 'value'> &
+  DiffApprovalCount;
 /** A `serverChanges` entry of an operation, named and narrowed as the document-level change of its kind is. */
-export type ServerChangeApproval =
-  | { kind: 'base-url-changed' }
-  | { kind: 'server-removed'; url: string }
-  | ({ kind: 'server-modified'; url: string } & ServerModifiedParts);
+export type ServerChangeApproval = DiffApprovalCount &
+  (
+    | { kind: 'base-url-changed' }
+    | { kind: 'server-removed'; url: string }
+    | ({ kind: 'server-modified'; url: string } & ServerModifiedParts)
+  );
 
 /**
  * What `diffSpecs` returns when `diff.allow` is given (#754): the report,
@@ -1817,9 +1851,16 @@ export interface ChangeApproval {
   /**
    * The `kind` of the change and the keys that name it: the start of an
    * entry for this change. Add a `reason` to approve the change as a whole.
+   * It has a `count` when the report has more than one breaking change of
+   * this kind and these keys; each of them then prints the same `approval`,
+   * with the parts of them all, and one entry approves them together.
    */
   entry: Record<string, unknown>;
-  /** Each part of the change that breaks, one time each. Never empty. */
+  /**
+   * Each part of the change that breaks, by its name, one time each. Never
+   * empty. A name that stands for more than one entry of a list has a
+   * `count`.
+   */
   parts: BreakingPartApproval[];
 }
 

@@ -90,10 +90,15 @@ const models: Model[] = [
   { name: 'Circle', fields: [{ name: 'type', type: string, required: true }] },
   { name: 'Square', fields: [{ name: 'type', type: string, required: true }] },
   {
-    // A union a request sends, with a variant that carries a limit.
+    // A union a request sends, with two variants that carry one label
+    // (`string`) and each a limit of its own.
     name: 'PetRef',
     fields: [],
-    variants: [{ kind: 'primitive', type: 'string', constraints: { maxLength: 20 } }, integer],
+    variants: [
+      { kind: 'primitive', type: 'string', constraints: { maxLength: 20 } },
+      integer,
+      { kind: 'primitive', type: 'string', constraints: { pattern: '^ref_' } },
+    ],
     compositionKind: 'anyOf',
   },
   {
@@ -483,6 +488,16 @@ export const MUTATIONS: Mutation[] = [
       void (mod(spec, 'PetRef').variants![0] = { kind: 'primitive', type: 'string', constraints: { maxLength: 5 } }),
   },
 
+  {
+    name: 'second variant of the same label limited',
+    apply: (spec) =>
+      void (mod(spec, 'PetRef').variants![2] = {
+        kind: 'primitive',
+        type: 'string',
+        constraints: { pattern: '^ref_[a-z]+$' },
+      }),
+  },
+
   // Enums.
   { name: 'enum value removed', apply: (spec) => void spec.enums[1].values.pop() },
   { name: 'enum value changed', apply: (spec) => void (spec.enums[1].values[0].value = 'ascending') },
@@ -701,6 +716,13 @@ export function matrixPairs(combined = 250): MatrixPair[] {
     name: 'server declared twice → both moved',
     oldSpec: mutated(byName('server declared twice')),
     newSpec: mutated(byName('server declared twice, both moved')),
+  });
+  // Two entries of one list that carry one kind and one set of keys: the two
+  // `string` variants of `PetRef`, each with a tightened limit.
+  pairs.push({
+    name: 'base → two variants of one label limited',
+    oldSpec: baseSpec(),
+    newSpec: mutated(byName('variant limit tightened'), byName('second variant of the same label limited')),
   });
   const random = seeded(754);
   const pick = (): Mutation => MUTATIONS[Math.floor(random() * MUTATIONS.length)];

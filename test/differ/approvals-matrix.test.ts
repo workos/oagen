@@ -223,24 +223,67 @@ describe('diff approvals — generated table', () => {
     }
   });
 
-  it('has two changes that share kind and keys for a server template declared twice, and one entry covers both', () => {
-    const row = rows.find((candidate) => candidate.name === 'server declared twice → both moved')!;
-    const modified = row.open.changes.filter((change) => change.kind === 'server-modified');
-    expect(modified.map((change) => change.approval?.entry)).toEqual([
-      { kind: 'server-modified', url: 'https://{shard}.example.net' },
-      { kind: 'server-modified', url: 'https://{shard}.example.net' },
-    ]);
-    const entries = entryPerPart(row.open);
-    expect(entries).toEqual([
+  it('names two entries of one list that share kind and keys with their count', () => {
+    const row = rows.find((candidate) => candidate.name === 'base → two variants of one label limited')!;
+    expect(row.open.changes.map((change) => change.approval)).toEqual([
       {
-        kind: 'server-modified',
-        url: 'https://{shard}.example.net',
-        variableChanges: [{ kind: 'variable-default-changed', variableName: 'shard' }],
-        reason: 'Accepted for this test.',
+        approved: false,
+        entry: { kind: 'model-modified', name: 'PetRef' },
+        parts: [
+          {
+            part: { variantChanges: [{ kind: 'variant-constraints-changed', variant: 'string', count: 2 }] },
+            approved: false,
+            approvedBy: [],
+          },
+        ],
       },
     ]);
-    const all = run(row, entries);
+    // Each of the two alone has no count.
+    for (const name of ['base → variant limit tightened', 'base → second variant of the same label limited']) {
+      const alone = rows.find((candidate) => candidate.name === name)!;
+      expect(alone.open.changes[0].approval?.parts.map(({ part }) => part)).toEqual([
+        { variantChanges: [{ kind: 'variant-constraints-changed', variant: 'string' }] },
+      ]);
+    }
+  });
+
+  it('names two changes that share kind and keys, for a server template declared twice, with their count', () => {
+    const row = rows.find((candidate) => candidate.name === 'server declared twice → both moved')!;
+    const modified = row.open.changes.filter((change) => change.kind === 'server-modified');
+    // Each of the two prints the same approval: the name stands for both.
+    const approval = {
+      approved: false,
+      entry: { kind: 'server-modified', url: 'https://{shard}.example.net', count: 2 },
+      parts: [
+        {
+          part: { variableChanges: [{ kind: 'variable-default-changed', variableName: 'shard', count: 2 }] },
+          approved: false,
+          approvedBy: [],
+        },
+      ],
+    };
+    expect(modified.map((change) => change.approval)).toEqual([approval, approval]);
+    const entry = { ...approval.entry, ...approval.parts[0].part, reason: 'Accepted for this test.' };
+    expect(entryPerPart(row.open)).toEqual([entry]);
+    const all = run(row, [entry]);
     expect(all.changes.filter((change) => change.approval?.approved)).toHaveLength(2);
+    expect(all.summary).toMatchObject({ breaking: 2, approvedBreaking: 2, unapprovedBreaking: 0 });
     expect(diffApprovalsFail(all)).toBe(false);
+
+    // An entry for one such change, or for one such variable change, names
+    // another number of things, so it approves nothing.
+    const { count: _count, ...one } = entry;
+    const single = run(row, [one]);
+    expect(single.summary.unapprovedBreaking).toBe(2);
+    expect(single.approvals.unmatched.map(({ why }) => why)).toEqual([
+      'The report has 2 such breaking changes; the entry names 1.',
+    ]);
+    const below = run(row, [
+      { ...entry, variableChanges: [{ kind: 'variable-default-changed', variableName: 'shard' }] },
+    ]);
+    expect(below.summary.unapprovedBreaking).toBe(2);
+    expect(below.approvals.unmatched.map(({ why }) => why)).toEqual([
+      'The change has 2 such breaking entries; the entry names 1.',
+    ]);
   });
 });

@@ -495,9 +495,32 @@ describe('diff approvals — the documents of #754', () => {
       expect(invalid({ allow: [entry] })).toEqual([`0: diff.allow[0] must be an object, not ${said}.`]);
     });
 
-    it('refuses a hole in the list', () => {
+    it('refuses a hole in the list, and reads a list of holes in the time its entries take', () => {
       // eslint-disable-next-line no-sparse-arrays
-      expect(invalid({ allow: [, issueEntry] })).toEqual(['0: diff.allow[0] must be an object, not undefined.']);
+      expect(invalid({ allow: [, issueEntry] })).toEqual(['-: diff.allow has 1 empty position.']);
+      // The entry beside the hole is still applied.
+      // eslint-disable-next-line no-sparse-arrays
+      expect(review(oldSpec, newSpec, { allow: [, issueEntry] }).changes[0].approval?.approved).toBe(true);
+      // One error for each hole would not fit in memory here.
+      const sparse: unknown[] = [];
+      sparse.length = 2 ** 32 - 1;
+      sparse[7] = issueEntry;
+      const report = review(oldSpec, newSpec, { allow: sparse });
+      expect(report.approvals.invalid).toEqual([{ errors: ['diff.allow has 4294967294 empty positions.'] }]);
+      expect(report.changes[0].approval?.parts[0].approvedBy.map(({ index }) => index)).toEqual([7]);
+      // The same for a list of nested entries.
+      const params: unknown[] = [];
+      params.length = 1_000_000;
+      params[0] = { kind: 'param-added', paramName: 'owner', paramLocation: 'query' };
+      expect(invalid({ allow: [{ ...issueEntry, paramChanges: params }] })).toEqual([
+        '0: diff.allow[0].paramChanges has 999999 empty positions.',
+      ]);
+    });
+
+    it('refuses a key on a list that is not a position', () => {
+      const allow: unknown[] & { note?: string } = [issueEntry];
+      allow.note = 'reviewed';
+      expect(invalid({ allow })).toEqual(['-: diff.allow: unknown key "note".']);
     });
 
     it('says each thing that is wrong with an entry, with its position', () => {
@@ -505,14 +528,14 @@ describe('diff approvals — the documents of #754', () => {
         invalid({
           allow: [
             issueEntry,
-            { kind: 'operation-modified', serviceName: 'Pets', operationName: 7, issue: '', approved: 'yes' },
+            { kind: 'operation-modified', serviceName: 'Pets', operationName: null, issue: '', approved: 'yes' },
           ],
         }),
       ).toEqual([
         '1: diff.allow[1]: `reason` is required.',
         '1: diff.allow[1]: `issue` must not be blank.',
         '1: diff.allow[1]: `approved` must be `true` or `false`, not "yes".',
-        '1: diff.allow[1]: `operationName` must be a string, not 7.',
+        '1: diff.allow[1]: `operationName` must be a string, not null.',
       ]);
     });
 
@@ -543,7 +566,11 @@ describe('diff approvals — the documents of #754', () => {
         { kind: 'operation-added' },
         ['diff.allow[0]: a `operation-added` change is never breaking, so there is nothing to approve.'],
       ],
-      ['no reason', { reason: undefined }, ['diff.allow[0]: `reason` is required.']],
+      [
+        'a reason set to undefined',
+        { reason: undefined },
+        ['diff.allow[0]: `reason` is `undefined`. Give it a value, or leave the key out.'],
+      ],
       ['an empty reason', { reason: '' }, ['diff.allow[0]: `reason` must not be blank.']],
       ['a blank reason', { reason: ' \n\t' }, ['diff.allow[0]: `reason` must not be blank.']],
       ['a reason that is not a string', { reason: 7 }, ['diff.allow[0]: `reason` must be a string, not 7.']],
@@ -555,8 +582,32 @@ describe('diff approvals — the documents of #754', () => {
         ['diff.allow[0]: `approved` must be `true` or `false`, not "false".'],
       ],
       ['approved that is null', { approved: null }, ['diff.allow[0]: `approved` must be `true` or `false`, not null.']],
-      ['a version that is not a string', { oldVersion: 1 }, ['diff.allow[0]: `oldVersion` must be a string, not 1.']],
-      ['a missing key', { serviceName: undefined }, ['diff.allow[0]: `serviceName` is required.']],
+      [
+        'a version that is not a string',
+        { oldVersion: true },
+        ['diff.allow[0]: `oldVersion` must be a string, not true.'],
+      ],
+      [
+        'a version that is a list',
+        { newVersion: ['1.0.0'] },
+        ['diff.allow[0]: `newVersion` must be a string, not an array.'],
+      ],
+      [
+        'a key set to undefined',
+        { serviceName: undefined },
+        ['diff.allow[0]: `serviceName` is `undefined`. Give it a value, or leave the key out.'],
+      ],
+      ['a count of zero', { count: 0 }, ['diff.allow[0]: `count` must be a whole number of 1 or more, not 0.']],
+      [
+        'a count that is a fraction',
+        { count: 1.5 },
+        ['diff.allow[0]: `count` must be a whole number of 1 or more, not 1.5.'],
+      ],
+      [
+        'a count that is a string',
+        { count: '2' },
+        ['diff.allow[0]: `count` must be a whole number of 1 or more, not "2".'],
+      ],
       ['a key that is null', { serviceName: null }, ['diff.allow[0]: `serviceName` must be a string, not null.']],
       [
         'a key that is a list',
@@ -679,6 +730,51 @@ describe('diff approvals — the documents of #754', () => {
       expect(diffApprovalsFail(report)).toBe(true);
     });
 
+    it('refuses an entry without a key that is required', () => {
+      for (const key of ['reason', 'serviceName', 'operationName'] as const) {
+        const entry = Object.fromEntries(Object.entries(issueEntry).filter(([name]) => name !== key));
+        expect(invalid({ allow: [entry] })).toEqual([`0: diff.allow[0]: \`${key}\` is required.`]);
+      }
+    });
+
+    it('refuses a key set to undefined, so a value computed from nothing never makes an entry wider', () => {
+      // `paramChanges: list.length ? list : undefined` must not read as an
+      // entry for the whole change, and a version from an unset variable
+      // must not read as an entry for each version.
+      const widened: Array<[Record<string, unknown>, string]> = [
+        [{ paramChanges: undefined }, 'paramChanges'],
+        [{ responseStatusCodeChanged: undefined }, 'responseStatusCodeChanged'],
+        [{ newVersion: undefined }, 'newVersion'],
+        [{ oldVersion: undefined }, 'oldVersion'],
+        [{ approved: undefined }, 'approved'],
+        [{ issue: undefined }, 'issue'],
+        [{ count: undefined }, 'count'],
+      ];
+      for (const [override, key] of widened) {
+        const report = review(oldSpec, laterSpec, { allow: [{ ...issueEntry, ...override }] });
+        expect(report.approvals.invalid, key).toEqual([
+          { index: 0, errors: [`diff.allow[0]: \`${key}\` is \`undefined\`. Give it a value, or leave the key out.`] },
+        ]);
+        expect(report.summary.unapprovedBreaking, key).toBe(1);
+        expect(
+          report.changes[0].approval?.parts.map((part) => part.approved),
+          key,
+        ).toEqual([false, false]);
+        expect(diffApprovalsFail(report), key).toBe(true);
+      }
+      // The same one level down.
+      expect(
+        invalid({
+          allow: [
+            {
+              ...issueEntry,
+              paramChanges: [{ kind: 'param-added', paramName: 'owner', paramLocation: 'query', count: undefined }],
+            },
+          ],
+        }),
+      ).toEqual(['0: diff.allow[0].paramChanges[0]: `count` is `undefined`. Give it a value, or leave the key out.']);
+    });
+
     it('refuses an own `__proto__` key', () => {
       const entry = JSON.parse(
         '{"kind":"operation-modified","serviceName":"Pets","operationName":"createPet","reason":"r","__proto__":{"approved":false}}',
@@ -737,7 +833,7 @@ describe('diff approvals — the documents of #754', () => {
       });
       expect(invalid({ allow: [getter, proxy, throwsHostile, issueEntry] })).toEqual([
         '0: diff.allow[0] cannot be read: no reason today',
-        '1: diff.allow[1] cannot be read: no descriptor',
+        '1: diff.allow[1] cannot be read: no keys',
         '2: diff.allow[2] cannot be read: the value throws when it is read',
       ]);
       // The valid entry beside them is still applied.
@@ -1140,6 +1236,186 @@ describe('diff approvals — each kind that can break', () => {
     });
     expect(header.summary.unapprovedBreaking).toBe(1);
     expect(header.approvals.unmatched).toHaveLength(1);
+  });
+
+  describe('two entries of a list that carry one kind and one set of keys', () => {
+    /** `baseSpec` whose request union `PetRef` is two `string` variants, each with its own pattern. */
+    const twoStrings = (first: string, second: string): ApiSpec => {
+      const spec = baseSpec();
+      spec.models.find((model) => model.name === 'PetRef')!.variants = [
+        { kind: 'primitive', type: 'string', constraints: { pattern: first } },
+        { kind: 'primitive', type: 'string', constraints: { pattern: second } },
+      ];
+      return spec;
+    };
+    const oldSpec = twoStrings('^user_', '^org_');
+    const oneTightened = twoStrings('^user_[a-z]+$', '^org_');
+    const bothTightened = twoStrings('^user_[a-z]+$', '^org_[a-z]+$');
+    const named = { kind: 'variant-constraints-changed', variant: 'string' } as const;
+    const forOne: DiffApproval = { kind: 'model-modified', name: 'PetRef', variantChanges: [named], reason };
+
+    it('names one of them without a count', () => {
+      const open = review(oldSpec, oneTightened, { allow: [] });
+      expect(open.changes[0].approval?.parts.map(({ part }) => part)).toEqual([{ variantChanges: [named] }]);
+      const report = diffSpecs(oldSpec, oneTightened, { allow: [forOne] });
+      expect(report.summary).toMatchObject({ breaking: 1, approvedBreaking: 1, unapprovedBreaking: 0 });
+      expect(diffApprovalsFail(report)).toBe(false);
+    });
+
+    it('does not accept a second one of the same name with the entry for the first', () => {
+      // The second variant is tightened too. The report cannot tell the two
+      // apart by name, so it prints them as one part with `count: 2`.
+      const report = diffSpecs(oldSpec, bothTightened, { allow: [forOne] });
+      const [change] = report.changes;
+      if (change.kind !== 'model-modified') throw new Error(change.kind);
+      expect(
+        change.variantChanges?.map(({ kind, variant, classification }) => [kind, variant, classification]),
+      ).toEqual([
+        ['variant-constraints-changed', 'string', 'breaking'],
+        ['variant-constraints-changed', 'string', 'breaking'],
+      ]);
+      expect(change.approval).toEqual({
+        approved: false,
+        entry: { kind: 'model-modified', name: 'PetRef' },
+        parts: [{ part: { variantChanges: [{ ...named, count: 2 }] }, approved: false, approvedBy: [] }],
+      });
+      expect(report.approvals.unmatched).toEqual([
+        {
+          index: 0,
+          entry: { kind: 'model-modified', name: 'PetRef' },
+          part: { variantChanges: [named] },
+          why: 'The change has 2 such breaking entries; the entry names 1.',
+        },
+      ]);
+      expect(diffApprovalsFail(report)).toBe(true);
+
+      // The printed part, with its count, approves the two.
+      const forBoth: DiffApproval = { ...forOne, variantChanges: [{ ...named, count: 2 }] };
+      const both = diffSpecs(oldSpec, bothTightened, { allow: [forBoth] });
+      expect(both.summary).toMatchObject({ breaking: 1, approvedBreaking: 1, unapprovedBreaking: 0 });
+      expect(diffApprovalsFail(both)).toBe(false);
+      // And where one of the two is gone again, the entry for two is stale.
+      const stale = diffSpecs(oldSpec, oneTightened, { allow: [forBoth] });
+      expect(stale.summary.unapprovedBreaking).toBe(1);
+      expect(stale.approvals.unmatched.map(({ why }) => why)).toEqual([
+        'The change has 1 such breaking entry; the entry names 2.',
+      ]);
+    });
+
+    it('counts the entries that break, not those that only changed', () => {
+      // The second variant is loosened: its entry has the same name and is additive.
+      const lengths = (first: number, second: number): ApiSpec => {
+        const spec = baseSpec();
+        spec.models.find((model) => model.name === 'PetRef')!.variants = [
+          { kind: 'primitive', type: 'string', constraints: { maxLength: first } },
+          { kind: 'primitive', type: 'string', constraints: { minLength: 1, maxLength: second } },
+        ];
+        return spec;
+      };
+      const report = diffSpecs(lengths(20, 20), lengths(10, 30), { allow: [forOne] });
+      const [change] = report.changes;
+      if (change.kind !== 'model-modified') throw new Error(change.kind);
+      expect(change.variantChanges?.map(({ variant, classification }) => [variant, classification])).toEqual([
+        ['string', 'breaking'],
+        ['string', 'additive'],
+      ]);
+      expect(change.approval?.parts.map(({ part }) => part)).toEqual([{ variantChanges: [named] }]);
+      expect(change.approval?.approved).toBe(true);
+      expect(diffApprovalsFail(report)).toBe(false);
+    });
+
+    it('refuses the same nested entry given two times, and says how to name two', () => {
+      const report = review(oldSpec, bothTightened, { allow: [{ ...forOne, variantChanges: [named, named] }] });
+      expect(report.approvals.invalid).toEqual([
+        {
+          index: 0,
+          errors: [
+            'diff.allow[0].variantChanges[1] is given two times. To name two entries of the report, give `count: 2` one time.',
+          ],
+        },
+      ]);
+    });
+
+    it('prints two literal variants of one label as one part with a count', () => {
+      const literals = (values: Array<string | number>): ApiSpec => {
+        const spec = baseSpec();
+        spec.models.find((model) => model.name === 'PetRef')!.variants = [
+          { kind: 'primitive', type: 'boolean' },
+          ...values.map((value) => ({ kind: 'literal' as const, value })),
+        ];
+        return spec;
+      };
+      const open = review(literals([1, '1']), literals([]), { allow: [] });
+      expect(open.changes[0].approval?.parts.map(({ part }) => part)).toEqual([
+        { variantChanges: [{ kind: 'variant-removed', variant: 'literal:1', count: 2 }] },
+      ]);
+      const one: DiffApproval = {
+        kind: 'model-modified',
+        name: 'PetRef',
+        variantChanges: [{ kind: 'variant-removed', variant: 'literal:1' }],
+        reason,
+      };
+      // The entry made when the number alone was removed does not accept the string too.
+      expect(diffApprovalsFail(diffSpecs(literals([1, '1']), literals(['1']), { allow: [one] }))).toBe(false);
+      expect(diffApprovalsFail(diffSpecs(literals([1, '1']), literals([]), { allow: [one] }))).toBe(true);
+    });
+  });
+
+  it('takes a name and a version as the report prints them, when a document writes one as a number', () => {
+    // A YAML document can write `info.version: 1.0` and a parameter `name: 789`;
+    // the report then prints the numbers `1` and `789`.
+    const oldSpec = baseSpec();
+    const newSpec = baseSpec();
+    (oldSpec as { version: unknown }).version = 1;
+    (newSpec as { version: unknown }).version = 1.1;
+    const listPets = (spec: ApiSpec) => spec.services[0].operations[0];
+    listPets(oldSpec).queryParams.push({
+      name: 789 as unknown as string,
+      type: { kind: 'primitive', type: 'string' },
+      required: false,
+    });
+
+    const open = review(oldSpec, newSpec, { allow: [] });
+    expect([open.oldVersion, open.newVersion]).toEqual([1, 1.1]);
+    const { entry, parts } = open.changes[0].approval!;
+    expect(parts.map(({ part }) => part)).toEqual([
+      { paramChanges: [{ kind: 'param-removed', paramName: 789, paramLocation: 'query' }] },
+    ]);
+    const pasted = { ...entry, ...parts[0].part, oldVersion: 1, newVersion: 1.1, reason };
+    const report = review(oldSpec, newSpec, { allow: [pasted] });
+    expect(report.approvals).toEqual({ unmatched: [], invalid: [], inactive: [] });
+    expect(report.summary.unapprovedBreaking).toBe(0);
+
+    // The number is not the string of the same digits.
+    const asText = review(oldSpec, newSpec, { allow: [{ ...pasted, oldVersion: '1' }] });
+    expect(asText.approvals.unmatched.map(({ why }) => why)).toEqual([
+      'The entry applies to the old version "1"; the old document is 1.',
+    ]);
+    const nameAsText = review(oldSpec, newSpec, {
+      allow: [
+        { ...entry, paramChanges: [{ kind: 'param-removed', paramName: '789', paramLocation: 'query' }], reason },
+      ],
+    });
+    expect(nameAsText.summary.unapprovedBreaking).toBe(1);
+    expect(nameAsText.approvals.unmatched).toHaveLength(1);
+  });
+
+  it('reads one entry that names 130,000 entries of a list', () => {
+    // A list of this size must not go into the arguments of one call.
+    const oldSpec = baseSpec();
+    const newSpec = baseSpec();
+    const pet = oldSpec.models.find((model) => model.name === 'Pet')!;
+    const names = Array.from({ length: 130_000 }, (_, i) => `extra_${i}`);
+    pet.fields = pet.fields.concat(
+      names.map((name) => ({ name, type: { kind: 'primitive' as const, type: 'string' as const }, required: false })),
+    );
+    const fieldChanges = names.map((fieldName) => ({ kind: 'field-removed', fieldName }));
+    const report = review(oldSpec, newSpec, {
+      allow: [{ kind: 'model-modified', name: 'Pet', fieldChanges, reason }],
+    });
+    expect(report.approvals).toEqual({ unmatched: [], invalid: [], inactive: [] });
+    expect(report.summary).toMatchObject({ breaking: 1, approvedBreaking: 1, unapprovedBreaking: 0 });
+    expect(report.changes[0].approval?.parts).toHaveLength(130_000);
   });
 
   it('applies 50,000 entries for the 50,000 parts of one change, one lookup for each', () => {

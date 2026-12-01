@@ -2,16 +2,21 @@ import type {
   Change,
   DiffApproval,
   EnumModified,
+  EnumModifiedParts,
   EnumValueChange,
   FieldChange,
   ModelModified,
+  ModelModifiedParts,
   OperationModified,
+  OperationModifiedParts,
   ParamChange,
   ReceivedRequestModified,
+  ReceivedRequestParts,
   ResponseContentTypesChange,
   ResponseHeaderChange,
   ServerChange,
   ServerModified,
+  ServerModifiedParts,
   ServerVariableChange,
   VariantChange,
 } from './types.js';
@@ -32,8 +37,13 @@ import type {
  * name only a part that the differ can record.
  */
 
-/** A value of a key that names a change. `parents` holds the callbacks above a nested callback. */
-export type IdentityValue = string | number | ReadonlyArray<Readonly<Record<string, string>>>;
+/**
+ * A value of a key that names a change. A name is a string; a document
+ * that writes one as a YAML number or boolean (`name: 789`) gives the
+ * report that value, so it is a value here too. `parents` holds the
+ * callbacks above a nested callback.
+ */
+export type IdentityValue = string | number | boolean | ReadonlyArray<Readonly<Record<string, string>>>;
 
 /**
  * The keys that name a change or a nested entry, as the report spells them:
@@ -43,8 +53,15 @@ export type IdentityValue = string | number | ReadonlyArray<Readonly<Record<stri
  */
 export type PartIdentity = Readonly<Record<string, IdentityValue>>;
 
-/** One step from a change down to a part of it: a flag, or one entry of a list. */
-export type PartStep = { readonly flag: string } | { readonly list: string; readonly item: PartIdentity };
+/**
+ * One step from a change down to a part of it: a flag, or one entry of a
+ * list. `index` is the position of the entry in its list. It names nothing
+ * (`stepId` does not read it); it tells two entries that carry one
+ * identity apart, so they can be counted.
+ */
+export type PartStep =
+  | { readonly flag: string }
+  | { readonly list: string; readonly item: PartIdentity; readonly index: number };
 
 /**
  * The path from a change to one part of it that breaks. An empty path is
@@ -54,10 +71,14 @@ export type PartStep = { readonly flag: string } | { readonly list: string; read
  */
 export type BreakingPart = readonly PartStep[];
 
-/** The type of a key that names a node. */
+/**
+ * The type of a key that names a node: a `name` (a string, or the number
+ * or boolean a document wrote in its place), a `number` (a status code), or
+ * the `parents` of a nested callback.
+ */
 export interface KeySchema {
   readonly key: string;
-  readonly type: 'string' | 'number' | 'parents';
+  readonly type: 'name' | 'number' | 'parents';
   /** `true` when every node of the kind carries the key. */
   readonly required: boolean;
 }
@@ -97,8 +118,15 @@ type ListOf<C> = C extends unknown
   ? { [K in keyof C & string]-?: NonNullable<C[K]> extends readonly object[] ? K : never }[keyof C & string]
   : never;
 
-const text = <K extends string>(key: K, required = true) => ({ key, type: 'string', required }) as const;
-const count = <K extends string>(key: K, required = true) => ({ key, type: 'number', required }) as const;
+const text = <K extends string>(key: K, required = true) => ({ key, type: 'name', required }) as const;
+const code = <K extends string>(key: K, required = true) => ({ key, type: 'number', required }) as const;
+
+/** A `NodeSchema` that can break, with the names of its flags `F` and of its lists `L` kept in its type. */
+interface TypedNode<F extends string, L extends string> extends Omit<NodeSchema, 'flags' | 'lists' | 'breaks'> {
+  readonly flags: readonly F[];
+  readonly lists: Readonly<Record<L, ListSchema>>;
+  readonly breaks: true;
+}
 
 /**
  * A schema for the nodes of type `C`. The type parameter makes the compiler
@@ -110,11 +138,7 @@ function node<C>() {
     flags?: readonly F[];
     lists?: Readonly<Record<L, ListSchema>>;
     oneOf?: readonly (readonly KeyOf<C>[])[];
-  }): NodeSchema & {
-    readonly breaks: true;
-    readonly flags: readonly F[];
-    readonly lists: Readonly<Record<L, ListSchema>>;
-  } => ({
+  }): TypedNode<F, L> => ({
     keys: spec.keys ?? [],
     flags: spec.flags ?? [],
     lists: spec.lists ?? ({} as Readonly<Record<L, ListSchema>>),
@@ -179,7 +203,7 @@ const PARAM_CHANGES = kinds<ParamChange>({
 
 /** A response entry is named by its status code or its fallback key; a lone 2xx of a hand-built IR has neither. */
 const HEADER = node<ResponseHeaderChange>()({
-  keys: [text('headerName'), count('statusCode', false), text('fallback', false)],
+  keys: [text('headerName'), code('statusCode', false), text('fallback', false)],
 });
 const RESPONSE_HEADER_CHANGES = kinds<ResponseHeaderChange>({
   'header-added': HEADER,
@@ -193,7 +217,7 @@ const RESPONSE_HEADER_CHANGES = kinds<ResponseHeaderChange>({
 });
 
 const RESPONSE_CONTENT_TYPE_CHANGES: ListSchema = {
-  node: node<ResponseContentTypesChange>()({ keys: [count('statusCode', false), text('fallback', false)] }),
+  node: node<ResponseContentTypesChange>()({ keys: [code('statusCode', false), text('fallback', false)] }),
 };
 
 /** A variable change is named by its variable; an enum value change by its value too. */
@@ -374,6 +398,25 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const approvalKindsAreTheBreakingKinds: Same<DiffApproval['kind'], BreakingChangeKind> = true;
 void approvalKindsAreTheBreakingKinds;
 
+/** The names of the parts a schema lets an entry name: its flags and its lists. */
+type PartNames<N extends { flags: readonly string[]; lists: object }> =
+  | N['flags'][number]
+  | (keyof N['lists'] & string);
+
+/**
+ * The parts each `…Parts` type lets an entry name are the parts of the
+ * schema of its kind: an assignment fails to compile when a flag or a list
+ * is in one and not in the other.
+ */
+const partTypesAreTheSchemaParts: [
+  Same<keyof ModelModifiedParts, PartNames<typeof MODEL_MODIFIED>>,
+  Same<keyof EnumModifiedParts, PartNames<typeof ENUM_MODIFIED>>,
+  Same<keyof OperationModifiedParts, PartNames<typeof OPERATION_MODIFIED>>,
+  Same<keyof ReceivedRequestParts, PartNames<typeof RECEIVED_REQUEST>>,
+  Same<keyof ServerModifiedParts, PartNames<typeof SERVER_MODIFIED>>,
+] = [true, true, true, true, true];
+void partTypesAreTheSchemaParts;
+
 /** The schema of one entry of a list: by its `kind`, or the one schema of a list without kinds. */
 export function itemSchema(list: ListSchema, kind: string | undefined): NodeSchema | undefined {
   if (list.kinds === undefined) return list.node;
@@ -399,44 +442,20 @@ export function identityOf(schema: NodeSchema, source: object, kind?: string): P
             expression,
             httpMethod,
           }))
-        : (values[key] as string | number);
+        : (values[key] as string | number | boolean);
   }
   return identity;
 }
 
-/** The text that names one step. Two steps are the same step exactly when their texts are equal. */
-export function stepId(step: PartStep): string {
+/**
+ * The text that names one step: its flag, or its list and the identity of
+ * the entry. Two steps name the same thing exactly when their texts are
+ * equal. The position of an entry is not in the text.
+ */
+export function stepId(
+  step: { readonly flag: string } | { readonly list: string; readonly item: PartIdentity },
+): string {
   return 'flag' in step ? JSON.stringify([step.flag]) : JSON.stringify([step.list, step.item]);
-}
-
-/**
- * The text that names a path, and each path it starts with: `ids[n]` names
- * the first `n` steps, so `ids[0]` is the change as a whole and the last
- * entry is the part itself. A JSON text has no line break, so the join is
- * not ambiguous.
- */
-export function prefixIds(part: BreakingPart): string[] {
-  const ids = [''];
-  let id = '';
-  for (const step of part) {
-    id = id === '' ? stepId(step) : `${id}\n${stepId(step)}`;
-    ids.push(id);
-  }
-  return ids;
-}
-
-/**
- * A part as an approval spells it: `{}` for the change as a whole, `{
- * flag: true }` for a flag, and `{ list: [{ …identity, …rest }] }` for a
- * list entry with what follows below it. A copy of this object into an
- * approval, beside its `kind` and identity, narrows the approval to the
- * part.
- */
-export function partFragment(part: BreakingPart): Record<string, unknown> {
-  const [step, ...rest] = part;
-  if (step === undefined) return {};
-  if ('flag' in step) return { [step.flag]: true };
-  return { [step.list]: [{ ...step.item, ...partFragment(rest) }] };
 }
 
 /** The change as a whole: the one part of a change that has no smaller part. */
@@ -512,12 +531,12 @@ export function listParts<L extends string>(
   items: ReadonlyArray<{ kind?: string; classification: Classification }>,
 ): BreakingPart[] {
   const parts: BreakingPart[] = [];
-  for (const entry of items) {
+  items.forEach((entry, index) => {
     const below = breakingPartsOf(entry);
-    if (below.length === 0) continue;
+    if (below.length === 0) return;
     const kind = typeof entry.kind === 'string' ? entry.kind : undefined;
     const item = identityOf(itemSchema(schema.lists[list], kind) ?? ADDITIVE, entry, kind);
-    for (const part of below) parts.push([{ list, item }, ...part]);
-  }
+    for (const part of below) parts.push([{ list, item, index }, ...part]);
+  });
   return parts;
 }
