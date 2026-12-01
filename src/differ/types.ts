@@ -1696,8 +1696,15 @@ export interface DiffApprovalCount {
  * a key or a part that is not known for the kind is an error: a typo never
  * widens an approval. So is a key set to `undefined`: a value computed
  * from nothing must not read as a key left out. A nested entry of a kind
- * that never breaks (`field-deprecated-changed`) is not an error of its
- * shape; it covers nothing, so the run fails for it.
+ * that never breaks (`field-deprecated-changed`, `variant-added`) has no
+ * entry type either, and is refused in the same way.
+ *
+ * Give each key the value the report prints, with its type. A name is a
+ * string; where a document writes one as a YAML number or boolean (a
+ * parameter `name: 789`), the report prints that value and an entry takes
+ * it, though the types here say `string`. A value JSON cannot print (a
+ * `statusCode` of `NaN` in an IR built by hand prints `null`) cannot be
+ * named; approve such a change without parts.
  */
 export type DiffApproval = DiffApprovalRecord & DiffApprovalCount & DiffApprovalTarget;
 
@@ -1721,17 +1728,23 @@ export type DiffApprovalTarget =
   | { kind: 'security-changed' }
   | { kind: 'security-scheme-added' | 'security-scheme-removed' | 'security-scheme-modified'; schemeName: string };
 
+/**
+ * The nested entries an approval names in one list: at least one. An
+ * empty list would name no part, and is an error.
+ */
+export type ApprovedEntries<T> = [T, ...T[]];
+
 /** The parts of a `model-modified` change an entry can name. */
 export interface ModelModifiedParts {
   /** The model's own limits (`ModelModified.constraintsChanged`). */
   constraintsChanged?: true;
-  fieldChanges?: FieldChangeApproval[];
-  variantChanges?: VariantChangeApproval[];
+  fieldChanges?: ApprovedEntries<FieldChangeApproval>;
+  variantChanges?: ApprovedEntries<VariantChangeApproval>;
 }
 
 /** The parts of an `enum-modified` change an entry can name. */
 export interface EnumModifiedParts {
-  valueChanges?: EnumValueChangeApproval[];
+  valueChanges?: ApprovedEntries<EnumValueChangeApproval>;
 }
 
 /**
@@ -1765,11 +1778,11 @@ export interface OperationModifiedParts {
   /** The `default` and range responses, as one part. */
   fallbackResponsesChanged?: true;
   securityChanged?: true;
-  paramChanges?: ParamChangeApproval[];
-  responseContentTypeChanges?: ResponseContentTypesChangeApproval[];
-  responseHeaderChanges?: ResponseHeaderChangeApproval[];
-  serverChanges?: ServerChangeApproval[];
-  envelopeFieldChanges?: FieldChangeApproval[];
+  paramChanges?: ApprovedEntries<ParamChangeApproval>;
+  responseContentTypeChanges?: ApprovedEntries<ResponseContentTypesChangeApproval>;
+  responseHeaderChanges?: ApprovedEntries<ResponseHeaderChangeApproval>;
+  serverChanges?: ApprovedEntries<ServerChangeApproval>;
+  envelopeFieldChanges?: ApprovedEntries<FieldChangeApproval>;
 }
 
 /**
@@ -1782,39 +1795,69 @@ export interface ReceivedRequestParts {
   requestBodyChanged?: true;
   responsesChanged?: true;
   securityChanged?: true;
-  paramChanges?: ParamChangeApproval[];
+  paramChanges?: ApprovedEntries<ReceivedParamChangeApproval>;
 }
 
 /** The parts of a `server-modified` change an entry can name. */
 export interface ServerModifiedParts {
-  variableChanges?: ServerVariableChangeApproval[];
+  variableChanges?: ApprovedEntries<ServerVariableChangeApproval>;
 }
 
-/** A `fieldChanges` or `envelopeFieldChanges` entry, named by its kind and field. */
-export type FieldChangeApproval = Pick<FieldChange, 'kind' | 'fieldName'> & DiffApprovalCount;
+/**
+ * A `fieldChanges` or `envelopeFieldChanges` entry, named by its kind and
+ * field. Each nested entry type below has the kinds of its list that can
+ * break, and no other: a format, a `deprecated` flag and extensions never
+ * break, so an entry for one has nothing to approve and is refused.
+ */
+export type FieldChangeApproval = DiffApprovalCount & {
+  kind: Exclude<FieldChange['kind'], 'field-format-changed' | 'field-deprecated-changed' | 'field-extensions-changed'>;
+  fieldName: string;
+};
 /**
  * A `variantChanges` entry, named by its kind and its `variant` label. Two
  * variants can carry one label (two `string` variants, the literals `1`
  * and `'1'`); `count` then says how many the entry names.
  */
-export type VariantChangeApproval = Pick<VariantChange, 'kind' | 'variant'> & DiffApprovalCount;
+export type VariantChangeApproval = DiffApprovalCount & {
+  kind: Exclude<VariantChange['kind'], 'variant-added'>;
+  variant: string;
+};
 /** A `valueChanges` entry, named by its kind and value name. */
-export type EnumValueChangeApproval = Pick<EnumValueChange, 'kind' | 'valueName'> & DiffApprovalCount;
-/** A `paramChanges` entry, named by its kind, name and location together. */
-export type ParamChangeApproval = Required<Pick<ParamChange, 'kind' | 'paramName' | 'paramLocation'>> &
-  DiffApprovalCount;
+export type EnumValueChangeApproval = DiffApprovalCount & {
+  kind: Exclude<EnumValueChange['kind'], 'value-deprecated-changed'>;
+  valueName: string;
+};
+/** A `paramChanges` entry of an operation, named by its kind, name and location together. */
+export type ParamChangeApproval = DiffApprovalCount & {
+  kind: Exclude<ParamChange['kind'], 'param-format-changed' | 'param-deprecated-changed' | 'param-name-changed'>;
+  paramName: string;
+  paramLocation: ParamLocation;
+};
+/**
+ * A `paramChanges` entry of a webhook or a callback. The receiver reads a
+ * parameter and never supplies it, so fewer kinds can break there: one
+ * added, a default and a limit never do.
+ */
+export type ReceivedParamChangeApproval = DiffApprovalCount & {
+  kind: 'param-removed' | 'param-type-changed' | 'param-required-changed' | 'param-content-type-changed';
+  paramName: string;
+  paramLocation: ParamLocation;
+};
 /** A `responseHeaderChanges` entry, named by its kind, header and response entry (`statusCode` or `fallback`). */
-export type ResponseHeaderChangeApproval = Pick<
-  ResponseHeaderChange,
-  'kind' | 'headerName' | 'statusCode' | 'fallback'
-> &
-  DiffApprovalCount;
+export type ResponseHeaderChangeApproval = DiffApprovalCount &
+  Pick<ResponseHeaderChange, 'statusCode' | 'fallback'> & {
+    kind: 'header-removed' | 'header-type-changed' | 'header-required-changed';
+    headerName: string;
+  };
 /** A `responseContentTypeChanges` entry, named by its response entry (`statusCode` or `fallback`). */
 export type ResponseContentTypesChangeApproval = Pick<ResponseContentTypesChange, 'statusCode' | 'fallback'> &
   DiffApprovalCount;
 /** A `variableChanges` entry, named by its kind and variable, and by its `value` when the kind carries one. */
-export type ServerVariableChangeApproval = Pick<ServerVariableChange, 'kind' | 'variableName' | 'value'> &
-  DiffApprovalCount;
+export type ServerVariableChangeApproval = DiffApprovalCount & {
+  kind: 'variable-removed' | 'variable-default-changed' | 'variable-enum-added' | 'variable-enum-value-removed';
+  variableName: string;
+  value?: string;
+};
 /** A `serverChanges` entry of an operation, named and narrowed as the document-level change of its kind is. */
 export type ServerChangeApproval = DiffApprovalCount &
   (

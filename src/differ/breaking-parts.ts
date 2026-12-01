@@ -1,24 +1,33 @@
+import { InternalError } from '../errors.js';
 import type {
   Change,
   DiffApproval,
   EnumModified,
   EnumModifiedParts,
   EnumValueChange,
+  EnumValueChangeApproval,
   FieldChange,
+  FieldChangeApproval,
   ModelModified,
   ModelModifiedParts,
   OperationModified,
   OperationModifiedParts,
   ParamChange,
+  ParamChangeApproval,
+  ReceivedParamChangeApproval,
   ReceivedRequestModified,
   ReceivedRequestParts,
   ResponseContentTypesChange,
   ResponseHeaderChange,
+  ResponseHeaderChangeApproval,
   ServerChange,
+  ServerChangeApproval,
   ServerModified,
   ServerModifiedParts,
   ServerVariableChange,
+  ServerVariableChangeApproval,
   VariantChange,
+  VariantChangeApproval,
 } from './types.js';
 
 /**
@@ -147,31 +156,49 @@ function node<C>() {
   });
 }
 
-/** A list whose entries carry a `kind`: one schema for each member of the union `U`. */
-function kinds<U extends { kind: string }>(nodes: Readonly<Record<U['kind'], NodeSchema>>): ListSchema {
-  return { kinds: nodes };
+/**
+ * A list whose entries carry a `kind`: one schema for each member of the
+ * union `U`. The result keeps which kinds can break in its type, so the
+ * types of the entries an approval can give are checked against it below.
+ */
+function kinds<U extends { kind: string }>() {
+  return <const T extends Readonly<Record<U['kind'], NodeSchema>>>(
+    nodes: T,
+  ): { readonly kinds: T; readonly node?: undefined } => ({ kinds: nodes });
 }
 
 /** A kind that never breaks: there is nothing to approve. */
 const ADDITIVE = { keys: [], flags: [], lists: {}, breaks: false } as const;
 
+/**
+ * `schema` for a kind of its list that the differ never classifies as
+ * breaking. This is the one statement of it: an approval for the kind is
+ * refused (`approvals.ts`), and `listParts` refuses a breaking entry of the
+ * kind from the differ, so a classifier that starts to return `breaking`
+ * for it fails each test that meets it until this schema says so too.
+ */
+const never = <N extends NodeSchema>(schema: N): Omit<N, 'breaks'> & { readonly breaks: false } => ({
+  ...schema,
+  breaks: false,
+});
+
 const FIELD = node<FieldChange>()({ keys: [text('fieldName')] });
 /** A field of a model or of a list envelope, named by its change kind and field name. */
-const FIELD_CHANGES = kinds<FieldChange>({
+const FIELD_CHANGES = kinds<FieldChange>()({
   'field-added': FIELD,
   'field-removed': FIELD,
   'field-type-changed': FIELD,
-  'field-format-changed': FIELD,
+  'field-format-changed': never(FIELD),
   'field-required-changed': FIELD,
   'field-access-changed': FIELD,
-  'field-deprecated-changed': FIELD,
-  'field-extensions-changed': FIELD,
+  'field-deprecated-changed': never(FIELD),
+  'field-extensions-changed': never(FIELD),
   'field-constraints-changed': FIELD,
 });
 
 const VARIANT = node<VariantChange>()({ keys: [text('variant')] });
-const VARIANT_CHANGES = kinds<VariantChange>({
-  'variant-added': VARIANT,
+const VARIANT_CHANGES = kinds<VariantChange>()({
+  'variant-added': never(VARIANT),
   'variant-removed': VARIANT,
   'discriminator-changed': VARIANT,
   'composition-changed': VARIANT,
@@ -179,41 +206,59 @@ const VARIANT_CHANGES = kinds<VariantChange>({
 });
 
 const ENUM_VALUE = node<EnumValueChange>()({ keys: [text('valueName')] });
-const VALUE_CHANGES = kinds<EnumValueChange>({
+const VALUE_CHANGES = kinds<EnumValueChange>()({
   'value-added': ENUM_VALUE,
   'value-removed': ENUM_VALUE,
   'value-changed': ENUM_VALUE,
-  'value-deprecated-changed': ENUM_VALUE,
+  'value-deprecated-changed': never(ENUM_VALUE),
 });
 
 /** A parameter is named by its location and name together: a path `id` can sit beside a query `id`. */
 const PARAM = node<ParamChange>()({ keys: [text('paramName'), text('paramLocation')] });
-const PARAM_CHANGES = kinds<ParamChange>({
+/** The parameters of an operation, judged from the caller's side (`classifyParamChange`). */
+const PARAM_CHANGES = kinds<ParamChange>()({
   'param-added': PARAM,
   'param-removed': PARAM,
   'param-type-changed': PARAM,
-  'param-format-changed': PARAM,
+  'param-format-changed': never(PARAM),
   'param-required-changed': PARAM,
   'param-default-changed': PARAM,
-  'param-deprecated-changed': PARAM,
-  'param-name-changed': PARAM,
+  'param-deprecated-changed': never(PARAM),
+  'param-name-changed': never(PARAM),
   'param-content-type-changed': PARAM,
   'param-constraints-changed': PARAM,
+});
+/**
+ * The parameters of a webhook or a callback, judged from the receiver's
+ * side (`diffWebhookParams`): one added, a default and a limit never break
+ * there, since the receiver reads the value and never supplies it.
+ */
+const RECEIVED_PARAM_CHANGES = kinds<ParamChange>()({
+  'param-added': never(PARAM),
+  'param-removed': PARAM,
+  'param-type-changed': PARAM,
+  'param-format-changed': never(PARAM),
+  'param-required-changed': PARAM,
+  'param-default-changed': never(PARAM),
+  'param-deprecated-changed': never(PARAM),
+  'param-name-changed': never(PARAM),
+  'param-content-type-changed': PARAM,
+  'param-constraints-changed': never(PARAM),
 });
 
 /** A response entry is named by its status code or its fallback key; a lone 2xx of a hand-built IR has neither. */
 const HEADER = node<ResponseHeaderChange>()({
   keys: [text('headerName'), code('statusCode', false), text('fallback', false)],
 });
-const RESPONSE_HEADER_CHANGES = kinds<ResponseHeaderChange>({
-  'header-added': HEADER,
+const RESPONSE_HEADER_CHANGES = kinds<ResponseHeaderChange>()({
+  'header-added': never(HEADER),
   'header-removed': HEADER,
   'header-type-changed': HEADER,
-  'header-format-changed': HEADER,
+  'header-format-changed': never(HEADER),
   'header-required-changed': HEADER,
-  'header-name-changed': HEADER,
-  'header-deprecated-changed': HEADER,
-  'header-constraints-changed': HEADER,
+  'header-name-changed': never(HEADER),
+  'header-deprecated-changed': never(HEADER),
+  'header-constraints-changed': never(HEADER),
 });
 
 const RESPONSE_CONTENT_TYPE_CHANGES: ListSchema = {
@@ -222,13 +267,13 @@ const RESPONSE_CONTENT_TYPE_CHANGES: ListSchema = {
 
 /** A variable change is named by its variable; an enum value change by its value too. */
 const VARIABLE = node<ServerVariableChange>()({ keys: [text('variableName'), text('value', false)] });
-const VARIABLE_CHANGES = kinds<ServerVariableChange>({
-  'variable-added': VARIABLE,
+const VARIABLE_CHANGES = kinds<ServerVariableChange>()({
+  'variable-added': never(VARIABLE),
   'variable-removed': VARIABLE,
   'variable-default-changed': VARIABLE,
   'variable-enum-added': VARIABLE,
-  'variable-enum-removed': VARIABLE,
-  'variable-enum-value-added': VARIABLE,
+  'variable-enum-removed': never(VARIABLE),
+  'variable-enum-value-added': never(VARIABLE),
   'variable-enum-value-removed': VARIABLE,
 });
 
@@ -284,7 +329,7 @@ export const SERVER_MODIFIED = node<ServerModified>()({
  * The server changes of an operation are the document-level kinds, so each
  * is named, and narrowed, as the document-level change is.
  */
-const SERVER_CHANGES = kinds<ServerChange>({
+const SERVER_CHANGES = kinds<ServerChange>()({
   'base-url-changed': DOCUMENT,
   'server-added': ADDITIVE,
   'server-removed': SERVER_REMOVED,
@@ -337,7 +382,7 @@ export const OPERATION_MODIFIED = node<OperationModified>()({
  */
 export const RECEIVED_REQUEST = node<ReceivedRequestModified>()({
   flags: ['requestBodyChanged', 'responsesChanged', 'securityChanged'],
-  lists: { paramChanges: PARAM_CHANGES },
+  lists: { paramChanges: RECEIVED_PARAM_CHANGES },
 });
 
 const WEBHOOK_MODIFIED: NodeSchema & { readonly breaks: true } = { ...RECEIVED_REQUEST, keys: WEBHOOK.keys };
@@ -416,6 +461,28 @@ const partTypesAreTheSchemaParts: [
   Same<keyof ServerModifiedParts, PartNames<typeof SERVER_MODIFIED>>,
 ] = [true, true, true, true, true];
 void partTypesAreTheSchemaParts;
+
+/** The kinds of a list that can break: the kinds a nested entry of an approval can have. */
+type BreakingKindOf<L> = L extends { readonly kinds: infer T }
+  ? { [K in keyof T]: T[K] extends { readonly breaks: true } ? K : never }[keyof T]
+  : never;
+
+/**
+ * The kinds each nested entry type of an approval can have are the kinds
+ * of its list that can break in the schema: an assignment fails to compile
+ * when one is in the type and not in the schema, or the reverse.
+ */
+const nestedKindsAreTheBreakingKinds: [
+  Same<FieldChangeApproval['kind'], BreakingKindOf<typeof FIELD_CHANGES>>,
+  Same<VariantChangeApproval['kind'], BreakingKindOf<typeof VARIANT_CHANGES>>,
+  Same<EnumValueChangeApproval['kind'], BreakingKindOf<typeof VALUE_CHANGES>>,
+  Same<ParamChangeApproval['kind'], BreakingKindOf<typeof PARAM_CHANGES>>,
+  Same<ReceivedParamChangeApproval['kind'], BreakingKindOf<typeof RECEIVED_PARAM_CHANGES>>,
+  Same<ResponseHeaderChangeApproval['kind'], BreakingKindOf<typeof RESPONSE_HEADER_CHANGES>>,
+  Same<ServerVariableChangeApproval['kind'], BreakingKindOf<typeof VARIABLE_CHANGES>>,
+  Same<ServerChangeApproval['kind'], BreakingKindOf<typeof SERVER_CHANGES>>,
+] = [true, true, true, true, true, true, true, true];
+void nestedKindsAreTheBreakingKinds;
 
 /** The schema of one entry of a list: by its `kind`, or the one schema of a list without kinds. */
 export function itemSchema(list: ListSchema, kind: string | undefined): NodeSchema | undefined {
@@ -535,7 +602,17 @@ export function listParts<L extends string>(
     const below = breakingPartsOf(entry);
     if (below.length === 0) return;
     const kind = typeof entry.kind === 'string' ? entry.kind : undefined;
-    const item = identityOf(itemSchema(schema.lists[list], kind) ?? ADDITIVE, entry, kind);
+    const node = itemSchema(schema.lists[list], kind);
+    // The schema says which kinds can break, and an approval is read through
+    // it. A breaking entry of a kind it does not have, or says never breaks,
+    // would be a part that no entry can name.
+    if (!node?.breaks) {
+      throw new InternalError(
+        `The differ classified a \`${kind}\` entry of \`${list}\` as breaking, and the schema of breaking parts says that the kind never breaks.`,
+        'Update the schema of the kind in src/differ/breaking-parts.ts, and the approval type of the list in src/differ/types.ts.',
+      );
+    }
+    const item = identityOf(node, entry, kind);
     for (const part of below) parts.push([{ list, item, index }, ...part]);
   });
   return parts;

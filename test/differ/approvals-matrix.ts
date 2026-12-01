@@ -655,6 +655,14 @@ export const MUTATIONS: Mutation[] = [
     apply: (spec) => void (op(spec, 'createPet').servers![0].variables!.zone.enum = ['a', 'c']),
   },
   {
+    name: 'operation server variable enum lifted',
+    apply: (spec) => void delete op(spec, 'createPet').servers![0].variables!.zone.enum,
+  },
+  {
+    name: 'operation server variable removed',
+    apply: (spec) => void delete op(spec, 'createPet').servers![0].variables,
+  },
+  {
     name: 'operation server added',
     apply: (spec) => void op(spec, 'createPet').servers!.push({ url: 'https://backup.uploads.example.com' }),
   },

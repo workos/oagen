@@ -250,49 +250,82 @@ describe('oagen diff --config — approvals (#754)', () => {
     return path;
   };
 
-  it('reads diff.allow from the config file: exit 1 with the entry, exit 2 and the same output as before without it', async () => {
-    const plain = await cli(['diff', '--old', oldPath, '--new', newPath, '--config', config('none.config.mjs', {})]);
-    expect(plain.code).toBe(2);
-    expect(plain.stderr).toBe('');
-    const report = diffSpecs(await parseSpec(oldPath), await parseSpec(newPath));
-    expect(plain.stdout).toBe(`${JSON.stringify(report, null, 2)}\n`);
+  // One run of the CLI for each test: a run takes seconds on a loaded machine.
+  const diff = (configPath: string, oldSpec = oldPath, newSpec = newPath) =>
+    cli(['diff', '--old', oldSpec, '--new', newSpec, '--config', configPath]);
+  /** What the base prints for the two documents: the plain report, nothing on stderr, exit 2. */
+  const plain = async () => ({
+    code: 2,
+    stdout: `${JSON.stringify(diffSpecs(await parseSpec(oldPath), await parseSpec(newPath)), null, 2)}\n`,
+    stderr: '',
+  });
 
-    const allowed = await cli([
-      'diff',
-      '--old',
-      oldPath,
-      '--new',
-      newPath,
-      '--config',
-      config('allow.config.mjs', { diff: { allow: [issueEntry] } }),
-    ]);
+  it('prints the same bytes and exits 2, as before, with a config that has no diff section', async () => {
+    expect(await diff(config('none.config.mjs', {}))).toEqual(await plain());
+  });
+
+  it('prints the same bytes and exits 2, as before, with a diff section that has no list', async () => {
+    expect(await diff(config('section.config.mjs', { diff: {} }))).toEqual(await plain());
+  });
+
+  it('reads diff.allow from the config file: exit 1 with the entry of the issue', async () => {
+    const allowed = await diff(config('allow.config.mjs', { diff: { allow: [issueEntry] } }));
     expect(allowed.code).toBe(1);
     expect(allowed.stderr).toBe('');
     expect(JSON.parse(allowed.stdout).changes[0].approval.approved).toBe(true);
+  });
 
-    // A section without a list is the same run as no section, byte for byte.
-    const empty = await cli([
-      'diff',
-      '--old',
-      oldPath,
-      '--new',
-      newPath,
-      '--config',
-      config('section.config.mjs', { diff: {} }),
-    ]);
-    expect(empty).toEqual(plain);
+  it('refuses a key that a config module sets to undefined, so the entry does not cover more than it says', async () => {
+    // A config module, not JSON: JSON has no `undefined`. The list of parts
+    // is computed from nothing, and the version comes from a variable that
+    // is not set. Read as keys left out, the two entries would approve the
+    // full change for each version.
+    const path = join(dir, 'undefined.config.mjs');
+    writeFileSync(
+      path,
+      [
+        'const parts = [];',
+        'const entry = {',
+        "  kind: 'operation-modified',",
+        "  serviceName: 'Pets',",
+        "  operationName: 'createPet',",
+        "  reason: 'The API has always answered 201; the document said 200.',",
+        '};',
+        'export default {',
+        '  diff: {',
+        '    allow: [',
+        '      { ...entry, paramChanges: parts.length > 0 ? parts : undefined },',
+        '      { ...entry, newVersion: process.env.OAGEN_TEST_RELEASE_THAT_IS_NOT_SET },',
+        '    ],',
+        '  },',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const result = await diff(path, oldPath, laterPath);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toBe(
+      [
+        '1 breaking change is not approved:',
+        '  operation-modified serviceName="Pets" operationName="createPet"',
+        '    not approved: {"responseStatusCodeChanged":true}',
+        '    not approved: {"paramChanges":[{"kind":"param-added","paramName":"owner","paramLocation":"query"}]}',
+        'The `diff` section is not valid:',
+        '  diff.allow[0]: `paramChanges` is `undefined`. Give it a value, or leave the key out.',
+        '  diff.allow[1]: `newVersion` is `undefined`. Give it a value, or leave the key out.',
+        '',
+      ].join('\n'),
+    );
+    const report = JSON.parse(result.stdout);
+    expect(report.summary).toMatchObject({ breaking: 1, approvedBreaking: 0, unapprovedBreaking: 1 });
   });
 
   it('prints the report on stdout and the reason for exit 2 on stderr', async () => {
-    const stale = await cli([
-      'diff',
-      '--old',
-      oldPath,
-      '--new',
-      oldPath,
-      '--config',
+    const stale = await diff(
       config('stale.config.mjs', { diff: { allow: [issueEntry, { kind: 'model-added', name: 'Pet', reason: 'r' }] } }),
-    ]);
+      oldPath,
+      oldPath,
+    );
     expect(stale.code).toBe(2);
     expect(stale.stderr).toBe(
       [
@@ -307,17 +340,10 @@ describe('oagen diff --config — approvals (#754)', () => {
     expect(report.changes).toEqual([]);
     expect(report.approvals.unmatched).toHaveLength(1);
     expect(report.approvals.invalid).toHaveLength(1);
+  });
 
-    // A `diff` section that is not an object is not a missing section.
-    const broken = await cli([
-      'diff',
-      '--old',
-      oldPath,
-      '--new',
-      oldPath,
-      '--config',
-      config('broken.config.mjs', { diff: null }),
-    ]);
+  it('reads a diff section that is not an object as a section that is not valid, not as no section', async () => {
+    const broken = await diff(config('broken.config.mjs', { diff: null }), oldPath, oldPath);
     expect(broken.code).toBe(2);
     expect(broken.stderr).toBe('The `diff` section is not valid:\n  `diff` must be an object, not null.\n');
   });

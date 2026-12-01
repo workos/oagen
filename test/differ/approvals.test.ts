@@ -7,6 +7,8 @@ import { diffApprovalsFail, explainDiffApprovals, hasDiffApprovals } from '../..
 import type { DiffApproval, DiffConfig, DiffReportWithApprovals } from '../../src/differ/types.js';
 import type { ApiSpec } from '../../src/ir/types.js';
 import { parseSpec } from '../../src/parser/parse.js';
+import { MODEL_MODIFIED, OPERATION_MODIFIED } from '../../src/differ/breaking-parts.js';
+import { classifyFieldChange, classifyParamChange, classifyResponseHeaderChange } from '../../src/differ/classify.js';
 import { MUTATIONS, baseSpec } from './approvals-matrix.js';
 
 /**
@@ -92,6 +94,87 @@ describe('diff approvals — the documents of #754', () => {
     serviceName: 'Pets',
     reason: 'The API has always answered 201; the document said 200.',
   };
+
+  it('does not accept a second variant of one label with the entry for the first, in a parsed document', async () => {
+    // A request body that is one of two strings, each with its own pattern:
+    // the parser gives a union with two `string` variants.
+    const owners = (first: string, second: string) => ({
+      openapi: '3.1.0',
+      info: { title: 'Owners', version: '1.0.0' },
+      paths: {
+        '/owners': {
+          post: {
+            operationId: 'setOwner',
+            requestBody: {
+              required: true,
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/OwnerRef' } } },
+            },
+            responses: { '204': { description: 'ok' } },
+          },
+        },
+      },
+      components: {
+        schemas: {
+          OwnerRef: {
+            oneOf: [
+              { type: 'string', pattern: first },
+              { type: 'string', pattern: second },
+            ],
+          },
+        },
+      },
+    });
+    const parse = async (name: string, first: string, second: string): Promise<ApiSpec> => {
+      const path = join(dir, name);
+      writeFileSync(path, JSON.stringify(owners(first, second)));
+      return parseSpec(path);
+    };
+    const day0 = await parse('owners-0.json', '^user_', '^org_');
+    const day1 = await parse('owners-1.json', '^user_[a-z]+$', '^org_');
+    const day2 = await parse('owners-2.json', '^user_[a-z]+$', '^org_[a-z]+$');
+
+    // Day 1: the first pattern is tightened. The printed entry approves it.
+    const open = review(day0, day1, { allow: [] });
+    const change = open.changes.find((candidate) => candidate.approval)!;
+    expect(change.approval).toEqual({
+      approved: false,
+      entry: { kind: 'model-modified', name: 'OwnerRef' },
+      parts: [
+        {
+          part: { variantChanges: [{ kind: 'variant-constraints-changed', variant: 'string' }] },
+          approved: false,
+          approvedBy: [],
+        },
+      ],
+    });
+    const pasted = {
+      ...change.approval!.entry,
+      ...change.approval!.parts[0].part,
+      reason: 'Owner ids are lower case.',
+    };
+    const first = review(day0, day1, { allow: [pasted] });
+    expect(first.summary.unapprovedBreaking).toBe(0);
+    expect(diffApprovalsFail(first)).toBe(false);
+
+    // Day 2: the second pattern is tightened too. The same entry names one
+    // entry and the report has two, so it approves nothing.
+    const second = review(day0, day2, { allow: [pasted] });
+    expect(second.summary).toMatchObject({ breaking: 1, approvedBreaking: 0, unapprovedBreaking: 1 });
+    expect(second.changes.find((candidate) => candidate.approval)?.approval?.parts).toEqual([
+      {
+        part: { variantChanges: [{ kind: 'variant-constraints-changed', variant: 'string', count: 2 }] },
+        approved: false,
+        approvedBy: [],
+      },
+    ]);
+    expect(explainDiffApprovals(second)).toEqual([
+      '1 breaking change is not approved:',
+      '  model-modified name="OwnerRef"',
+      '    not approved: {"variantChanges":[{"kind":"variant-constraints-changed","variant":"string","count":2}]}',
+      'diff.allow has entries that approve nothing:',
+      '  diff.allow[0] (model-modified name="OwnerRef", part {"variantChanges":[{"kind":"variant-constraints-changed","variant":"string"}]}): The change has 2 such breaking entries; the entry names 1.',
+    ]);
+  });
 
   it('reports the status code move as breaking, as before, when no list is given', () => {
     const report = diffSpecs(oldSpec, newSpec);
@@ -715,6 +798,34 @@ describe('diff approvals — the documents of #754', () => {
         'diff.allow[0].serverChanges[0]: a `server-added` entry is never breaking, so there is nothing to approve.',
       ],
       [
+        'a parameter change that is never breaking',
+        { paramChanges: [{ kind: 'param-deprecated-changed', paramName: 'owner', paramLocation: 'query' }] },
+        'diff.allow[0].paramChanges[0]: a `param-deprecated-changed` entry is never breaking, so there is nothing to approve.',
+      ],
+      [
+        'a response header change that is never breaking',
+        { responseHeaderChanges: [{ kind: 'header-added', headerName: 'ETag', statusCode: 201 }] },
+        'diff.allow[0].responseHeaderChanges[0]: a `header-added` entry is never breaking, so there is nothing to approve.',
+      ],
+      [
+        'an envelope field change that is never breaking',
+        { envelopeFieldChanges: [{ kind: 'field-format-changed', fieldName: 'total' }] },
+        'diff.allow[0].envelopeFieldChanges[0]: a `field-format-changed` entry is never breaking, so there is nothing to approve.',
+      ],
+      [
+        'a variable change that is never breaking, two levels down',
+        {
+          serverChanges: [
+            {
+              kind: 'server-modified',
+              url: 'https://a.example.com',
+              variableChanges: [{ kind: 'variable-added', variableName: 'region' }],
+            },
+          ],
+        },
+        'diff.allow[0].serverChanges[0].variableChanges[0]: a `variable-added` entry is never breaking, so there is nothing to approve.',
+      ],
+      [
         'a part two levels down that is not known',
         { serverChanges: [{ kind: 'server-modified', url: 'https://a.example.com', variableChange: [] }] },
         'diff.allow[0].serverChanges[0]: unknown key "variableChange". The parts an entry can name here are `variableChanges`.',
@@ -1064,6 +1175,92 @@ describe('diff approvals — each kind that can break', () => {
     expect(rows.map((row) => row.kind).sort()).toEqual(kinds.sort());
   });
 
+  it('refuses a nested entry of a kind that never breaks, on each kind of change', () => {
+    const refused = (entry: Record<string, unknown>): string[] =>
+      review(baseSpec(), baseSpec(), { allow: [{ ...entry, reason }] }).approvals.invalid.flatMap(
+        ({ errors }) => errors,
+      );
+    expect(
+      refused({
+        kind: 'model-modified',
+        name: 'Shape',
+        variantChanges: [{ kind: 'variant-added', variant: 'Circle' }],
+      }),
+    ).toEqual([
+      'diff.allow[0].variantChanges[0]: a `variant-added` entry is never breaking, so there is nothing to approve.',
+    ]);
+    expect(
+      refused({
+        kind: 'model-modified',
+        name: 'Pet',
+        fieldChanges: [{ kind: 'field-deprecated-changed', fieldName: 'tag' }],
+      }),
+    ).toEqual([
+      'diff.allow[0].fieldChanges[0]: a `field-deprecated-changed` entry is never breaking, so there is nothing to approve.',
+    ]);
+    expect(
+      refused({
+        kind: 'enum-modified',
+        name: 'Sort',
+        valueChanges: [{ kind: 'value-deprecated-changed', valueName: 'asc' }],
+      }),
+    ).toEqual([
+      'diff.allow[0].valueChanges[0]: a `value-deprecated-changed` entry is never breaking, so there is nothing to approve.',
+    ]);
+    // A webhook reads its parameters: one that is added never breaks there,
+    // and it can break on an operation, which sends them.
+    const added = { kind: 'param-added', paramName: 'X-New', paramLocation: 'header' };
+    expect(
+      refused({ kind: 'webhook-modified', name: 'petReturned', httpMethod: 'post', paramChanges: [added] }),
+    ).toEqual([
+      'diff.allow[0].paramChanges[0]: a `param-added` entry is never breaking, so there is nothing to approve.',
+    ]);
+    expect(
+      refused({ kind: 'operation-modified', serviceName: 'Pets', operationName: 'listPets', paramChanges: [added] }),
+    ).toEqual([]);
+  });
+
+  it('says a nested kind never breaks exactly where its classifier never returns breaking', () => {
+    // The schema is what an approval is read through; these three
+    // classifiers decide the entries. Each kind is asked with each flag and
+    // each direction, so the two cannot differ for a kind.
+    const flags = [undefined, true, false];
+    const directions = ['request', 'response', 'both', 'unknown'] as const;
+    const breaks = (
+      classify: (flag?: boolean, direction?: (typeof directions)[number]) => { classification: string },
+    ) => flags.some((flag) => directions.some((direction) => classify(flag, direction).classification === 'breaking'));
+    const schemaOf = (list: { kinds?: Record<string, { breaks: boolean }> }) =>
+      Object.fromEntries(Object.entries(list.kinds!).map(([kind, schema]) => [kind, schema.breaks]));
+
+    const fields = MODEL_MODIFIED.lists.fieldChanges;
+    expect(schemaOf(fields)).toEqual(
+      Object.fromEntries(
+        Object.keys(fields.kinds!).map((kind) => [
+          kind,
+          breaks((flag, direction) => classifyFieldChange(kind as never, 'x', flag, direction)),
+        ]),
+      ),
+    );
+    const params = OPERATION_MODIFIED.lists.paramChanges;
+    expect(schemaOf(params)).toEqual(
+      Object.fromEntries(
+        Object.keys(params.kinds!).map((kind) => [
+          kind,
+          breaks((flag) => classifyParamChange(kind as never, 'x', flag)),
+        ]),
+      ),
+    );
+    const headers = OPERATION_MODIFIED.lists.responseHeaderChanges;
+    expect(schemaOf(headers)).toEqual(
+      Object.fromEntries(
+        Object.keys(headers.kinds!).map((kind) => [
+          kind,
+          breaks((flag) => classifyResponseHeaderChange(kind as never, 'x', flag)),
+        ]),
+      ),
+    );
+  });
+
   it('names a callback by its owner: the same triple on a webhook is another callback', () => {
     const oldSpec = baseSpec();
     const newSpec = edited('callback removed');
@@ -1215,6 +1412,64 @@ describe('diff approvals — each kind that can break', () => {
     expect(otherValue.approvals.unmatched.map(({ why }) => why)).toEqual(['The change has no such part that breaks.']);
   });
 
+  it('refuses a part that one entry names two times, in each order of the nested entries and of their parts', () => {
+    const oldSpec = baseSpec();
+    const newSpec = edited('operation server variable enum values removed', 'operation server variable default moved');
+    const a = { kind: 'variable-default-changed', variableName: 'zone' };
+    const b = { kind: 'variable-enum-value-removed', variableName: 'zone', value: 'b' };
+    const c = { kind: 'variable-removed', variableName: 'zone' };
+    const server = (...variableChanges: unknown[]) => ({
+      kind: 'server-modified',
+      url: 'https://{zone}.uploads.example.com',
+      ...(variableChanges.length > 0 ? { variableChanges } : {}),
+    });
+    const errorsOf = (...serverChanges: unknown[]): string[] =>
+      review(oldSpec, newSpec, {
+        allow: [{ kind: 'operation-modified', ...onOperation, serverChanges, reason }],
+      }).approvals.invalid.flatMap(({ errors }) => errors);
+    const twice = (part: unknown): string =>
+      `diff.allow[0].serverChanges[1] names a part that diff.allow[0].serverChanges[0] names too: ${JSON.stringify({
+        serverChanges: [
+          { kind: 'server-modified', url: 'https://{zone}.uploads.example.com', variableChanges: [part] },
+        ],
+      })}.`;
+
+    expect(errorsOf(server(a, b))).toEqual([]);
+    expect(errorsOf(server(a), server(b))).toEqual([]);
+    // The same parts, in the same order and in the reverse order.
+    expect(errorsOf(server(a, b), server(a, b))).toEqual([twice(a)]);
+    expect(errorsOf(server(a, b), server(b, a))).toEqual([twice(b)]);
+    // One part in common.
+    expect(errorsOf(server(a, b), server(b, c))).toEqual([twice(b)]);
+    expect(errorsOf(server(a, b), server(c, a))).toEqual([twice(a)]);
+    // The nested entry itself two times, and one name with two counts.
+    const given =
+      'diff.allow[0].serverChanges[1] is given two times. To name two entries of the report, give `count: 2` one time.';
+    expect(errorsOf(server(), server())).toEqual([given]);
+    expect(errorsOf(server(), { ...server(), count: 2 })).toEqual([given]);
+    // The same part two times in one list below.
+    expect(errorsOf(server(a, a))).toEqual([
+      'diff.allow[0].serverChanges[0].variableChanges[1] is given two times. To name two entries of the report, give `count: 2` one time.',
+    ]);
+    // A nested entry beside a part below the same entry names two parts, not one two times.
+    expect(errorsOf(server(), server(a))).toEqual([]);
+
+    // Two entries of the list that name the same parts are the same entry, whatever their order.
+    const whole = (...serverChanges: unknown[]) => ({
+      kind: 'operation-modified',
+      ...onOperation,
+      serverChanges,
+      reason,
+    });
+    for (const second of [whole(server(b, a)), whole(server(b), server(a))]) {
+      expect(
+        review(oldSpec, newSpec, { allow: [whole(server(a, b)), second] }).approvals.invalid.flatMap(
+          ({ errors }) => errors,
+        ),
+      ).toEqual(['diff.allow[1] is the same entry as diff.allow[0].']);
+    }
+  });
+
   it('names a parameter by its location: a header and a query parameter of one name are two parameters', () => {
     // The required query `X-Trace` is added beside the header `X-Trace`.
     const oldSpec = baseSpec();
@@ -1361,6 +1616,29 @@ describe('diff approvals — each kind that can break', () => {
     });
   });
 
+  it('prints two array variants of one label, each with another limit, as one part with a count', () => {
+    const arrays = (first: number, second: number): ApiSpec => {
+      const spec = baseSpec();
+      const items = { kind: 'primitive' as const, type: 'string' as const };
+      spec.models.find((model) => model.name === 'PetRef')!.variants = [
+        { kind: 'array', items, constraints: { maxItems: first } },
+        { kind: 'array', items, constraints: { minItems: 1, maxItems: second } },
+      ];
+      return spec;
+    };
+    const named = { kind: 'variant-constraints-changed', variant: 'array<string>' } as const;
+    const one: DiffApproval = { kind: 'model-modified', name: 'PetRef', variantChanges: [named], reason };
+    expect(diffApprovalsFail(diffSpecs(arrays(10, 10), arrays(5, 10), { allow: [one] }))).toBe(false);
+    const both = diffSpecs(arrays(10, 10), arrays(5, 5), { allow: [one] });
+    expect(both.changes[0].approval?.parts.map(({ part }) => part)).toEqual([
+      { variantChanges: [{ ...named, count: 2 }] },
+    ]);
+    expect(both.approvals.unmatched.map(({ why }) => why)).toEqual([
+      'The change has 2 such breaking entries; the entry names 1.',
+    ]);
+    expect(diffApprovalsFail(both)).toBe(true);
+  });
+
   it('takes a name and a version as the report prints them, when a document writes one as a number', () => {
     // A YAML document can write `info.version: 1.0` and a parameter `name: 789`;
     // the report then prints the numbers `1` and `789`.
@@ -1400,12 +1678,12 @@ describe('diff approvals — each kind that can break', () => {
     expect(nameAsText.approvals.unmatched).toHaveLength(1);
   });
 
-  it('reads one entry that names 130,000 entries of a list', () => {
+  it('reads one entry that names 150,000 entries of a list', () => {
     // A list of this size must not go into the arguments of one call.
     const oldSpec = baseSpec();
     const newSpec = baseSpec();
     const pet = oldSpec.models.find((model) => model.name === 'Pet')!;
-    const names = Array.from({ length: 130_000 }, (_, i) => `extra_${i}`);
+    const names = Array.from({ length: 150_000 }, (_, i) => `extra_${i}`);
     pet.fields = pet.fields.concat(
       names.map((name) => ({ name, type: { kind: 'primitive' as const, type: 'string' as const }, required: false })),
     );
@@ -1415,7 +1693,7 @@ describe('diff approvals — each kind that can break', () => {
     });
     expect(report.approvals).toEqual({ unmatched: [], invalid: [], inactive: [] });
     expect(report.summary).toMatchObject({ breaking: 1, approvedBreaking: 1, unapprovedBreaking: 0 });
-    expect(report.changes[0].approval?.parts).toHaveLength(130_000);
+    expect(report.changes[0].approval?.parts).toHaveLength(150_000);
   });
 
   it('applies 50,000 entries for the 50,000 parts of one change, one lookup for each', () => {

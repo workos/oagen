@@ -305,7 +305,9 @@ function readList(schema: ListSchema, value: unknown, where: string, list: strin
   const { indexes, holes, others } = ownEntries(value);
   listShapeErrors(where, holes, others, errors);
   const parts: NamedPart[] = [];
-  const seen = new Set<string>();
+  // Each part the list names, by the text of its path, with the position of
+  // the nested entry that named it first.
+  const seen = new Map<string, number>();
   for (const i of indexes) {
     const raw: unknown = value[i];
     const at = `${where}[${i}]`;
@@ -333,18 +335,42 @@ function readList(schema: ListSchema, value: unknown, where: string, list: strin
     const { keys, parts: below } = readNode(item, own, at, schema.kinds ? ['kind', 'count'] : ['count'], errors);
     if (errors.length > before) continue;
     const step: NamedStep = { list, item: identityOf(item, keys, kind), count };
-    // The same nested entry two times says nothing more; two entries of
-    // the report that carry one kind and one set of keys are named with
-    // `count`.
-    const id = `${stepId(step)}\n${below.map(partText).join('\n')}`;
-    if (seen.has(id)) {
-      errors.push(`${at} is given two times. To name two entries of the report, give \`count: 2\` one time.`);
+    const named: NamedPart[] = below.length === 0 ? [[step]] : below.map((part) => [step, ...part]);
+    // An entry names each part one time. The check is on each part by
+    // itself, so it does not depend on the order of the nested entries or
+    // of the parts below them: `[a, b]` beside `[b, a]`, and `[a, b]`
+    // beside `[b, c]`, name a part two times. The same nested entry two
+    // times says nothing more; two entries of the report that carry one
+    // kind and one set of keys are named with `count`, which is not in the
+    // path, so one name with two counts is refused here too.
+    const repeated = named.find((part) => seen.has(pathText(part)));
+    if (repeated) {
+      const first = seen.get(pathText(repeated))!;
+      if (below.length === 0) {
+        errors.push(`${at} is given two times. To name two entries of the report, give \`count: 2\` one time.`);
+      } else {
+        const sizes = repeated.map((part) => ('flag' in part ? 1 : part.count));
+        errors.push(
+          `${at} names a part that ${where}[${first}] names too: ${JSON.stringify(fragment(repeated, sizes))}.`,
+        );
+      }
+      continue;
     }
-    seen.add(id);
-    if (below.length === 0) parts.push([step]);
-    else for (const part of below) parts.push([step, ...part]);
+    for (const part of named) {
+      seen.set(pathText(part), i);
+      parts.push(part);
+    }
   }
   return parts;
+}
+
+/**
+ * The text of the path of a named part, without its counts: the name of
+ * the part. Each step is JSON, and the steps are one JSON list, so two
+ * paths have one text exactly when they have the same steps.
+ */
+function pathText(part: NamedPart): string {
+  return JSON.stringify(part.map((step) => ('flag' in step ? [step.flag] : [step.list, step.item])));
 }
 
 /** The text of a named part, with its counts: two parts are the same exactly when their texts are equal. */

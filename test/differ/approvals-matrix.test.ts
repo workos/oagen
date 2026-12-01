@@ -217,6 +217,45 @@ describe('diff approvals — generated table', () => {
       'serverChanges.server-modified.variableChanges',
       'serverChanges.server-removed',
     ]);
+    // Each nested kind the schema says can break is a breaking part of the
+    // table at least one time: the schema does not say "can break" of a
+    // kind that no edit can make break.
+    const seenKinds = new Map<string, Set<string>>();
+    const note = (owner: string, part: Record<string, unknown>): void => {
+      for (const [list, value] of Object.entries(part)) {
+        if (!Array.isArray(value)) continue;
+        const { kind, ...rest } = value[0] as Record<string, unknown>;
+        const key = `${owner}.${list}`;
+        if (typeof kind === 'string') seenKinds.set(key, (seenKinds.get(key) ?? new Set()).add(kind));
+        note(`${owner}.${list}.${String(kind)}`, rest);
+      }
+    };
+    for (const row of rows) {
+      for (const change of row.open.changes) {
+        for (const { part } of change.approval?.parts ?? []) note(change.kind, part);
+      }
+    }
+    const breakingKindsOf = (list: { kinds?: Record<string, { breaks: boolean }> }): string[] =>
+      Object.entries(list.kinds!)
+        .filter(([, schema]) => schema.breaks)
+        .map(([kind]) => kind)
+        .sort();
+    const seenOf = (key: string): string[] => [...(seenKinds.get(key) ?? [])].sort();
+    expect(seenOf('model-modified.fieldChanges')).toEqual(breakingKindsOf(MODEL_MODIFIED.lists.fieldChanges));
+    expect(seenOf('model-modified.variantChanges')).toEqual(breakingKindsOf(MODEL_MODIFIED.lists.variantChanges));
+    expect(seenOf('enum-modified.valueChanges')).toEqual(breakingKindsOf(ENUM_MODIFIED.lists.valueChanges));
+    expect(seenOf('operation-modified.paramChanges')).toEqual(breakingKindsOf(OPERATION_MODIFIED.lists.paramChanges));
+    expect(seenOf('operation-modified.responseHeaderChanges')).toEqual(
+      breakingKindsOf(OPERATION_MODIFIED.lists.responseHeaderChanges),
+    );
+    expect(seenOf('operation-modified.serverChanges')).toEqual(breakingKindsOf(OPERATION_MODIFIED.lists.serverChanges));
+    expect(seenOf('webhook-modified.paramChanges')).toEqual(breakingKindsOf(RECEIVED_REQUEST.lists.paramChanges));
+    expect(seenOf('callback-modified.paramChanges')).toEqual(breakingKindsOf(RECEIVED_REQUEST.lists.paramChanges));
+    expect(seenOf('server-modified.variableChanges')).toEqual(breakingKindsOf(SERVER_MODIFIED.lists.variableChanges));
+    expect(seenOf('operation-modified.serverChanges.server-modified.variableChanges')).toEqual(
+      breakingKindsOf(SERVER_MODIFIED.lists.variableChanges),
+    );
+
     // A change that has no smaller part prints the one part `{}`.
     for (const kind of ['model-removed', 'base-url-changed', 'security-scheme-modified']) {
       expect([...names.get(kind)!], kind).toEqual([]);
