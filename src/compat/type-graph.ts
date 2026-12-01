@@ -32,17 +32,22 @@
 
 import type { CompatSnapshot, CompatSymbol } from './ir.js';
 import {
+  constrainedKeys,
   identifiersIn,
+  indexSignature,
   keepsMember,
   mayTakeWhatItNames,
   objectTypeMembers,
   supertypeName,
+  typeParameterConstraint,
   typesPlacedIn,
   typesTakenIn,
   unionMembers,
+  withIndexedAccesses,
   withTypeArguments,
   WHOLE_TYPE,
   type Alternatives,
+  type ConstrainedKeys,
   type PlacedType,
   type TakenType,
   type TakenTypesOptions,
@@ -396,6 +401,16 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *    of the class and of its module; so a type parameter a method declares
  *    for itself and takes in no parameter is read as the snapshot's type of
  *    that name.
+ *  - An indexed access by a type parameter (`PetEvents[K]`) names no type by
+ *    itself. A caller chooses the type parameters of a callable, so the
+ *    access stands for the type of each member the parameter can name. Each
+ *    text is read again for each of those members, with the member's type
+ *    in place of the access (`indexedBy`): `(payload: PetEvents[K]) => void`
+ *    as `(payload: Pet) => void`, which is the text a literal key has. So
+ *    `on<K extends keyof PetEvents>(event: K, listener: (payload: PetEvents[K]) => void)`
+ *    hands callers the type of each member of `PetEvents`. The access is
+ *    read only where the snapshot gives a definite set of members; any
+ *    other access places no type.
  *
  * Only what is reached on the callers' side is in the answer: a type they
  * build is walked for the callbacks it may hold, and is not one they are
@@ -427,11 +442,14 @@ export function certainOutputTypes(
     shared.push(...lists.map(withoutOwnTypeParameters));
     ofClass.set(sym.ownerFqName, shared);
   }
+  // The callable's own parameters also say what each of its type parameters
+  // is: the text of the list that declares it. The return keeps that text,
+  // because an indexed access by a type parameter is read by its constraint.
   const inScope = (sym: CompatSymbol): unknown[] => [
-    mergedLocalNames([
-      ...(typeof sym.ownerFqName === 'string' ? (ofClass.get(sym.ownerFqName) ?? []) : []),
-      ...(parametersOf(sym)?.local ?? []),
-    ]),
+    mergedLocalNames(
+      typeof sym.ownerFqName === 'string' ? (ofClass.get(sym.ownerFqName) ?? []) : [],
+      parametersOf(sym)?.local ?? [],
+    ),
   ];
   const origins: Origin[] = [];
   for (const sym of snapshot.symbols) {
@@ -512,6 +530,10 @@ interface Walk {
    * A declared type written with such a name among its arguments is reached
    * without them, and one that stands beside or amid such a name stands with
    * a type that does not say which members it has.
+   *
+   * The list also says what a type parameter is. So with it, a text is read
+   * once more for each member that an indexed access by a type parameter
+   * can name (`indexedBy`).
    */
   localNames?: boolean;
   /**
@@ -552,9 +574,37 @@ interface Reading {
  */
 function listsAsLocal(localNames: unknown, name: string): boolean {
   if (localNames === undefined) return false;
-  if (localNames instanceof Set) return localNames.has(name);
+  if (localNames instanceof Map) return localNames.has(name);
   if (typeof localNames !== 'object' || localNames === null || Array.isArray(localNames)) return true;
   return Object.hasOwn(localNames, name);
+}
+
+/**
+ * The text a carrier of type texts lists for `name` (`CompatSymbol.localNames`,
+ * or several of them as one: `mergedLocalNames`): what the name stands for,
+ * which for a type parameter is the list that declares it. Undefined where
+ * the carrier does not list the name or lists it with no text.
+ */
+function listedText(localNames: unknown, name: string): string | undefined {
+  if (typeof localNames !== 'object' || localNames === null || Array.isArray(localNames)) return undefined;
+  const text: unknown =
+    localNames instanceof Map
+      ? localNames.get(name)
+      : Object.hasOwn(localNames, name)
+        ? (localNames as Record<string, unknown>)[name]
+        : undefined;
+  return typeof text === 'string' ? text : undefined;
+}
+
+/**
+ * A carrier's `localNames` as one text: the names it lists, each with its
+ * text, in one order. Two carriers with the same text read a type text the
+ * same way.
+ */
+function localNamesKey(localNames: unknown): string {
+  if (typeof localNames !== 'object' || localNames === null || Array.isArray(localNames)) return 'every name';
+  const entries = localNames instanceof Map ? [...localNames] : Object.entries(localNames);
+  return JSON.stringify(entries.sort(([one], [other]) => (one < other ? -1 : one > other ? 1 : 0)));
 }
 
 /**
@@ -573,14 +623,30 @@ function withoutOwnTypeParameters(localNames: unknown): unknown {
 /**
  * Several `localNames` as one: every name one of them lists. Undefined where
  * none lists any, and `true` (every name) where one is no list of names.
+ *
+ * `shared` are the lists of a class's callables, each less the type
+ * parameters its own signature declares (`withoutOwnTypeParameters`). `own`
+ * are the lists of one callable's parameters, as the snapshot holds them. A
+ * name keeps its text where each list of `own` that has the name gives that
+ * text and no list of `shared` has the name. Each other name has no text:
+ * the lists do not agree on what it stands for.
  */
-function mergedLocalNames(lists: unknown[]): ReadonlySet<string> | true | undefined {
-  let names: Set<string> | undefined;
-  for (const list of lists) {
+function mergedLocalNames(shared: unknown[], own: unknown[]): ReadonlyMap<string, string | null> | true | undefined {
+  let names: Map<string, string | null> | undefined;
+  for (const list of own) {
     if (list === undefined) continue;
     if (typeof list !== 'object' || list === null || Array.isArray(list)) return true;
-    names ??= new Set();
-    for (const name of list instanceof Set ? list : Object.keys(list)) names.add(name);
+    names ??= new Map();
+    for (const [name, text] of Object.entries(list)) {
+      const agrees = typeof text === 'string' && (!names.has(name) || names.get(name) === text);
+      names.set(name, agrees ? text : null);
+    }
+  }
+  for (const list of shared) {
+    if (list === undefined) continue;
+    if (!(list instanceof Set)) return true;
+    names ??= new Map();
+    for (const name of list) names.set(name, null);
   }
   return names;
 }
@@ -646,6 +712,9 @@ function reachedFrom(
   // wrappers is the SDK's own, and is read as any other of its types.
   const declares = (name: string): boolean => types.has(name);
   const standing = standingIn(types, later);
+  const indexed = indexedBy(types);
+  // The written-out texts of origins that are read already (see `reach`).
+  const writtenOutRead = new Set<string>();
   const arrive = (
     name: string,
     part: TypePart,
@@ -715,26 +784,44 @@ function reachedFrom(
     // What the text's value stands with from outside the text: the company
     // of the type whose value it is, or what the others give the member.
     const outer = inCompany ? from!.company : (among ?? ALONE);
-    for (const placed of read(text, { part, declares: declaresHere, membersRecorded, member })) {
-      const found = listsLocalNames ? withoutLocalNames(placed, isLocal) : placed;
-      if (found === undefined) continue;
-      const at = found.taken === true ? !across : across;
-      // That is said of the names that are the text's value (`type Same =
-      // Pet`, `Pet | null`), and of none that value holds: the `name` that
-      // `Pets & { name: string }` requires is the array's, and no element's
-      // of `type Pets = Pet[]`.
-      const itself = at === across && found.nested !== true;
-      if (!itself) {
-        // What the others give a member bears on what the member's own
-        // value holds (`box: { value: Owner }` amid a `box: StrongBox`), and
-        // is not carried there.
-        if (among !== undefined && among !== ALONE) continue;
-        // What the value of a type holds is the type's to hand out where
-        // that is all a reader finds there.
-        if (inCompany && !standing.holdsAlone(from!, found.under)) continue;
+    const follow = (written: string): void => {
+      for (const placed of read(written, { part, declares: declaresHere, membersRecorded, member })) {
+        const found = listsLocalNames ? withoutLocalNames(placed, isLocal) : placed;
+        if (found === undefined) continue;
+        const at = found.taken === true ? !across : across;
+        // That is said of the names that are the text's value (`type Same =
+        // Pet`, `Pet | null`), and of none that value holds: the `name` that
+        // `Pets & { name: string }` requires is the array's, and no element's
+        // of `type Pets = Pet[]`.
+        const itself = at === across && found.nested !== true;
+        if (!itself) {
+          // What the others give a member bears on what the member's own
+          // value holds (`box: { value: Owner }` amid a `box: StrongBox`), and
+          // is not carried there.
+          if (among !== undefined && among !== ALONE) continue;
+          // What the value of a type holds is the type's to hand out where
+          // that is all a reader finds there.
+          if (inCompany && !standing.holdsAlone(from!, found.under)) continue;
+        }
+        const own = companyOf(found, listsLocalNames);
+        arrive(found.name, found.part, callable, at, found.arguments, itself ? withCompany(outer, own) : own, depth);
       }
-      const own = companyOf(found, listsLocalNames);
-      arrive(found.name, found.part, callable, at, found.arguments, itself ? withCompany(outer, own) : own, depth);
+    };
+    follow(text);
+    // An access needs a bracket, and a list to say what indexes it.
+    if (!listsLocalNames || !text.includes('[')) return;
+    // The text again, once for each member that an indexed access by a type
+    // parameter can name (`PetEvents[K]`). A caller chooses the parameter,
+    // so each of those texts is one the SDK hands out.
+    const names = localNamesKey(local);
+    // A text of an origin, read with nothing but its list: a second callable
+    // with the same text and the same names reaches nothing the first did not.
+    const ofAnOrigin = from === undefined && among === undefined && part === WHOLE_TYPE && !membersRecorded && !member;
+    for (const written of indexed.writtenOut(text, local, isLocal, names)) {
+      const reading = `${across}\u0000${names}\u0000${written}`;
+      if (ofAnOrigin && writtenOutRead.has(reading)) continue;
+      if (ofAnOrigin) writtenOutRead.add(reading);
+      follow(written);
     }
   };
 
@@ -1210,6 +1297,214 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
   };
 }
 
+/**
+ * What an indexed access by a type parameter hands out (`PetEvents[K]`), as
+ * far as the snapshot shows it.
+ *
+ * A caller of a callable chooses its type parameters. With
+ * `on<K extends keyof PetEvents>(event: K, listener: (payload: PetEvents[K]) => void)`,
+ * a caller that passes `'created'` is handed the type of `PetEvents.created`.
+ * So the access stands for the type of each member that `K` can name, one
+ * member at a time. `writtenOut` gives the text once for each such member,
+ * with the member's type in place of the access. That text is the one the
+ * type checker prints for the literal key (`PetEvents['created']` is printed
+ * as `Pet`), so the walk reads it by the rules it has.
+ *
+ * An access is written out only where the snapshot gives a definite set of
+ * members. Each condition that fails leaves the access as it is, and a text
+ * with an access in it places no name there:
+ *
+ *  - The carrier of the text lists `K` with the text of one type-parameter
+ *    list that a signature declares for itself (`"<K extends keyof PetEvents>"`,
+ *    see `typeParameterConstraint`). A type parameter of a class is chosen
+ *    where the object is made, not call by call. A return has no list of its
+ *    own: it is read under the lists of the callable's parameters
+ *    (`mergedLocalNames`), so a `K` that no parameter uses has no constraint.
+ *  - The constraint gives keys (`constrainedKeys`): string literals, or
+ *    `keyof Y` for all keys of `Y`, or the string keys of `Y`. A name alone
+ *    is followed where the snapshot records an alias under it by name only
+ *    (`type EventName = keyof PetEvents`, `type Events = PetEvents`). The
+ *    list is source text and the access is the checker's text, so the two
+ *    can name one type differently.
+ *  - The indexed type `X` is not a name the carrier lists as the SDK's own,
+ *    takes no type arguments, and has a member list (`listedMembers`). A
+ *    class does not record which of its properties are optional.
+ *  - A literal key names a member that `X` lists. `keyof X` names each member
+ *    that `X` lists and the type of each index signature of `X`
+ *    (`[key: string]: Pet`). `keyof Y` for another type names the members of
+ *    `Y`, where the snapshot records them all and `X` lists each of them.
+ *    With string keys only, a member whose name can be a number or a symbol
+ *    is left out, and so is an index signature whose key is not `string`.
+ *
+ * An optional member is written with `| undefined`, as the checker prints it
+ * for a literal key. A member whose text uses a name the SDK declares for
+ * itself (`localNames`) is left out: the text would be read under the names
+ * of another carrier.
+ */
+function indexedBy(types: DeclaredTypes) {
+  const declares = (name: string): boolean => types.has(name);
+  const noLocalName = (): boolean => false;
+  // A type that takes no type arguments. The texts of its members name no
+  // type parameter of its own.
+  const takesNoArguments = (name: string): boolean => {
+    const symbol = types.get(name)?.symbol;
+    return symbol !== undefined && typeParametersOf(symbol)?.length === 0;
+  };
+  // The members a type lists, asked once for each type.
+  const listed = new Map<string, ReturnType<typeof listedMembers>>();
+  const listedOf = (name: string): ReturnType<typeof listedMembers> => {
+    if (!listed.has(name)) listed.set(name, takesNoArguments(name) ? listedMembers(types, name) : undefined);
+    return listed.get(name);
+  };
+  // The text of an alias the snapshot records by name only, where that text
+  // uses no name the SDK declares for itself.
+  const aliasText = (name: string): string | undefined => {
+    const type = types.get(name);
+    if (!isRecordedByNameOnly(type) || !takesNoArguments(name)) return undefined;
+    const { aliasOf, localNames } = type!.symbol!;
+    return localNames === undefined && typeof aliasOf === 'string' ? aliasOf : undefined;
+  };
+  // The declared type a name stands for: the type of that name, or the type
+  // an alias of it names (`type Events = PetEvents`). Each alias is read
+  // once, so a cycle ends.
+  const typeNamed = (name: string): string | undefined => {
+    const seen = new Set<string>();
+    let current: string | undefined = name;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const type = types.get(current);
+      if (type === undefined) return undefined;
+      if (!isRecordedByNameOnly(type)) return current;
+      const text = aliasText(current);
+      current = text === undefined ? undefined : supertypeName(text);
+    }
+    return undefined;
+  };
+  type Selected = { keys: ReadonlySet<string> } | { every: string; strings: boolean };
+  // The keys a constraint selects. `seen` holds the aliases that are read
+  // already, so two aliases that name each other end.
+  const selected = (
+    constrained: ConstrainedKeys | undefined,
+    isLocal: (name: string) => boolean,
+    seen: Set<string>,
+  ): Selected | undefined => {
+    if (constrained === undefined) return undefined;
+    if ('keys' in constrained) return constrained;
+    if ('keyof' in constrained) {
+      const type = isLocal(constrained.keyof) ? undefined : typeNamed(constrained.keyof);
+      return type === undefined ? undefined : { every: type, strings: constrained.strings };
+    }
+    if (isLocal(constrained.name) || seen.has(constrained.name)) return undefined;
+    seen.add(constrained.name);
+    const text = aliasText(constrained.name);
+    // The text of an alias is the snapshot's own. It uses no local name.
+    return text === undefined ? undefined : selected(constrainedKeys(text, declares), noLocalName, seen);
+  };
+  // A member name that is a string key for sure: not a number, and not the
+  // name the extractor gives a member with a symbol for its key.
+  const isStringKey = (name: string): boolean => !/^(?:[-\d[]|__@)/.test(name);
+  const signaturesOf = (name: string): { key: string; type: string }[] => {
+    const type = types.get(name);
+    if (type?.symbol?.localNames !== undefined) return [];
+    return unlistedMemberTexts(type).flatMap((text) => (typeof text === 'string' ? (indexSignature(text) ?? []) : []));
+  };
+  // The type text of each member that `type[index]` can name, by a key that
+  // tells the members apart. Undefined where the snapshot does not say.
+  const handedOut = (
+    type: string,
+    index: string,
+    local: unknown,
+    isLocal: (name: string) => boolean,
+  ): ReadonlyMap<string, string> | undefined => {
+    const list = listedText(local, index);
+    const constraint = list === undefined ? undefined : typeParameterConstraint(list, index);
+    if (constraint === undefined || isLocal(type)) return undefined;
+    const members = listedOf(type);
+    const keys =
+      members === undefined ? undefined : selected(constrainedKeys(constraint, declares), isLocal, new Set());
+    if (members === undefined || keys === undefined) return undefined;
+    const ofItself = 'every' in keys && keys.every === type;
+    const stringsOnly = 'every' in keys && keys.strings;
+    // The keys of another type are its members where the snapshot records
+    // them all: an index signature would add keys that have no name.
+    const others =
+      'every' in keys && !ofItself && takesNoArguments(keys.every) ? recordedMembers(types, keys.every) : undefined;
+    const names = 'keys' in keys ? keys.keys : ofItself ? members.keys() : others?.keys();
+    if (names === undefined) return undefined;
+    const handed = new Map<string, string>();
+    for (const name of names) {
+      if (stringsOnly && !isStringKey(name)) continue;
+      const member = members.get(name);
+      // A key the type does not list: what the access is there is not known.
+      if (member === undefined) return undefined;
+      if (member.localNames !== undefined) continue;
+      // The `|` of an optional member is not the `|` of what its type is:
+      // `created?: () => Pet` is `(() => Pet) | undefined`.
+      const type = /^[\w$.]+$/.test(member.type) ? member.type : `(${member.type})`;
+      handed.set(name, member.optional ? `${type} | undefined` : member.type);
+    }
+    if (ofItself) {
+      for (const signature of signaturesOf(type)) {
+        if (!stringsOnly || signature.key === 'string') handed.set(`[${signature.key}]`, signature.type);
+      }
+    }
+    return handed;
+  };
+  // The answers of `writtenOut`, by the list and the text.
+  const writtenOutOf = new Map<string, readonly string[]>();
+  return {
+    /**
+     * `text` once for each member that a type parameter can name in an
+     * indexed access of the text, with the member's type in place of each
+     * access by that parameter. `local` is the `localNames` of the text's
+     * carrier, `isLocal` says whether it lists a name, and `names` is the
+     * list as one text (`localNamesKey`): the answer for a text under a list
+     * is found once. One type parameter is written out at a time: an access
+     * by another one stays as it is, and the reader takes it for a type that
+     * does not say which members it has.
+     */
+    writtenOut: (
+      text: string,
+      local: unknown,
+      isLocal: (name: string) => boolean,
+      names: string,
+    ): readonly string[] => {
+      const asked = `${names}\u0000${text}`;
+      const known = writtenOutOf.get(asked);
+      if (known !== undefined) return known;
+      const answers = new Map<string, ReadonlyMap<string, string> | undefined>();
+      const handed = (type: string, index: string): ReadonlyMap<string, string> | undefined => {
+        const access = `${type}[${index}]`;
+        if (!answers.has(access)) answers.set(access, handedOut(type, index, local, isLocal));
+        return answers.get(access);
+      };
+      // Each type parameter with the keys a caller can choose for it.
+      const choices = new Map<string, Set<string>>();
+      withIndexedAccesses(text, (type, index) => {
+        const keys = handed(type, index);
+        if (keys !== undefined) {
+          const chosen = choices.get(index) ?? new Set<string>();
+          for (const key of keys.keys()) chosen.add(key);
+          choices.set(index, chosen);
+        }
+        return undefined;
+      });
+      const written = new Set<string>();
+      for (const [index, keys] of choices) {
+        for (const key of keys) {
+          written.add(
+            withIndexedAccesses(text, (type, other) => (other === index ? handed(type, index)?.get(key) : undefined)),
+          );
+        }
+      }
+      written.delete(text);
+      const texts = [...written];
+      writtenOutOf.set(asked, texts);
+      return texts;
+    },
+  };
+}
+
 /** A literal as a type text writes one: a string in quotes, a number, a boolean. */
 const LITERAL = /^(?:"[^"]*"|'[^']*'|-?\d+(?:\.\d+)?|true|false)$/;
 
@@ -1353,8 +1648,9 @@ export function recordedMembers(types: TypeLookup, typeName: string): ReadonlyMa
  *
  * Undefined, as there, for a type alias recorded by name only, a class, an
  * enum, a type with a member whose optionality the extractor could not tell
- * (a `TypedDict`, a snapshot written before the key), a type that extends an
- * instantiation or a type the snapshot does not declare.
+ * (a PHP class's declared property, a Python class that extends a different
+ * `TypedDict` class, a snapshot written before the key), a type that extends
+ * an instantiation or a type the snapshot does not declare.
  */
 export function listedMembers(types: TypeLookup, typeName: string): ReadonlyMap<string, RecordedMember> | undefined {
   return membersWithInherited(types, typeName, ownListedMembers);

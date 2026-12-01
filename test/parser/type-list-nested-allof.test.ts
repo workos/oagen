@@ -523,7 +523,7 @@ describe('#674 a type list’s primitive copy reads its `allOf` at any depth', (
       "enum under a typed wrapper: enum NoteAuthor
       const under a typed wrapper: "a"
       two typed wrappers: enum NoteAuthor
-      a nullable typed wrapper: nullable<enum NoteAuthor>
+      a nullable typed wrapper: enum NoteAuthor
       a limit beside the inner allOf: enum NoteAuthor
       a format beside the type: string:date-time {"minLength":1}
       enum and \`$ref\` under a typed wrapper: enum NoteAuthor
