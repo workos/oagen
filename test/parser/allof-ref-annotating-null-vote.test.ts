@@ -285,8 +285,7 @@ describe('#715 an `allOf` member that is a `$ref` to a component that only annot
             { allOf: [Owner, Tag, { $ref: '#/components/schemas/Holder/properties/note/allOf/1' }] },
             { Holder: { type: 'object', properties: { note: { allOf: [string, { minLength: 1 }] } } } },
           ],
-          // Nothing beside a `$ref` is read, so the keywords beside it give it no vote either.
-          ['a `type` beside the `$ref`', { allOf: [Owner, Tag, { ...Described, type: 'object' }] }],
+          // A keyword beside the `$ref` that only annotates gives it no vote either.
           ['a `description` beside the `$ref`', { allOf: [Owner, Tag, { ...Described, description: 'Beside.' }] }],
         ]),
       ).toMatchInlineSnapshot(`
@@ -300,9 +299,21 @@ describe('#715 an `allOf` member that is a `$ref` to a component that only annot
         a wrapper that requires a field: nullable<PetOwner> { name, label }
         a JSON Pointer to a field that only annotates: nullable<PetOwner> { name, label }
         a JSON Pointer to a member of an \`allOf\`: nullable<PetOwner> { name, label }
-        a \`type\` beside the \`$ref\`: nullable<PetOwner> { name, label }
         a \`description\` beside the \`$ref\`: nullable<PetOwner> { name, label }"
       `);
+      // A `type` beside the `$ref`. In an OAS 3.0 document nothing beside a `$ref` is read, so it gives the
+      // member no vote, as before. In an OAS 3.1 document the keywords beside a `$ref` apply with it (JSON
+      // Schema 2020-12 §8.2.3.1), so the `type` votes as it does beside `allOf: [{ $ref }]`: `object` names
+      // no `null`, and the merge admits none. This row stood in the table above for both versions
+      // (workos/oagen#785 review: the `allOf` spelling and this one must give one vote).
+      const besideRef = await table(openapi, [
+        ['a `type` beside the `$ref`', { allOf: [Owner, Tag, { ...Described, type: 'object' }] }],
+      ]);
+      expect(besideRef).toBe(
+        openapi === '3.0.3'
+          ? 'a `type` beside the `$ref`: nullable<PetOwner> { name, label }'
+          : 'a `type` beside the `$ref`: PetOwner { name, label }',
+      );
       expect(warnings()).toEqual([]);
     });
 

@@ -3983,16 +3983,17 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
     // `{ type: 'object', allOf: [{ $ref: A }] }` is the conjunction typed
     // `object`, as it is with the two declarations swapped.
     //
-    // The first is asked as the pair is (`schemaAdmitsNull`), so a `$ref` to
-    // a nullable component admits `null` too: the readers type that `$ref`
-    // under `nullable`. `{ $ref: Owner }` over a nullable `Owner` beside `{
-    // type: 'object', allOf: [{ $ref: Owner }] }` is `Owner` in either
-    // member order. workos/oagen#785: the first was asked through
-    // `declaresNull`, which follows no `$ref` the schema is read as. So the
-    // `$ref` declared first was kept as written, with its `null`, where the
-    // same pair in the other order keeps the declaration that rejects `null`.
+    // The first admits `null` when it declares one (`declaresNull`), or when
+    // the vote says so (`schemaAdmitsNull`). The vote follows a `$ref` to a
+    // nullable component, which the readers type under `nullable`, and
+    // `declaresNull` follows no `$ref` the schema is read as. `{ $ref: Owner
+    // }` over a nullable `Owner` beside `{ type: 'object', allOf: [{ $ref:
+    // Owner }] }` is `Owner` in either member order. workos/oagen#785: the
+    // first was asked through `declaresNull` only. So the `$ref` declared
+    // first was kept as written, with its `null`, where the same pair in the
+    // other order keeps the declaration that rejects `null`.
     const addsNothing = members.length === held.members.length && required.length === held.required.length;
-    const firstAdmits = schemaAdmitsNull(first);
+    const firstAdmits = declaresNull(first) || schemaAdmitsNull(first);
     const settlesNull = held.members.length > 1 ? nullable || firstAdmits : !nullable && firstAdmits;
     if (addsNothing && !settlesNull) return first;
     // The readers read a member that is a `$ref` or an inline object member
