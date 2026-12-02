@@ -35,7 +35,7 @@ When an operation takes a `oneOf` request body and only some variants are public
 
 The parser keeps the key in `Operation.extensions` and `Model.extensions`. A consumer whose upstream spec cannot carry it yet can add it in `transformSpec`.
 
-The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper, in any of its media types. A component only requests use is narrowed once, in place. A component a response also uses keeps every variant there: the request gets a copy named `<Name>PublicClient` with the public variants only, and every request reference points at the copy.
+The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper, in any of its media types. Every union keeps exactly the variants whose schema carries the mark: an unmarked object, a bare string or any other variant without a model is dropped. Each media type is narrowed by its own marks, so a form body that refers to a different component than the JSON body keeps its own marked variants; a media type left with no variant is dropped. A component only requests use is narrowed once, in place. A component a response also uses keeps every variant there: the request gets a copy named `<Name>PublicClient` with the public variants only, and every request reference points at the copy.
 
 ## Fields a public client never sends
 

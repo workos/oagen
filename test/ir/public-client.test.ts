@@ -532,3 +532,113 @@ describe('toPublicClientSurface: union components and media types', () => {
     ]);
   });
 });
+
+describe('toPublicClientSurface: marks decide every variant, per media type', () => {
+  const find = (out: ApiSpec, name: string): Model => {
+    const found = out.models.find((m) => m.name === name);
+    if (!found) throw new Error(`no model ${name}`);
+    return found;
+  };
+
+  it('keeps exactly the marked object variants: no unmarked object, no bare string', () => {
+    const mixed: ApiSpec = {
+      ...spec,
+      services: [
+        svc('Auth', [
+          op('post', '/auth/token', {
+            requestBody: {
+              kind: 'union',
+              variants: [ref('CodeGrant'), ref('PasswordGrant'), { kind: 'primitive', type: 'string' }],
+            },
+            response: ref('Session'),
+          }),
+        ]),
+      ],
+    };
+    const out = toPublicClientSurface(mixed, undefined);
+    expect(out.spec.services[0].operations[0].requestBody).toEqual({ kind: 'union', variants: [ref('CodeGrant')] });
+  });
+
+  it('narrows each media type by its own marks and keeps a wrapper for each', () => {
+    const jsonGrant = model('JsonGrant', [], {
+      variants: [ref('JsonPassword'), ref('JsonCode')],
+      discriminator: { property: 'grant_type', mapping: { password: 'JsonPassword', authorization_code: 'JsonCode' } },
+    });
+    const formGrant = model('FormGrant', [], {
+      variants: [ref('FormPassword'), ref('FormCode')],
+      discriminator: { property: 'grant_type', mapping: { password: 'FormPassword', authorization_code: 'FormCode' } },
+    });
+    const json = ref('JsonGrant');
+    const twoComponents: ApiSpec = {
+      ...spec,
+      services: [
+        svc('Auth', [
+          op('post', '/auth/token', {
+            requestBody: json,
+            requestBodyContents: [
+              { contentType: 'application/json', type: json },
+              { contentType: 'application/x-www-form-urlencoded', type: ref('FormGrant') },
+            ],
+            response: ref('Session'),
+          }),
+        ]),
+      ],
+      models: [
+        ...spec.models,
+        jsonGrant,
+        formGrant,
+        model('JsonPassword', ['password']),
+        model('JsonCode', ['code'], PUBLIC),
+        model('FormPassword', ['password']),
+        model('FormCode', ['code'], PUBLIC),
+      ],
+    };
+    const twoHints: Record<string, OperationHint> = {
+      'POST /auth/token': {
+        split: [
+          { name: 'with_json_password', targetVariant: 'JsonPassword' },
+          { name: 'with_json_code', targetVariant: 'JsonCode' },
+          { name: 'with_form_password', targetVariant: 'FormPassword' },
+          { name: 'with_form_code', targetVariant: 'FormCode' },
+        ],
+      },
+    };
+    const out = toPublicClientSurface(twoComponents, twoHints);
+    expect(find(out.spec, 'JsonGrant').variants).toEqual([ref('JsonCode')]);
+    expect(find(out.spec, 'JsonGrant').discriminator?.mapping).toEqual({ authorization_code: 'JsonCode' });
+    expect(find(out.spec, 'FormGrant').variants).toEqual([ref('FormCode')]);
+    expect(find(out.spec, 'FormGrant').discriminator?.mapping).toEqual({ authorization_code: 'FormCode' });
+    const kept = out.spec.services[0].operations[0];
+    expect(kept.requestBodyContents?.map((c) => c.type)).toEqual([ref('JsonGrant'), ref('FormGrant')]);
+    expect(out.operationHints?.['POST /auth/token']?.split?.map((x) => x.name)).toEqual([
+      'with_json_code',
+      'with_form_code',
+    ]);
+  });
+
+  it('drops an alternate entry whose union keeps no variant', () => {
+    const json: TypeRef = { kind: 'union', variants: [ref('CodeGrant'), ref('PasswordGrant')] };
+    const emptyAlternate: ApiSpec = {
+      ...spec,
+      services: [
+        svc('Auth', [
+          op('post', '/auth/token', {
+            requestBody: json,
+            requestBodyContents: [
+              { contentType: 'application/json', type: json },
+              {
+                contentType: 'application/x-www-form-urlencoded',
+                type: { kind: 'union', variants: [ref('PasswordGrant')] },
+              },
+            ],
+            response: ref('Session'),
+          }),
+        ]),
+      ],
+    };
+    const out = toPublicClientSurface(emptyAlternate, undefined);
+    const kept = out.spec.services[0].operations[0];
+    expect(kept.requestBodyContents?.map((c) => c.contentType)).toEqual(['application/json']);
+    expect(kept.requestBodyContents?.[0].type).toBe(kept.requestBody);
+  });
+});
