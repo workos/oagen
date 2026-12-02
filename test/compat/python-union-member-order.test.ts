@@ -759,6 +759,65 @@ describe('#789 a Python union whose members only change order', () => {
         expect(surfaceLines(a, b), `${a} / ${b}`).toEqual(PRESERVED);
       }
     });
+
+    // `diffSurfaces` asks the hint for a field and for a type alias, and for nothing else. It
+    // compares a method's parameters and return type by their texts, whatever the hints, so a
+    // union reordered there is a mismatch here, where `compat-diff` reports no change.
+    it.each([
+      ['a parameter', 'def find(self, q: str | int) -> str:', 'def find(self, q: int | str) -> str:'],
+      ['a return type', 'def find(self, q: str) -> str | int:', 'def find(self, q: str) -> int | str:'],
+      ['both', 'def find(self, q: str | int) -> str | int:', 'def find(self, q: int | str) -> int | str:'],
+    ])('left as is: a union reordered in %s is a signature mismatch for the surface differ', async (_, a, b) => {
+      const sdk = (signature: string): Files => ({
+        'pets/client.py': `class PetsClient:\n    ${signature}\n        ...\n`,
+      });
+      const baseline = await pythonExtractor.extract(writeSdk(sdk(a)));
+      const candidate = await pythonExtractor.extract(writeSdk(sdk(b)));
+      expect(diffSurfaces(baseline, candidate, hints).violations).toMatchObject([
+        { category: 'signature', severity: 'breaking', message: 'Signature mismatch for "PetsClient.find"' },
+      ]);
+      const diff = diffSnapshots(apiSurfaceToSnapshot(baseline), apiSurfaceToSnapshot(candidate));
+      expect(diff.changes).toEqual([]);
+    });
+
+    // A class's property is compared by its text too. The Python extractor records none (a
+    // class with methods keeps no annotated attribute, and one without methods is read as a
+    // model, whose fields the hint is asked about), so this surface is written by hand.
+    it('left as is: a union reordered in a class property is a mismatch for the surface differ', () => {
+      const withProperty = (type: string) =>
+        surface({
+          classes: {
+            PetsClient: {
+              name: 'PetsClient',
+              methods: {},
+              properties: { tag: { name: 'tag', type, readonly: false } },
+              constructorParams: [],
+            },
+          },
+        });
+      const result = diffSurfaces(withProperty('str | int'), withProperty('int | str'), hints);
+      expect(result.violations).toMatchObject([
+        { category: 'signature', severity: 'breaking', message: 'Property type mismatch for "PetsClient.tag"' },
+      ]);
+      // The classifier reads the same two texts as one type, on a property as on a field.
+      expect(sameType('str | int', 'int | str')).toBe(true);
+    });
+
+    // `isNullableOnlyDifference` takes `None` out of the two texts and compares what is left as
+    // it is written. So a `None` added is a warning, and a `None` added beside a reorder is not.
+    // `compat-diff` reports both as a retype: a `None` more is a value more.
+    it('left as is: a None added beside a reorder is graded by the order of the members', () => {
+      const NULLABLE_ONLY = [
+        'warning: Field type mismatch for "Pet.name"',
+        'warning: Type alias value mismatch for "PetName"',
+      ];
+      expect(hints.isNullableOnlyDifference('str | int', 'str | int | None')).toBe(true);
+      expect(hints.isNullableOnlyDifference('str | int', 'int | str | None')).toBe(false);
+      expect(surfaceLines('str | int', 'str | int | None')).toEqual(NULLABLE_ONLY);
+      expect(surfaceLines('str | int', 'int | str | None')).toEqual(MISMATCH);
+      expect(sameType('str | int', 'str | int | None')).toBe(false);
+      expect(sameType('str | int', 'int | str | None')).toBe(false);
+    });
   });
 
   // -------------------------------------------------------------------------
