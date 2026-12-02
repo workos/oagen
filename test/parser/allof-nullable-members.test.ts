@@ -437,8 +437,9 @@ describe('#676 the members of an `allOf` vote on `null` by one rule, written by 
     }
   });
 
-  it('leaves an `allOf` read as one member the member it is read as, beside a `type` that names no `null` too', async () => {
-    // Not a merge: the reference carries the component's own `null`, as it did.
+  it('leaves an `allOf` read as one member the member it is read as, less the `null` a `type` beside it rejects (#785)', async () => {
+    // Not a merge: the reference carries the component's own `null`, as it did, unless a `type` beside
+    // the `allOf` names none (#785: the reference kept its `null` there too).
     expect(
       await table('3.1.0', [
         ['a lone nullable `$ref`', { allOf: [Owner] }],
@@ -449,7 +450,7 @@ describe('#676 the members of an `allOf` vote on `null` by one rule, written by 
     ).toMatchInlineSnapshot(`
       "a lone nullable \`$ref\`: nullable<Owner>
       a nullable \`$ref\` beside a \`description\` member: nullable<Owner>
-      \`type: object\` beside a lone nullable \`$ref\`: nullable<Owner>
+      \`type: object\` beside a lone nullable \`$ref\`: Owner
       a lone nullable inline object: nullable<PetOwner> { extra }"
     `);
   });

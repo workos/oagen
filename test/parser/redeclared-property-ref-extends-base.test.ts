@@ -1270,10 +1270,12 @@ describe('#733 `null`: the `allOf` admits what the conjunction of both admits', 
             { kind: 'model', name: 'TagOutput' },
             { kind: 'model', name: 'PlainOutput' },
           ]);
-          // One `$ref` alone keeps the reading it had: the reference carries its component's `null` (#716).
+          // One `$ref` alone is read by the same word: the `type` beside it rejects the `null` its
+          // component admits (#785: the reference kept its component's `null` there).
           const alone: SchemaObject = { type: 'object', allOf: [at('TagOutput')] };
           expect(declaresNull(alone)).toBe(false);
-          expect(schemaToTypeRef(alone, 'tag', 'Holder')).toEqual({
+          expect(schemaToTypeRef(alone, 'tag', 'Holder')).toEqual({ kind: 'model', name: 'TagOutput' });
+          expect(schemaToTypeRef({ allOf: [at('TagOutput')] }, 'tag', 'Holder')).toEqual({
             kind: 'nullable',
             inner: { kind: 'model', name: 'TagOutput' },
           });
