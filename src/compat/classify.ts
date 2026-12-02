@@ -56,9 +56,11 @@ export interface ClassificationResult {
  * comparison. Emitters evolve their annotation style across releases (e.g.
  * Python's PEP 604 `X | None` replacing `Optional[X]`, PEP 585 lowercase
  * generics, or dropping quotes from forward refs); such changes are cosmetic
- * and must not register as breaking type changes. Only Python needs this
- * today — other languages encode optionality with a single stable spelling
- * (`*Foo`, `Option<T>`, `T?`, `T.nilable(Foo)`) so they use exact comparison.
+ * and must not register as breaking type changes. A union is one type
+ * whatever the order of its members, so `str | int` and `int | str` compare
+ * equal too. Only Python needs this today — other languages encode
+ * optionality with a single stable spelling (`*Foo`, `Option<T>`, `T?`,
+ * `T.nilable(Foo)`) so they use exact comparison.
  * String-literal *values* inside `Literal[...]` are preserved verbatim so a
  * genuine change to a wire value stays visible. When `language` is absent
  * (older snapshots) no normalization is applied, preserving prior behaviour.
@@ -67,6 +69,36 @@ function normalizeType(type: string, language?: LanguageId): string {
   if (!type) return type;
   if (language !== 'python') return type;
   return canonicalizePythonType(type);
+}
+
+/**
+ * The canonical text of a Python annotation: two annotations are read as one
+ * type exactly where their canonical texts are equal. The classifier compares
+ * a Python field, parameter and return type by it. `pythonHints.isUnionReorder`
+ * asks it too, so the hint and the classifier give one answer for two texts.
+ * That is not all of the surface differ: `diffSurfaces` asks the hint for a
+ * field and for a type alias, and compares a method's signature and a class's
+ * property by their texts. The canonical text is compared only: a report
+ * prints the annotations as they are written.
+ *
+ * It is built in two steps.
+ *
+ * 1. The spellings (`canonicalSpelling`): `Optional[X]` and `Union[X, None]`
+ *    are written `X | None`, `List[X]` is `list[X]`, a quoted name is the name.
+ * 2. The order (`orderUnionMembers`): a union is the same type whatever the
+ *    order of its members and however often one is written, so the members
+ *    of every union of that text are put in one order, each once. `str | int`,
+ *    `int | str` and `int | str | int` are one text, and so are
+ *    `Optional[Union[str, int]]` and `int | None | str`. The values of a
+ *    `Literal[...]` are ordered the same way.
+ *
+ * The second step reads the text of the first and nothing else. So two
+ * annotations with one spelled-out text keep one canonical text, and two that
+ * get one differ in how the members of a union, or the values of a `Literal`,
+ * are ordered, repeated, or grouped in parentheses.
+ */
+export function canonicalizePythonType(type: string): string {
+  return orderUnionMembers(canonicalSpelling(type));
 }
 
 /** PEP 585 capitalized builtins that map to their lowercase spellings, so
@@ -80,26 +112,42 @@ const PEP585_BUILTINS: Record<string, string> = {
   Type: 'type',
 };
 
-/** Recursively canonicalize a Python annotation. Structural forms are
- *  normalized (`Optional[X]`→`X | None`, `Union[...]`→` | ` joins, PEP 585
+/** Recursively write a Python annotation in one spelling. Structural forms
+ *  are normalized (`Optional[X]`→`X | None`, `Union[...]`→` | ` joins, PEP 585
  *  builtins, quoted forward refs, parenthesized unions), but `Literal[...]`
  *  arguments are preserved verbatim — their quotes and inner whitespace are
- *  part of the wire value, not cosmetic. */
-function canonicalizePythonType(s: string): string {
+ *  part of the wire value, not cosmetic. A union's members stay in the order
+ *  they are written in: `orderUnionMembers` orders them. */
+function canonicalSpelling(s: string): string {
   const t = s.trim();
   if (t.length === 0) return t;
   // Strip a wrapping pair of parentheses — the emitter sometimes groups
   // multi-line unions as `(A | B)`. Recurse in case of nested wrapping.
-  if (t.startsWith('(') && t.endsWith(')')) {
-    return canonicalizePythonType(t.slice(1, -1));
+  // `(A | B) | (C | D)` starts and ends with a parenthesis too, and they are
+  // no pair: it is a union of two groups, which `unionMembers` reads.
+  if (isOneGroup(t)) {
+    return canonicalSpelling(t.slice(1, -1));
+  }
+  // PEP 604 union at top level: split on `|` and canonicalize each arm. It is
+  // looked for before the subscripts below, which read a text by how it
+  // starts and ends: `Literal["a"] | Literal["b"]` starts with `Literal[` and
+  // ends with `]`, and is a union of two, not one `Literal`.
+  if (t.includes('|')) {
+    const arms = splitTrimmed(t, '|');
+    if (arms.length > 1) return arms.map(canonicalSpelling).join(' | ');
   }
   // Literal[...] holds *values*, not types. Normalize the quote *character*
   // (single ↔ double) so a cosmetic emitter quote-style flip doesn't register
   // as a change, but preserve each argument's inner content verbatim so a
   // real change to a wire value (e.g. `"a b"` → `"a  b"`) stays visible.
-  // Only spacing between arguments is normalized.
-  if (t.startsWith('Literal[') && t.endsWith(']')) {
-    const inner = t.slice('Literal['.length, -1);
+  // Only spacing between arguments is normalized. A space before the bracket
+  // (`Literal ["a"]`) is spacing too: without it the text falls to the generic
+  // branch below, which reads the values as types and drops their quotes, and
+  // `orderUnionMembers` would then put in one order values that are not as
+  // they are written.
+  const literal = /^Literal\s*\[/.exec(t);
+  if (literal && t.endsWith(']')) {
+    const inner = t.slice(literal[0].length, -1);
     return `Literal[${splitTopLevel(inner, ',')
       .map((p) => p.trim())
       .filter((p) => p.length > 0)
@@ -107,21 +155,14 @@ function canonicalizePythonType(s: string): string {
       .join(', ')}]`;
   }
   if (t.startsWith('Optional[') && t.endsWith(']')) {
-    return `${canonicalizePythonType(t.slice('Optional['.length, -1))} | None`;
+    return `${canonicalSpelling(t.slice('Optional['.length, -1))} | None`;
   }
   if (t.startsWith('Union[') && t.endsWith(']')) {
     return splitTopLevel(t.slice('Union['.length, -1), ',')
       .map((p) => p.trim())
       .filter((p) => p.length > 0)
-      .map(canonicalizePythonType)
+      .map(canonicalSpelling)
       .join(' | ');
-  }
-  // PEP 604 union at top level: split on `|` and canonicalize each arm.
-  if (t.includes('|')) {
-    const arms = splitTopLevel(t, '|')
-      .map((p) => p.trim())
-      .filter((p) => p.length > 0);
-    if (arms.length > 1) return arms.map(canonicalizePythonType).join(' | ');
   }
   // Other generic (Dict[str, Any], list[Foo]): preserve the outer constructor,
   // lowercase PEP 585 builtins, and canonicalize each type argument.
@@ -133,7 +174,7 @@ function canonicalizePythonType(s: string): string {
     return `${canonicalOuter}[${splitTopLevel(inner, ',')
       .map((p) => p.trim())
       .filter((p) => p.length > 0)
-      .map(canonicalizePythonType)
+      .map(canonicalSpelling)
       .join(', ')}]`;
   }
   // Quoted forward ref: "Foo" / 'Foo' → Foo. The emitter quotes type names
@@ -147,6 +188,79 @@ function canonicalizePythonType(s: string): string {
     return t.slice(1, -1);
   }
   return PEP585_BUILTINS[t] ?? t;
+}
+
+/** The qualifiers under which a name is the `typing` construct of that name:
+ *  none, as the text imports it, and the two modules that define it. A module
+ *  alias (`t.Union`) is not one: the text does not say what `t` stands for. */
+const TYPING_QUALIFIERS = ['', 'typing.', 'typing_extensions.'];
+
+/**
+ * Put the members of every union of a spelled-out annotation (the text
+ * `canonicalSpelling` writes) in one order, each once.
+ *
+ * - A `|` union: its members, each ordered in turn. The first step writes
+ *   `Optional[...]` and `Union[...]` as one flat `|` union, so a union nested
+ *   in either is ordered with the union around it. A group in parentheses is
+ *   the union it holds: `(A | B) | C` has the members of `A | B | C`.
+ * - `Literal[...]`: its values, each verbatim. By PEP 586 a `Literal` of
+ *   several values is the union of the `Literal`s of each.
+ * - A `Union[...]` the first step leaves as it is written, because it does
+ *   not read it for a spelling: `typing.Union[...]`,
+ *   `typing_extensions.Union[...]`, and a `Union[...]` inside an annotation
+ *   that is quoted whole. Its arguments are ordered and it stays the
+ *   subscript it is: `typing.Union[int, str]` is not made the text of
+ *   `int | str`.
+ * - Any other subscript (`dict[str, int]`, `tuple[str, int]`, the `[A, B]` of
+ *   a `Callable`): its arguments stay where they are, since each has its own
+ *   meaning, and a union inside one is ordered (`list[str | int]`).
+ *
+ * What is no type is not read for one, and stays as it is: the metadata of
+ * `Annotated[T, ...]`, of which only `T` is ordered, and the arguments of a
+ * call (`Field(...)`).
+ *
+ * The values of a `Literal` are ordered only where the text still has each
+ * value as it is written. The first step reads the values of a bare
+ * `Literal[...]` and of no other: it reads the arguments of
+ * `typing.Literal[...]` as types, and so drops the quotes that tell the one
+ * value `"a, b"` from the two values `"a"` and `"b"`. Put in one order, two
+ * such `Literal`s that are different types could get one text, and a real
+ * change would go unreported. So a `Literal` under a qualifier keeps the
+ * order of its values, and so does the first member of a group in
+ * parentheses, which the first step reads with the parenthesis as a part of
+ * its name (`(Literal["a, b"] | None) | str`).
+ */
+function orderUnionMembers(text: string): string {
+  return inOneOrder(unionMembers(text, true)).join(' | ');
+}
+
+/**
+ * The members of the union a spelled-out annotation is, each with its own
+ * unions in order. A text that is no union is its one member. `verbatim` is
+ * false for a text that may be a `Literal` whose values are not as they are
+ * written: the first member of a group in parentheses.
+ */
+function unionMembers(text: string, verbatim: boolean): string[] {
+  const arms = text.includes('|') ? splitTrimmed(text, '|', true) : [];
+  if (arms.length > 1) return arms.flatMap((arm, index) => unionMembers(arm, verbatim || index > 0));
+  if (isOneGroup(text)) return unionMembers(text.slice(1, -1).trim(), false);
+  const open = text.indexOf('[');
+  if (open === -1 || !text.endsWith(']')) return [text];
+  const head = text.slice(0, open);
+  const name = head.slice(head.lastIndexOf('.') + 1);
+  const args = splitTrimmed(text.slice(open + 1, -1), ',', true);
+  if (name === 'Literal') return [verbatim && head === name ? `${head}[${inOneOrder(args).join(', ')}]` : text];
+  if (name === 'Annotated') return [`${head}[${[orderUnionMembers(args[0] ?? ''), ...args.slice(1)].join(', ')}]`];
+  const ordered = args.map(orderUnionMembers);
+  const isUnion = name === 'Union' && TYPING_QUALIFIERS.includes(head.slice(0, head.length - name.length));
+  return [`${head}[${(isUnion ? inOneOrder(ordered) : ordered).join(', ')}]`];
+}
+
+/** The members of a union, or the values of a `Literal`, in the one order a
+ *  canonical text has them in (by UTF-16 code unit, the same on every
+ *  machine), each once. */
+function inOneOrder(members: string[]): string[] {
+  return [...new Set(members)].sort();
 }
 
 /** Canonicalize one `Literal[...]` argument so semantically identical string
@@ -199,8 +313,10 @@ function encodeDoubleQuoted(value: string): string {
  *  literals, so commas/pipes inside `Literal["a,b"]` or `"x|y"` are not split.
  *  An escaped matching quote (`\"` inside a double-quoted string) does not
  *  close the string: only a quote preceded by an even number of backslashes
- *  (zero counts) is a real closing delimiter. */
-function splitTopLevel(s: string, sep: string): string[] {
+ *  (zero counts) is a real closing delimiter. With `groups`, a separator
+ *  inside parentheses is not split on either: the `|` of `(A | B) | C`, the
+ *  comma of `Field(gt=0, lt=9)`. */
+function splitTopLevel(s: string, sep: string, groups = false): string[] {
   const parts: string[] = [];
   let depth = 0;
   let inStr: string | null = null;
@@ -219,8 +335,8 @@ function splitTopLevel(s: string, sep: string): string[] {
       inStr = c;
       continue;
     }
-    if (c === '[') depth++;
-    else if (c === ']') depth--;
+    if (c === '[' || (groups && c === '(')) depth++;
+    else if (c === ']' || (groups && c === ')')) depth--;
     else if (c === sep && depth === 0) {
       parts.push(s.slice(start, i));
       start = i + 1;
@@ -228,6 +344,40 @@ function splitTopLevel(s: string, sep: string): string[] {
   }
   parts.push(s.slice(start));
   return parts;
+}
+
+/** True for a text that is one group in parentheses, `(A | B)`: it starts and
+ *  ends with a parenthesis, and the one it starts with closes at the end. In
+ *  `(A | B) | (C | D)` it closes before, and the text is two groups. A
+ *  parenthesis inside a string literal is none. A text whose parentheses do
+ *  not balance is no annotation, and is read as it always was: as one group. */
+function isOneGroup(t: string): boolean {
+  if (!t.startsWith('(') || !t.endsWith(')')) return false;
+  let depth = 0;
+  let closesEarly = false;
+  let inStr: string | null = null;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (inStr) {
+      if (c === '\\') i++;
+      else if (c === inStr) inStr = null;
+    } else if (c === '"' || c === "'") inStr = c;
+    else if (c === '(') depth++;
+    else if (c === ')') {
+      depth--;
+      if (depth < 0) return true;
+      if (depth === 0 && i < t.length - 1) closesEarly = true;
+    }
+  }
+  return !(closesEarly && depth === 0);
+}
+
+/** `splitTopLevel`, each part trimmed and the empty ones left out (the part
+ *  after a trailing comma, the one before a leading `|`). */
+function splitTrimmed(s: string, sep: string, groups = false): string[] {
+  return splitTopLevel(s, sep, groups)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
 }
 
 // ---------------------------------------------------------------------------
