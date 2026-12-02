@@ -1,4 +1,5 @@
 import type { ApiSpec, Extensions, Model, Operation, Service, TypeRef, UnionType } from './types.js';
+import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
 
 /**
@@ -11,6 +12,13 @@ import type { OperationHint, SplitHint } from './operation-hints.js';
  */
 export const PUBLIC_CLIENT_EXTENSION = 'x-public-client';
 
+/**
+ * The suffix of the request-only copy of a model: a request-body model that
+ * loses an omitted field but is also part of a response keeps its fields
+ * there, and the request references point at `<Name>PublicClient` instead.
+ */
+export const PUBLIC_CLIENT_COPY_SUFFIX = 'PublicClient';
+
 /** Whether an IR node carries `x-public-client: true`. */
 export function isPublicClient(node: { extensions?: Extensions } | undefined): boolean {
   return node?.extensions?.[PUBLIC_CLIENT_EXTENSION] === true;
@@ -20,9 +28,12 @@ export interface PublicClientOptions {
   /**
    * Wire names of request-body fields a public client must never send
    * (`client_secret`, for example). They are removed from the request-body
-   * models of every kept operation and from the `inferFromClient`,
-   * `exposedParams` and `optionalParams` of its hints, so no emitter writes a
-   * method that reads them from the client configuration or sends them.
+   * models of every kept operation, from the bases those models extend, and
+   * from the `defaults`, `inferFromClient`, `exposedParams` and
+   * `optionalParams` of its hints, so no emitter writes a method that reads
+   * them from the client configuration or sends them. A model a response
+   * also uses is copied first (see `PUBLIC_CLIENT_COPY_SUFFIX`), so the
+   * response keeps its fields.
    */
   omitFields?: string[];
 }
@@ -30,7 +41,7 @@ export interface PublicClientOptions {
 export interface PublicClientSurface {
   /** The spec narrowed to the public-client operations, their services and bodies. Webhooks are dropped. */
   spec: ApiSpec;
-  /** The hints, with split wrappers and client-inferred fields narrowed to match. */
+  /** The hints, with split wrappers, defaults and client-inferred fields narrowed to match. */
   operationHints?: Record<string, OperationHint>;
 }
 
@@ -38,14 +49,17 @@ export interface PublicClientSurface {
  * Narrow a spec and its operation hints to the public-client surface.
  *
  * An operation is kept when it carries `x-public-client: true`, or when its
- * request body is a `oneOf` union and at least one variant model carries it;
- * in the second case the union keeps only those variants, and a `split` hint
- * keeps only the wrappers that target them. A service with no kept operation
- * is dropped, as are the document's webhooks: a public client receives none.
- * The models and enums are left in place; the engine prunes them to the ones
- * the kept operations reach, as it does in every run.
+ * request body is a `oneOf` — written inline, or as a `$ref` to a union
+ * component, under a `nullable` wrapper or not — and at least one variant
+ * model carries it. In the second case the union keeps only those variants,
+ * and a `split` hint keeps only the wrappers that target them. A service
+ * with no kept operation is dropped, as are the document's webhooks: a
+ * public client receives none. The models and enums are left in place; the
+ * engine prunes them to the ones the kept operations reach, as it does in
+ * every run.
  *
  * `omitFields` names the request-body fields a public client never sends.
+ * The result is stable: narrowing a narrowed surface again changes nothing.
  */
 export function toPublicClientSurface(
   spec: ApiSpec,
@@ -53,10 +67,13 @@ export function toPublicClientSurface(
   options: PublicClientOptions = {},
 ): PublicClientSurface {
   const omit = new Set(options.omitFields ?? []);
+  const modelsByName = new Map(spec.models.map((m) => [m.name, m]));
   const publicModels = new Set(spec.models.filter((m) => isPublicClient(m)).map((m) => m.name));
-  const nextHints: Record<string, OperationHint> | undefined = hints ? { ...hints } : undefined;
+  let nextHints: Record<string, OperationHint> | undefined = hints ? { ...hints } : undefined;
+  /** Union components narrowed to their public variants, by name. */
+  const narrowedUnions = new Map<string, Model>();
   const bodyModelNames = new Set<string>();
-  const services: Service[] = [];
+  let services: Service[] = [];
 
   for (const service of spec.services) {
     const operations: Operation[] = [];
@@ -66,33 +83,28 @@ export function toPublicClientSurface(
       let keptVariantNames: Set<string> | undefined;
       if (isPublicClient(op)) {
         kept = op;
-      } else if (op.requestBody?.kind === 'union') {
-        const publicVariants = op.requestBody.variants.filter((v) => {
-          const name = variantModelName(v);
-          return name !== undefined && publicModels.has(name);
-        });
-        if (publicVariants.length > 0) {
-          keptVariantNames = new Set(publicVariants.map(variantModelName).filter((n): n is string => n !== undefined));
-          const names = keptVariantNames;
-          const narrowed = narrowUnion(op.requestBody, publicVariants, names);
-          kept = { ...op, requestBody: narrowed };
-          // The media-type entries carry the same union. The one `requestBody`
-          // was read from must keep sharing its TypeRef, since the walkers tell
-          // it apart from an alternate content by identity; an alternate is
-          // narrowed by value.
-          if (op.requestBodyContents) {
-            kept.requestBodyContents = op.requestBodyContents.map((content) =>
-              content.type === op.requestBody
-                ? { ...content, type: narrowed }
-                : { ...content, type: narrowRef(content.type, names) },
-            );
+      } else {
+        const union = bodyUnionOf(op.requestBody, modelsByName, narrowedUnions);
+        if (union) {
+          const publicVariants = union.variants.filter((v) => {
+            const name = variantModelName(v);
+            return name !== undefined && publicModels.has(name);
+          });
+          if (publicVariants.length > 0) {
+            keptVariantNames = new Set(modelNamesOf(publicVariants));
+            if (union.named) {
+              // The component is shared by reference: narrow it once in the
+              // public-mode model list, and the operation keeps its reference.
+              narrowedUnions.set(union.named.name, narrowNamedUnion(union.named, publicVariants, keptVariantNames));
+              kept = op;
+            } else if (union.inline) {
+              kept = narrowInlineBody(op, union.inline, publicVariants, keptVariantNames);
+            }
           }
         }
       }
       if (!kept) continue;
-      if (kept.requestBody) {
-        for (const name of bodyModelNamesOf(kept.requestBody)) bodyModelNames.add(name);
-      }
+      for (const name of bodyModelNamesOf(kept, modelsByName, narrowedUnions)) bodyModelNames.add(name);
       const hint = hints?.[key];
       if (nextHints && hint) nextHints[key] = narrowHint(hint, keptVariantNames, omit);
       operations.push(kept);
@@ -100,26 +112,112 @@ export function toPublicClientSurface(
     if (operations.length > 0) services.push({ ...service, operations });
   }
 
-  const models =
-    omit.size === 0 ? spec.models : spec.models.map((m) => (bodyModelNames.has(m.name) ? stripFields(m, omit) : m));
+  let models = spec.models.map((m) => narrowedUnions.get(m.name) ?? m);
+  if (omit.size > 0 && bodyModelNames.size > 0) {
+    const stripped = stripOmittedFields(models, bodyModelNames, omit, responseReachableNames(services, models));
+    models = stripped.models;
+    if (stripped.renames.size > 0) {
+      services = services.map((s) => ({
+        ...s,
+        operations: s.operations.map((op) => renameBodyRefs(op, stripped.renames)),
+      }));
+      if (nextHints) nextHints = renameHintTargets(nextHints, stripped.renames);
+    }
+  }
+
   const { webhooks: _webhooks, ...rest } = spec;
   return { spec: { ...rest, services, models }, operationHints: nextHints };
 }
 
-function variantModelName(ref: TypeRef): string | undefined {
-  if (ref.kind === 'model') return ref.name;
-  if (ref.kind === 'nullable' && ref.inner.kind === 'model') return ref.inner.name;
+// ---------------------------------------------------------------------------
+// Body shapes
+// ---------------------------------------------------------------------------
+
+interface BodyUnion {
+  variants: TypeRef[];
+  /** The union written inline in the operation. */
+  inline?: UnionType;
+  /** The union component the body refers to. */
+  named?: Model;
+}
+
+function unwrapNullable(ref: TypeRef): TypeRef {
+  return ref.kind === 'nullable' ? unwrapNullable(ref.inner) : ref;
+}
+
+/** The `oneOf` a request body is, through a `nullable` wrapper and a `$ref` to a union component. */
+function bodyUnionOf(
+  ref: TypeRef | undefined,
+  modelsByName: Map<string, Model>,
+  narrowedUnions: Map<string, Model>,
+): BodyUnion | undefined {
+  if (!ref) return undefined;
+  const inner = unwrapNullable(ref);
+  if (inner.kind === 'union') return { variants: inner.variants, inline: inner };
+  if (inner.kind === 'model') {
+    const model = narrowedUnions.get(inner.name) ?? modelsByName.get(inner.name);
+    if (model?.variants && model.variants.length > 0) return { variants: model.variants, named: model };
+  }
   return undefined;
 }
 
-function bodyModelNamesOf(ref: TypeRef): string[] {
-  if (ref.kind === 'union') return ref.variants.map(variantModelName).filter((n): n is string => n !== undefined);
-  const name = variantModelName(ref);
-  return name === undefined ? [] : [name];
+function variantModelName(ref: TypeRef): string | undefined {
+  const inner = unwrapNullable(ref);
+  return inner.kind === 'model' ? inner.name : undefined;
 }
 
-/** A union narrowed to the kept model variants; any other TypeRef as it was. */
+function modelNamesOf(refs: readonly TypeRef[]): string[] {
+  return refs.map(variantModelName).filter((n): n is string => n !== undefined);
+}
+
+/** Every model a kept operation's request bodies name: direct, through a union, or as a union component's variant. */
+function bodyModelNamesOf(
+  op: Operation,
+  modelsByName: Map<string, Model>,
+  narrowedUnions: Map<string, Model>,
+): string[] {
+  const names: string[] = [];
+  const refs = [op.requestBody, ...(op.requestBodyContents ?? []).map((c) => c.type)];
+  for (const ref of refs) {
+    if (!ref) continue;
+    const inner = unwrapNullable(ref);
+    if (inner.kind === 'union') {
+      names.push(...modelNamesOf(inner.variants));
+      continue;
+    }
+    if (inner.kind !== 'model') continue;
+    names.push(inner.name);
+    const model = narrowedUnions.get(inner.name) ?? modelsByName.get(inner.name);
+    if (model?.variants) names.push(...modelNamesOf(model.variants));
+  }
+  return names;
+}
+
+function narrowInlineBody(op: Operation, union: UnionType, variants: TypeRef[], keptNames: Set<string>): Operation {
+  const narrowed = narrowUnion(union, variants, keptNames);
+  const body = rewrap(op.requestBody!, narrowed);
+  const kept: Operation = { ...op, requestBody: body };
+  // The media-type entries carry the same union. The one `requestBody` was
+  // read from must keep sharing its TypeRef, since the walkers tell it apart
+  // from an alternate content by identity; an alternate is narrowed by value.
+  if (op.requestBodyContents) {
+    kept.requestBodyContents = op.requestBodyContents.map((content) =>
+      content.type === op.requestBody
+        ? { ...content, type: body }
+        : { ...content, type: narrowRef(content.type, keptNames) },
+    );
+  }
+  return kept;
+}
+
+/** `replacement` under the `nullable` layers `original` had. */
+function rewrap(original: TypeRef, replacement: TypeRef): TypeRef {
+  return original.kind === 'nullable' ? { ...original, inner: rewrap(original.inner, replacement) } : replacement;
+}
+
+/** A union narrowed to the kept model variants, through a `nullable` wrapper; any other TypeRef as it was. */
 function narrowRef(ref: TypeRef, keptNames: Set<string>): TypeRef {
+  if (ref.kind === 'nullable') return { ...ref, inner: narrowRef(ref.inner, keptNames) };
   if (ref.kind !== 'union') return ref;
   const variants = ref.variants.filter((v) => {
     const name = variantModelName(v);
@@ -138,6 +236,21 @@ function narrowUnion(union: UnionType, variants: TypeRef[], keptNames: Set<strin
   return next;
 }
 
+function narrowNamedUnion(model: Model, variants: TypeRef[], keptNames: Set<string>): Model {
+  const next: Model = { ...model, variants };
+  if (model.discriminator) {
+    const mapping = Object.fromEntries(
+      Object.entries(model.discriminator.mapping).filter(([, name]) => keptNames.has(name)),
+    );
+    next.discriminator = { ...model.discriminator, mapping };
+  }
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// Hints
+// ---------------------------------------------------------------------------
+
 function narrowHint(hint: OperationHint, keptVariantNames: Set<string> | undefined, omit: Set<string>): OperationHint {
   const next: OperationHint = { ...hint };
   if (hint.split) {
@@ -146,6 +259,7 @@ function narrowHint(hint: OperationHint, keptVariantNames: Set<string> | undefin
       .map((s) => narrowSplit(s, omit));
   }
   if (hint.inferFromClient) next.inferFromClient = hint.inferFromClient.filter((f) => !omit.has(f));
+  if (hint.defaults) next.defaults = withoutKeys(hint.defaults, omit);
   return next;
 }
 
@@ -154,10 +268,191 @@ function narrowSplit(split: SplitHint, omit: Set<string>): SplitHint {
   if (split.inferFromClient) next.inferFromClient = split.inferFromClient.filter((f) => !omit.has(f));
   if (split.exposedParams) next.exposedParams = split.exposedParams.filter((f) => !omit.has(f));
   if (split.optionalParams) next.optionalParams = split.optionalParams.filter((f) => !omit.has(f));
+  if (split.defaults) next.defaults = withoutKeys(split.defaults, omit);
   return next;
 }
 
-function stripFields(model: Model, omit: Set<string>): Model {
-  if (!model.fields.some((f) => omit.has(f.name))) return model;
-  return { ...model, fields: model.fields.filter((f) => !omit.has(f.name)) };
+function withoutKeys<T>(record: Record<string, T>, omit: Set<string>): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !omit.has(key)));
+}
+
+function renameHintTargets(
+  hints: Record<string, OperationHint>,
+  renames: Map<string, string>,
+): Record<string, OperationHint> {
+  return Object.fromEntries(
+    Object.entries(hints).map(([key, hint]) => [
+      key,
+      hint.split
+        ? {
+            ...hint,
+            split: hint.split.map((s) => ({ ...s, targetVariant: renames.get(s.targetVariant) ?? s.targetVariant })),
+          }
+        : hint,
+    ]),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Omitted fields
+// ---------------------------------------------------------------------------
+
+/**
+ * The models the kept operations reach through anything but a request body:
+ * parameters, responses, errors, pagination, headers and callbacks, and
+ * transitively the fields, variants, bases and discriminator mappings of
+ * those. A request-body model in this set is shared with a response and
+ * must not lose a field in place.
+ */
+function responseReachableNames(services: Service[], models: Model[]): Set<string> {
+  const byName = new Map(models.map((m) => [m.name, m]));
+  const reached = new Set<string>();
+  const queue: string[] = [];
+  const reach = (name: string): void => {
+    if (reached.has(name)) return;
+    reached.add(name);
+    queue.push(name);
+  };
+  const visit = (ref: TypeRef): void => walkTypeRef(ref, { model: (r) => reach(r.name) });
+  for (const service of services) {
+    for (const op of service.operations) {
+      const { requestBody: _body, requestBodyContents: _contents, ...rest } = op;
+      for (const ref of collectOperationTypeRefs(rest as Operation)) visit(ref);
+    }
+  }
+  while (queue.length > 0) {
+    const model = byName.get(queue.pop()!);
+    if (!model) continue;
+    for (const ref of [...collectModelTypeRefs(model), ...(model.bases ?? [])]) visit(ref);
+    for (const name of Object.values(model.discriminator?.mapping ?? {})) reach(name);
+  }
+  return reached;
+}
+
+/**
+ * Remove the omitted fields from the request-body models and from the bases
+ * they extend. A model that is also response surface is copied under
+ * `<Name>PublicClient` and the copy is stripped instead; `renames` says which.
+ */
+function stripOmittedFields(
+  models: Model[],
+  bodyNames: Set<string>,
+  omit: Set<string>,
+  responseReachable: Set<string>,
+): { models: Model[]; renames: Map<string, string> } {
+  const byName = new Map(models.map((m) => [m.name, m]));
+
+  // The chain: the body models, the variants of the union components among
+  // them, and transitively the bases they extend.
+  const chain = new Set<string>();
+  const queue = [...bodyNames];
+  while (queue.length > 0) {
+    const name = queue.pop()!;
+    if (chain.has(name)) continue;
+    const model = byName.get(name);
+    if (!model) continue;
+    chain.add(name);
+    queue.push(...modelNamesOf(model.bases ?? []), ...modelNamesOf(model.variants ?? []));
+  }
+
+  // A model changes when it declares an omitted field, or when a base or a
+  // variant of its does (the reference must then follow the copy).
+  const declares = (model: Model): boolean => model.fields.some((f) => omit.has(f.name));
+  const needs = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const name of chain) {
+      if (needs.has(name)) continue;
+      const model = byName.get(name)!;
+      const dependsOnChanged = [...modelNamesOf(model.bases ?? []), ...modelNamesOf(model.variants ?? [])].some((n) =>
+        needs.has(n),
+      );
+      if (declares(model) || dependsOnChanged) {
+        needs.add(name);
+        changed = true;
+      }
+    }
+  }
+
+  const renames = new Map<string, string>();
+  for (const name of needs) {
+    if (!responseReachable.has(name)) continue;
+    const copy = `${name}${PUBLIC_CLIENT_COPY_SUFFIX}`;
+    if (byName.has(copy)) {
+      throw new Error(
+        `public-client: ${name} is both request and response surface and would be copied as ${copy}, but a model of that name already exists`,
+      );
+    }
+    renames.set(name, copy);
+  }
+
+  const rebuild = (model: Model): Model => ({
+    ...model,
+    name: renames.get(model.name) ?? model.name,
+    fields: model.fields
+      .filter((f) => !omit.has(f.name))
+      .map((f) => (f.inheritedFrom ? { ...f, inheritedFrom: renameRef(f.inheritedFrom, renames) } : f)),
+    ...(model.bases ? { bases: model.bases.map((b) => renameRef(b, renames)) } : {}),
+    ...(model.variants ? { variants: model.variants.map((v) => renameRef(v, renames)) } : {}),
+    ...(model.discriminator
+      ? { discriminator: { ...model.discriminator, mapping: renameMapping(model.discriminator.mapping, renames) } }
+      : {}),
+  });
+
+  const out: Model[] = [];
+  for (const model of models) {
+    if (!needs.has(model.name)) {
+      out.push(model);
+      continue;
+    }
+    // A shared model stays as it was for the responses; its copy follows it.
+    if (renames.has(model.name)) out.push(model);
+    out.push(rebuild(model));
+  }
+  return { models: out, renames };
+}
+
+/** `ref` with every model name `renames` maps pointed at its copy, through `nullable` and union wrappers. */
+function renameRef(ref: TypeRef, renames: Map<string, string>): TypeRef {
+  if (ref.kind === 'model') {
+    const copy = renames.get(ref.name);
+    return copy === undefined ? ref : { ...ref, name: copy };
+  }
+  if (ref.kind === 'nullable') {
+    const inner = renameRef(ref.inner, renames);
+    return inner === ref.inner ? ref : { ...ref, inner };
+  }
+  if (ref.kind === 'union') {
+    const variants = ref.variants.map((v) => renameRef(v, renames));
+    if (variants.every((v, i) => v === ref.variants[i]) && !ref.discriminator) return ref;
+    const next: UnionType = { ...ref, variants };
+    if (ref.discriminator?.mapping) {
+      next.discriminator = { ...ref.discriminator, mapping: renameMapping(ref.discriminator.mapping, renames) };
+    }
+    return next;
+  }
+  return ref;
+}
+
+function renameMapping(mapping: Record<string, string>, renames: Map<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(mapping).map(([value, name]) => [value, renames.get(name) ?? name]));
+}
+
+/** The operation with its request references pointed at the copies, the primary media-type entry still shared by identity. */
+function renameBodyRefs(op: Operation, renames: Map<string, string>): Operation {
+  if (!op.requestBody) return op;
+  const body = renameRef(op.requestBody, renames);
+  const contents = op.requestBodyContents?.map((content) =>
+    content.type === op.requestBody
+      ? { ...content, type: body }
+      : { ...content, type: renameRef(content.type, renames) },
+  );
+  const unchanged =
+    body === op.requestBody &&
+    (contents === undefined || contents.every((c, i) => c.type === op.requestBodyContents![i].type));
+  if (unchanged) return op;
+  const next: Operation = { ...op, requestBody: body };
+  if (contents) next.requestBodyContents = contents;
+  return next;
 }

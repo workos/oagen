@@ -240,6 +240,10 @@ program
   .option('--compat-fail-on <level>', 'Fail threshold: none, breaking, or soft-risk')
   .option('--compat-baseline <path>', 'Path to baseline compatibility snapshot')
   .option('--compat-explain', 'Include provenance explanations in compat output')
+  .option(
+    '--public-client',
+    'Verify a public-client SDK: read the public surface of the spec, and regenerate with --public-client on retry',
+  )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
     // --spec is only required when we need to generate a baseline (no --raw-results

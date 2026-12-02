@@ -221,3 +221,210 @@ describe('toPublicClientSurface', () => {
     expect(toPublicClientSurface(spec, undefined).operationHints).toBeUndefined();
   });
 });
+
+describe('toPublicClientSurface: body shapes and omitted fields', () => {
+  const omit = { omitFields: ['client_secret'] };
+  const byName = (out: ApiSpec, name: string): Model => {
+    const found = out.models.find((m) => m.name === name);
+    if (!found) throw new Error(`no model ${name}`);
+    return found;
+  };
+  const fieldNames = (out: ApiSpec, name: string): string[] => byName(out, name).fields.map((f) => f.name);
+
+  it('keeps an operation whose body refers to a union component with a marked variant, and narrows the component', () => {
+    const withComponent: ApiSpec = {
+      ...spec,
+      services: [svc('Auth', [op('post', '/auth/token', { requestBody: ref('Grant'), response: ref('Session') })])],
+      models: [
+        ...spec.models,
+        model('Grant', [], {
+          variants: [ref('PasswordGrant'), ref('CodeGrant')],
+          compositionKind: 'oneOf',
+          discriminator: {
+            property: 'grant_type',
+            mapping: { password: 'PasswordGrant', authorization_code: 'CodeGrant' },
+          },
+        }),
+      ],
+    };
+    const out = toPublicClientSurface(withComponent, undefined);
+    expect(out.spec.services.map((x) => x.name)).toEqual(['Auth']);
+    expect(out.spec.services[0].operations[0].requestBody).toEqual(ref('Grant'));
+    const grant = byName(out.spec, 'Grant');
+    expect(grant.variants).toEqual([ref('CodeGrant')]);
+    expect(grant.discriminator?.mapping).toEqual({ authorization_code: 'CodeGrant' });
+    expect(byName(withComponent, 'Grant').variants).toHaveLength(2);
+  });
+
+  it('sees through a nullable wrapper and keeps it', () => {
+    const body: TypeRef = {
+      kind: 'nullable',
+      inner: { kind: 'union', variants: [ref('PasswordGrant'), ref('CodeGrant')] },
+    };
+    const nullable: ApiSpec = {
+      ...spec,
+      services: [svc('Auth', [op('post', '/auth/token', { requestBody: body, response: ref('Session') })])],
+    };
+    const out = toPublicClientSurface(nullable, undefined);
+    expect(out.spec.services[0].operations[0].requestBody).toEqual({
+      kind: 'nullable',
+      inner: { kind: 'union', variants: [ref('CodeGrant')] },
+    });
+  });
+
+  it('strips an omitted field from every media type of a marked operation', () => {
+    const json = ref('JsonLogin');
+    const twoBodies: ApiSpec = {
+      ...spec,
+      services: [
+        svc('Auth', [
+          op('post', '/auth/login', {
+            ...PUBLIC,
+            requestBody: json,
+            requestBodyContents: [
+              { contentType: 'application/json', type: json },
+              { contentType: 'application/x-www-form-urlencoded', type: ref('FormLogin') },
+            ],
+            response: ref('Session'),
+          }),
+        ]),
+      ],
+      models: [
+        ...spec.models,
+        model('JsonLogin', ['client_id', 'client_secret']),
+        model('FormLogin', ['client_id', 'client_secret']),
+      ],
+    };
+    const out = toPublicClientSurface(twoBodies, undefined, omit);
+    expect(fieldNames(out.spec, 'JsonLogin')).toEqual(['client_id']);
+    expect(fieldNames(out.spec, 'FormLogin')).toEqual(['client_id']);
+  });
+
+  it('copies a request model a response also uses, and keeps the response field', () => {
+    const user = ref('User');
+    const shared: ApiSpec = {
+      ...spec,
+      services: [
+        svc('Users', [
+          op('post', '/users/me', {
+            ...PUBLIC,
+            requestBody: user,
+            requestBodyContents: [{ contentType: 'application/json', type: user }],
+            response: ref('User'),
+          }),
+        ]),
+      ],
+      models: [...spec.models, model('User', ['id', 'client_secret'])],
+    };
+    const out = toPublicClientSurface(shared, undefined, omit);
+    expect(fieldNames(out.spec, 'User')).toEqual(['id', 'client_secret']);
+    expect(fieldNames(out.spec, 'UserPublicClient')).toEqual(['id']);
+    const kept = out.spec.services[0].operations[0];
+    expect(kept.requestBody).toEqual(ref('UserPublicClient'));
+    expect(kept.requestBodyContents?.[0].type).toBe(kept.requestBody);
+    expect(kept.response).toEqual(ref('User'));
+  });
+
+  it('refuses to copy when the copy name is taken', () => {
+    const user = ref('User');
+    const taken: ApiSpec = {
+      ...spec,
+      services: [svc('Users', [op('post', '/users/me', { ...PUBLIC, requestBody: user, response: ref('User') })])],
+      models: [...spec.models, model('User', ['id', 'client_secret']), model('UserPublicClient', ['x'])],
+    };
+    expect(() => toPublicClientSurface(taken, undefined, omit)).toThrow(/UserPublicClient/);
+  });
+
+  it('strips the field from a request-only base in place, and copies a base a response shares', () => {
+    const credentials = model('Credentials', ['client_id', 'client_secret']);
+    const codeGrant = model('CodeGrant', [], {
+      bases: [ref('Credentials')],
+      fields: [
+        { ...field('client_id'), inheritedFrom: ref('Credentials') },
+        { ...field('client_secret'), inheritedFrom: ref('Credentials') },
+        field('code'),
+      ],
+    });
+    const requestOnly: ApiSpec = {
+      ...spec,
+      services: [
+        svc('Auth', [
+          op('post', '/auth/token', { ...PUBLIC, requestBody: ref('CodeGrant'), response: ref('Session') }),
+        ]),
+      ],
+      models: [...spec.models.filter((m) => m.name !== 'CodeGrant'), credentials, codeGrant],
+    };
+    const out = toPublicClientSurface(requestOnly, undefined, omit);
+    expect(fieldNames(out.spec, 'Credentials')).toEqual(['client_id']);
+    expect(fieldNames(out.spec, 'CodeGrant')).toEqual(['client_id', 'code']);
+    expect(byName(out.spec, 'CodeGrant').bases).toEqual([ref('Credentials')]);
+    expect(out.spec.models.some((m) => m.name.endsWith('PublicClient'))).toBe(false);
+
+    const sharedBase: ApiSpec = {
+      ...requestOnly,
+      services: [
+        svc('Auth', [
+          op('post', '/auth/token', { ...PUBLIC, requestBody: ref('CodeGrant'), response: ref('Account') }),
+        ]),
+      ],
+      models: [...requestOnly.models, model('Account', ['id'], { bases: [ref('Credentials')] })],
+    };
+    const out2 = toPublicClientSurface(sharedBase, undefined, omit);
+    expect(fieldNames(out2.spec, 'Credentials')).toEqual(['client_id', 'client_secret']);
+    expect(fieldNames(out2.spec, 'CredentialsPublicClient')).toEqual(['client_id']);
+    const grant = byName(out2.spec, 'CodeGrant');
+    expect(grant.fields.map((f) => f.name)).toEqual(['client_id', 'code']);
+    expect(grant.bases).toEqual([ref('CredentialsPublicClient')]);
+    expect(grant.fields.find((f) => f.name === 'client_id')?.inheritedFrom).toEqual(ref('CredentialsPublicClient'));
+    expect(byName(out2.spec, 'Account').bases).toEqual([ref('Credentials')]);
+  });
+
+  it('repoints a split hint at the copy of a variant a response shares', () => {
+    const sharedVariant: ApiSpec = {
+      ...spec,
+      services: [
+        svc('Auth', [
+          op('post', '/auth/token', {
+            requestBody: { kind: 'union', variants: [ref('PasswordGrant'), ref('CodeGrant')] },
+            response: ref('CodeGrant'),
+          }),
+        ]),
+      ],
+    };
+    const out = toPublicClientSurface(sharedVariant, hints, omit);
+    const kept = out.spec.services[0].operations[0];
+    expect(kept.requestBody).toEqual({ kind: 'union', variants: [ref('CodeGrantPublicClient')] });
+    expect(kept.response).toEqual(ref('CodeGrant'));
+    expect(out.operationHints?.['POST /auth/token']?.split?.map((s) => s.targetVariant)).toEqual([
+      'CodeGrantPublicClient',
+    ]);
+    expect(fieldNames(out.spec, 'CodeGrant')).toContain('client_secret');
+    expect(fieldNames(out.spec, 'CodeGrantPublicClient')).not.toContain('client_secret');
+  });
+
+  it('drops omitted fields from defaults at both hint levels', () => {
+    const withDefaults: Record<string, OperationHint> = {
+      'POST /auth/token': {
+        defaults: { client_secret: 'sk_live', grant_type: 'x' },
+        split: [
+          {
+            name: 'authenticate_with_code',
+            targetVariant: 'CodeGrant',
+            defaults: { client_secret: 'sk_live', grant_type: 'authorization_code' },
+          },
+        ],
+      },
+    };
+    const out = toPublicClientSurface(spec, withDefaults, omit);
+    const hint = out.operationHints?.['POST /auth/token'];
+    expect(hint?.defaults).toEqual({ grant_type: 'x' });
+    expect(hint?.split?.[0].defaults).toEqual({ grant_type: 'authorization_code' });
+  });
+
+  it('is stable: narrowing the surface again changes nothing', () => {
+    const once = toPublicClientSurface(spec, hints, omit);
+    const twice = toPublicClientSurface(once.spec, once.operationHints, omit);
+    expect(twice.spec).toEqual(once.spec);
+    expect(twice.operationHints).toEqual(once.operationHints);
+  });
+});

@@ -17,23 +17,25 @@ paths:
 When an operation takes a `oneOf` request body and only some variants are public, mark the variant schemas instead. The operation is kept with those variants only, and a `split` hint keeps only the wrappers that target them:
 
 ```yaml
-  /auth/token:
-    post:
-      requestBody:
-        content:
-          application/json:
-            schema:
-              oneOf:
-                - type: object # confidential: not marked
-                  properties:
-                    grant_type: { const: password }
-                - type: object
-                  x-public-client: true # public with PKCE
-                  properties:
-                    grant_type: { const: authorization_code }
+/auth/token:
+  post:
+    requestBody:
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - type: object # confidential: not marked
+                properties:
+                  grant_type: { const: password }
+              - type: object
+                x-public-client: true # public with PKCE
+                properties:
+                  grant_type: { const: authorization_code }
 ```
 
 The parser keeps the key in `Operation.extensions` and `Model.extensions`. A consumer whose upstream spec cannot carry it yet can add it in `transformSpec`.
+
+The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper. A component is narrowed once, in place, and every operation that refers to it keeps its reference.
 
 ## Fields a public client never sends
 
@@ -41,18 +43,22 @@ Name them in the config:
 
 ```ts
 export default {
-  publicClientOmitFields: ['client_secret'],
+  publicClientOmitFields: ["client_secret"],
 };
 ```
 
-They are removed from the kept operations' request-body models and from the hints' `inferFromClient`, `exposedParams` and `optionalParams`. The generated methods neither read them from the client configuration nor accept them as parameters.
+They are removed from the kept operations' request-body models, in every media type, and from the bases those models extend; and from the hints' `defaults`, `inferFromClient`, `exposedParams` and `optionalParams`. The generated methods neither read them from the client configuration nor accept them as parameters.
+
+A request-body model that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed, and every request reference, including a `split` hint's `targetVariant`, points at the copy. A model only a request uses is changed in place, so the public SDK keeps its type names.
 
 ## What the run does
 
 1. `toPublicClientSurface` narrows the spec: kept operations only, services with none dropped, webhooks dropped, union bodies and `split` hints narrowed, omitted fields stripped.
 2. Models and enums are pruned to the ones the kept operations reach. The blanket that keeps every discriminated model in a full run is off.
 3. Emitters run as usual over the narrowed spec. `EmitterContext.publicClient` is `true`, for an emitter that wants to adjust what it says about credentials.
-4. The manifest and prune work as in a full run. A directory generated with `--public-client` holds only the public surface.
+4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory.
+
+`oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks, and its retry regenerates with `--public-client`, so a patched SDK stays public.
 
 `oagen resolve --public-client` prints the narrowed operation table, so the surface can be reviewed before an SDK is generated.
 

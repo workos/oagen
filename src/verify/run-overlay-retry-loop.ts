@@ -76,6 +76,9 @@ export async function runOverlayRetryLoop(opts: {
   operationNaming?: OperationNaming;
   modelHints?: Record<string, string>;
   emitterOptions?: Record<string, unknown>;
+  /** Regenerate the public-client surface, as `generate --public-client` wrote it. */
+  publicClient?: boolean;
+  publicClientOmitFields?: string[];
   onRetry?: (attemptNumber: number, maxRetries: number, patchableCount: number) => void;
 }): Promise<OverlayRetryResult> {
   const { baseline, parsedSpec, outputDir, lang, maxRetries, namespace, onRetry } = opts;
@@ -161,6 +164,8 @@ export async function runOverlayRetryLoop(opts: {
       operationNaming: opts.operationNaming,
       modelHints: opts.modelHints,
       emitterOptions: opts.emitterOptions,
+      publicClient: opts.publicClient,
+      publicClientOmitFields: opts.publicClientOmitFields,
     });
   }
 

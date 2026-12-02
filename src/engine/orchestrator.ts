@@ -7,6 +7,7 @@ import { writeFiles } from './writer.js';
 import { generateFiles } from './generate-files.js';
 import { resolveScopedServices } from './scoped-services.js';
 import { toPublicClientSurface } from '../ir/public-client.js';
+import { CommandError } from '../errors.js';
 import { integrateGeneratedFiles } from './integrate.js';
 import { formatTargetFiles } from './formatter.js';
 import {
@@ -17,6 +18,7 @@ import {
   pruneStaleFiles,
   readManifest,
   writeManifest,
+  type Manifest,
 } from './manifest.js';
 
 export async function generate(
@@ -91,6 +93,11 @@ export async function generate(
   const skipManifestRead = options.noPrune === true && !scoped;
   const outputPrevManifestForCtx = skipManifestRead ? null : await readManifest(options.outputDir);
   const targetManifestForCtx = options.target && !skipManifestRead ? await readManifest(options.target) : null;
+  // A directory generated in the other mode is not written over: prune removes
+  // whole files only, and a merged file keeps members the other mode never
+  // writes. The user clears it or picks another directory.
+  assertSameMode(outputPrevManifestForCtx, options.outputDir, options.publicClient === true);
+  assertSameMode(targetManifestForCtx, options.target, options.publicClient === true);
   const priorManifestForCtx = targetManifestForCtx ?? outputPrevManifestForCtx;
   const priorTargetManifestPaths = priorManifestForCtx ? new Set(priorManifestForCtx.files) : undefined;
   // Services already generated on disk (from the prior manifest's operations).
@@ -148,6 +155,7 @@ export async function generate(
     noPrune,
     operations,
     scoped,
+    publicClient: options.publicClient === true,
   });
 
   // Format output files so the emitter's formatter runs even without --target.
@@ -189,6 +197,7 @@ export async function generate(
       noPrune,
       operations,
       scoped,
+      publicClient: options.publicClient === true,
     });
 
     // Run the emitter's formatter on all written/merged/identical files
@@ -216,6 +225,8 @@ async function applyManifestPrune(opts: {
   operations?: Record<string, unknown>;
   /** When true, union this scoped run's records with the prior manifest. */
   scoped?: boolean;
+  /** Record the mode, so the next run in the other mode refuses the directory. */
+  publicClient?: boolean;
 }): Promise<void> {
   // A scoped run only emits the selected services' files, so the manifest is
   // merged with the prior records rather than replaced — otherwise unselected
@@ -223,7 +234,12 @@ async function applyManifestPrune(opts: {
   const records = opts.scoped
     ? mergeScopedManifestRecords(opts.prevManifest, opts.currentPaths, opts.operations)
     : { files: opts.currentPaths, operations: opts.operations };
-  const manifestOpts = { language: opts.language, files: records.files, operations: records.operations };
+  const manifestOpts = {
+    language: opts.language,
+    files: records.files,
+    operations: records.operations,
+    publicClient: opts.publicClient,
+  };
   if (opts.noPrune) {
     // Still refresh the manifest so future runs with pruning enabled have a baseline.
     await writeManifest(opts.dir, manifestOpts);
@@ -253,4 +269,22 @@ async function applyManifestPrune(opts: {
   }
 
   await writeManifest(opts.dir, manifestOpts);
+}
+
+/**
+ * Refuse to write a public-client SDK over a full one, or the reverse. The
+ * prior manifest records the mode; a directory with no manifest is taken as
+ * fresh.
+ */
+function assertSameMode(prior: Manifest | null, dir: string | undefined, publicClient: boolean): void {
+  if (!prior || !dir) return;
+  const priorPublic = prior.publicClient === true;
+  if (priorPublic === publicClient) return;
+  const was = priorPublic ? 'as a public-client SDK' : 'in full mode';
+  const now = publicClient ? 'a public-client SDK' : 'a full SDK';
+  throw new CommandError(
+    `${dir} was generated ${was}; this run would write ${now} over it`,
+    `Delete the files its ${MANIFEST_FILENAME} lists and the manifest, or use a separate output directory. A file that survives a mode change can keep members the other mode never writes.`,
+    1,
+  );
 }

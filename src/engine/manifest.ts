@@ -48,6 +48,13 @@ export interface Manifest {
   files: string[];
   /** Maps "METHOD /path" to SDK method + service property name. */
   operations?: Record<string, unknown>;
+  /**
+   * Present, and `true`, when the directory was generated with
+   * `--public-client`. A run in the other mode refuses to write over it: a
+   * file that survives a mode change can keep members the other mode never
+   * writes.
+   */
+  publicClient?: boolean;
 }
 
 export interface PruneResult {
@@ -103,6 +110,8 @@ export interface WriteManifestOpts {
   configSha?: string;
   compatSchemaVersion?: string;
   operations?: Record<string, unknown>;
+  /** Record that the directory holds a public-client SDK (see `Manifest.publicClient`). */
+  publicClient?: boolean;
 }
 
 /** Write `.oagen-manifest.json` to a directory with sorted paths. */
@@ -120,6 +129,7 @@ export async function writeManifest(dir: string, opts: WriteManifestOpts): Promi
     ...(opts.compatSchemaVersion !== undefined ? { compatSchemaVersion: opts.compatSchemaVersion } : {}),
     files: [...new Set(opts.files)].sort(),
     ...(opts.operations !== undefined ? { operations: opts.operations } : {}),
+    ...(opts.publicClient ? { publicClient: true } : {}),
   };
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf-8');

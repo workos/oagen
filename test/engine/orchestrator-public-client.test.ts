@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { generate } from '../../src/engine/orchestrator.js';
+import { readManifest, writeManifest } from '../../src/engine/manifest.js';
 import type { Emitter, EmitterContext } from '../../src/engine/types.js';
 import type { ApiSpec, Field, HttpMethod, Model, Operation, Service, TypeRef } from '../../src/ir/types.js';
 import type { OperationHint } from '../../src/ir/operation-hints.js';
@@ -167,5 +171,62 @@ describe('generate --public-client', () => {
       }),
     ).resolves.toBeDefined();
     spy.mockRestore();
+  });
+});
+
+describe('generate --public-client: one directory, one mode', () => {
+  async function tmp(): Promise<string> {
+    return fs.mkdtemp(path.join(os.tmpdir(), 'oagen-public-mode-'));
+  }
+
+  it('refuses a public-client run over a directory generated in full mode', async () => {
+    const dir = await tmp();
+    try {
+      await writeManifest(dir, { language: 'test-lang', files: ['Sso.txt'] });
+      const { emitter } = recordingEmitter();
+      await expect(
+        generate(spec, emitter, { namespace: 'Test', outputDir: dir, dryRun: true, publicClient: true }),
+      ).rejects.toThrow(/generated in full mode/);
+    } finally {
+      await fs.rm(dir, { recursive: true });
+    }
+  });
+
+  it('refuses a full run over a directory generated as a public-client SDK', async () => {
+    const dir = await tmp();
+    try {
+      await writeManifest(dir, { language: 'test-lang', files: ['Sso.txt'], publicClient: true });
+      const { emitter } = recordingEmitter();
+      await expect(generate(spec, emitter, { namespace: 'Test', outputDir: dir, dryRun: true })).rejects.toThrow(
+        /generated as a public-client SDK/,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true });
+    }
+  });
+
+  it('accepts a public-client run over a public-client directory and records the mode', async () => {
+    const dir = await tmp();
+    try {
+      await writeManifest(dir, { language: 'test-lang', files: ['Sso.txt'], publicClient: true });
+      const { emitter } = recordingEmitter();
+      await generate(spec, emitter, { namespace: 'Test', outputDir: dir, publicClient: true });
+      expect((await readManifest(dir))?.publicClient).toBe(true);
+      const files = await fs.readdir(dir);
+      expect(files).toContain('Sso.txt');
+    } finally {
+      await fs.rm(dir, { recursive: true });
+    }
+  });
+
+  it('writes a full-mode manifest without the flag', async () => {
+    const dir = await tmp();
+    try {
+      const { emitter } = recordingEmitter();
+      await generate(spec, emitter, { namespace: 'Test', outputDir: dir });
+      expect((await readManifest(dir))?.publicClient).toBeUndefined();
+    } finally {
+      await fs.rm(dir, { recursive: true });
+    }
   });
 });

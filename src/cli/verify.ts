@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { CommandError } from '../errors.js';
 import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
+import { toPublicClientSurface } from '../ir/public-client.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
@@ -64,6 +65,10 @@ export async function verifyCommand(opts: {
   modelHints?: Record<string, string>;
   emitterOptions?: Record<string, unknown>;
   namespace?: string;
+  /** From `--public-client`: verify the public-client surface, and regenerate it on retry. */
+  publicClient?: boolean;
+  /** Config `publicClientOmitFields`. */
+  publicClientOmitFields?: string[];
   compatConfig?: CompatConfig;
   compatReport?: string;
   compatFailOn?: string;
@@ -106,6 +111,8 @@ export async function verifyCommand(opts: {
   // `ListPetsResponse` a pagination hint makes generation write is scoped out
   // of compat and never found stale; without `operationIdTransform`, the
   // spec-only baseline lists methods the SDK does not have.
+  // A public-client SDK was generated from the narrowed surface, so every
+  // step reads that surface and the hints narrowed with it.
   const parseAsGenerate = async (path: string): Promise<ApiSpec> => {
     const ir = await parseSpec(path, {
       operationIdTransform,
@@ -115,10 +122,17 @@ export async function verifyCommand(opts: {
       operationHints,
       collapseErrorBodies,
     });
-    return docUrl ? expandDocUrls(ir, docUrl) : ir;
+    const expanded = docUrl ? expandDocUrls(ir, docUrl) : ir;
+    return opts.publicClient
+      ? toPublicClientSurface(expanded, operationHints, { omitFields: opts.publicClientOmitFields }).spec
+      : expanded;
   };
   // `--spec`, parsed once for every step that reads it.
   const parsedSpec = spec ? await parseAsGenerate(spec) : undefined;
+  const effectiveHints =
+    opts.publicClient && parsedSpec
+      ? toPublicClientSurface(parsedSpec, operationHints, { omitFields: opts.publicClientOmitFields }).operationHints
+      : operationHints;
   // Resolve as `generate` resolves, so the compat scope and the staleness
   // check read the classes and methods the SDK in `--output` has — the mount
   // targets and the resolved method names — rather than the IR's service and
@@ -126,7 +140,7 @@ export async function verifyCommand(opts: {
   // `{ Pets: 'Animals' }` rule makes generation write is no name the spec
   // derives: it is scoped out of compat, a method it lost is never reported
   // removed, and it is never found stale.
-  const resolution: OperationResolution = { operationHints, mountRules, operationNaming };
+  const resolution: OperationResolution = { operationHints: effectiveHints, mountRules, operationNaming };
 
   // Resolve compat options: CLI flags take precedence over config
   const effectiveFailOn: CompatFailLevel =
@@ -164,11 +178,13 @@ export async function verifyCommand(opts: {
             lang,
             maxRetries,
             namespace: opts.namespace,
-            operationHints,
+            operationHints: effectiveHints,
             mountRules,
             operationNaming,
             modelHints,
             emitterOptions,
+            publicClient: opts.publicClient,
+            publicClientOmitFields: opts.publicClientOmitFields,
             onRetry: (attemptNumber, retryLimit, patchableCount) => {
               console.log(`\nRetry ${attemptNumber}/${retryLimit}: patching ${patchableCount} violation(s)...`);
             },
