@@ -84,12 +84,18 @@ let activeComponentSchemas: Record<string, SchemaObject> | undefined;
  * its version (`siblingDocsMode`, the one reading of it): with the `$ref`
  * in an OAS 3.1 document, where JSON Schema 2020-12 applies the keywords
  * beside a `$ref` too, and not at all in an OAS 3.0 one, where a Reference
- * Object has no field but `$ref`. Asked by `namedSchema`. Set by
+ * Object has no field but `$ref`. Asked by `namedSchema`, and by
+ * `saysWhatInstanceIs` (`documentRefSiblings`). Set by
  * `extractSchemas` from the document it is handed, cleared with the name
  * transform; outside a parse it is the reading of a version not
  * recognised, which is 3.1's.
  */
 let activeRefSiblings: SiblingDocs = siblingDocsMode(undefined);
+
+/** How the document being read takes what is written beside a `$ref` (`activeRefSiblings`), for a reader outside this module. */
+export function documentRefSiblings(): SiblingDocs {
+  return activeRefSiblings;
+}
 
 /**
  * The schema a `$ref` points at, from `componentSchemas` when given, else
@@ -2462,7 +2468,11 @@ export function isDeclaredProperty(
  * (#767): `extractModel` for a component's catch-all field,
  * `mapValueSchema` for the schema a map's values are typed from, and the
  * JSON Pointer walk that mirrors both (`pointerSteps`). A `$ref` anywhere
- * else is a reference, typed as one (`schemaToTypeRef`).
+ * else is a reference, typed as one (`schemaToTypeRef`). A `$ref` beside a
+ * keyword that says what an instance is (`{ $ref: Any, type: 'integer' }`)
+ * does not come here in an OAS 3.1 document: it is written as an `allOf`
+ * before the readers run (`refSiblingsAsAllOf`; workos/oagen#790), and is
+ * the `integer` its `type` says.
  */
 export function namedSchema(
   schema: unknown,
@@ -3130,8 +3140,9 @@ function membersNullVote(schema: SchemaObject, path: Set<SchemaObject>): NullVot
  * or only annotates it (`saysWhatInstanceIs`; #731), of the schema the
  * `$ref` names and of what that schema composes, so the `$ref`s read as
  * the keywords in their place are the ones that have no vote on `null`,
- * or cast the veto of a `not` alone — and of the members written inline
- * beside such a `$ref` (`allOfSaysWhatInstanceIs`; #769).
+ * or cast the veto of a `not` alone — and of what stands beside such a
+ * `$ref`, a member written inline (#769) or the schema the `allOf` is
+ * written on (#790), by `allOfSaysWhatInstanceIs`.
  */
 export function typesItself(schema: SchemaObject): boolean {
   const { allOf: _allOf, oneOf, anyOf, ...own } = schema;
@@ -5047,6 +5058,14 @@ export type InlineSchemaKind = 'ref' | 'allOf' | 'union' | 'const' | 'enum' | 'a
  * this, so a schema carrying both `items` and `oneOf` is a union to all of
  * them and the models extracted are exactly the ones the type references.
  * Call it on a schema whose nullable wrappers are already removed.
+ *
+ * A schema that writes a `$ref` is the reference to every reader, whatever
+ * stands beside it. The one `$ref` that is read with the keywords beside
+ * it — in an OAS 3.1 document, a `$ref` to a schema that says nothing of
+ * what an instance is, beside a keyword that says what one is — never
+ * comes here as a `$ref`: `parseSpec` writes it as the `allOf` it is one
+ * schema with before any reader runs (`refSiblingsAsAllOf`;
+ * workos/oagen#790), so it is `allOf` here and to every site.
  */
 export function classifyInlineSchema(schema: SchemaObject): InlineSchemaKind {
   if (schema.$ref) return 'ref';
@@ -5117,9 +5136,12 @@ const TYPING_KEYWORDS: readonly string[] = [
  * union of two or more alone, so `allOf: [{ oneOf: [{ $ref: Pet }] }, {
  * oneOf: [{ $ref: Owner }] }]` typed nothing and the schema was
  * `unknown`, where the same schema as a component was the model of `name`
- * and `ownerId`). `owner` is the schema the `allOf` is written on, handed
- * on to that one reading of the members (`splicedAllOfMembers`), which
- * asks it only whether the readers can read it as written.
+ * and `ownerId`). `owner` is the schema the `allOf` is written on: where
+ * it says what an instance is by a keyword of its own, a `$ref` member to
+ * a schema that says nothing of it is the keywords in its place and types
+ * nothing (`allOfSaysWhatInstanceIs`; #790), so `{ type: 'string', allOf:
+ * [{ $ref: When }] }` over `When: { format: 'date-time' }` is typed by its
+ * `type`, as `{ type: 'string', allOf: [{ format: 'date-time' }] }` is.
  */
 function allOfTypesSchema(members: readonly SchemaObject[], owner: SchemaObject | undefined): boolean {
   members = splicedAllOfMembers(members, undefined, owner).members;
@@ -5266,7 +5288,6 @@ function foldBesideAllOf(schema: SchemaObject): SchemaObject {
   if (kind !== 'allOf' && kind !== 'union') return folded;
   const { properties, required, ...rest } = folded;
   const own: SchemaObject = { type: 'object', properties, ...(required && required.length > 0 && { required }) };
-  besideAllOfMembers.add(own);
   // The fold stands for the schema it was spread from (`derivedCopy`), so a
   // reader that guards by identity reads it as that declaration.
   if (kind === 'allOf') return derivedCopy({ ...rest, allOf: [own, ...(folded.allOf ?? [])] }, folded);
@@ -5362,35 +5383,9 @@ function besideUnionMembers(schema: SchemaObject): SchemaObject[] {
     const variants = schema[keyword];
     if (!variants || !unionTypesSchema(variants)) continue;
     const discriminator = members.length === 0 && schema.discriminator ? { discriminator: schema.discriminator } : {};
-    const member: SchemaObject = { [keyword]: variants, ...discriminator, ...flag };
-    besideAllOfMembers.add(member);
-    members.push(member);
+    members.push({ [keyword]: variants, ...discriminator, ...flag });
   }
   return members;
-}
-
-/**
- * The members an `allOf` is read with that the document did not write in
- * it: the schema's own `properties` (`foldBesideAllOf`) and each typing
- * `oneOf`/`anyOf` it writes beside the `allOf` (`besideUnionMembers`),
- * which the readers read as one more member. Kept by the member, which a
- * fold makes afresh, so nothing is to forget per document.
- */
-const besideAllOfMembers = new WeakSet<SchemaObject>();
-
-/**
- * Whether `member` is one an `allOf` is read with for what the schema
- * writes beside it — its own `properties`, a typing union
- * (`foldSiblingProperties`, `besideUnionMembers`) — and no member the
- * document writes in the `allOf`. For the one reader that asks the members
- * as written whether one of them says what an instance is
- * (`allOfSaysWhatInstanceIs`; workos/oagen#769): what the schema writes
- * beside its `allOf` is not asked there, so `{ properties: { at }, allOf:
- * [{ $ref: When }] }` and `{ oneOf: [...], allOf: [{ $ref: When }] }` are
- * read as they were.
- */
-export function isWrittenBesideAllOf(member: SchemaObject): boolean {
-  return isSchemaObject(member) && besideAllOfMembers.has(member);
 }
 
 /**
@@ -8998,11 +8993,14 @@ function isPrimitiveComponentRef(schema: SchemaObject): boolean {
  * leaves because the member it is read as is a `$ref` (`readInlineAllOf`)
  * — that member's answer here. A type list is read
  * as `typesAsUnknown` reads it: one naming a single type without
- * `null` is that type, so the `allOf` beside it is still followed (`Alias:
- * { type: ['string'], allOf: [{ $ref: Anything }] }` is the reference, and
- * `unknown`, as `schemaToTypeRef` types it; #569 review: the list stopped
- * the walk, and a `200` naming `Alias` beside a `201` naming `Pet` kept
- * the pick and exposed `unknown`); an empty list or one naming `null`
+ * `null` is that type, so an `allOf` beside it that types the schema is
+ * still followed, as `schemaToTypeRef` follows it (#569 review: the list
+ * stopped the walk, and a `200` naming such an alias beside a `201`
+ * naming `Pet` kept the pick and exposed `unknown`). `Alias: { type:
+ * ['string'], allOf: [{ $ref: Anything }] }` is no such `allOf` since
+ * #790: beside the `type` the `$ref` is the keywords in its place, and
+ * the alias is the `string` its list says, here and to `schemaToTypeRef`
+ * alike; an empty list or one naming `null`
  * beside a type is `nullable<unknown>` or nullable, never the bare unknown,
  * as `nullable: true` beside a `type` is; one of several types is the
  * union of its per-type copies, each read here in turn, so it is the bare

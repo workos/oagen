@@ -2841,9 +2841,13 @@ describe('#569', () => {
         Pet: { type: 'object', properties: { id: { type: 'string' } } },
         Anything: { description: 'Any value.' },
         AnyAlias: ref('Anything'),
-        // A single-entry type list beside the `allOf` is that type, so the
-        // reference is still followed (#569 review: the list stopped the
-        // walk, and the 200 kept the pick as `unknown`).
+        // A single-entry type list beside the `allOf` is that type. The
+        // pick reads it as the type builder does (#569 review: the list
+        // stopped the walk, and the 200 kept the pick as `unknown`), and
+        // since #790 both read the `$ref` beside the schema's own `type`
+        // as the keywords in its place: a `string`, documented "Any
+        // value.", as `{ type: ['string'], allOf: [{ description: 'Any
+        // value.' }] }` is, so the 200 is typed and keeps the pick.
         ListedAlias: { type: ['string'], allOf: [ref('Anything')] },
         ListedMaybe: { type: ['string', 'null'], allOf: [ref('Anything')] },
         Kind: { type: 'string', const: 'cat' },
@@ -2873,13 +2877,27 @@ describe('#569', () => {
       alias: { kind: 'model', name: 'Pet' },
       wrapped: { kind: 'model', name: 'Pet' },
       annotated: { kind: 'model', name: 'Pet' },
-      listed: { kind: 'model', name: 'Pet' },
-      listedInline: { kind: 'model', name: 'Pet' },
+      // A `type` beside the `allOf` says what an instance is (#790; each was `Pet`, the 200 passed over).
+      listed: { kind: 'primitive', type: 'string' },
+      listedInline: { kind: 'primitive', type: 'string' },
       // `nullable<unknown>` and a literal are typed, so the 200 keeps the pick.
       maybe: nullable(unknown),
-      listedMaybe: nullable(unknown),
+      // (#790: it was `nullable<unknown>`, the reference followed under the list.)
+      listedMaybe: nullable({ kind: 'primitive', type: 'string' }),
       kind: cat,
     });
+    // The pick and the type agree, in the `$ref` spelling and with the keywords in its place.
+    const written = await parse(
+      { Pet: { type: 'object', properties: { id: { type: 'string' } } } },
+      {
+        '/listedInline': {
+          get: { operationId: 'listedInline', ...pick({ type: ['string'], allOf: [{ description: 'Any value.' }] }) },
+        },
+      },
+    );
+    expect(written.services.flatMap((service) => service.operations).map((op) => op.response)).toEqual([
+      responses.listedInline,
+    ]);
   });
 
   // An untyped schema written inside a lone `allOf` is `unknown` inline, and

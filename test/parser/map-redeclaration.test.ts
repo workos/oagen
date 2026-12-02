@@ -1322,6 +1322,8 @@ describe('#744 a document that parsed still parses', () => {
     // { $ref: Anything }]`) is the boolean written in its place, since the map member says what an
     // instance is; at that one position it stood on the row of the first declaration kept, the `$ref`
     // being the reference the `allOf` was read as, and stands on the row of `true` now.
+    // #790: the same where the map stands beside the `allOf` (`a member of an allOf beside the map`): a
+    // keyword beside the `allOf` says what an instance is as a member does.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "the declaration:
         map<Tag> / map<Tag> | null: true, false, null, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to a boolean schema
@@ -1369,9 +1371,9 @@ describe('#744 a document that parsed still parses', () => {
         fails / fails: true, false, null, a number, a string, a list of \`null\`, {}, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to a boolean schema
         map<TagOutput> / map<TagOutput>: an empty list
       a member of an \`allOf\` beside the map:
-        map<TagOutput> / map<TagOutput>: true, false, a number, a string, an empty list, a list of \`null\`, {}
+        map<TagOutput> / map<TagOutput>: true, false, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to a boolean schema
         fails / fails: null
-        map<Tag> / map<Tag> | null: a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to a boolean schema
+        map<Tag> / map<Tag> | null: a \`$ref\` that is a number, a component that composes itself
       the values’ \`properties\`:
         map<Tag> / map<Tag> | null: true, false, a number, a string, an empty list, a list of \`null\`
         fails / fails: null
@@ -1441,6 +1443,7 @@ describe('#744 a document that parsed still parses', () => {
     // there does. It was `map<unknown>`: the `$ref` declared first stood as the values.
     // #769: at `a member beside the map in an allOf` a `$ref` to a boolean schema is the boolean in its
     // place, as in the table above, and moved from the `PetOutputTags` row to the row of `true`.
+    // #790: at `a member of an allOf beside the map` too, where it moved from the `unknown` row.
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "the declaration:
         map<Tag>: true, false, null, a number, a string, an empty list, a list of \`null\`, {}
@@ -1496,9 +1499,9 @@ describe('#744 a document that parsed still parses', () => {
         fails: true, false, null, a number, a string, a list of \`null\`, {}, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to a boolean schema
         map<TagOutput>: an empty list
       a member of an \`allOf\` beside the map:
-        map<TagOutput>: true, false, a number, a string, an empty list, a list of \`null\`, {}
+        map<TagOutput>: true, false, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to a boolean schema
         fails: null
-        unknown: a \`$ref\` that is a number, a \`$ref\` to a boolean schema
+        unknown: a \`$ref\` that is a number
         LoopA: a component that composes itself
       the values’ \`properties\`:
         map<PetOutputTags>: true, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to a boolean schema

@@ -12,7 +12,7 @@ import {
 } from './schemas.js';
 import { attachSharedRefs, extractOperations, ownBodyNamesOf, type OperationExtractionResult } from './operations.js';
 import type { OwnBodyNames } from './contested-body-names.js';
-import { sentOnlyComponentNames, type FieldInlineModelGroup } from './inline-models.js';
+import { refSiblingsAsAllOf, sentOnlyComponentNames, type FieldInlineModelGroup } from './inline-models.js';
 import { collectExistingEnumNames, collectExistingNames, extractWebhooks, type SharedMinting } from './webhooks.js';
 import { extractCallbacks } from './callbacks.js';
 import { followReference, siblingDocsMode, type ReferenceObject, type SiblingDocs } from './reference-objects.js';
@@ -143,7 +143,26 @@ export interface ParseOptions {
 
 export async function parseSpec(specPath: string, options?: ParseOptions): Promise<ApiSpec> {
   const { parsed } = await loadAndBundleSpec(specPath);
-  const transformed = options?.transformSpec ? options.transformSpec(parsed) : parsed;
+  const overlaid = options?.transformSpec ? options.transformSpec(parsed) : parsed;
+
+  // Validate OpenAPI version
+  const version = (overlaid as { openapi?: string }).openapi ?? '';
+  if (!version.startsWith('3.')) {
+    throw new SpecParseError(
+      `Unsupported OpenAPI version: ${version}. oagen requires OpenAPI 3.x`,
+      `Update the spec to OpenAPI 3.0 or 3.1. If you are using Swagger 2.x, convert it first with \`npx swagger2openapi ${specPath}\`.`,
+    );
+  }
+
+  // The one step between the document and its readers. In an OAS 3.1
+  // document a `$ref` with a keyword beside it that says what an instance is
+  // is written as the `allOf` it is one schema with (`{ $ref: When, type:
+  // 'string' }` as `{ type: 'string', allOf: [{ $ref: When }] }`), so no
+  // reader below meets the first spelling (`refSiblingsAsAllOf`; #790). The
+  // document a `transformSpec` hook returns may be the caller's own: it is
+  // never written to, and what is read from here on is that document, or a
+  // copy of it where such a `$ref` stands.
+  const transformed = refSiblingsAsAllOf(overlaid, siblingDocsMode(version));
 
   const spec = transformed as {
     openapi?: string;
@@ -167,15 +186,6 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
       securitySchemes?: Record<string, SecuritySchemeObject | ReferenceObject>;
     };
   };
-
-  // Validate OpenAPI version
-  const version = spec.openapi ?? '';
-  if (!version.startsWith('3.')) {
-    throw new SpecParseError(
-      `Unsupported OpenAPI version: ${version}. oagen requires OpenAPI 3.x`,
-      `Update the spec to OpenAPI 3.0 or 3.1. If you are using Swagger 2.x, convert it first with \`npx swagger2openapi ${specPath}\`.`,
-    );
-  }
 
   // The whole document goes along so the rules that read every inline schema
   // of a root at once see the operations' and webhooks' schemas too, not
