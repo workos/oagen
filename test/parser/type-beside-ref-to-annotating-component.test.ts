@@ -1334,14 +1334,33 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
           // in place. The twin is the merge there too.
           lines.push(`  on 3.0.3: ${line(await parse(doc('3.0.3', { ...When, type })))}`);
           lines.push(`  on 3.0.3, the twin: ${line(await parse(doc('3.0.3', { type, allOf: [When] })))}`);
+          // The same keywords written in the member are one IR with their `allOf` spelling too, as at every
+          // site. A member that is only `type: 'array'` narrows the array of the first member (#785). A member
+          // that is only `type: 'object'` merges with the model of the first member, as it did before.
+          const inline = (openapi: Version, member: Doc) =>
+            noteDoc(openapi, { allOf: [ref('Maybe'), member] }, { Maybe: maybe(openapi, type, rest) });
+          const written = await expectOneIr(
+            inline('3.1.0', { ...When, type }),
+            inline('3.1.0', { type, allOf: [When] }),
+            label,
+          );
+          lines.push(`  written in the member: ${line(written)}`);
+          lines.push(`  the bare \`type\` in the member: ${line(await parse(inline('3.1.0', { type })))}`);
+          lines.push(`  written in the member, on 3.0.3: ${line(await parse(inline('3.0.3', { ...When, type })))}`);
         }
         expect(lines.join('\n')).toMatchInlineSnapshot(`
           "{ $ref: When, type: array } beside a nullable array: model NoteP; Owner { name }; Pet { id }; Note { p }; Typed {  }; NoteP {  }
             on 3.0.3: string[] | null "When to remind."; Owner { name }; Pet { id }; Note { p }
             on 3.0.3, the twin: model NoteP; Owner { name }; Pet { id }; Note { p }; Typed {  }; NoteP {  }
+            written in the member: string[]; Owner { name }; Pet { id }; Note { p }
+            the bare \`type\` in the member: string[]; Owner { name }; Pet { id }; Note { p }
+            written in the member, on 3.0.3: string[] | null "When to remind."; Owner { name }; Pet { id }; Note { p }
           { $ref: When, type: object } beside a nullable object: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; Typed {  }; NoteP { name }
             on 3.0.3: model Maybe | null "When to remind."; Owner { name }; Pet { id }; Note { p }; Maybe { name }
-            on 3.0.3, the twin: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; Typed {  }; NoteP { name }"
+            on 3.0.3, the twin: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; Typed {  }; NoteP { name }
+            written in the member: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; NoteP { name }
+            the bare \`type\` in the member: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; NoteP { name }
+            written in the member, on 3.0.3: model Maybe | null "When to remind."; Owner { name }; Pet { id }; Note { p }; Maybe { name }"
         `);
       });
 
