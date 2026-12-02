@@ -616,7 +616,7 @@ describe('toPublicClientSurface: marks decide every variant, per media type', ()
     ]);
   });
 
-  it('drops an alternate entry whose union keeps no variant', () => {
+  it('drops an alternate entry whose union keeps no variant, from both request format lists', () => {
     const json: TypeRef = { kind: 'union', variants: [ref('CodeGrant'), ref('PasswordGrant')] };
     const emptyAlternate: ApiSpec = {
       ...spec,
@@ -624,6 +624,8 @@ describe('toPublicClientSurface: marks decide every variant, per media type', ()
         svc('Auth', [
           op('post', '/auth/token', {
             requestBody: json,
+            requestBodyContentType: 'application/json',
+            requestBodyContentTypes: ['application/json', 'application/x-www-form-urlencoded'],
             requestBodyContents: [
               { contentType: 'application/json', type: json },
               {
@@ -639,6 +641,44 @@ describe('toPublicClientSurface: marks decide every variant, per media type', ()
     const out = toPublicClientSurface(emptyAlternate, undefined);
     const kept = out.spec.services[0].operations[0];
     expect(kept.requestBodyContents?.map((c) => c.contentType)).toEqual(['application/json']);
+    expect(kept.requestBodyContentTypes).toEqual(['application/json']);
+    expect(kept.requestBodyContentType).toBe('application/json');
+    expect(kept.requestBodyContents?.[0].type).toBe(kept.requestBody);
+  });
+
+  it('keeps both request format lists aligned when an alternate in the middle is dropped', () => {
+    const json: TypeRef = { kind: 'union', variants: [ref('CodeGrant'), ref('PasswordGrant')] };
+    const xml: TypeRef = { kind: 'union', variants: [ref('RefreshGrant'), ref('PasswordGrant')] };
+    const middleDropped: ApiSpec = {
+      ...spec,
+      services: [
+        svc('Auth', [
+          op('post', '/auth/token', {
+            requestBody: json,
+            requestBodyContentType: 'application/json',
+            requestBodyContentTypes: ['application/json', 'application/x-www-form-urlencoded', 'application/xml'],
+            requestBodyContents: [
+              { contentType: 'application/json', type: json },
+              {
+                contentType: 'application/x-www-form-urlencoded',
+                type: { kind: 'union', variants: [ref('PasswordGrant')] },
+              },
+              { contentType: 'application/xml', type: xml },
+            ],
+            response: ref('Session'),
+          }),
+        ]),
+      ],
+    };
+    const out = toPublicClientSurface(middleDropped, undefined);
+    const kept = out.spec.services[0].operations[0];
+    expect(kept.requestBodyContentTypes).toEqual(['application/json', 'application/xml']);
+    expect(kept.requestBodyContents?.map((c) => c.contentType)).toEqual(['application/json', 'application/xml']);
+    expect(kept.requestBodyContents?.map((c) => c.type)).toEqual([
+      { kind: 'union', variants: [ref('CodeGrant')] },
+      { kind: 'union', variants: [ref('RefreshGrant')] },
+    ]);
+    expect(kept.requestBodyContentType).toBe('application/json');
     expect(kept.requestBodyContents?.[0].type).toBe(kept.requestBody);
   });
 });

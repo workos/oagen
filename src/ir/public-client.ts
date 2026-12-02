@@ -265,6 +265,9 @@ class UnionNarrower {
  * The operation with every request-body entry narrowed to its marked
  * variants, the primary entry still shared by identity. An alternate entry
  * left with no variant is dropped: the public client has no way to send it.
+ * `requestBodyContentTypes` lists one media type per `requestBodyContents`
+ * entry in the same order, so the two are filtered together; the primary
+ * entry is never dropped, so `requestBodyContentType` still names it.
  */
 function narrowBodies(op: Operation, unions: UnionNarrower): Operation {
   if (!op.requestBody) return op;
@@ -275,13 +278,19 @@ function narrowBodies(op: Operation, unions: UnionNarrower): Operation {
   // apart from an alternate content by identity; an alternate is narrowed
   // by its own marks, whether it is written inline or refers to a component.
   if (op.requestBodyContents) {
-    next.requestBodyContents = op.requestBodyContents
-      .map((content) =>
-        content.type === op.requestBody
-          ? { ...content, type: primary }
-          : { ...content, type: narrowEntry(content.type, unions) },
-      )
-      .filter((content) => content.type === primary || unions.variantCount(content.type) > 0);
+    const narrowed = op.requestBodyContents.map((content) =>
+      content.type === op.requestBody
+        ? { ...content, type: primary }
+        : { ...content, type: narrowEntry(content.type, unions) },
+    );
+    const keptIndexes = narrowed.flatMap((content, i) =>
+      content.type === primary || unions.variantCount(content.type) > 0 ? [i] : [],
+    );
+    next.requestBodyContents = keptIndexes.map((i) => narrowed[i]);
+    if (op.requestBodyContentTypes) {
+      const types = op.requestBodyContentTypes;
+      next.requestBodyContentTypes = keptIndexes.map((i) => types[i]);
+    }
   }
   return next;
 }
