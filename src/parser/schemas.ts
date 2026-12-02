@@ -2211,6 +2211,11 @@ export type NullVote = 'admits' | 'rejects' | 'abstains';
  * `null` alike (#676). A schema that rejects `null` and one that says
  * nothing of it (`'abstains'`) both admit none; a reader that must tell
  * the two apart asks `nullVote`.
+ *
+ * A `$ref` admits what the schema it names admits. In an OAS 3.1 document
+ * a `type` beside the `$ref` that names no `null` rejects it, as beside
+ * `allOf: [{ $ref }]` (`referenceSiblingsRejectNull`; #785 review). An OAS
+ * 3.0 document ignores the keywords beside a `$ref`.
  */
 export function schemaAdmitsNull(schema: SchemaObject, path: Set<SchemaObject> = new Set()): boolean {
   return nullVote(schema, path) === 'admits';
@@ -2227,7 +2232,13 @@ export function schemaAdmitsNull(schema: SchemaObject, path: Set<SchemaObject> =
  * same rule at every hop of a chain of aliases, and nothing the keywords
  * beside it say: the type builder gives a `$ref` precedence over every
  * sibling, so `{ $ref: Plain, type: ['object', 'null'] }` over a `Plain`
- * that admits none rejects `null`. So a `$ref` to a component that says
+ * that admits none rejects `null`. One word beside a `$ref` counts, in an
+ * OAS 3.1 document only: a `type` there that names no `null` rejects
+ * `null`, as the same `type` beside `allOf: [{ $ref }]` does
+ * (`referenceSiblingsRejectNull`; #785 review). So `{ $ref: Owner, type:
+ * 'object' }` over a nullable `Owner` rejects `null` there. In an OAS 3.0
+ * document the keywords beside a Reference Object are not read, and the
+ * same schema admits `null`. So a `$ref` to a component that says
  * nothing of what an instance is — `Described: { description: 'Any
  * owner.' }`, `{ required: ['name'] }`, `{ minProperties: 1 }`, `{}`, an
  * alias of one (`{ $ref: Described }`, `{ allOf: [{ $ref: Described }] }`)
@@ -2317,7 +2328,9 @@ export function nullVote(schema: SchemaObject, path: Set<SchemaObject> = new Set
   try {
     if (schema.$ref !== undefined) {
       const target = componentSchemaOf(schema.$ref);
-      vote = target === undefined ? 'rejects' : nullVote(target, path);
+      // The keywords beside the `$ref` reject `null` in an OAS 3.1 document, as beside `allOf: [{ $ref }]`.
+      const rejects = target === undefined || referenceSiblingsRejectNull(schema);
+      vote = rejects ? 'rejects' : nullVote(target, path);
     } else {
       vote = writesNull(schema) ? 'admits' : allOfNullVote(schema, path);
     }
@@ -2643,6 +2656,12 @@ function allOfAdmitsNull(schema: SchemaObject, path: Set<SchemaObject> = new Set
  * every instance, `null` among them, whatever the type, as the members it
  * would be spliced open into do (`spliceNestedAllOf`; #675). `path` is
  * `nullVote`'s: the schemas above the members.
+ *
+ * A schema that is a `$ref` is not asked here. Its vote is the vote of the
+ * schema it names, and in an OAS 3.1 document a `type` beside the `$ref`
+ * rejects `null` by the same test as a `type` here
+ * (`referenceSiblingsRejectNull`). An OAS 3.0 document ignores the
+ * keywords beside a `$ref`.
  */
 function allOfNullVote(schema: SchemaObject, path: Set<SchemaObject>): NullVote {
   if (rejectsNullItself(schema, path)) return 'rejects';
@@ -2672,6 +2691,10 @@ function allOfNullVote(schema: SchemaObject, path: Set<SchemaObject>): NullVote 
  * allOf: [{ type: ['array', 'null'], items }] }` was `nullable<array>`
  * declared once and the bare array declared by two `allOf` members, and
  * `oagen diff` between the two documents exited 2. `path` is `nullVote`'s.
+ *
+ * The `type` beside a `$ref` is read by this test too, in an OAS 3.1
+ * document, where the keywords beside a `$ref` apply with it
+ * (`referenceSiblingsRejectNull`). An OAS 3.0 document ignores them.
  */
 function rejectsNullItself(schema: SchemaObject, path: Set<SchemaObject> = new Set()): boolean {
   return schema.type !== undefined || vetoesNull(schema, path);
@@ -2688,6 +2711,64 @@ function typeNamesNull(schema: SchemaObject): boolean {
   const { type } = schema;
   if (type === undefined) return false;
   return type === 'null' || (Array.isArray(type) && type.includes('null')) || schema.nullable === true;
+}
+
+/**
+ * Whether the word a schema writes beside what it composes rejects the
+ * `null` of that composition: a `type` that names no `null`, or a `not`
+ * that vetoes it (`rejectsNullItself`). A `type` that names `null`
+ * (`typeNamesNull`) is the nullable wrapper of the schema and rejects
+ * nothing, so such a schema is asked for its `not` only.
+ *
+ * This is the one answer for the two spellings of a `type` written with a
+ * reference: beside `allOf: [{ $ref }]` (`allOfVetoesNull`) and, in an OAS
+ * 3.1 document, beside the `$ref` itself (`referenceSiblingsRejectNull`).
+ */
+function ownWordRejectsNull(schema: SchemaObject): boolean {
+  return typeNamesNull(schema) ? vetoesNull(schema) : rejectsNullItself(schema);
+}
+
+/**
+ * Whether the keywords an OAS 3.1 document writes beside a `$ref` reject
+ * the `null` of the reference. JSON Schema 2020-12 applies the keywords
+ * beside a `$ref` with it. So `{ $ref: Owner, type: 'object' }` over a
+ * nullable `Owner` is the schema `{ type: 'object', allOf: [{ $ref: Owner
+ * }] }` is, and `null` fails the `type` of both. The answer is the one the
+ * `allOf` spelling gives, by the same tests:
+ *
+ *   - the `type` and the `nullable` flag beside the `$ref` are read as
+ *     beside the `allOf` (`ownWordRejectsNull`);
+ *   - the members of an `allOf` beside the `$ref` are read as the other
+ *     members of the `allOf` spelling are (`conjoinsRejection`): `{ $ref:
+ *     Tags, allOf: [{ type: 'array' }] }` is `{ allOf: [{ $ref: Tags }, {
+ *     type: 'array' }] }`.
+ *
+ * In an OAS 3.0 document the answer is `false`: a Reference Object has no
+ * field but `$ref`, and the keywords beside it are not read
+ * (`activeRefSiblings`). A `type` that names `null` beside the `$ref`
+ * rejects nothing and adds nothing: the reference keeps the `null` its
+ * component admits, as before. A `not` written beside the `$ref` vetoes
+ * nothing, as before (#716).
+ *
+ * An `allOf` beside a `$ref` was read by no reader before. So its members
+ * are read only where the readers can read the schema at every depth
+ * (`isReadableSchema`), and a document that holds another value there
+ * parses as it did.
+ *
+ * Each reader of the `null` a reference carries asks this: the type
+ * builder (`buildTypeRef`), the vote (`nullVote`), a component that is an
+ * alias (`isNullableModelComponentEntry`), and the readers of the values a
+ * declaration pins (`declarationPin`, `referencedPinnedValues`).
+ * workos/oagen#785 review: only the `allOf` spelling was read, so the two
+ * spellings of one schema differed, and `oagen diff` between them exited 2.
+ */
+function referenceSiblingsRejectNull(schema: SchemaObject): boolean {
+  if (activeRefSiblings !== 'override' || schema.$ref === undefined) return false;
+  if (schema.type !== undefined && ownWordRejectsNull({ type: schema.type, nullable: schema.nullable })) return true;
+  const members: unknown = schema.allOf;
+  if (!Array.isArray(members) || !isReadableSchema(schema)) return false;
+  const seen = new Set<SchemaObject>();
+  return members.some((member) => conjoinsRejection(member, seen));
 }
 
 /**
@@ -2846,9 +2927,7 @@ export function allOfVetoesNull(schema: SchemaObject): boolean {
   // a merge of the two, and admits `null` as that merge did: by its own
   // `type` and every member's vote, a `not` that vetoes it among them.
   if (holdsReferenceAddingNothing(schema)) return !allOfAdmitsNull(schema);
-  // The schema's own word. A `type` that names `null` is its nullable
-  // wrapper and rejects nothing: such a schema is asked for its `not` alone.
-  if (typeNamesNull(schema) ? vetoesNull(schema) : rejectsNullItself(schema)) return true;
+  if (ownWordRejectsNull(schema)) return true;
   const read = allOfReferenceMember(schema) ?? writtenTypingMember(schema);
   if (read !== undefined && wrapperAroundRejectsNull(unsplicedAllOf(schema).allOf, read, new Set())) return true;
   const seen = new Set<SchemaObject>();
@@ -4603,7 +4682,13 @@ function isNullableUnionSchema(schema: SchemaObject): boolean {
  * 3.0: `type: 'object', nullable: true`) over a `Cat` that admits no `null`
  * is `B`, and `A: { $ref: B }` is `A`, as `{ $ref: Cat, type: ['object',
  * 'null'] }` on a field is `Cat` (Greptile, #646: the `type` beside the
- * `$ref` made both `nullable`). An `allOf` that merges — a typing member
+ * `$ref` made both `nullable`). One thing beside a `$ref` is read for
+ * `null`, in an OAS 3.1 document only: a `type` that names no `null`
+ * rejects the `null` of the target, as beside `allOf: [{ $ref }]`
+ * (`referenceSiblingsRejectNull`; #785 review). `Typed: { $ref: PetOwner,
+ * type: 'object' }` over a nullable `PetOwner` admits none there, and
+ * admits `null` in an OAS 3.0 document. An `allOf` that merges — a typing
+ * member
  * beside the `$ref`, a second `$ref`, a `required` that adds to the
  * reference — is read as none of its members, and admits `null` exactly
  * when every member that types it does (`declaresNull`, by
@@ -4644,6 +4729,8 @@ function isNullableModelComponentEntry(
   const member = schema.$ref !== undefined ? schema : allOfReadAsMember(bare);
   if (member === undefined || (schema.$ref === undefined && allOfVetoesNull(bare))) return false;
   if (member.$ref === undefined) return isNullableModelComponentEntry(member, schemas, seen);
+  // The keywords beside the `$ref` reject `null` in an OAS 3.1 document, as beside `allOf: [{ $ref }]`.
+  if (referenceSiblingsRejectNull(member)) return false;
   const key = componentKeyOf(member.$ref);
   const aliased = key !== undefined && Object.hasOwn(schemas, key) ? schemas[key] : undefined;
   return aliased !== undefined && isNullableModelComponentEntry(aliased, schemas, seen);
@@ -5435,8 +5522,8 @@ function composesComponentModel(schema: SchemaObject): boolean {
  */
 export function allOfComposesComponent(schema: SchemaObject): boolean {
   if (schema.allOf === undefined) return false;
-  // Beside a `$ref` nothing but annotations is read: the reference
-  // composes the component (#618).
+  // Beside a `$ref` nothing but annotations is read for the model: the
+  // reference composes the component (#618).
   if (schema.$ref !== undefined) return true;
   // A typing union beside an `allOf` that only annotates or limits the
   // schema, with no properties of its own, is the named union (#613).
@@ -5633,7 +5720,9 @@ function ownPinnedValues(schema: SchemaObject): readonly unknown[] | undefined {
  * the component its `$ref` names (`componentSchemaOf`), the member its
  * `allOf` is typed as (`allOfReadAsMember`: a lone member, or the `$ref`
  * member beside members that add nothing to it), `null` set aside where
- * the `allOf` vetoes it (`allOfVetoesNull`; #716), or the variant its
+ * the `allOf` vetoes it (`allOfVetoesNull`; #716) or where, in an OAS 3.1
+ * document, the keywords beside the `$ref` reject it
+ * (`referenceSiblingsRejectNull`; #785 review), or the variant its
  * nullable union wrapper collapses to (`nullableUnionBranch`). `undefined`
  * when it reaches none — an `allOf` merged into a model among them — or one
  * already read (a cycle of references, which runs through a `$ref`: the
@@ -5653,7 +5742,8 @@ function referencedPinnedValues(schema: SchemaObject, seen: ReadonlySet<SchemaOb
   const next = reached?.$ref ? componentSchemaOf(reached.$ref) : reached;
   if (next === undefined || seen.has(next)) return undefined;
   const values = pinnedValues(next, new Set([...seen, next]));
-  return kind === 'allOf' && allOfVetoesNull(schema) ? values?.filter((value) => value !== null) : values;
+  const vetoed = kind === 'allOf' ? allOfVetoesNull(schema) : kind === 'ref' && referenceSiblingsRejectNull(schema);
+  return vetoed ? values?.filter((value) => value !== null) : values;
 }
 
 /** The document's variant each folded copy was made from (`conjoinSiblingProperties`). */
@@ -9174,7 +9264,7 @@ function memberSpelling(
  * schema it names (`schemaRefTarget`), `undefined` for one that names none,
  * which ends the chain, as does a `$ref` into another section, which the
  * parser does not follow, and a `$ref` met again. What is written beside
- * a `$ref` is not read, as beside any `$ref` (#618).
+ * a `$ref` does not change the chain, as beside any `$ref` (#618).
  */
 function aliasChainOf(
   ref: string,
@@ -10365,7 +10455,8 @@ function readComponentAllOfMember(
  * naming one component, terminate. A component written as a bare `$ref`
  * composes its reference alone (`componentAllOfMembers`): a `required` or
  * a `discriminator` beside the `$ref` is not read, as nothing but
- * annotations is beside any `$ref` (#618 review). `enclosing` is how the
+ * annotations is beside any `$ref` for the model it names (#618 review).
+ * `enclosing` is how the
  * member the schema was reached as is read, when that member is an inline
  * `allOf` wrapper among a model's own members (`composedInlineMember`;
  * #714): the wrapper is part of the `allOf` it sits in, so what that
@@ -10473,7 +10564,8 @@ export function wrapperDiscriminatorOf(
 ): DiscriminatorKeyword | undefined {
   if (!isSchemaObject(schema)) return undefined;
   // A `discriminator` beside a `$ref` is not read, as nothing but
-  // annotations is beside any `$ref` (#618 review): a bare `$ref` alias
+  // annotations is beside any `$ref` for the model (#618 review): a bare
+  // `$ref` alias
   // dispatches as the component it names does.
   if (schema.$ref !== undefined) return undefined;
   const memo = composedDiscriminators.get(schema);
@@ -10497,7 +10589,7 @@ let composedDiscriminators = new WeakMap<
 
 /** The `discriminator` a schema writes beside its `allOf` for a union among the members, as written, before anything is decided (`wrapperDiscriminatorOf`): its own keyword when it writes no union of its own beside the `allOf` — one written beside a union is that union's (`besideUnionMembers`). */
 function writtenWrapperDiscriminatorOf(schema: SchemaObject): DiscriminatorKeyword | undefined {
-  // Nothing but annotations is read beside a `$ref` (#618 review).
+  // No `discriminator` is read beside a `$ref` (#618 review).
   if (schema.$ref !== undefined) return undefined;
   return besideUnionMembers(schema).length === 0 ? schema.discriminator : undefined;
 }
@@ -10749,8 +10841,8 @@ function getEffectiveProperties(
     // A `$ref` composes the component it names and nothing beside it
     // (#618): followed one hop at a time, so a chain of aliases is read
     // through, a cycle ends on `seen`, and a `$ref` no component answers
-    // declares nothing; what is written beside the `$ref` is not read, as
-    // beside any `$ref` (#618 review).
+    // declares nothing; what is written beside the `$ref` declares no
+    // property, as beside any `$ref` (#618 review).
     if (s.$ref !== undefined) {
       const target = schemaRefTarget(s.$ref, schemas);
       if (target) visit(target);
@@ -10862,10 +10954,13 @@ export function pinnedDeclarationValue(
  * a type list naming `null`, OAS 3.0 `nullable: true` beside a `type`, a
  * nullable union wrapper, or an `allOf` read as a member that does; a
  * `nullable: true` beside an `allOf` declares nothing, as the type builder
- * reads it, and nothing beside a `$ref` is read, since the type builder
- * gives the `$ref` precedence over every sibling — `kind: { $ref:
+ * reads it, and nothing beside a `$ref` adds a `null`, since the type
+ * builder gives the `$ref` precedence over every sibling — `kind: { $ref:
  * EmailKind, type: ['string', 'null'] }` is the non-null field `EmailKind`
- * types; #607 review round 2) — so `kind: { oneOf: [{ const: 'email' }, {
+ * types; #607 review round 2; in an OAS 3.1 document a `type` beside the
+ * `$ref` that names no `null` takes the `null` of the component away, as
+ * beside `allOf: [{ $ref }]`, `referenceSiblingsRejectNull`) — so `kind:
+ * { oneOf: [{ const: 'email' }, {
  * type: 'null' }] }`, `kind: { type: ['string', 'null'], const: 'email' }`,
  * `kind: { type: 'string', enum: ['email'], nullable: true }` and a `$ref`
  * to a component written so admit `null` as the field built from them is
@@ -10912,7 +11007,10 @@ export function pinnedDeclarationAdmitsNull(
  * reaches one again ends the walk pinning nothing:
  *
  *   - A `$ref` is followed to the schema it names (`schemaRefTarget`), and
- *     nothing written beside it is read. One that names an enum component
+ *     nothing written beside it is read, with one exception: in an OAS 3.1
+ *     document a `type` beside it that names no `null` counts no `null`
+ *     from there on (`referenceSiblingsRejectNull`), as an `allOf` that
+ *     vetoes `null` does. One that names an enum component
  *     ends the walk there (`enumComponentPin`): the type builder types the
  *     reference by the component's name, so the pin and its `null` are the
  *     component's. One no schema answers — or any `$ref` when no component
@@ -10941,6 +11039,8 @@ function declarationPin(
     let next: SchemaObject | undefined;
     if (current.$ref !== undefined) {
       next = schemaRefTarget(current.$ref, schemas);
+      // The keywords beside the `$ref` reject `null` in an OAS 3.1 document, as beside `allOf: [{ $ref }]`.
+      if (referenceSiblingsRejectNull(current)) vetoed = true;
       const component =
         next !== undefined && componentKeyOf(current.$ref) !== undefined ? enumComponentPin(next) : undefined;
       if (component !== undefined) {
@@ -11196,8 +11296,9 @@ function bareRefNamesNothing(schema: SchemaObject, schemas: Record<string, Schem
  * reference; `undefined` when the chain repeats or reaches a component
  * already read on this walk (`seen`), which then declares nothing more.
  * Every `$ref` on the chain is followed through, whatever is written
- * beside it: nothing but annotations is read beside a `$ref` (#618
- * review), so `B: { $ref: Cat, required: [name] }` under `A: { $ref: B }`
+ * beside it: nothing but annotations is read beside a `$ref` for the
+ * model it names (#618 review), so `B: { $ref: Cat, required: [name] }`
+ * under `A: { $ref: B }`
  * is `Cat` at `A` and at `B` alike. The one reference-following every
  * reader of a component's member shares: `readComponentAllOfMember` reads
  * the member it lands on, `memberUnion` finds the union it carries. A
@@ -12929,7 +13030,15 @@ function buildTypeRef(
   // an unrelated component `Owner`, without a word.
   if (schema.$ref) {
     const key = componentKeyOf(schema.$ref);
-    return key === undefined ? pendingSchemaRef(String(schema.$ref)) : componentTypeRef(key);
+    const reference = key === undefined ? pendingSchemaRef(String(schema.$ref)) : componentTypeRef(key);
+    // In an OAS 3.1 document a `type` beside the `$ref` rejects the `null`
+    // the reference carries, as the same `type` beside `allOf: [{ $ref }]`
+    // does (`referenceSiblingsRejectNull`). A pointer reference stays,
+    // marked so that the type it is settled to admits no `null` either.
+    // A truthy `nullable` beside the `type` keeps the `null`: this reader
+    // takes a flag that is not `true` for the flag, as it does below.
+    const rejects = referenceSiblingsRejectNull(schema) && !(schema.nullable && schema.type);
+    return rejects ? withoutNull(reference) : reference;
   }
 
   // Handle OAS 3.1 nullable type arrays: type: [string, null]
