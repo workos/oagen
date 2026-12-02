@@ -192,6 +192,19 @@ describe('generate --public-client: one directory, one mode', () => {
     }
   });
 
+  it('refuses a public-client run over a full-mode directory even under --no-prune', async () => {
+    const dir = await tmp();
+    try {
+      await writeManifest(dir, { language: 'test-lang', files: ['Sso.txt'] });
+      const { emitter } = recordingEmitter();
+      await expect(
+        generate(spec, emitter, { namespace: 'Test', outputDir: dir, dryRun: true, publicClient: true, noPrune: true }),
+      ).rejects.toThrow(/generated in full mode/);
+    } finally {
+      await fs.rm(dir, { recursive: true });
+    }
+  });
+
   it('refuses a full run over a directory generated as a public-client SDK', async () => {
     const dir = await tmp();
     try {

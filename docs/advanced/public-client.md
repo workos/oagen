@@ -35,7 +35,7 @@ When an operation takes a `oneOf` request body and only some variants are public
 
 The parser keeps the key in `Operation.extensions` and `Model.extensions`. A consumer whose upstream spec cannot carry it yet can add it in `transformSpec`.
 
-The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper. A component is narrowed once, in place, and every operation that refers to it keeps its reference.
+The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper, in any of its media types. A component only requests use is narrowed once, in place. A component a response also uses keeps every variant there: the request gets a copy named `<Name>PublicClient` with the public variants only, and every request reference points at the copy.
 
 ## Fields a public client never sends
 
@@ -56,7 +56,7 @@ A request-body model that a response also uses keeps its fields there: the reque
 1. `toPublicClientSurface` narrows the spec: kept operations only, services with none dropped, webhooks dropped, union bodies and `split` hints narrowed, omitted fields stripped.
 2. Models and enums are pruned to the ones the kept operations reach. The blanket that keeps every discriminated model in a full run is off.
 3. Emitters run as usual over the narrowed spec. `EmitterContext.publicClient` is `true`, for an emitter that wants to adjust what it says about credentials.
-4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory.
+4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory. The guard reads the manifest on its own, so `--no-prune` does not skip it; a directory that holds generated files but no manifest is not checked, so start a public SDK from an empty directory or one with a manifest.
 
 `oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks, and its retry regenerates with `--public-client`, so a patched SDK stays public.
 

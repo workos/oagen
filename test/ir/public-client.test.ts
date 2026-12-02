@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { isPublicClient, toPublicClientSurface } from '../../src/ir/public-client.js';
+import { collectReferencedNames } from '../../src/engine/generate-files.js';
 import type { ApiSpec, Field, HttpMethod, Model, Operation, Service, TypeRef } from '../../src/ir/types.js';
 import type { OperationHint } from '../../src/ir/operation-hints.js';
 import { defaultSdkBehavior } from '../../src/ir/sdk-behavior.js';
@@ -426,5 +427,108 @@ describe('toPublicClientSurface: body shapes and omitted fields', () => {
     const twice = toPublicClientSurface(once.spec, once.operationHints, omit);
     expect(twice.spec).toEqual(once.spec);
     expect(twice.operationHints).toEqual(once.operationHints);
+  });
+});
+
+describe('toPublicClientSurface: union components and media types', () => {
+  const omit = { omitFields: ['client_secret'] };
+  const grantComponent = (): Model =>
+    model('Grant', [], {
+      variants: [ref('PasswordGrant'), ref('CodeGrant')],
+      compositionKind: 'oneOf',
+      discriminator: {
+        property: 'grant_type',
+        mapping: { password: 'PasswordGrant', authorization_code: 'CodeGrant' },
+      },
+    });
+  const find = (out: ApiSpec, name: string): Model => {
+    const found = out.models.find((m) => m.name === name);
+    if (!found) throw new Error(`no model ${name}`);
+    return found;
+  };
+
+  it('copies a union component a response also uses, and keeps every variant for the response', () => {
+    const body: TypeRef = { kind: 'nullable', inner: ref('Grant') };
+    const shared: ApiSpec = {
+      ...spec,
+      services: [svc('Auth', [op('post', '/auth/token', { requestBody: body, response: ref('Grant') })])],
+      models: [...spec.models, grantComponent()],
+    };
+    const out = toPublicClientSurface(shared, hints);
+    const kept = out.spec.services[0].operations[0];
+    expect(kept.requestBody).toEqual({ kind: 'nullable', inner: ref('GrantPublicClient') });
+    expect(kept.response).toEqual(ref('Grant'));
+    expect(find(out.spec, 'Grant').variants).toEqual([ref('PasswordGrant'), ref('CodeGrant')]);
+    expect(find(out.spec, 'Grant').discriminator?.mapping).toEqual({
+      password: 'PasswordGrant',
+      authorization_code: 'CodeGrant',
+    });
+    const copy = find(out.spec, 'GrantPublicClient');
+    expect(copy.variants).toEqual([ref('CodeGrant')]);
+    expect(copy.discriminator?.mapping).toEqual({ authorization_code: 'CodeGrant' });
+    // The copy follows its original in the list, and the split target still names the variant.
+    const names = out.spec.models.map((m) => m.name);
+    expect(names.indexOf('GrantPublicClient')).toBe(names.indexOf('Grant') + 1);
+    expect(out.operationHints?.['POST /auth/token']?.split?.map((x) => x.targetVariant)).toEqual(['CodeGrant']);
+  });
+
+  it('refuses to copy a union component when the copy name is taken', () => {
+    const taken: ApiSpec = {
+      ...spec,
+      services: [svc('Auth', [op('post', '/auth/token', { requestBody: ref('Grant'), response: ref('Grant') })])],
+      models: [...spec.models, grantComponent(), model('GrantPublicClient', ['x'])],
+    };
+    expect(() => toPublicClientSurface(taken, undefined)).toThrow(/GrantPublicClient/);
+  });
+
+  it('narrows every media type: a component in one entry, an inline union in another', () => {
+    const json = ref('Grant');
+    const twoEntries: ApiSpec = {
+      ...spec,
+      services: [
+        svc('Auth', [
+          op('post', '/auth/token', {
+            requestBody: json,
+            requestBodyContents: [
+              { contentType: 'application/json', type: json },
+              {
+                contentType: 'application/x-www-form-urlencoded',
+                type: { kind: 'union', variants: [ref('PasswordGrant'), ref('CodeGrant')] },
+              },
+            ],
+            response: ref('Session'),
+          }),
+        ]),
+      ],
+      models: [...spec.models, grantComponent()],
+    };
+    const out = toPublicClientSurface(twoEntries, undefined);
+    const kept = out.spec.services[0].operations[0];
+    expect(kept.requestBody).toEqual(ref('Grant'));
+    expect(kept.requestBodyContents?.[0].type).toBe(kept.requestBody);
+    expect(kept.requestBodyContents?.[1].type).toEqual({ kind: 'union', variants: [ref('CodeGrant')] });
+    expect(find(out.spec, 'Grant').variants).toEqual([ref('CodeGrant')]);
+    const reachable = collectReferencedNames(out.spec.services, out.spec.models, { preserveAllDiscriminated: false });
+    expect(reachable.models.has('CodeGrant')).toBe(true);
+    expect(reachable.models.has('PasswordGrant')).toBe(false);
+  });
+
+  it('chains a copied component onto copied variants when a field is omitted', () => {
+    const shared: ApiSpec = {
+      ...spec,
+      services: [svc('Auth', [op('post', '/auth/token', { requestBody: ref('Grant'), response: ref('Grant') })])],
+      models: [...spec.models, grantComponent()],
+    };
+    const out = toPublicClientSurface(shared, hints, omit);
+    expect(find(out.spec, 'GrantPublicClient').variants).toEqual([ref('CodeGrantPublicClient')]);
+    expect(find(out.spec, 'GrantPublicClient').discriminator?.mapping).toEqual({
+      authorization_code: 'CodeGrantPublicClient',
+    });
+    expect(find(out.spec, 'CodeGrantPublicClient').fields.map((f) => f.name)).not.toContain('client_secret');
+    expect(find(out.spec, 'CodeGrant').fields.map((f) => f.name)).toContain('client_secret');
+    expect(find(out.spec, 'Grant').variants).toEqual([ref('PasswordGrant'), ref('CodeGrant')]);
+    expect(out.operationHints?.['POST /auth/token']?.split?.map((x) => x.targetVariant)).toEqual([
+      'CodeGrantPublicClient',
+    ]);
   });
 });

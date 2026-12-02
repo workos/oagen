@@ -112,8 +112,12 @@ export async function verifyCommand(opts: {
   // of compat and never found stale; without `operationIdTransform`, the
   // spec-only baseline lists methods the SDK does not have.
   // A public-client SDK was generated from the narrowed surface, so every
-  // step reads that surface and the hints narrowed with it.
-  const parseAsGenerate = async (path: string): Promise<ApiSpec> => {
+  // step reads that surface and the hints narrowed with it: one narrowing
+  // call gives both, since a `split` target a copy replaced is only found
+  // in the hints that came out of the same call.
+  const parseAsGenerate = async (
+    path: string,
+  ): Promise<{ spec: ApiSpec; hints: Record<string, OperationHint> | undefined }> => {
     const ir = await parseSpec(path, {
       operationIdTransform,
       schemaNameTransform,
@@ -123,16 +127,14 @@ export async function verifyCommand(opts: {
       collapseErrorBodies,
     });
     const expanded = docUrl ? expandDocUrls(ir, docUrl) : ir;
-    return opts.publicClient
-      ? toPublicClientSurface(expanded, operationHints, { omitFields: opts.publicClientOmitFields }).spec
-      : expanded;
+    if (!opts.publicClient) return { spec: expanded, hints: operationHints };
+    const surface = toPublicClientSurface(expanded, operationHints, { omitFields: opts.publicClientOmitFields });
+    return { spec: surface.spec, hints: surface.operationHints };
   };
   // `--spec`, parsed once for every step that reads it.
-  const parsedSpec = spec ? await parseAsGenerate(spec) : undefined;
-  const effectiveHints =
-    opts.publicClient && parsedSpec
-      ? toPublicClientSurface(parsedSpec, operationHints, { omitFields: opts.publicClientOmitFields }).operationHints
-      : operationHints;
+  const parsed = spec ? await parseAsGenerate(spec) : undefined;
+  const parsedSpec = parsed?.spec;
+  const effectiveHints = parsed ? parsed.hints : operationHints;
   // Resolve as `generate` resolves, so the compat scope and the staleness
   // check read the classes and methods the SDK in `--output` has — the mount
   // targets and the resolved method names — rather than the IR's service and
@@ -278,7 +280,7 @@ export async function verifyCommand(opts: {
     console.log(`Step ${stepNum}: Staleness detection`);
     console.log(separator);
 
-    const oldParsedSpec = await parseAsGenerate(oldSpec);
+    const oldParsedSpec = (await parseAsGenerate(oldSpec)).spec;
     const stalenessResult = runStalenessCheck(baseline, oldParsedSpec, parsedSpec, lang, resolution, overlay);
 
     if (stalenessResult.violations.length > 0) {

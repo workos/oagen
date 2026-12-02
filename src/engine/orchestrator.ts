@@ -95,9 +95,19 @@ export async function generate(
   const targetManifestForCtx = options.target && !skipManifestRead ? await readManifest(options.target) : null;
   // A directory generated in the other mode is not written over: prune removes
   // whole files only, and a merged file keeps members the other mode never
-  // writes. The user clears it or picks another directory.
-  assertSameMode(outputPrevManifestForCtx, options.outputDir, options.publicClient === true);
-  assertSameMode(targetManifestForCtx, options.target, options.publicClient === true);
+  // writes. The user clears it or picks another directory. The guard reads
+  // the manifests on its own, so `--no-prune` does not skip it.
+  const publicClient = options.publicClient === true;
+  assertSameMode(
+    skipManifestRead ? await readManifest(options.outputDir) : outputPrevManifestForCtx,
+    options.outputDir,
+    publicClient,
+  );
+  assertSameMode(
+    skipManifestRead && options.target ? await readManifest(options.target) : targetManifestForCtx,
+    options.target,
+    publicClient,
+  );
   const priorManifestForCtx = targetManifestForCtx ?? outputPrevManifestForCtx;
   const priorTargetManifestPaths = priorManifestForCtx ? new Set(priorManifestForCtx.files) : undefined;
   // Services already generated on disk (from the prior manifest's operations).
