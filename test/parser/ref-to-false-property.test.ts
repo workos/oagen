@@ -1750,7 +1750,9 @@ describe.each(VERSIONS)('#746 a JSON Pointer to a property that is `false`, Open
     `);
   });
 
-  it('keeps a pointer to `true` the `unknown` it was at each of those sites, with the warning (#728)', async () => {
+  it('keeps a pointer to `true` the `unknown` it was at each of those sites, with no warning (#728, #788)', async () => {
+    // #788: a pointer that lands on `true` resolves, so nothing is printed. Each of these sites printed
+    // `Unresolved schema $ref … no schema at that pointer — typing the site as unknown`. The types are as they were.
     const lines: string[] = [];
     for (const [position, build] of positions(openapi).pointer) {
       const reading = await read(build(true));
@@ -1759,25 +1761,25 @@ describe.each(VERSIONS)('#746 a JSON Pointer to a property that is `false`, Open
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "a property a pointer names from another property
         Pet { name?: string, legacyId?: unknown, again?: unknown }
-        [oagen] Warning: Unresolved schema $ref "#/components/schemas/Pet/properties/legacyId" in Pet.again: no schema at that pointer — typing the site as unknown
+        (no warning)
       a property a pointer names from another component
         Pet { name?: string, legacyId?: unknown }; Other { id?: string, again?: unknown }
-        [oagen] Warning: Unresolved schema $ref "#/components/schemas/Pet/properties/legacyId" in Other.again: no schema at that pointer — typing the site as unknown
+        (no warning)
       a property a pointer names from a response body
         Pet { name?: string, legacyId?: unknown }; getPet(path petId: string) -> unknown
-        [oagen] Warning: Unresolved schema $ref "#/components/schemas/Pet/properties/legacyId" in Pets.getPet.response: no schema at that pointer — typing the site as unknown
+        (no warning)
       a property a pointer names from array items
         Pet { name?: string, legacyId?: unknown, tags?: unknown[] }
-        [oagen] Warning: Unresolved schema $ref "#/components/schemas/Pet/properties/legacyId" in Pet.tags: no schema at that pointer — typing the site as unknown
+        (no warning)
       the catch-all \`additionalProperties\` a pointer names from a response body
         Pet { name?: string }; Box { id?: string }; getPet(path petId: string) -> unknown
-        [oagen] Warning: Unresolved schema $ref "#/components/schemas/Box/additionalProperties" in Pets.getPet.response: no schema at that pointer — typing the site as unknown
+        (no warning)
       the catch-all \`additionalProperties\` a pointer names from another property
         Pet { name?: string, again?: unknown }; Box { id?: string }
-        [oagen] Warning: Unresolved schema $ref "#/components/schemas/Box/additionalProperties" in Pet.again: no schema at that pointer — typing the site as unknown
+        (no warning)
       \`additionalProperties\` beside a typed \`patternProperties\` value a pointer names from a response body
         Pet { name?: string, extra?: map<string> }; getPet(path petId: string) -> unknown
-        [oagen] Warning: Unresolved schema $ref "#/components/schemas/Pet/properties/extra/additionalProperties" in Pets.getPet.response: no schema at that pointer — typing the site as unknown"
+        (no warning)"
     `);
   });
 });
@@ -1797,11 +1799,12 @@ describe.each(VERSIONS)('#746 a `$ref` to `false` read for a type, OpenAPI %s', 
       expect(byRef.spec, position).toEqual(toTrue.spec);
       if (position === 'the `additionalProperties` of a map a pointer names from a response body') {
         // #767: `additionalProperties` written as a `$ref` to `true` is the `true` it names, so a JSON Pointer
-        // to it lands on no schema and says so, as one to `true` written there does. The `$ref` to `false` in a
-        // map with no pattern is still the value schema, typed `unknown` with no warning, as it was.
+        // to it ends where one to `true` written there ends. #788: that is on `true`, typed `unknown` with
+        // nothing printed (both said `no schema at that pointer`). The `$ref` to `false` in a map with no
+        // pattern is still the value schema, typed `unknown` with no warning, as it was.
         expect(byRef.warnings, position).toEqual([]);
         expect(toTrue.warnings, position).toEqual((await read(build(true))).warnings);
-        expect(toTrue.warnings, position).toHaveLength(1);
+        expect(toTrue.warnings, position).toEqual([]);
       } else {
         expect(byRef.warnings, position).toEqual(toTrue.warnings);
       }
@@ -2186,15 +2189,17 @@ describe('#746 the one question a reader of `properties` asks', () => {
     }
     expect(schemaRefValue(5, schemas)).toBeUndefined();
     expect(schemaRefValue('#/components/schemas/Never', undefined)).toBeUndefined();
-    // `schemaRefTarget` and `schemaAtPointer` answer as they did: a schema, or none for a pointer to a boolean.
+    // `schemaRefTarget` and `schemaAtPointer` answer a schema, and none for a pointer to `false`, as they did.
+    // #788: a pointer to `true` is answered `true`, the schema it lands on (it was answered as none).
     expect(schemaRefTarget('#/components/schemas/Never', schemas)).toBe(false);
     expect(schemaRefTarget('#/components/schemas/Holder/properties/gone', schemas)).toBeUndefined();
-    expect(schemaRefTarget('#/components/schemas/Holder/properties/any', schemas)).toBeUndefined();
+    expect(schemaRefTarget('#/components/schemas/Holder/properties/any', schemas)).toBe(true);
     expect(schemaRefTarget('#/components/schemas/Holder/properties/text', schemas)).toBe(string);
     const holder = schemas['Holder']!;
     expect(schemaAtPointer(holder, [])).toBe(holder);
     expect(schemaAtPointer(written(false), [])).toBe(false);
     expect(schemaAtPointer(holder, ['properties', 'gone'])).toBeUndefined();
+    expect(schemaAtPointer(holder, ['properties', 'any'])).toBe(true);
     expect(schemaAtPointer(holder, ['properties', 'text'])).toBe(string);
     expect(schemaAtPointer(holder, ['properties', 'text', 'properties', 'x'])).toBeUndefined();
   });
