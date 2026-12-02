@@ -100,8 +100,8 @@ function isRootTypedDict(cls: PythonClass): boolean {
  * PEP 589 and PEP 655 give the rule. A key in `NotRequired[...]` is optional.
  * A key in `Required[...]` is required (`PythonField.required`). Each other
  * key is optional when the class statement has `total=False`, and required
- * if not. A key has no default. A key with a default value in the source is
- * a key that a caller must give.
+ * if not. A key has no default. A default value in the source does not make
+ * a key optional.
  *
  * In one case the source does not tell which keys are optional: `total` is
  * not a literal (`total=FLAG`, `**options`). Only then does the record have
