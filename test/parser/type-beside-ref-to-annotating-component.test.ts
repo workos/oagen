@@ -1307,6 +1307,44 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
         `);
       });
 
+      it('is that schema where a member names it too: beside a `$ref` that says what an instance is, the two merge as with the twin', async () => {
+        // `Note.p` is `allOf: [{ $ref: Maybe }, { $ref: Typed }]`, and `Maybe` admits `null`. `Typed` said nothing
+        // of what an instance is, so the member was read in place: `p` was the `$ref` to `Maybe` (and, after
+        // #785, without its `null`). `Typed` is the schema its twin is now. Two `$ref` members that each say
+        // what an instance is are merged into a model: that is the reading of the twin, and of `Typed: { type }`,
+        // before this change and on OAS 3.0 too. The `null` of `Maybe` is rejected in all three.
+        const merged = (openapi: Version, maybe: Doc, typed: Doc) =>
+          noteDoc(openapi, { allOf: [ref('Maybe'), ref('Typed')] }, { Maybe: maybe, Typed: typed });
+        const maybe = (openapi: Version, type: string, rest: Doc): Doc =>
+          openapi === '3.1.0' ? { type: [type, 'null'], ...rest } : { type, nullable: true, ...rest };
+        const rows: ReadonlyArray<readonly [string, string, Doc]> = [
+          ['{ $ref: When, type: array } beside a nullable array', 'array', { items: string }],
+          ['{ $ref: When, type: object } beside a nullable object', 'object', { properties: { name: string } }],
+        ];
+        const lines: string[] = [];
+        for (const [label, type, rest] of rows) {
+          const line = (spec: ApiSpec) => `${fieldLine(fieldOf(spec, 'Note', 'p'))}; ${namesOf(spec)}`;
+          const doc = (openapi: Version, typed: Doc) => merged(openapi, maybe(openapi, type, rest), typed);
+          const spec = await expectOneIr(doc('3.1.0', { ...When, type }), doc('3.1.0', { type, allOf: [When] }), label);
+          await expectOneIr(doc('3.1.0', { ...When, type }), doc('3.1.0', { type, ...when }), label);
+          // With no annotation at all, `Typed: { type }` gives the same field and the same models.
+          expect(line(await parse(doc('3.1.0', { type }))), label).toBe(line(spec));
+          lines.push(`${label}: ${line(spec)}`);
+          // On OAS 3.0 nothing beside a `$ref` applies: `Typed` is the alias of `When`, and the member is read
+          // in place. The twin is the merge there too.
+          lines.push(`  on 3.0.3: ${line(await parse(doc('3.0.3', { ...When, type })))}`);
+          lines.push(`  on 3.0.3, the twin: ${line(await parse(doc('3.0.3', { type, allOf: [When] })))}`);
+        }
+        expect(lines.join('\n')).toMatchInlineSnapshot(`
+          "{ $ref: When, type: array } beside a nullable array: model NoteP; Owner { name }; Pet { id }; Note { p }; Typed {  }; NoteP {  }
+            on 3.0.3: string[] | null "When to remind."; Owner { name }; Pet { id }; Note { p }
+            on 3.0.3, the twin: model NoteP; Owner { name }; Pet { id }; Note { p }; Typed {  }; NoteP {  }
+          { $ref: When, type: object } beside a nullable object: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; Typed {  }; NoteP { name }
+            on 3.0.3: model Maybe | null "When to remind."; Owner { name }; Pet { id }; Note { p }; Maybe { name }
+            on 3.0.3, the twin: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; Typed {  }; NoteP { name }"
+        `);
+      });
+
       it('takes its name as a component does where an inline model would mint the same one', async () => {
         // `NoteOwner` is the name the parser mints for the inline object `Note.owner`. A component of that
         // name written `{ $ref: When, type: 'object', properties }` was no model, so the field took the name;
