@@ -1222,6 +1222,14 @@ function continuesAName(text: string, at: number): boolean {
  * That is the text the type checker prints for the same access by a literal
  * key, so `typesPlacedIn` reads it by the same rules.
  *
+ * The type checker resolves some generics once their argument is known: it
+ * prints `NonNullable<PetEvents['created']>` as `Pet`, where
+ * `NonNullable<PetEvents[K]>` stays as written. `wrappers` are the generics
+ * the caller can resolve the same way, by name. Each gets its arguments, with
+ * their accesses written out, where one of them had an access to write out.
+ * Its answer replaces the generic with its arguments. Without an answer the
+ * generic stays, around the written-out arguments.
+ *
  * It reads whole names outside string literals, as `withTypeArguments` does,
  * and makes one pass: it does not read an answer for accesses again. It does
  * not know which names the text binds for itself (`[K in Keys]`, a function
@@ -1231,8 +1239,21 @@ function continuesAName(text: string, at: number): boolean {
 export function withIndexedAccesses(
   typeText: string,
   write: (type: string, index: string) => string | undefined,
+  wrappers?: ReadonlyMap<string, (args: string[]) => string | undefined>,
 ): string {
+  return writtenOut(typeText, write, wrappers).text;
+}
+
+/** One text of `withIndexedAccesses`, and whether an access in it was written out. */
+function writtenOut(
+  typeText: string,
+  write: (type: string, index: string) => string | undefined,
+  wrappers: ReadonlyMap<string, (args: string[]) => string | undefined> | undefined,
+): { text: string; changed: boolean } {
+  // An answer stands where one type stood: a name as it is, the rest in parentheses.
+  const asOneType = (answer: string): string => (SUPERTYPE_NAME.test(answer.trim()) ? answer.trim() : `(${answer})`);
   let text = '';
+  let changed = false;
   let i = 0;
   while (i < typeText.length) {
     const char = typeText[i];
@@ -1252,19 +1273,134 @@ export function withIndexedAccesses(
       continue;
     }
     const end = i + path.length;
+    const isWholeName = !continuesAName(typeText, i);
     NAME_INDEX.lastIndex = end;
-    const index = continuesAName(typeText, i) ? null : NAME_INDEX.exec(typeText);
+    const index = isWholeName ? NAME_INDEX.exec(typeText) : null;
     const written = index === null ? undefined : write(path, index[1]);
-    if (index === null || written === undefined) {
+    if (index !== null && written !== undefined) {
+      text += asOneType(written);
+      changed = true;
+      i = end + index[0].length;
+      continue;
+    }
+    // A generic the caller can resolve, with its arguments.
+    const resolve = isWholeName && typeText[end] === '<' ? wrappers?.get(path) : undefined;
+    const close = resolve === undefined ? undefined : typeArgumentsClose(typeText, end);
+    if (resolve === undefined || close === undefined) {
       text += path;
       i = end;
-    } else {
-      text += SUPERTYPE_NAME.test(written.trim()) ? written.trim() : `(${written})`;
-      i = end + index[0].length;
+      continue;
+    }
+    // The arguments are shorter than the text, so this ends.
+    const inner = writtenOut(typeText.slice(end + 1, close - 1), write, wrappers);
+    const args = inner.changed ? splitTopLevel(inner.text, ',') : undefined;
+    const resolved = args === undefined ? undefined : resolve(args.map((argument) => argument.trim()));
+    text += resolved === undefined ? `${path}<${inner.text}>` : asOneType(resolved);
+    changed ||= inner.changed;
+    i = close;
+  }
+  return { text, changed };
+}
+
+/** The index after the `>` that closes the `<` at `open`, with each quoted
+ *  run taken whole (`quotedEnd`). Undefined where the `<` never closes. */
+function typeArgumentsClose(text: string, open: number): number | undefined {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"' || char === "'" || char === '`') {
+      const end = quotedEnd(text, i);
+      if (end === undefined) return undefined;
+      i = end - 1;
+    } else if (char === '<') {
+      depth++;
+    } else if (char === '>' && text[i - 1] !== '=' && text[i - 1] !== '-') {
+      if (--depth === 0) return i + 1;
     }
   }
-  return text;
+  return undefined;
 }
+
+/** The members of a union a text writes at its top (`unionMembers`), or
+ *  undefined for a text whose `|` this cannot place: a conditional type, a
+ *  type predicate. */
+function topLevelMembers(typeText: string): string[] | undefined {
+  const text = typeText.trim();
+  if (UNPLACED.some((mark) => (splitTopLevel(text, mark)?.length ?? 2) > 1)) return undefined;
+  return unionMembers(text);
+}
+
+/** A union of these members as one text: `never` for none, and a function
+ *  type among several in parentheses, since its `|` is its result's. */
+function unionOf(members: readonly string[]): string {
+  if (members.length === 0) return 'never';
+  if (members.length === 1) return members[0];
+  return members.map((member) => (isFunctionType(member) ? `(${member})` : member)).join(' | ');
+}
+
+/**
+ * A type text without the members of its union that `names` holds:
+ * `Pet | undefined` without `null` and `undefined` is `Pet`, which is what
+ * `NonNullable<Pet | undefined>` and `Exclude<Pet | undefined, undefined>`
+ * come to. A text that is no union is a union of one member. `never` where
+ * no member is left.
+ *
+ * It takes out the members the text writes at its top, and no member a name
+ * stands for: `MaybePet` stays `MaybePet`. Undefined for a text whose union
+ * this cannot take apart (a conditional type, brackets that do not pair up).
+ */
+export function withoutUnionMembers(typeText: string, names: ReadonlySet<string>): string | undefined {
+  const members = topLevelMembers(typeText);
+  return members === undefined ? undefined : unionOf(members.filter((member) => !names.has(member)));
+}
+
+/** Whether a text is an array or a tuple: `Pet[]`, `readonly Pet[]`, `[Pet, string]`. */
+function isArrayOrTuple(text: string): boolean {
+  return text.endsWith('[]') || text.startsWith('readonly ') || (text.startsWith('[') && enclosed(text) !== undefined);
+}
+
+/**
+ * What `Awaited<…>` of a type text comes to, where the text shows it:
+ * `Awaited<Promise<Pet> | null>` is `Pet | null`. Each member of the union is
+ * read by what it is:
+ *
+ *  - a `Promise<…>` or a `PromiseLike<…>` is what its argument comes to,
+ *    unless the SDK declares a type of that name itself (`declares`);
+ *  - a value that is no object, an array, a tuple and a function type have
+ *    no `then`, and stay as they are;
+ *  - any other member stays as it is where `isNoThenable` says a value of it
+ *    has no `then` to call: the caller knows the declared types.
+ *
+ * Undefined where one member is none of these: a type with a `then` comes to
+ * what that method hands on, which no text here says.
+ */
+export function awaitedType(
+  typeText: string,
+  isNoThenable: (member: string) => boolean,
+  declares: (name: string) => boolean = () => false,
+): string | undefined {
+  const members = topLevelMembers(typeText);
+  if (members === undefined) return undefined;
+  const settled = new Set<string>();
+  for (const member of members) {
+    const promise = member.endsWith('>') ? singleArgumentGeneric(member) : undefined;
+    if (promise !== undefined && PROMISES.has(promise.generic) && !declares(promise.generic)) {
+      // The argument is shorter than the member, so this ends.
+      const inner = awaitedType(promise.argument, isNoThenable, declares);
+      const held = inner === undefined ? undefined : topLevelMembers(inner);
+      if (held === undefined) return undefined;
+      for (const one of held) settled.add(one);
+    } else if (isNoObject(member) || isFunctionType(member) || isArrayOrTuple(member) || isNoThenable(member)) {
+      settled.add(member);
+    } else {
+      return undefined;
+    }
+  }
+  return unionOf([...settled]);
+}
+
+/** The generics `Awaited` reads through: a value of one settles to its argument. */
+const PROMISES = new Set(['Promise', 'PromiseLike']);
 
 /**
  * The index after the partner of the quote at `start`, whatever stands

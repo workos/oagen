@@ -13,13 +13,16 @@ import { formatHumanSummary } from '../../src/compat/report.js';
 import { nodeExtractor } from '../../src/compat/extractors/node.js';
 import { certainOutputTypes, outputTypes } from '../../src/compat/type-graph.js';
 import {
+  awaitedType,
   constrainedKeys,
   indexSignature,
   typeParameterConstraint,
   typesPlacedIn,
   withIndexedAccesses,
+  withoutUnionMembers,
 } from '../../src/compat/type-names.js';
 import {
+  CAN_HAVE_A_THEN,
   CLASS_PARAMETER,
   COMPOSED,
   GENERIC_FUNCTION,
@@ -33,6 +36,7 @@ import {
   NO_MEMBER_LIST,
   OWN_MEMBER,
   PLACES,
+  RESOLVED_FOR_A_LITERAL_KEY,
   ROWS,
   SHADOWED,
   TYPE_ARGUMENT,
@@ -398,9 +402,23 @@ describe('#791 the matrix against tsc --strict: a member becomes optional, and a
     expect(twinned.length).toBeGreaterThan(60);
     twinned.forEach((index, at) => {
       const [row, twin] = [matrix.rows[index], matrix.rows[ROWS.length + at]];
-      expect(row.lines, row.row.name).toEqual(twin.lines);
+      // A row says so where the type checker resolves for the literal key what the walk does not read.
+      expect(twin.lines, row.row.name).toEqual(row.row.literal ?? row.lines);
       expect(row.callerBreaks, row.row.name).toBe(twin.callerBreaks);
     });
+  });
+
+  it('reports more for the literal key only where the caller breaks and the row says why', () => {
+    const behind = ROWS.filter((row) => row.literal !== undefined);
+    expect(behind.map((row) => [row.name, row.unseen])).toEqual([
+      ['Extract<T, Pet> around the access, returned', RESOLVED_FOR_A_LITERAL_KEY],
+      ['Extract<T, Pet> around the access, returned in a promise', RESOLVED_FOR_A_LITERAL_KEY],
+      ["Extract<T, Pet> around the access, a listener's payload", RESOLVED_FOR_A_LITERAL_KEY],
+      ['Awaited<T> over a member that is an alias of a promise', CAN_HAVE_A_THEN],
+      ['Awaited<T> over a member that is an intersection', CAN_HAVE_A_THEN],
+      ['Exclude<T, string>, of a type and not of null or undefined', RESOLVED_FOR_A_LITERAL_KEY],
+    ]);
+    for (const row of behind) expect([row.breaks, row.lines], row.name).toEqual([true, []]);
   });
 
   it('misses a caller that no longer compiles only where the snapshot does not say, each row with its reason', () => {
@@ -424,6 +442,12 @@ describe('#791 the matrix against tsc --strict: a member becomes optional, and a
       ['a literal key on what the access hands out', LITERAL_KEY_AFTER],
       ["Parameters of a type parameter, a library's generic", LIBRARY_GENERIC],
       ["ReturnType of a type parameter, a library's generic", LIBRARY_GENERIC],
+      ['Extract<T, Pet> around the access, returned', RESOLVED_FOR_A_LITERAL_KEY],
+      ['Extract<T, Pet> around the access, returned in a promise', RESOLVED_FOR_A_LITERAL_KEY],
+      ["Extract<T, Pet> around the access, a listener's payload", RESOLVED_FOR_A_LITERAL_KEY],
+      ['Awaited<T> over a member that is an alias of a promise', CAN_HAVE_A_THEN],
+      ['Awaited<T> over a member that is an intersection', CAN_HAVE_A_THEN],
+      ['Exclude<T, string>, of a type and not of null or undefined', RESOLVED_FOR_A_LITERAL_KEY],
       ["the indexed type's own member becomes optional", OWN_MEMBER],
     ]);
     expect(ROWS.filter((row) => row.unseen !== undefined).length).toBe(missed.length);
@@ -445,11 +469,11 @@ describe('#791 the matrix against tsc --strict: a member becomes optional, and a
       withALiteralTwin: twinned.length,
     }).toMatchInlineSnapshot(`
       {
-        "compiles": 43,
-        "missed": 19,
-        "reported": 79,
-        "rows": 141,
-        "withALiteralTwin": 84,
+        "compiles": 53,
+        "missed": 25,
+        "reported": 125,
+        "rows": 203,
+        "withALiteralTwin": 146,
       }
     `);
   });
@@ -547,6 +571,10 @@ describe('#791 every way a type text is written around the access, at every plac
         "R . R .  T",
         "R . R .  T | null",
         "R . R .  T | undefined",
+        "R . R .  NonNullable<T>",
+        "R . R .  Awaited<T>",
+        "R . R .  Exclude<T, undefined>",
+        "R . R .  NonNullable<Awaited<T>>",
         ". . . .  T | Partial<T>",
         ". . . .  T & { name: string }",
         "R . R .  T & { name?: string }",
@@ -783,6 +811,101 @@ export declare class PetsClient { on<K extends keyof Events>(event: K, listener:
 });
 
 // ---------------------------------------------------------------------------
+// A generic around the access that the SDK declares for itself
+// ---------------------------------------------------------------------------
+
+describe('#791 a generic around the access with a name the SDK declares for itself', () => {
+  const pet = (side: Side) => `export interface Pet { id: string; name${inNew(side, '?')}: string }\n`;
+  const EVENTS = `export interface Tombstone { id: string }
+export interface Events { created: Pet; removed: Tombstone }
+`;
+  /** A `NonNullable` of the module's own that is not TypeScript's: it comes to `Tombstone`. */
+  const OWN = 'type NonNullable<T> = T extends { id: unknown } ? Tombstone : T;\n';
+  const GET = 'get<K extends keyof Events>(event: K): NonNullable<Events[K]>;';
+  const ON = 'on<K extends keyof Events>(event: K, listener: (payload: NonNullable<Events[K]>) => void): void;';
+  const client = (members: string) => `export declare class PetsClient { ${members} }\n`;
+  const pair = async (caller: string, index: (side: Side) => string) => {
+    const sdk = (side: Side) => ({
+      'tsconfig.json': TSCONFIG,
+      'caller.ts': issueCaller(caller),
+      'src/index.ts': index(side),
+    });
+    const result = await compatDiff(sdk('old'), sdk('new'));
+    return { lines: result.lines, ...compiled(result) };
+  };
+  const compiles = { sdkErrors: [], callerBefore: [], callerAfter: [] };
+  const GONE = "pets.get('created').id.length;";
+
+  it(
+    "does not read the generic as TypeScript's where a list of the snapshot has its name",
+    async () => {
+      // In a parameter: the parameter lists the name.
+      expect(
+        await pair(
+          "pets.on('created', (gone) => gone.id.length);",
+          (side) => `${pet(side)}${EVENTS}${OWN}${client(ON)}`,
+        ),
+      ).toEqual({ ...compiles, lines: [] });
+      // In a return, which carries no list: a parameter of another method of the class lists it.
+      const beside = `${GET} put<T>(value: NonNullable<T>): void;`;
+      expect(await pair(GONE, (side) => `${pet(side)}${EVENTS}${OWN}${client(beside)}`)).toEqual({
+        ...compiles,
+        lines: [],
+      });
+      // And a parameter of a method of another class does.
+      const elsewhere = `${client(GET)}export declare class Other { put<T>(value: NonNullable<T>): void; }\n`;
+      expect(await pair(GONE, (side) => `${pet(side)}${EVENTS}${OWN}${elsewhere}`)).toEqual({ ...compiles, lines: [] });
+      // Where the entry point exports it, the snapshot declares it.
+      expect(await pair(GONE, (side) => `${pet(side)}${EVENTS}export ${OWN}${client(GET)}`)).toEqual({
+        ...compiles,
+        lines: [],
+      });
+    },
+    PROGRAMS,
+  );
+
+  it(
+    "reads it as TypeScript's in a return where no list of the snapshot has its name: a return carries no list",
+    async () => {
+      // A module's own `Awaited` that means what TypeScript's means, as an SDK for an older
+      // compiler declares one: the caller breaks, and the line is there.
+      const polyfill = 'type Awaited<T> = T extends PromiseLike<infer U> ? U : T;\n';
+      const awaited = client('get<K extends keyof Events>(event: K): Awaited<Events[K]>;');
+      expect(
+        await pair("pets.get('created').name.length;", (side) => `${pet(side)}${EVENTS}${polyfill}${awaited}`),
+      ).toEqual({
+        ...compiles,
+        callerAfter: [4],
+        lines: ['breaking field_type_changed Pet.name'],
+      });
+      // A known false line. A module's own conditional `NonNullable` that means something else
+      // comes to `Tombstone` here, the caller compiles against both SDKs, and the line is there.
+      // The snapshot cannot tell: a return carries no `localNames`, the type is not exported, and
+      // no parameter, field or alias of the SDK uses the name, so no list has it. The same text is
+      // TypeScript's `NonNullable` in each SDK that does not declare one. To record `localNames`
+      // on a return in the extractor closes it.
+      expect(await pair(GONE, (side) => `${pet(side)}${EVENTS}${OWN}${client(GET)}`)).toEqual({
+        ...compiles,
+        lines: ['breaking field_type_changed Pet.name'],
+      });
+    },
+    PROGRAMS,
+  );
+
+  it(
+    "gives up a module's own generic that means what TypeScript's means, where a parameter lists it",
+    async () => {
+      const polyfill = 'type Awaited<T> = T extends PromiseLike<infer U> ? U : T;\n';
+      const on = client('on<K extends keyof Events>(event: K, listener: (payload: Awaited<Events[K]>) => void): void;');
+      expect(
+        await pair("pets.on('created', (pet) => pet.name.length);", (side) => `${pet(side)}${EVENTS}${polyfill}${on}`),
+      ).toEqual({ ...compiles, callerAfter: [4], lines: [] });
+    },
+    PROGRAMS,
+  );
+});
+
+// ---------------------------------------------------------------------------
 // The readers of a type text
 // ---------------------------------------------------------------------------
 
@@ -868,6 +991,148 @@ describe('#791 withIndexedAccesses', () => {
       expect(placed(written(text)), text).toEqual(['Pet']);
       expect(placed(written(text, 'Pet | undefined')), text).toEqual(['Pet']);
     }
+  });
+});
+
+describe('#791 withIndexedAccesses: a generic the caller resolves around an access', () => {
+  const asked: string[] = [];
+  /** `PetEvents[K]` as `answer`, with `Unwrap<…>` resolved to its argument and `Keep<…>` not resolved. */
+  const written = (text: string, answer = 'Pet'): string => {
+    asked.length = 0;
+    return withIndexedAccesses(
+      text,
+      (type, index) => (type === 'PetEvents' && index === 'K' ? answer : undefined),
+      new Map<string, (args: string[]) => string | undefined>([
+        [
+          'Unwrap',
+          (args: string[]) => {
+            asked.push(args.join(' ; '));
+            return args[0];
+          },
+        ],
+        ['Keep', () => undefined],
+      ]),
+    );
+  };
+
+  it.each([
+    ['Unwrap<PetEvents[K]>', 'Pet'],
+    ['Promise<Unwrap<PetEvents[K]>>', 'Promise<Pet>'],
+    ['(payload: Unwrap<PetEvents[K]>) => void', '(payload: Pet) => void'],
+    ['Unwrap<PetEvents[K]>[]', 'Pet[]'],
+    ['Unwrap<Unwrap<PetEvents[K]>>', 'Pet'],
+    ['Unwrap<Promise<PetEvents[K]>>', '(Promise<Pet>)'],
+    ['Unwrap<PetEvents[K], undefined>', 'Pet'],
+    // Without an answer the generic stays, around the written-out arguments.
+    ['Keep<PetEvents[K]>', 'Keep<Pet>'],
+    ['Unwrap<Keep<PetEvents[K]>>', '(Keep<Pet>)'],
+    ['Keep<Unwrap<PetEvents[K]>>', 'Keep<Pet>'],
+  ])('writes `%s` as `%s`', (text, expected) => {
+    expect(written(text)).toBe(expected);
+  });
+
+  it('hands the generic its arguments, each with its accesses written out', () => {
+    written('Unwrap<PetEvents[K] | null, "a,b" | undefined>', 'Pet | undefined');
+    expect(asked).toEqual(['(Pet | undefined) | null ; "a,b" | undefined']);
+  });
+
+  it.each([
+    // No access under the generic was written out: the text is the one the snapshot holds.
+    'Unwrap<Pet>',
+    'Unwrap<PetEvents[J]>',
+    'Unwrap<OtherEvents[K]>',
+    'Promise<Unwrap<Pet | null>>',
+    // No generic of that name: a longer name, a name with no arguments, a string.
+    'MyUnwrap<Pet>',
+    'Unwrap',
+    '"Unwrap<PetEvents[K]>"',
+    // Brackets that do not pair up.
+    'Unwrap<Pet',
+  ])('leaves `%s` as it is, and asks nothing of the generic', (text) => {
+    expect(written(text)).toBe(text);
+    expect(asked).toEqual([]);
+  });
+});
+
+describe('#791 withoutUnionMembers and awaitedType', () => {
+  const ABSENT = new Set(['null', 'undefined']);
+
+  it.each([
+    ['Pet', 'Pet'],
+    ['Pet | undefined', 'Pet'],
+    ['null | Pet | undefined', 'Pet'],
+    ['(Pet | null)', 'Pet'],
+    ['Pet | Owner | null', 'Pet | Owner'],
+    ['Pet[] | undefined', 'Pet[]'],
+    ['(() => Pet) | undefined', '() => Pet'],
+    ['(() => Pet) | Owner | undefined', '(() => Pet) | Owner'],
+    ['() => Pet | undefined', '() => Pet | undefined'],
+    ['(Pet & Tagged) | null', 'Pet & Tagged'],
+    ['Promise<Pet | null>', 'Promise<Pet | null>'],
+    ['MaybePet', 'MaybePet'],
+    ['null | undefined', 'never'],
+  ])('takes `null` and `undefined` out of `%s`: `%s`', (text, expected) => {
+    expect(withoutUnionMembers(text, ABSENT)).toBe(expected);
+  });
+
+  it('takes out the members it is given, and no other', () => {
+    expect(withoutUnionMembers('Pet | null | undefined', new Set(['undefined']))).toBe('Pet | null');
+    expect(withoutUnionMembers('Pet | null', new Set())).toBe('Pet | null');
+  });
+
+  it.each(['Pet extends Owner ? Pet | null : Owner', 'value is Pet | null', 'Promise<Pet', ''])(
+    'takes nothing out of `%s`, whose union it cannot take apart',
+    (text) => {
+      expect(withoutUnionMembers(text, ABSENT)).toBeUndefined();
+    },
+  );
+
+  const declared = new Set(['Pet', 'Owner', 'Page']);
+  /** A declared type has no `then` here, and nothing else is known to have none. */
+  const awaited = (text: string, declares: (name: string) => boolean = () => false) =>
+    awaitedType(text, (member) => declared.has(member.replace(/<.*>$/, '')), declares);
+
+  it.each([
+    ['Pet', 'Pet'],
+    ['Promise<Pet>', 'Pet'],
+    ['PromiseLike<Pet>', 'Pet'],
+    ['Promise<Promise<Pet>>', 'Pet'],
+    ['Promise<Pet> | null', 'Pet | null'],
+    ['Promise<Pet | undefined> | Owner', 'Pet | undefined | Owner'],
+    ['Promise<Pet> | Pet', 'Pet'],
+    ['Pet | undefined', 'Pet | undefined'],
+    ['Page<Pet>', 'Page<Pet>'],
+    // A value that is no object, an array, a tuple and a function have no `then`.
+    ['string | Promise<number>', 'string | number'],
+    ['Promise<Pet[]>', 'Pet[]'],
+    ['readonly Pet[] | [Pet, Owner]', 'readonly Pet[] | [Pet, Owner]'],
+    ['Promise<() => Pet>', '() => Pet'],
+    ['Promise<() => Pet> | Owner', '(() => Pet) | Owner'],
+    ['Promise<Pet>[]', 'Promise<Pet>[]'],
+  ])('settles `%s` to `%s`', (text, expected) => {
+    expect(awaited(text)).toBe(expected);
+  });
+
+  it.each([
+    // A member that is not known to have no `then`.
+    'Later',
+    'Promise<Later>',
+    'Pet | Later',
+    'Pet & Tagged',
+    'Thenable<Pet>',
+    'PetEvents[J]',
+    '{ then(): void; }',
+    'unknown',
+    // A text whose union this cannot take apart.
+    'Pet extends Owner ? Promise<Pet> : Owner',
+    'Promise<Pet',
+  ])('does not settle `%s`', (text) => {
+    expect(awaited(text)).toBeUndefined();
+  });
+
+  it("reads `Promise` as TypeScript's unless the SDK declares a type of that name", () => {
+    expect(awaited('Promise<Pet>', (name) => name === 'Promise')).toBeUndefined();
+    expect(awaited('PromiseLike<Pet>', (name) => name === 'Promise')).toBe('Pet');
   });
 });
 
@@ -1378,6 +1643,125 @@ describe('#791 certainOutputTypes: an indexed access by a type parameter', () =>
       );
     expect(two(on())).toBe('Pets.on');
     expect(two(method('Pets.on', 'void', parameter('(payload: Pet | Draft) => void')))).toBeUndefined();
+  });
+
+  it('writes a generic around the access as the type checker prints it for a literal key', () => {
+    const returned = (text: string, ...symbols: CompatSymbol[]) =>
+      reads(...events, ...symbols, method('Pets.latest', text, parameter('K', { K: LIST })));
+    for (const [keyed, literal] of [
+      ['NonNullable<PetEvents[K]>', 'Pet'],
+      ['Awaited<PetEvents[K]>', 'Pet'],
+      ['Promise<Awaited<PetEvents[K]>>', 'Promise<Pet>'],
+      ['Exclude<PetEvents[K], undefined>', 'Pet'],
+      ['Exclude<PetEvents[K], null | undefined>', 'Pet'],
+      ['NonNullable<Awaited<PetEvents[K]>>[]', 'Pet[]'],
+      ['(payload: NonNullable<PetEvents[K]>) => void', '(payload: Pet) => void'],
+    ]) {
+      expect(returned(keyed), keyed).toBe(returned(literal));
+    }
+    expect(returned('NonNullable<PetEvents[K]>')).toBe('Pets.latest');
+    expect(returned('Promise<Awaited<PetEvents[K]>>')).toBe('Pets.latest');
+    // A generic the walk does not resolve stays around the member's type, and places nothing.
+    for (const kept of [
+      'Extract<PetEvents[K], Pet>',
+      'Exclude<PetEvents[K], string>',
+      'Exclude<PetEvents[K]>',
+      'NonNullable<PetEvents[K], Pet>',
+      'Required<PetEvents[K]>',
+      'ReturnType<PetEvents[K]>',
+    ]) {
+      expect(returned(kept), kept).toBeUndefined();
+    }
+    // The members they take out, and the promises they settle.
+    const over = (member: Partial<CompatSymbol> & { text: string }, text: string) =>
+      reads(
+        type('PetEvents'),
+        field('PetEvents', 'created', member.text, member),
+        method('Pets.latest', text, parameter('K', { K: LIST })),
+      );
+    expect(over({ text: 'Pet', optional: true }, "Omit<PetEvents[K], 'id'>")).toBeUndefined();
+    expect(over({ text: 'Pet', optional: true }, "Omit<NonNullable<PetEvents[K]>, 'id'>")).toBe('Pets.latest');
+    expect(over({ text: 'Pet | null' }, "Omit<Exclude<PetEvents[K], null>, 'id'>")).toBe('Pets.latest');
+    expect(over({ text: 'Pet | null' }, "Omit<Exclude<PetEvents[K], undefined>, 'id'>")).toBeUndefined();
+    expect(over({ text: 'Promise<Pet>' }, "Omit<Awaited<PetEvents[K]>, 'id'>")).toBe('Pets.latest');
+    expect(over({ text: 'Promise<Pet>' }, "Omit<PetEvents[K], 'id'>")).toBeUndefined();
+  });
+
+  it('settles `Awaited` only over a member that is known to have no `then`', () => {
+    const settled = (...symbols: CompatSymbol[]) =>
+      reads(...symbols, method('Pets.latest', 'Awaited<PetEvents[K]>', parameter('K', { K: LIST })));
+    const holds = (text: string) => [type('PetEvents'), field('PetEvents', 'created', text)];
+    const later = (...members: CompatSymbol[]) => [type('Later'), field('Later', 'pet', 'Pet'), ...members];
+    // A declared type that lists its members, with no `then` among them.
+    expect(settled(...holds('Later'), ...later())).toBe('Pets.latest');
+    expect(settled(...holds('Promise<Later> | null'), ...later())).toBe('Pets.latest');
+    // One with a `then` settles to what that method hands on.
+    expect(settled(...holds('Later'), ...later(field('Later', 'then', '() => void')))).toBeUndefined();
+    expect(settled(...holds('Promise<Later>'), ...later(field('Later', 'then', '() => void')))).toBeUndefined();
+    expect(
+      settled(
+        ...holds('Later'),
+        type('Later', { extends: ['Base'] }),
+        type('Base'),
+        field('Base', 'then', '() => void'),
+      ),
+    ).toBeUndefined();
+    // A type whose members the snapshot does not list can have one.
+    expect(settled(...holds('Later'), symbol('alias', 'Later', { aliasOf: 'Promise<Pet>' }))).toBeUndefined();
+    expect(settled(...holds('Later'), symbol('service_accessor', 'Later'))).toBeUndefined();
+    expect(settled(...holds('Later'))).toBeUndefined();
+    expect(settled(...holds('Pet & Later'), ...later())).toBeUndefined();
+    // An object type written in place says which members it has.
+    expect(settled(...holds('{ pet: Pet; }'))).toBe('Pets.latest');
+    expect(settled(...holds('{ pet: Pet; then: () => void; }'))).toBeUndefined();
+    // With no `Awaited`, the member is handed out as it is.
+    expect(
+      reads(
+        ...holds('Later'),
+        ...later(field('Later', 'then', '() => void')),
+        method('Pets.latest', 'PetEvents[K]', parameter('K', { K: LIST })),
+      ),
+    ).toBe('Pets.latest');
+  });
+
+  it("does not read a generic as TypeScript's under a name the SDK declares or a carrier lists", () => {
+    const TEXT = 'NonNullable<PetEvents[K]>';
+    const latest = (localNames: unknown = { K: LIST }) => method('Pets.latest', TEXT, parameter('K', localNames));
+    expect(reads(...events, latest())).toBe('Pets.latest');
+    // The snapshot declares a type of that name.
+    expect(reads(...events, latest(), symbol('alias', 'NonNullable', { aliasOf: 'T | null' }))).toBeUndefined();
+    // A parameter of the callable lists the name.
+    expect(reads(...events, latest({ K: LIST, NonNullable: null }))).toBeUndefined();
+    // A return carries no list. Any other carrier of the snapshot that lists the name says that
+    // the SDK's sources declare one: a parameter of another class, a field, a type.
+    const own = { NonNullable: 'type NonNullable<T> = T extends Pet ? Tombstone : T;' };
+    expect(
+      reads(
+        ...events,
+        latest(),
+        symbol('service_accessor', 'Other'),
+        method('Other.put', 'void', parameter('NonNullable<T>', own)),
+      ),
+    ).toBeUndefined();
+    expect(
+      reads(...events, latest(), type('Holder'), field('Holder', 'value', 'string', { localNames: own as never })),
+    ).toBeUndefined();
+    expect(reads(...events, latest(), type('Holder', { localNames: own as never }))).toBeUndefined();
+    // A carrier that is no list of names says that its texts use such names, and not which.
+    expect(reads(...events, latest(), type('Holder', { localNames: true as never }))).toBeUndefined();
+    // A list that has another name says nothing of this one.
+    expect(reads(...events, latest(), type('Holder', { localNames: { Other: null } as never }))).toBe('Pets.latest');
+    // The same for `Promise` under `Awaited`.
+    const awaited = (...symbols: CompatSymbol[]) =>
+      reads(
+        type('PetEvents'),
+        field('PetEvents', 'created', 'Promise<Pet>'),
+        ...symbols,
+        method('Pets.latest', 'Awaited<PetEvents[K]>', parameter('K', { K: LIST })),
+      );
+    expect(awaited()).toBe('Pets.latest');
+    expect(awaited(type('Holder', { localNames: { Promise: null } as never }))).toBeUndefined();
+    expect(awaited(type('Holder', { localNames: { Awaited: null } as never }))).toBeUndefined();
   });
 
   it('writes one type parameter out at a time, and takes an access by another for a type that does not say', () => {

@@ -32,6 +32,7 @@
 
 import type { CompatSnapshot, CompatSymbol } from './ir.js';
 import {
+  awaitedType,
   constrainedKeys,
   identifiersIn,
   indexSignature,
@@ -42,8 +43,10 @@ import {
   typeParameterConstraint,
   typesPlacedIn,
   typesTakenIn,
+  singleArgumentGeneric,
   unionMembers,
   withIndexedAccesses,
+  withoutUnionMembers,
   withTypeArguments,
   WHOLE_TYPE,
   type Alternatives,
@@ -410,7 +413,9 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *    `on<K extends keyof PetEvents>(event: K, listener: (payload: PetEvents[K]) => void)`
  *    hands callers the type of each member of `PetEvents`. The access is
  *    read only where the snapshot gives a definite set of members; any
- *    other access places no type.
+ *    other access places no type. A generic around the access that the type
+ *    checker resolves once the key is known (`NonNullable<…>`,
+ *    `Exclude<…, undefined>`, `Awaited<…>`) is written as what it comes to.
  *
  * Only what is reached on the callers' side is in the answer: a type they
  * build is walked for the callbacks it may hold, and is not one they are
@@ -465,7 +470,26 @@ export function certainOutputTypes(
     unlistedMembers: true,
     localNames: true,
     later,
+    ownNames: ownNamesOf(snapshot),
   });
+}
+
+/**
+ * Each name that a carrier of the snapshot lists as the SDK's own: a symbol's
+ * `localNames` and each parameter's. `true` where one of them is no list of
+ * names, which says that its texts use such names and not which.
+ */
+function ownNamesOf(snapshot: CompatSnapshot): ReadonlySet<string> | true {
+  const names = new Set<string>();
+  for (const sym of snapshot.symbols) {
+    const lists = [sym.localNames, ...(Array.isArray(sym.parameters) ? sym.parameters : []).map((p) => p?.localNames)];
+    for (const list of lists) {
+      if (list === undefined) continue;
+      if (typeof list !== 'object' || list === null || Array.isArray(list)) return true;
+      for (const name of Object.keys(list)) names.add(name);
+    }
+  }
+  return names;
 }
 
 /** What a walk starts from: the type texts of one callable or property. */
@@ -544,6 +568,15 @@ interface Walk {
    * together, and the other holds nothing.
    */
   later?: TypeLookup;
+  /**
+   * Each name that some carrier of the snapshot lists as the SDK's own
+   * (`ownNamesOf`), or `true` where one of them is no list of names. A
+   * generic that the walk reads by its meaning in TypeScript
+   * (`NonNullable<…>` around an indexed access) is not read so under such a
+   * name: the SDK's sources declare a type of that name somewhere, and a
+   * return carries no list to say which one its text means.
+   */
+  ownNames?: ReadonlySet<string> | true;
 }
 
 /** How one text is read on the walk, beside which way its value goes. */
@@ -699,6 +732,7 @@ function reachedFrom(
     unlistedMembers = false,
     localNames = false,
     later,
+    ownNames,
   }: Walk = {},
 ): InputTypes {
   const reachedBy = new Map<string, string>();
@@ -712,7 +746,7 @@ function reachedFrom(
   // wrappers is the SDK's own, and is read as any other of its types.
   const declares = (name: string): boolean => types.has(name);
   const standing = standingIn(types, later);
-  const indexed = indexedBy(types);
+  const indexed = indexedBy(types, ownNames);
   // The written-out texts of origins that are read already (see `reach`).
   const writtenOutRead = new Set<string>();
   const arrive = (
@@ -1337,12 +1371,17 @@ function standingIn(types: DeclaredTypes, later?: TypeLookup) {
  *    or of a symbol is left out (`isStringKey`), and so is an index signature
  *    whose key is no string and no pattern of strings.
  *
+ * A generic around the access that the type checker resolves once the key is
+ * known is written as what it comes to (`resolvedWrappers`):
+ * `NonNullable<PetEvents[K]>` as `Pet`, `Promise<Awaited<PetEvents[K]>>` as
+ * `Promise<Pet>`. The literal key records those texts.
+ *
  * An optional member is written with `| undefined`, as the checker prints it
  * for a literal key. A member whose text uses a name the SDK declares for
  * itself (`localNames`) is left out: the text would be read under the names
  * of another carrier.
  */
-function indexedBy(types: DeclaredTypes) {
+function indexedBy(types: DeclaredTypes, ownNames: ReadonlySet<string> | true = new Set()) {
   const declares = (name: string): boolean => types.has(name);
   const noLocalName = (): boolean => false;
   // A type that takes no type arguments. The texts of its members name no
@@ -1482,6 +1521,55 @@ function indexedBy(types: DeclaredTypes) {
     }
     return handed;
   };
+  // The generics around an access that the type checker resolves once the
+  // key is known, each by its name with what it comes to for its arguments.
+  // The checker prints `NonNullable<PetEvents['created']>` as `Pet`, and the
+  // written-out text has to be that text.
+  //
+  //  - `NonNullable<T>` is `T` without `null` and `undefined`, and
+  //    `Exclude<T, undefined>` is `T` without the ones it names.
+  //  - `Awaited<T>` is `T` with each promise taken for what it settles to,
+  //    where each other member is known to have no `then` (`isNoThenable`).
+  //
+  // A name the snapshot declares is the SDK's own and is not one of them. So
+  // is a name that a carrier lists: the carrier of the text, or any other
+  // one of the snapshot (`ownNames`). The extractor lists a name by what the
+  // SDK's sources declare under it, wherever they do, and a return carries no
+  // list of its own. Any other generic the checker resolves so stays around
+  // the written-out text, and no type is placed under it (`Extract<…>`,
+  // `Exclude<…>` of a type).
+  const isOwnSomewhere = (name: string): boolean => ownNames === true || ownNames.has(name);
+  const resolvedWrappers = (
+    isLocal: (name: string) => boolean,
+  ): ReadonlyMap<string, (args: string[]) => string | undefined> => {
+    const declaresHere = (name: string): boolean => isLocal(name) || declares(name) || isOwnSomewhere(name);
+    // A member of a union that has no `then` for sure: an object type
+    // written in place, or a declared type that lists its members, with no
+    // member of that name. A class, an alias the snapshot records by name
+    // only and a type it does not declare can have one.
+    const isNoThenable = (member: string): boolean => {
+      const written = objectTypeMembers(member);
+      if (written !== undefined) return !written.has('then');
+      const generic = member.endsWith('>') ? singleArgumentGeneric(member)?.generic : undefined;
+      const name = generic ?? member;
+      if (!/^[A-Za-z_$][\w$]*$/.test(name) || isLocal(name)) return false;
+      const members = listedMembers(types, name);
+      return members !== undefined && !members.has('then');
+    };
+    const wrappers: [string, (args: string[]) => string | undefined][] = [
+      ['NonNullable', (args) => (args.length === 1 ? withoutUnionMembers(args[0], ABSENT) : undefined)],
+      [
+        'Exclude',
+        (args) => {
+          const taken = args.length === 2 ? unionMembers(args[1]) : undefined;
+          const absentOnly = taken !== undefined && taken.every((member) => ABSENT.has(member));
+          return absentOnly ? withoutUnionMembers(args[0], new Set(taken)) : undefined;
+        },
+      ],
+      ['Awaited', (args) => (args.length === 1 ? awaitedType(args[0], isNoThenable, declaresHere) : undefined)],
+    ];
+    return new Map(wrappers.filter(([name]) => !declaresHere(name)));
+  };
   // The answers of `writtenOut`, by the list and the text.
   const writtenOutOf = new Map<string, readonly string[]>();
   return {
@@ -1522,11 +1610,12 @@ function indexedBy(types: DeclaredTypes) {
         return undefined;
       });
       const written = new Set<string>();
+      const wrappers = choices.size > 0 ? resolvedWrappers(isLocal) : undefined;
       for (const [index, keys] of choices) {
         for (const key of keys) {
-          written.add(
-            withIndexedAccesses(text, (type, other) => (other === index ? handed(type, index)?.get(key) : undefined)),
-          );
+          const write = (type: string, other: string): string | undefined =>
+            other === index ? handed(type, index)?.get(key) : undefined;
+          written.add(withIndexedAccesses(text, write, wrappers));
         }
       }
       written.delete(text);
@@ -1536,6 +1625,9 @@ function indexedBy(types: DeclaredTypes) {
     },
   };
 }
+
+/** The members of a union that stand for no value in TypeScript. */
+const ABSENT: ReadonlySet<string> = new Set(['null', 'undefined']);
 
 /** A numeric literal as a source writes one, in any form: `404`, `1e3`,
  *  `1_000`, `.5`, `0x10`. */
