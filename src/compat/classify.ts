@@ -74,9 +74,12 @@ function normalizeType(type: string, language?: LanguageId): string {
 /**
  * The canonical text of a Python annotation: two annotations are read as one
  * type exactly where their canonical texts are equal. The classifier compares
- * a Python field, parameter and return type by it, and
- * `pythonHints.isUnionReorder` asks it too, so the two cannot disagree. The
- * text is compared only: a report prints the annotations as they are written.
+ * a Python field, parameter and return type by it. `pythonHints.isUnionReorder`
+ * asks it too, so the hint and the classifier give one answer for two texts.
+ * That is not all of the surface differ: `diffSurfaces` asks the hint for a
+ * field and for a type alias, and compares a method's signature and a class's
+ * property by their texts. The canonical text is compared only: a report
+ * prints the annotations as they are written.
  *
  * It is built in two steps.
  *
