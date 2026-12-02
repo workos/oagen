@@ -6,6 +6,7 @@ import type { ApiSurface, OverlayLookup } from '../compat/types.js';
 import { writeFiles } from './writer.js';
 import { generateFiles } from './generate-files.js';
 import { resolveScopedServices } from './scoped-services.js';
+import { toPublicClientSurface } from '../ir/public-client.js';
 import { integrateGeneratedFiles } from './integrate.js';
 import { formatTargetFiles } from './formatter.js';
 import {
@@ -19,7 +20,7 @@ import {
 } from './manifest.js';
 
 export async function generate(
-  spec: ApiSpec,
+  fullSpec: ApiSpec,
   emitter: Emitter,
   options: {
     namespace: string;
@@ -44,6 +45,15 @@ export async function generate(
      * manifest is merged so unselected services' records survive.
      */
     services?: string[];
+    /**
+     * Public-client generation (`--public-client`): narrow the spec and the
+     * hints to the operations marked `x-public-client: true` before anything
+     * else runs, so the emitter writes only what a client without an API key
+     * may call. See `toPublicClientSurface`.
+     */
+    publicClient?: boolean;
+    /** Wire names of request-body fields a public client never sends (config `publicClientOmitFields`). */
+    publicClientOmitFields?: string[];
   },
 ): Promise<GeneratedFile[]> {
   // Fail loud on modelHints typos up front, against the FULL spec. Placement
@@ -51,8 +61,15 @@ export async function generate(
   // partial model/service slices; this single check is where typos are caught,
   // and it stays correct in scoped runs because the spec is not filtered.
   if (options.modelHints) {
-    validateModelHints(spec.models, spec.services, options.modelHints);
+    validateModelHints(fullSpec.models, fullSpec.services, options.modelHints);
   }
+
+  // A public-client run generates from a narrowed spec. Unlike a scoped run,
+  // the IR itself is filtered: the output is a different, smaller SDK, and
+  // nothing outside the kept operations may be wired into it.
+  const { spec, operationHints } = options.publicClient
+    ? toPublicClientSurface(fullSpec, options.operationHints, { omitFields: options.publicClientOmitFields })
+    : { spec: fullSpec, operationHints: options.operationHints };
 
   // Scoped generation: validate + expand the selection to POST-MOUNT names. The
   // spec is NOT filtered — placement/dedup/shared-schemas are computed over the
@@ -89,6 +106,7 @@ export async function generate(
     operations,
   } = generateFiles(spec, emitter, {
     ...options,
+    operationHints,
     priorTargetManifestPaths,
     scopedServices,
     presentServiceKeys,

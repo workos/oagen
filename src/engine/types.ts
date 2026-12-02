@@ -30,6 +30,15 @@ export interface EmitterContext {
   modelHints?: Record<string, string>;
   /** Language-specific emitter options from config for the active emitter. */
   emitterOptions?: Record<string, unknown>;
+  /**
+   * Public-client generation signal (`--public-client`). The spec and the
+   * resolved operations the emitter sees are already narrowed to the
+   * operations marked `x-public-client: true`, with the request-body fields a
+   * public client never sends removed (`toPublicClientSurface`). Emitters need
+   * no gating of their own; the flag lets one adjust what it says about
+   * credentials in that surface, such as a test that asserts an API key.
+   */
+  publicClient?: boolean;
   /** Absolute path to the integration target directory (when --target is used). */
   targetDir?: string;
   /**

@@ -1,5 +1,6 @@
 import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
 import { resolveOperations, findResolvedMethodCollisions } from '../ir/operation-hints.js';
+import { toPublicClientSurface } from '../ir/public-client.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { OperationHint, OperationNaming, ResolvedOperation } from '../ir/operation-hints.js';
 import { CommandError } from '../errors.js';
@@ -17,6 +18,10 @@ export async function resolveCommand(opts: {
   collapseErrorBodies?: boolean;
   mountRules?: Record<string, string>;
   operationNaming?: OperationNaming;
+  /** From `--public-client`: resolve the public-client surface only. */
+  publicClient?: boolean;
+  /** Config `publicClientOmitFields`. */
+  publicClientOmitFields?: string[];
 }): Promise<void> {
   let ir = await parseSpec(opts.spec, {
     operationIdTransform: opts.operationIdTransform,
@@ -30,7 +35,14 @@ export async function resolveCommand(opts: {
     ir = expandDocUrls(ir, opts.docUrl);
   }
 
-  const resolved = resolveOperations(ir, opts.operationHints, opts.mountRules, opts.operationNaming);
+  let operationHints = opts.operationHints;
+  if (opts.publicClient) {
+    const surface = toPublicClientSurface(ir, operationHints, { omitFields: opts.publicClientOmitFields });
+    ir = surface.spec;
+    operationHints = surface.operationHints;
+  }
+
+  const resolved = resolveOperations(ir, operationHints, opts.mountRules, opts.operationNaming);
 
   // Fail before printing anything. Emitters refuse to generate on a name
   // collision, but they only run inside the per-language build matrix, so
