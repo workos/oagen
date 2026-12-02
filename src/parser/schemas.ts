@@ -2757,17 +2757,20 @@ function ownWordRejectsNull(schema: SchemaObject): boolean {
  *
  * Each reader of the `null` a reference carries asks this: the type
  * builder (`buildTypeRef`), the vote (`nullVote`), a component that is an
- * alias (`isNullableModelComponentEntry`), and the readers of the values a
- * declaration pins (`declarationPin`, `referencedPinnedValues`).
+ * alias (`isNullableModelComponentEntry`), the readers of the values a
+ * declaration pins (`declarationPin`, `referencedPinnedValues`), and the
+ * walk over the members of an `allOf`, at each `$ref` it follows
+ * (`conjoinsRejection`). `seen` is the set of that walk: the members of an
+ * `allOf` beside the `$ref` are read in it, so components that name each
+ * other through such members end the walk.
  * workos/oagen#785 review: only the `allOf` spelling was read, so the two
  * spellings of one schema differed, and `oagen diff` between them exited 2.
  */
-function referenceSiblingsRejectNull(schema: SchemaObject): boolean {
+function referenceSiblingsRejectNull(schema: SchemaObject, seen: Set<SchemaObject> = new Set()): boolean {
   if (activeRefSiblings !== 'override' || schema.$ref === undefined) return false;
   if (schema.type !== undefined && ownWordRejectsNull({ type: schema.type, nullable: schema.nullable })) return true;
   const members: unknown = schema.allOf;
   if (!Array.isArray(members) || !isReadableSchema(schema)) return false;
-  const seen = new Set<SchemaObject>();
   return members.some((member) => conjoinsRejection(member, seen));
 }
 
@@ -2931,7 +2934,48 @@ export function allOfVetoesNull(schema: SchemaObject): boolean {
   const read = allOfReferenceMember(schema) ?? writtenTypingMember(schema);
   if (read !== undefined && wrapperAroundRejectsNull(unsplicedAllOf(schema).allOf, read, new Set())) return true;
   const seen = new Set<SchemaObject>();
-  return (spliceNestedAllOf(schema).allOf ?? []).some((member) => member !== read && conjoinsRejection(member, seen));
+  const members = spliceNestedAllOf(schema).allOf ?? [];
+  if (members.some((member) => member !== read && conjoinsRejection(member, seen))) return true;
+  // The spliced members hold a `$ref` to a schema that only annotates as
+  // the keywords in its place (#731), without the `type` beside the `$ref`.
+  if (activeRefSiblings !== 'override') return false;
+  const asked = new Set(read === undefined ? members : [read, ...members]);
+  return writtenReferenceRejectsNull(unsplicedAllOf(schema).allOf, asked, seen);
+}
+
+/**
+ * Whether a `$ref` member of an `allOf` that the readers read in place
+ * rejects `null` (`conjoinsRejection`), by the keywords the document
+ * writes beside the `$ref` (`referenceSiblingsRejectNull`). Asked in an
+ * OAS 3.1 document only (`allOfVetoesNull`).
+ *
+ * The readers read a `$ref` to a schema that says nothing of what an
+ * instance is as the keywords in its place (`referenceReadInPlace`; #731).
+ * The spliced members then hold no `$ref` and no `type` for it, so the
+ * walk over them cannot ask that member. This walk reads the members as
+ * written (`unsplicedAllOf`) and asks each `$ref` that the spliced members
+ * do not hold. `{ allOf: [{ $ref: Tags }, { $ref: Described, type: 'array'
+ * }] }` over a nullable `Tags` is `Tag[]`, as `{ allOf: [{ $ref: Tags }, {
+ * type: 'array', allOf: [{ $ref: Described }] }] }` is. workos/oagen#785
+ * review: the first kept its `null`, and the vote rejected `null` for the
+ * same schema.
+ *
+ * `asked` holds the members that the first walk asked, as the document
+ * wrote them, and the member the `allOf` is read as. A member that is not
+ * among them and is no `$ref` is a wrapper that the readers spliced open:
+ * its members are read by this same rule. The walk reads the `allOf` of
+ * such a wrapper and calls no reader on it, so a document that holds
+ * another value there parses as it did. `seen` is the set of the first
+ * walk: a schema that it read is not read again.
+ */
+function writtenReferenceRejectsNull(members: unknown, asked: Set<SchemaObject>, seen: Set<SchemaObject>): boolean {
+  if (!Array.isArray(members)) return false;
+  return members.some((member: unknown) => {
+    if (!isSchemaObject(member) || asked.has(member)) return false;
+    asked.add(member);
+    if (member.$ref !== undefined) return conjoinsRejection(member, seen);
+    return writtenReferenceRejectsNull(member.allOf, asked, seen);
+  });
 }
 
 /**
@@ -2999,6 +3043,17 @@ function holdsReferenceAddingNothing(schema: SchemaObject): boolean {
  * the members, as the vote reads them (`membersNullVote`), and the schema
  * a `$ref` names. The walk reads each schema once (`seen`).
  *
+ * A `$ref` on the walk is asked for the keywords beside it too, in an OAS
+ * 3.1 document (`referenceSiblingsRejectNull`, with the `seen` of this
+ * walk): a member `{ $ref: Described, type: 'array' }`, and a `$ref` to a
+ * component `NonNullTags: { $ref: Tags, type: 'array' }`, reject `null` as
+ * the member `{ type: 'array', allOf: [{ $ref: Described }] }` and the
+ * component `{ type: 'array', allOf: [{ $ref: Tags }] }` do. The vote asks
+ * the same at each `$ref` (`nullVote`). workos/oagen#785 review (Greptile):
+ * the walk followed each `$ref` and read nothing beside it. So `{ $ref:
+ * Tags, allOf: [{ $ref: NonNullTags }] }` kept the `null` that `{ $ref:
+ * NonNullTags }` rejects.
+ *
  * A schema that writes `null` itself (`writesNull`) is read no further, as
  * for its vote: its own word admits `null` whatever it composes. So
  * `nullVote` is `'rejects'` for every schema this holds of. The walk tells
@@ -3012,6 +3067,8 @@ function conjoinsRejection(schema: SchemaObject, seen: Set<SchemaObject>): boole
   if (!isSchemaObject(schema) || seen.has(schema)) return false;
   seen.add(schema);
   if (schema.$ref !== undefined) {
+    // In an OAS 3.1 document the keywords beside a `$ref` apply with it, at each reference of the walk.
+    if (referenceSiblingsRejectNull(schema, seen)) return true;
     const target = componentSchemaOf(schema.$ref);
     return target !== undefined && conjoinsRejection(target, seen);
   }

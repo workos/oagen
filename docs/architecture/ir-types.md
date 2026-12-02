@@ -1111,6 +1111,8 @@ Before, the first five rows kept the `null` of the component on OAS 3.1 too, and
 
 The rule holds at each site where a `$ref` is typed: a field, the items of an array, the values of a map, a variant of a union, a parameter, a request body and a response. It holds for a `$ref` that names a schema by JSON pointer too. It holds for a component too: with `Typed: { $ref: Owner, type: 'object' }`, a `$ref` to `Typed` is the bare `Typed` on OAS 3.1 and `nullable<Typed>` on OAS 3.0. It holds in the vote of an `allOf` and in a pair of declarations of one property, which ask the same helper.
 
+The rule holds at each `$ref` that a reader follows, not only at the first. With `NonNullTags: { $ref: Tags, type: 'array' }`, `{ $ref: Tags, allOf: [{ $ref: NonNullTags }] }` is `Tag[]`, as `{ $ref: NonNullTags }` is. A `$ref` member of an `allOf` that names a schema of annotations only is asked for the keywords beside it too. `{ allOf: [{ $ref: Tags }, { $ref: Described, type: 'array' }] }` is `Tag[]`, as `{ allOf: [{ $ref: Tags }, { type: 'array', allOf: [{ $ref: Described }] }] }` is, and the vote says the same for both.
+
 Three readings stay as they were in both versions. A `not` written directly beside a `$ref` is not read (#716), although a `not` in a member of an `allOf` beside the `$ref` is read on OAS 3.1. A `type` beside a `$ref` that names `null` adds no `null`: `{ $ref: Plain, type: ['object', 'null'] }` over a `Plain` that admits none is `Plain` (#618). A `nullable` flag that is truthy beside the `type` keeps the `null` of the component.
 
 ### Field Examples
