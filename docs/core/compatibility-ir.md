@@ -115,20 +115,54 @@ The `nodeExtractor` records members for an alias whose declared type is one obje
 
 **Optionality.** `optional` is what the extractor's surface states (`ApiField.optional`), and each extractor reads it from what its language writes:
 
-| Extractor | `optional: false` when                                                             | No `optional` at all on                                                                     |
-| --------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| node      | the member has no `?` (a property or a method) and no mapped type made it optional | a class's properties                                                                        |
-| python    | a model's, a dataclass's or an annotated class's field has no default              | the keys of a `TypedDict`, and of a class that extends one                                  |
-| php       | a promoted constructor property has no default                                     | a class with a property declared in its body, a PHP `interface`'s methods, a resource class |
-| go        | the struct tag has no `omitempty` (an embedded struct is such a field)             | —                                                                                           |
-| kotlin    | the property is not nullable and has no default                                    | —                                                                                           |
-| dotnet    | the property's type is not nullable (`T?`)                                         | —                                                                                           |
-| rust      | the field is not an `Option<…>`                                                    | —                                                                                           |
-| ios       | the property's type is not optional (`T?`)                                         | —                                                                                           |
-| elixir    | the struct's `@type t` does not give the key `\| nil`                              | a struct with no `@type t`                                                                  |
-| ruby      | (the surface has no fields)                                                        | —                                                                                           |
+| Extractor | `optional: false` when                                                                                                                                                    | No `optional` at all on                                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| node      | the member has no `?` (a property or a method) and no mapped type made it optional                                                                                        | a class's properties                                                                                                               |
+| python    | a model's, a dataclass's or an annotated class's field has no default; a `TypedDict` key has `Required[…]`, or has no `NotRequired[…]` and its class has no `total=False` | the keys of a class that extends a different `TypedDict` class, and of a `TypedDict` whose `total` is not a literal (`total=FLAG`) |
+| php       | a promoted constructor property has no default                                                                                                                            | a class with a property declared in its body, a PHP `interface`'s methods, a resource class                                        |
+| go        | the struct tag has no `omitempty` (an embedded struct is such a field)                                                                                                    | —                                                                                                                                  |
+| kotlin    | the property is not nullable and has no default                                                                                                                           | —                                                                                                                                  |
+| dotnet    | the property's type is not nullable (`T?`)                                                                                                                                | —                                                                                                                                  |
+| rust      | the field is not an `Option<…>`                                                                                                                                           | —                                                                                                                                  |
+| ios       | the property's type is not optional (`T?`)                                                                                                                                | —                                                                                                                                  |
+| elixir    | the struct's `@type t` does not give the key `\| nil`                                                                                                                     | a struct with no `@type t`                                                                                                         |
+| ruby      | (the surface has no fields)                                                                                                                                               | —                                                                                                                                  |
 
-Where the surface cannot tell which fields may be left out and would only write a placeholder (`ApiInterface.fieldOptionalityUnknown`), the snapshot records no `optional` for them: `NotRequired[…]` and `total=False` decide a `TypedDict`'s keys, and a PHP property declared in the class body says nothing about the constructor.
+Where the surface cannot tell which fields may be left out and would only write a placeholder (`ApiInterface.fieldOptionalityUnknown`), the snapshot records no `optional` for them: a PHP property declared in the class body says nothing about the constructor. The same applies to two Python cases, which the next paragraph gives.
+
+**A Python `TypedDict`.** A key has no default. The class tells which keys are optional ([PEP 589](https://peps.python.org/pep-0589/), [PEP 655](https://peps.python.org/pep-0655/)), and the extractor applies the rule to the class body:
+
+- A key in `NotRequired[…]` is optional.
+- A key in `Required[…]` is required.
+- Each other key is optional when the class statement has `total=False`, and required if not.
+
+```py
+class Owner(TypedDict, total=False):
+    name: Required[str]
+    tag: str
+    code: NotRequired[str]
+```
+
+```jsonc
+{ "id": "iface:Owner", "kind": "alias", "extends": [] }
+{ "id": "field:Owner.code", "kind": "field", "typeRef": { "name": "NotRequired[str]" }, "optional": true }
+{ "id": "field:Owner.name", "kind": "field", "typeRef": { "name": "Required[str]" }, "optional": false }
+{ "id": "field:Owner.tag", "kind": "field", "typeRef": { "name": "str" }, "optional": true }
+```
+
+The extractor reads the two forms where `typing` reads them: around the type of the key. It goes through `Annotated[T, …]` and `ReadOnly[T]` in each order (`Annotated[NotRequired[str], "doc"]`, `ReadOnly[NotRequired[str]]`). When a key has the two forms, `Required` gives the answer. A form below a type tells nothing about the key (`list[NotRequired[str]]`). The extractor identifies a form by the name of its declaration. Thus `typing.NotRequired`, `typing_extensions.NotRequired`, `t.NotRequired` and an import alias (`from typing import NotRequired as NR`) are the same form. The extractor reads a quoted annotation (`"NotRequired[str]"`) as its content. The type text keeps the form as the source has it, because the form tells a reader of the key that the key can be absent.
+
+The rule applies to a root `TypedDict`: a class whose bases are `TypedDict` and, for a generic class, `Generic[…]`. The spelling of the base makes no difference (`typing.TypedDict`, an alias such as `TypedDict as TD`). The record is the same for a class with keys, with no keys and with a method. It is also the same when `hints.modelBaseClasses` lists `TypedDict`.
+
+The snapshot records no `optional` for the keys of two kinds of class:
+
+- A class that extends a different `TypedDict` class (`class OwnerWithCode(Owner)`). Its body does not list the inherited keys, and its record has `extends: []`. The differ reads `extends` as a declared supertype, which is correct for a model. A type checker accepts a `TypedDict` by its keys, so `extends` would make a parameter retyped to a base class soft-risk, although a caller that passes a literal with a key of the subclass gets an error.
+- A `TypedDict` whose `total` is not the literal `True` or `False` (`total=FLAG`, `**options`). The source does not tell which keys are optional.
+
+The extractor does not read these spellings:
+
+- the functional syntax (`Owner = TypedDict('Owner', {...})`), which records no type;
+- a form or a base with a name that an assignment gives (`Opt = NotRequired`), or that an alias in a different module gives. The extractor reads such a name as it reads each other name.
 
 **Supertypes.** `extends` is what the surface states (`ApiInterface.extends`, `ApiTypeAlias.extends`): the `extends` of a TypeScript interface, the types an intersection alias is written with, a PHP class's base, and a Python model's base once the extractor is told what a model is (`hints.modelBaseClasses`). The other surfaces read no supertype, and their types carry `extends: []`; a class (`service_accessor`) carries none.
 

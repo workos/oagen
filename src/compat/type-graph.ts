@@ -1777,8 +1777,9 @@ export function recordedMembers(types: TypeLookup, typeName: string): ReadonlyMa
  *
  * Undefined, as there, for a type alias recorded by name only, a class, an
  * enum, a type with a member whose optionality the extractor could not tell
- * (a `TypedDict`, a snapshot written before the key), a type that extends an
- * instantiation or a type the snapshot does not declare.
+ * (a PHP class's declared property, a Python class that extends a different
+ * `TypedDict` class, a snapshot written before the key), a type that extends
+ * an instantiation or a type the snapshot does not declare.
  */
 export function listedMembers(types: TypeLookup, typeName: string): ReadonlyMap<string, RecordedMember> | undefined {
   return membersWithInherited(types, typeName, ownListedMembers);

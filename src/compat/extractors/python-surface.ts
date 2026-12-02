@@ -2,8 +2,8 @@
  * Python surface builder — transforms parsed Python symbols into an ApiSurface.
  *
  * Mapping:
+ *   class Foo(TypedDict)              → ApiInterface (keys, optional per PEP 589 and PEP 655)
  *   class Foo(BaseModel/custom model)  → ApiInterface (fields from annotations)
- *   class Foo(TypedDict)              → ApiInterface (fields)
  *   class Foo(Protocol)               → ApiClass (canonical service)
  *   Sync/Async impl classes           → skip (Protocol takes precedence)
  *   FooType = Literal[...]            → ApiEnum (members = literal strings)
@@ -34,6 +34,9 @@ const DEFAULT_MODEL_BASES: string[] = [];
 
 /** Known dict-like base classes (→ ApiInterface). */
 const DICT_BASES = new Set(['TypedDict']);
+
+/** The base that gives type parameters to a generic class. It has no keys. */
+const GENERIC_BASE = 'Generic';
 
 /** Known protocol bases (→ ApiClass as service). */
 const PROTOCOL_BASES = new Set(['Protocol']);
@@ -74,14 +77,65 @@ function isModelClass(cls: PythonClass, allClasses: Map<string, PythonClass>, mo
 }
 
 /**
- * Check if a class is a `TypedDict`, directly or through a class that is.
+ * Returns `true` when a class is a root `TypedDict`: one of its bases is
+ * `TypedDict`, and each other base is `Generic[...]`. Thus the class body
+ * declares all keys of the class.
  *
- * A key of a `TypedDict` has no default, so `optional: field.hasDefault` is
- * `false` for every one of them, while which keys may be left out is written
- * elsewhere: `NotRequired[...]` and `Required[...]` around a key's type, and
- * `total=False` on the class, which the parser does not read. The surface
- * therefore marks a `TypedDict`'s optionality as unknown
- * (`ApiInterface.fieldOptionalityUnknown`).
+ * The function compares the declaration name of each base
+ * (`PythonClass.baseNames`). Thus the spelling of the base makes no
+ * difference: `TypedDict`, `typing.TypedDict`, `typing_extensions.TypedDict`,
+ * an alias (`TypedDict as TD`).
+ */
+function isRootTypedDict(cls: PythonClass): boolean {
+  const isTypedDictBase = (name: string | undefined): boolean => name !== undefined && DICT_BASES.has(name);
+  return (
+    cls.baseNames.some(isTypedDictBase) && cls.baseNames.every((name) => isTypedDictBase(name) || name === GENERIC_BASE)
+  );
+}
+
+/**
+ * Builds the surface record of a root `TypedDict` class: each key with its
+ * optionality.
+ *
+ * PEP 589 and PEP 655 give the rule. A key in `NotRequired[...]` is optional.
+ * A key in `Required[...]` is required (`PythonField.required`). Each other
+ * key is optional when the class statement has `total=False`, and required
+ * if not. A key has no default. A default value in the source does not make
+ * a key optional.
+ *
+ * In one case the source does not tell which keys are optional: `total` is
+ * not a literal (`total=FLAG`, `**options`). Only then does the record have
+ * the unknown mark (`ApiInterface.fieldOptionalityUnknown`).
+ */
+function typedDictInterface(cls: PythonClass): ApiInterface {
+  const total = cls.total ?? true;
+  const fields: Record<string, ApiField> = {};
+  for (const field of cls.fields) {
+    fields[field.name] = {
+      name: field.name,
+      type: field.type,
+      optional: field.required === undefined ? total === false : !field.required,
+    };
+  }
+  return {
+    name: cls.name,
+    sourceFile: cls.sourceFile,
+    fields: sortRecord(fields),
+    extends: [],
+    ...(total === 'unknown' ? { fieldOptionalityUnknown: true as const } : {}),
+  };
+}
+
+/**
+ * Check if a class is a `TypedDict`, directly or through a class that is, by
+ * the simple name of each base.
+ *
+ * The surface marks the optionality of such a class as unknown
+ * (`ApiInterface.fieldOptionalityUnknown`) when it is not a root `TypedDict`
+ * (`isRootTypedDict`). Such a class gets keys from a different class, and its
+ * body does not list them. The record has no `extends` for them: the compat
+ * differ reads `extends` as a declared supertype, and a type checker accepts
+ * a `TypedDict` by its keys.
  */
 function isTypedDict(cls: PythonClass, allClasses: Map<string, PythonClass>, seen = new Set<string>()): boolean {
   if (hasBase(cls, DICT_BASES)) return true;
@@ -255,7 +309,17 @@ export function buildSurface(
         continue;
       }
 
-      // 2. Model classes (BaseModel or configured model bases) → ApiInterface
+      // 2. Root TypedDict classes → ApiInterface, with the optionality of
+      //    each key. This check comes before the model check. A `TypedDict`
+      //    stays a `TypedDict` when `hints.modelBaseClasses` lists it, and
+      //    its keys have no default for the model branch to read.
+      if (isRootTypedDict(cls)) {
+        interfaces[cls.name] = typedDictInterface(cls);
+        collector.add(cls.sourceFile, cls.name);
+        continue;
+      }
+
+      // 3. Model classes (BaseModel or configured model bases) → ApiInterface
       if (isModelClass(cls, allClassesByName, MODEL_BASES)) {
         const fields: Record<string, ApiField> = {};
         for (const field of cls.fields) {
@@ -279,7 +343,8 @@ export function buildSurface(
         continue;
       }
 
-      // 3. TypedDict classes → ApiInterface
+      // 3b. A class that names `TypedDict` and one more class → ApiInterface,
+      //     with the unknown mark (see `isTypedDict`).
       if (hasBase(cls, DICT_BASES)) {
         const fields: Record<string, ApiField> = {};
         for (const field of cls.fields) {
