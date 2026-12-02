@@ -214,7 +214,7 @@ describe("#786 the issue's SDKs: a field callers supply, retyped to a new `Typed
 describe('#786 the rule, per class body (PEP 589, PEP 655)', () => {
   it.each<[string, string, string[], number]>([
     [
-      'every key of a `total=False` class may be left out',
+      'each plain key of a `total=False` class is optional',
       cls('OwnerWithCode', 'TypedDict, total=False', 'code: str', 'name: str'),
       FORK,
       0,
@@ -1066,7 +1066,7 @@ describe(`#786 the oracle: \`__required_keys__\` and \`__optional_keys__\`, as P
       'inherited.declared-twice-in-one-body',
       shape(cls('A', 'TypedDict', 'a: str', 'a: NotRequired[str]', 'b: NotRequired[str]', 'b: str')),
     ],
-    // A key with a default value in the source is a key that a caller must give.
+    // A default value in the source does not make a key optional.
     ['inherited.a-default', shape(cls('A', 'TypedDict', 'a: str = "x"', 'b: NotRequired[str] = "y"'))],
     ['inherited.parenthesized-base', shape(cls('A', '(TypedDict)', 'a: NotRequired[str]', 'b: str'))],
     [
@@ -1217,16 +1217,27 @@ describe('#786 a key of one `TypedDict` changed in place', () => {
   // The Expected of #750: "gaining a required `ownerId` is breaking … An
   // optional field added stays additive." #759 kept a plain key additive
   // because the optionality was unknown.
-  it('reports a plain key added to a `TypedDict` callers supply as newly required', async () => {
-    expect(await inPlace(['name: str'], ['code: str', 'name: str'])).toMatchObject({
-      lines: ['[field_requiredness_increased] Owner.code (breaking)'],
-      exit: 1,
-    });
-  });
+  it.each<[string, string, string]>([
+    ['a plain key of a class with no `total=False`', 'code: str', 'TypedDict'],
+    ['a `Required` key of a `total=False` class', 'code: Required[str]', 'TypedDict, total=False'],
+  ])(
+    'reports a required key added to a `TypedDict` callers supply as newly required: %s',
+    async (_name, key, bases) => {
+      expect(await inPlace(['name: str'], [key, 'name: str'], { bases })).toMatchObject({
+        lines: ['[field_requiredness_increased] Owner.code (breaking)'],
+        exit: 1,
+      });
+    },
+  );
 
   it.each<[string, string[], string[], { service?: string; bases?: string }?]>([
     ['a `NotRequired` key', ['name: str'], ['code: NotRequired[str]', 'name: str']],
-    ['a key of a `total=False` class', ['name: str'], ['code: str', 'name: str'], { bases: 'TypedDict, total=False' }],
+    [
+      'a plain key of a `total=False` class',
+      ['name: str'],
+      ['code: str', 'name: str'],
+      { bases: 'TypedDict, total=False' },
+    ],
     ['a plain key of a `TypedDict` that is only returned', ['name: str'], ['code: str', 'name: str'], { service: GET }],
   ])('keeps %s added as additive', async (_name, before, after, options) => {
     const result = await inPlace(before, after, options);

@@ -1015,15 +1015,16 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
         expect(rewritten(doc), label).toBe(doc);
         lines.push(`${label}: ${await pLine(doc)} | ${await pLine(noteDoc('3.0.3', p, more))}`);
       }
-      // OAS 3.1.0 | OAS 3.0.3, each as before: JSON Schema applies the `type` beside the `$ref` too (`{ $ref:
-      // Text, type: 'integer' }` admits no instance, `{ $ref: MaybeOwner, type: 'object' }` no `null`), and the
-      // parser reads the reference alone there.
+      // OAS 3.1.0 | OAS 3.0.3. JSON Schema applies the `type` beside the `$ref` too (`{ $ref: Text, type:
+      // 'integer' }` admits no instance), and the parser reads the reference alone there, as before, but for
+      // its `null`: on OAS 3.1 a `type` beside the `$ref` that names no `null` takes the `null` of the
+      // reference away, as beside `allOf: [{ $ref }]` (#785 review; the last two rows were `| null` in both).
       expect(lines.join('\n')).toMatchInlineSnapshot(`
         "{ $ref: Text, type: integer }: string | string
         { $ref: Owner, type: [object, null] }: model Owner | model Owner
         { $ref: Owner, type: string }: model Owner | model Owner
-        { $ref: MaybeOwner, type: object }: model MaybeOwner | null | model MaybeOwner | null
-        { $ref: MaybeText, type: string }: string | null | string | null"
+        { $ref: MaybeOwner, type: object }: model MaybeOwner | model MaybeOwner | null
+        { $ref: MaybeText, type: string }: string | string | null"
       `);
     });
 
@@ -1485,7 +1486,9 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
           }
         }
         // `fails` is a document that failed before too (checked against the base row by row, on both versions).
-        // Every other row parsed before and parses now. On OAS 3.0.3 every row is as it was.
+        // Every other row parsed before and parses now. On OAS 3.0.3 every row is as it was. On OAS 3.1 one row
+        // follows the review fix of #785: `{ $ref: Ann, type: 'string' }` over `Ann: { type: 'null' }` is the
+        // bare `Ann` (it was `Ann | null`), since the `type` beside the `$ref` names no `null`.
         expect(lines.join('\n')).toMatchInlineSnapshot(`
           "OpenAPI 3.1.0
             the \`type\` beside the \`$ref\`:
@@ -1539,8 +1542,7 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
               string: true, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to \`true\`
               none: false, a \`$ref\` to \`false\`
               fails: null, a \`$ref\` to nothing
-              model Ann | null: \`{ type: "null" }\`
-              model Ann: a \`$ref\` that is a number, a component that composes itself
+              model Ann: \`{ type: "null" }\`, a \`$ref\` that is a number, a component that composes itself
             the component a \`$ref\` with a \`type\` beside it names:
               model Ann: true, a number, an empty list, a list of \`null\`, {}, \`{ type: "null" }\`, a \`$ref\` to nothing, a \`$ref\` that is a number, a component that composes itself, a \`$ref\` to \`false\`, a \`$ref\` to \`true\`
               string: false, null

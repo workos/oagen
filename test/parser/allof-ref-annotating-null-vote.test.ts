@@ -302,9 +302,12 @@ describe('#715 an `allOf` member that is a `$ref` to a component that only annot
         a \`description\` beside the \`$ref\`: nullable<PetOwner> { name, label }"
       `);
       // A `type` beside the `$ref`. In an OAS 3.0 document nothing beside a `$ref` is read, so it gives the
-      // member no vote, as before. In an OAS 3.1 document it applies with the `$ref` (workos/oagen#790: this
-      // row stood in the table above for both versions): the `$ref` to `Described` still has no vote, and the
-      // `type` beside it votes as it does written inline. `object` names no `null`, so the merge admits none.
+      // member no vote, as before. In an OAS 3.1 document the keywords beside a `$ref` apply with it (JSON
+      // Schema 2020-12 §8.2.3.1): the `$ref` to `Described` still has no vote, and the `type` beside it votes
+      // as it does beside `allOf: [{ $ref }]` and written inline. `object` names no `null`, so the merge
+      // admits none. This row stood in the table above for both versions (workos/oagen#785 review: the
+      // `allOf` spelling and this one must give one vote; workos/oagen#790: the document is read with such a
+      // member written as that `allOf`).
       const besideRef = await table(openapi, [
         ['a `type` beside the `$ref`', { allOf: [Owner, Tag, { ...Described, type: 'object' }] }],
       ]);

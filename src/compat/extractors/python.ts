@@ -55,11 +55,14 @@ const pythonHints: LanguageHints = {
   },
 
   // Two texts that differ are a reorder where the classifier reads them as one
-  // type: the one canonical text of an annotation decides both, so the surface
-  // differ and `compat-diff` cannot disagree about a union. That covers the
-  // order of a union's members at any depth (`list[str | int]`), a repeated
-  // member, and the spellings the classifier reads as one (`Optional[str]` and
-  // `None | str`).
+  // type: the one canonical text of an annotation decides both. So for what
+  // the surface differ asks this hint about, a field and a type alias, it and
+  // `compat-diff` give one answer. That covers the order of a union's members
+  // at any depth (`list[str | int]`), a repeated member, and the spellings the
+  // classifier reads as one (`Optional[str]` and `None | str`). The surface
+  // differ compares a method's signature and a class's property by their
+  // texts, and `isNullableOnlyDifference` above compares the two texts
+  // without `None` as they are written: neither asks the canonical text.
   isUnionReorder(a: string, b: string): boolean {
     return a !== b && canonicalizePythonType(a) === canonicalizePythonType(b);
   },

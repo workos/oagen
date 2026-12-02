@@ -809,33 +809,50 @@ describe('#618', () => {
       },
     );
 
-    it.each(['3.1.0', '3.0.3'])(
-      'still carries the `null` of the component the `$ref` names past a `type` beside it, on OAS %s',
-      async (openapi) => {
-        // The target's own `null` is the alias's, whatever is written
-        // beside the `$ref`: a `type` naming no `null` takes none away.
-        const owners = nullableOwners(openapi)['typed']!;
-        const spec = await parseJson(
-          documentWith(
-            openapi,
-            {
-              ...owners,
-              B: { ...ref('Owner'), type: 'object' },
-              CatAlias: ref('B'),
-              Pet: {
-                type: 'object',
-                properties: { owner: ref('CatAlias'), b: ref('B'), inline: { ...ref('Owner'), type: 'object' } },
-              },
+    /** A nullable `Owner`, `B: { $ref: Owner, type: 'object' }`, its alias `CatAlias`, and `Pet` naming each and writing the same schema inline. */
+    const typeBesideRef = async (openapi: string): Promise<ApiSpec> => {
+      const owners = nullableOwners(openapi)['typed']!;
+      return parseJson(
+        documentWith(
+          openapi,
+          {
+            ...owners,
+            B: { ...ref('Owner'), type: 'object' },
+            CatAlias: ref('B'),
+            Pet: {
+              type: 'object',
+              properties: { owner: ref('CatAlias'), b: ref('B'), inline: { ...ref('Owner'), type: 'object' } },
             },
-            paths,
-          ),
-        );
-        expect(fieldType(spec, 'Pet', 'inline')).toBe('nullable<model Owner>');
-        expect(fieldType(spec, 'Pet', 'b')).toBe('nullable<model B>');
-        expect(fieldType(spec, 'Pet', 'owner')).toBe('nullable<model CatAlias>');
-        expect(show(operation(spec, 'getOwner')!.response)).toBe('nullable<model CatAlias>');
-        expectSound(spec);
-      },
-    );
+          },
+          paths,
+        ),
+      );
+    };
+
+    it('still carries the `null` of the component the `$ref` names past a `type` beside it, on OAS 3.0.3', async () => {
+      // The target's own `null` is the alias's, whatever is written
+      // beside the `$ref`: a `type` naming no `null` takes none away.
+      // An OAS 3.0 Reference Object has no field but `$ref`.
+      const spec = await typeBesideRef('3.0.3');
+      expect(fieldType(spec, 'Pet', 'inline')).toBe('nullable<model Owner>');
+      expect(fieldType(spec, 'Pet', 'b')).toBe('nullable<model B>');
+      expect(fieldType(spec, 'Pet', 'owner')).toBe('nullable<model CatAlias>');
+      expect(show(operation(spec, 'getOwner')!.response)).toBe('nullable<model CatAlias>');
+      expectSound(spec);
+    });
+
+    it('reads a `type` beside the `$ref` that names no `null` as a rejection of the `null` of the component, on OAS 3.1.0', async () => {
+      // In an OAS 3.1 document the keywords beside a `$ref` apply with it (JSON Schema 2020-12
+      // §8.2.3.1). So `{ $ref: Owner, type: 'object' }` is the schema `{ type: 'object', allOf: [{ $ref:
+      // Owner }] }` is, and `null` fails the `type` of both. This case stood with the 3.0.3 one and
+      // carried the `null` (workos/oagen#785 review: the `allOf` spelling lost its `null` and this
+      // spelling kept it, so `oagen diff` between the two exited 2).
+      const spec = await typeBesideRef('3.1.0');
+      expect(fieldType(spec, 'Pet', 'inline')).toBe('model Owner');
+      expect(fieldType(spec, 'Pet', 'b')).toBe('model B');
+      expect(fieldType(spec, 'Pet', 'owner')).toBe('model CatAlias');
+      expect(show(operation(spec, 'getOwner')!.response)).toBe('model CatAlias');
+      expectSound(spec);
+    });
   });
 });

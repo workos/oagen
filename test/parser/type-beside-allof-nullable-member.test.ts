@@ -1584,3 +1584,492 @@ describe('#785 every document that parsed before parses still', () => {
     `);
   });
 });
+
+describe('#785 review: in an OAS 3.1 document the keywords beside a `$ref` reject `null` as beside `allOf: [{ $ref }]`', () => {
+  /** MichaelDeBoey's document (#798 review): `Pet.owner` and `Pet.tags` over two components that admit `null`. */
+  const reviewed = (openapi: Version, owner: unknown, tags: unknown, more: Doc = {}) => ({
+    openapi,
+    info,
+    paths: { '/pets': { get: { operationId: 'listPets', responses: ok(ref('Pet')) } } },
+    components: {
+      schemas: {
+        NullableOwner: nullableOf(openapi, { type: 'object', properties: { name: string } }),
+        NullableTags: nullableOf(openapi, { type: 'array', items: string }),
+        ...more,
+        Pet: { type: 'object', properties: { owner, tags } },
+      },
+    },
+  });
+  const besideAllOf = (openapi: Version) =>
+    reviewed(
+      openapi,
+      { type: 'object', allOf: [ref('NullableOwner')] },
+      { type: 'array', allOf: [ref('NullableTags')] },
+    );
+  const besideRef = (openapi: Version) =>
+    reviewed(openapi, { ...ref('NullableOwner'), type: 'object' }, { ...ref('NullableTags'), type: 'array' });
+  const plainRef = (openapi: Version) => reviewed(openapi, ref('NullableOwner'), ref('NullableTags'));
+  const pet = (spec: ApiSpec): string =>
+    ['owner', 'tags'].map((name) => `${name}: ${typeOf(fieldOf(spec, 'Pet', name)?.type)}`).join(', ');
+
+  it('the review’s rows: one type for the two spellings on 3.1.0, and `oagen diff` between them exits 0', async () => {
+    expect(pet(await parse(besideAllOf('3.1.0')))).toBe('owner: NullableOwner, tags: string[]');
+    expect(pet(await parse(besideRef('3.1.0')))).toBe('owner: NullableOwner, tags: string[]');
+    expect(pet(await parse(plainRef('3.1.0')))).toBe('owner: NullableOwner | null, tags: string[] | null');
+    await expectNoDiff(besideAllOf('3.1.0'), besideRef('3.1.0'));
+    expect(await parse(besideRef('3.1.0'))).toEqual(await parse(besideAllOf('3.1.0')));
+  });
+
+  it('on 3.0.3 nothing beside a Reference Object is read: the `$ref` keeps the `null` of its component, as before', async () => {
+    expect(pet(await parse(besideAllOf('3.0.3')))).toBe('owner: NullableOwner, tags: string[]');
+    expect(pet(await parse(besideRef('3.0.3')))).toBe('owner: NullableOwner | null, tags: string[] | null');
+    // The `type` beside the `$ref` changes nothing there: the document is the one with the plain `$ref`.
+    await expectNoDiff(besideRef('3.0.3'), plainRef('3.0.3'));
+    expect(await parse(besideRef('3.0.3'))).toEqual(await parse(plainRef('3.0.3')));
+  });
+
+  it('the review’s component alias: `Typed: { $ref: PetOwner, type: object }` read by `{ $ref: Typed }`', async () => {
+    const aliased = (openapi: Version, Typed: unknown) =>
+      reviewed(openapi, ref('Typed'), ref('NullableTags'), { Typed });
+    const owner = async (document: unknown) => typeOf(fieldOf(await parse(document), 'Pet', 'owner')?.type);
+    const [sibling, composed] = [
+      { ...ref('NullableOwner'), type: 'object' },
+      { type: 'object', allOf: [ref('NullableOwner')] },
+    ];
+    expect(await owner(aliased('3.1.0', sibling))).toBe('Typed');
+    expect(await owner(aliased('3.1.0', composed))).toBe('Typed');
+    await expectNoDiff(aliased('3.1.0', sibling), aliased('3.1.0', composed));
+    // An alias of the alias reads the same word; a plain alias keeps the `null`.
+    const chain = reviewed('3.1.0', ref('Alias'), ref('NullableTags'), { Typed: sibling, Alias: ref('Typed') });
+    expect(await owner(chain)).toBe('Alias');
+    expect(await owner(aliased('3.1.0', ref('NullableOwner')))).toBe('Typed | null');
+    expect(await owner(aliased('3.0.3', sibling))).toBe('Typed | null');
+    expect(await owner(aliased('3.0.3', composed))).toBe('Typed');
+  });
+
+  /** A document with `Holder.value`, more components and more paths, to read a declaration at each site. */
+  const site = (openapi: Version, value: unknown, schemas: Doc = {}, paths: Doc = {}) => ({
+    openapi,
+    info,
+    paths: { '/holders': { get: { operationId: 'getHolder', responses: ok(ref('Holder')) } }, ...paths },
+    components: { schemas: { ...components(openapi), ...schemas, Holder: { type: 'object', properties: { value } } } },
+  });
+  const valueOf = (spec: ApiSpec): string => typeOf(fieldOf(spec, 'Holder', 'value')?.type);
+  const things = (operation: Doc) => ({ '/things': { get: { operationId: 'listThings', ...operation } } });
+  const SITES: Record<string, (openapi: Version, declared: Doc) => Promise<string>> = {
+    'a field': async (openapi, declared) => valueOf(await parse(site(openapi, declared))),
+    'a component': async (openapi, declared) =>
+      valueOf(await parse(site(openapi, ref('Declared'), { Declared: declared }))),
+    'array items': async (openapi, declared) => valueOf(await parse(site(openapi, { type: 'array', items: declared }))),
+    'map values': async (openapi, declared) =>
+      valueOf(await parse(site(openapi, { type: 'object', additionalProperties: declared }))),
+    'a union variant': async (openapi, declared) =>
+      valueOf(await parse(site(openapi, { oneOf: [declared, { type: 'boolean' }] }))),
+    'a request body': async (openapi, declared) => {
+      const paths = {
+        '/things': {
+          post: {
+            operationId: 'createThing',
+            requestBody: json(declared),
+            responses: { '204': { description: 'OK' } },
+          },
+        },
+      };
+      return typeOf(operationOf(await parse(site(openapi, string, {}, paths)), 'createThing')?.requestBody);
+    },
+    'a response body': async (openapi, declared) =>
+      typeOf(
+        operationOf(await parse(site(openapi, string, {}, things({ responses: ok(declared) }))), 'listThings')
+          ?.response,
+      ),
+    'a query parameter': async (openapi, declared) => {
+      const parameters = [{ name: 'filter', in: 'query', schema: declared }];
+      const spec = await parse(site(openapi, string, {}, things({ parameters, responses: ok(string) })));
+      return typeOf(operationOf(spec, 'listThings')?.queryParams[0]?.type);
+    },
+    'a response header': async (openapi, declared) => {
+      const responses = { '200': { description: 'OK', headers: { 'X-Value': { schema: declared } }, ...json(string) } };
+      const spec = await parse(site(openapi, string, {}, things({ responses })));
+      return typeOf(operationOf(spec, 'listThings')?.responseHeaders?.[0]?.type);
+    },
+  };
+  /** The keywords written with the reference, as the schema's own keywords. */
+  const KEYWORDS: Record<string, (openapi: Version, kind: Kind) => Doc | undefined> = {
+    'a `type`': (_openapi, kind) => ({ type: kind.type }),
+    'a `type` and a `description`': (_openapi, kind) => ({ type: kind.type, description: 'Text.' }),
+    'a type list without `null`': (openapi, kind) =>
+      openapi === '3.1.0' ? { type: [kind.type, kind.other] } : undefined,
+    'a `type`, `nullable: false`': (_openapi, kind) => ({ type: kind.type, nullable: false }),
+    // The keywords that reject nothing: the reference keeps the `null` of its component in both spellings.
+    'a type list with `null`': (openapi, kind) => (openapi === '3.1.0' ? { type: [kind.type, 'null'] } : undefined),
+    'a `type`, `nullable: true`': (_openapi, kind) => ({ type: kind.type, nullable: true }),
+    'a `description`': () => ({ description: 'Text.' }),
+    nothing: () => ({}),
+  };
+  const REFERENCES: Record<string, (kind: Kind) => Doc> = {
+    'a nullable component': (kind) => ref(kind.component),
+    'an alias of it': (kind) => ref(`${kind.component}Alias`),
+    'an `allOf` alias of it': (kind) => ref(`${kind.component}Wrapped`),
+  };
+
+  describe.each(KINDS.map((kind) => kind.name))('the twin oracle, %s', (name) => {
+    const kind = kindOf(name);
+
+    it('3.1.0: the twin is typed as the `allOf` spelling at every site, and the two documents do not differ', async () => {
+      for (const [referenceName, reference] of Object.entries(REFERENCES)) {
+        for (const [keywords, own] of Object.entries(KEYWORDS)) {
+          const beside = own('3.1.0', kind);
+          if (beside === undefined) continue;
+          const [composed, twin] = [
+            { ...beside, allOf: [reference(kind)] },
+            { ...reference(kind), ...beside },
+          ];
+          const label = `${referenceName}, ${keywords}`;
+          for (const [siteName, read] of Object.entries(SITES)) {
+            expect(await read('3.1.0', twin), `${label}, ${siteName}`).toBe(await read('3.1.0', composed));
+          }
+          const [a, b] = [await parse(pets('3.1.0', composed)), await parse(pets('3.1.0', twin))];
+          expect(diffSpecs(a, b).changes, label).toEqual([]);
+          expect(diffSpecs(b, a).changes, label).toEqual([]);
+        }
+      }
+    });
+
+    it('3.1.0: the four cells of the twin are the four cells of the `allOf` spelling', async () => {
+      for (const [referenceName, reference] of Object.entries(REFERENCES)) {
+        const r = reference(kind);
+        const cells = async (declared: Doc) => [
+          tagsOf(await parse(pets('3.1.0', declared))),
+          tagsOf(await parse(pets('3.1.0', declared, declared))),
+          tagsOf(await parse(pets('3.1.0', declared, r))),
+          tagsOf(await parse(pets('3.1.0', r, declared))),
+        ];
+        const twin = await cells({ ...r, type: kind.type });
+        expect(twin, referenceName).toEqual(await cells({ type: kind.type, allOf: [r] }));
+        expect(twin[0], referenceName).not.toContain('null');
+      }
+    });
+
+    it('3.0.3: the twin is the plain `$ref` at every site, whatever is written beside it', async () => {
+      for (const [referenceName, reference] of Object.entries(REFERENCES)) {
+        for (const [keywords, own] of Object.entries(KEYWORDS)) {
+          const beside = own('3.0.3', kind);
+          if (beside === undefined) continue;
+          const twin = { ...reference(kind), ...beside };
+          for (const [siteName, read] of Object.entries(SITES)) {
+            expect(await read('3.0.3', twin), `${referenceName}, ${keywords}, ${siteName}`).toBe(
+              await read('3.0.3', reference(kind)),
+            );
+          }
+        }
+      }
+    });
+  });
+
+  it('a pointer `$ref` with a `type` beside it is settled without the `null` on 3.1.0', async () => {
+    const pointer = { $ref: '#/components/schemas/Source/properties/name' };
+    const document = (openapi: Version, value: unknown) =>
+      site(openapi, value, {
+        Source: { type: 'object', properties: { name: nullableOf(openapi, { type: 'string' }) } },
+      });
+    const read = async (openapi: Version, value: unknown) => valueOf(await parse(document(openapi, value)));
+    expect(await read('3.1.0', pointer)).toBe('string | null');
+    expect(await read('3.1.0', { ...pointer, type: 'string' })).toBe('string');
+    expect(await read('3.1.0', { type: 'string', allOf: [pointer] })).toBe('string');
+    expect(await read('3.0.3', { ...pointer, type: 'string' })).toBe('string | null');
+  });
+
+  it('the members of an `allOf` beside the `$ref` are read as the other members of the `allOf` spelling', async () => {
+    // `{ $ref: Tags, allOf: [{ type: 'array' }] }` and `{ allOf: [{ $ref: Tags }, { type: 'array' }] }` agreed
+    // before this issue (both nullable), and the second lost its `null` with the `type` written as a member.
+    const lines: string[] = [];
+    for (const [label, twin, composed] of [
+      [
+        'a member `{ type: array }`',
+        { ...ref('Tags'), allOf: [{ type: 'array' }] },
+        { allOf: [ref('Tags'), { type: 'array' }] },
+      ],
+      [
+        'that member in a wrapper',
+        { ...ref('Tags'), allOf: [{ allOf: [{ type: 'array' }] }] },
+        { allOf: [ref('Tags'), { allOf: [{ type: 'array' }] }] },
+      ],
+      ['a `not` member', { ...ref('Tags'), allOf: [notNull] }, { allOf: [ref('Tags'), notNull] }],
+      [
+        'a `description` member',
+        { ...ref('Tags'), allOf: [{ description: 'Text.' }] },
+        { allOf: [ref('Tags'), { description: 'Text.' }] },
+      ],
+      [
+        'a member that names `null`',
+        { ...ref('Tags'), allOf: [{ type: ['array', 'null'] }] },
+        { allOf: [ref('Tags'), { type: ['array', 'null'] }] },
+      ],
+    ] as const) {
+      const [b, a] = [tagsOf(await parse(pets('3.1.0', twin))), tagsOf(await parse(pets('3.1.0', composed)))];
+      expect(b, label).toBe(a);
+      lines.push(`${label}: ${b}; on 3.0.3 ${tagsOf(await parse(pets('3.0.3', twin)))}`);
+    }
+    expect(lines.join('\n')).toMatchInlineSnapshot(`
+      "a member \`{ type: array }\`: Tag[]; on 3.0.3 Tag[] | null
+      that member in a wrapper: Tag[]; on 3.0.3 Tag[] | null
+      a \`not\` member: Tag[]; on 3.0.3 Tag[] | null
+      a \`description\` member: Tag[] | null; on 3.0.3 Tag[] | null
+      a member that names \`null\`: Tag[] | null; on 3.0.3 Tag[] | null"
+    `);
+  });
+
+  it('asks the keywords beside each `$ref` that the walk over the members follows (Greptile, #798)', async () => {
+    // Greptile on 70dfc214: `{ $ref: NonNullTags }` over `NonNullTags: { $ref: Tags, type: 'array' }` rejected
+    // `null`, and `{ $ref: Tags, allOf: [{ $ref: NonNullTags }] }` kept it. The walk over the members followed
+    // each `$ref` and read nothing beside it.
+    const written = {
+      sibling: { ...ref('Tags'), type: 'array' },
+      composed: { type: 'array', allOf: [ref('Tags')] },
+    };
+    const read = async (openapi: Version, value: unknown, NonNullTags: unknown) =>
+      valueOf(
+        await parse(
+          site(openapi, value, { NonNullTags, Mid: ref('NonNullTags'), Wrapped: { allOf: [ref('NonNullTags')] } }),
+        ),
+      );
+    const lines: string[] = [];
+    for (const [label, value] of [
+      ['a `$ref` to the component', ref('NonNullTags')],
+      ['the review’s row, a member beside a `$ref`', { ...ref('Tags'), allOf: [ref('NonNullTags')] }],
+      ['through an alias of the component', { ...ref('Tags'), allOf: [ref('Mid')] }],
+      ['through an `allOf` alias of the component', { ...ref('Tags'), allOf: [ref('Wrapped')] }],
+      ['in a wrapper beside the `$ref`', { ...ref('Tags'), allOf: [{ allOf: [ref('NonNullTags')] }] }],
+      ['a member of an `allOf` read as its one member', { allOf: [ref('NonNullTags'), { description: 'Text.' }] }],
+      ['under a nullable `type`', { type: ['array', 'null'], allOf: [ref('NonNullTags')] }],
+    ] as const) {
+      const [b, a] = [await read('3.1.0', value, written.sibling), await read('3.1.0', value, written.composed)];
+      expect(b, label).toBe(a);
+      lines.push(`${label}: ${b}`);
+    }
+    expect(lines.join('\n')).toMatchInlineSnapshot(`
+      "a \`$ref\` to the component: Tag[]
+      the review’s row, a member beside a \`$ref\`: Tag[]
+      through an alias of the component: Tag[]
+      through an \`allOf\` alias of the component: Tag[]
+      in a wrapper beside the \`$ref\`: Tag[]
+      a member of an \`allOf\` read as its one member: Tag[]
+      under a nullable \`type\`: Tag[] | null"
+    `);
+    // On 3.0.3 the component is the plain `$ref`, whatever is written beside it.
+    expect(await read('3.0.3', { ...ref('Tags'), allOf: [ref('NonNullTags')] }, written.sibling)).toBe('Tag[] | null');
+    expect(await read('3.0.3', ref('NonNullTags'), written.sibling)).toBe('Tag[] | null');
+  });
+
+  it('asks a `$ref` member that only annotates for the keywords beside it, as the vote does', async () => {
+    // The readers read a `$ref` to a schema that only annotates as the keywords in its place (#731), without
+    // the `type` beside the `$ref`. So `{ allOf: [{ $ref: Tags }, { $ref: Described, type: 'array' }] }` kept
+    // the `null` that the vote rejects, and that the `allOf` spelling of the member takes away.
+    const lines: string[] = [];
+    for (const [label, twin, composed] of [
+      [
+        'a `type` beside the `$ref` of the member',
+        { allOf: [ref('Tags'), { ...ref('Described'), type: 'array' }] },
+        { allOf: [ref('Tags'), { type: 'array', allOf: [ref('Described')] }] },
+      ],
+      [
+        'that member in a wrapper',
+        { allOf: [ref('Tags'), { allOf: [{ ...ref('Described'), type: 'array' }] }] },
+        { allOf: [ref('Tags'), { allOf: [{ type: 'array', allOf: [ref('Described')] }] }] },
+      ],
+      [
+        'that member beside a `$ref`',
+        { ...ref('Tags'), allOf: [{ ...ref('Described'), type: 'array' }] },
+        { ...ref('Tags'), allOf: [{ type: 'array', allOf: [ref('Described')] }] },
+      ],
+      [
+        'a member of an `allOf` beside the `$ref` of the member',
+        { allOf: [ref('Tags'), { ...ref('Described'), allOf: [{ type: 'array' }] }] },
+        { allOf: [ref('Tags'), { allOf: [ref('Described'), { type: 'array' }] }] },
+      ],
+      [
+        'a `not` member there',
+        { allOf: [ref('Tags'), { ...ref('Described'), allOf: [notNull] }] },
+        { allOf: [ref('Tags'), { allOf: [ref('Described'), notNull] }] },
+      ],
+      [
+        'a type list that names `null` beside the `$ref` of the member',
+        { allOf: [ref('Tags'), { ...ref('Described'), type: ['array', 'null'] }] },
+        { allOf: [ref('Tags'), { type: ['array', 'null'], allOf: [ref('Described')] }] },
+      ],
+      [
+        'a `description` beside the `$ref` of the member',
+        { allOf: [ref('Tags'), { ...ref('Described'), description: 'Text.' }] },
+        { allOf: [ref('Tags'), { description: 'Text.', allOf: [ref('Described')] }] },
+      ],
+    ] as const) {
+      const [b, a] = [tagsOf(await parse(pets('3.1.0', twin))), tagsOf(await parse(pets('3.1.0', composed)))];
+      expect(b, label).toBe(a);
+      // Declared by two members, the pair is settled by the vote: the same type as the declaration alone.
+      expect(tagsOf(await parse(pets('3.1.0', twin, twin))), `${label}, twice`).toBe(b);
+      lines.push(`${label}: ${b}; on 3.0.3 ${tagsOf(await parse(pets('3.0.3', twin)))}`);
+    }
+    expect(lines.join('\n')).toMatchInlineSnapshot(`
+      "a \`type\` beside the \`$ref\` of the member: Tag[]; on 3.0.3 Tag[] | null
+      that member in a wrapper: Tag[]; on 3.0.3 Tag[] | null
+      that member beside a \`$ref\`: Tag[]; on 3.0.3 Tag[] | null
+      a member of an \`allOf\` beside the \`$ref\` of the member: Tag[]; on 3.0.3 Tag[] | null
+      a \`not\` member there: Tag[]; on 3.0.3 Tag[] | null
+      a type list that names \`null\` beside the \`$ref\` of the member: Tag[] | null; on 3.0.3 Tag[] | null
+      a \`description\` beside the \`$ref\` of the member: Tag[] | null; on 3.0.3 Tag[] | null"
+    `);
+    // A component written that way, named by a member: the walk follows the `$ref` to it.
+    const named = (openapi: Version) =>
+      site(openapi, { allOf: [ref('Tags'), ref('Typed')] }, { Typed: { ...ref('Described'), type: 'array' } });
+    expect(valueOf(await parse(named('3.1.0')))).toBe('Tag[]');
+    expect(valueOf(await parse(named('3.0.3')))).toBe('Tag[] | null');
+    // Left as is: a `not` written directly beside a `$ref` is not read, on a member either (#716).
+    const besideMember = { allOf: [ref('Tags'), { ...ref('Described'), not: { type: 'null' } }] };
+    expect(tagsOf(await parse(pets('3.1.0', besideMember)))).toBe('Tag[] | null');
+  });
+
+  it('ends on components that name each other through the members beside their `$ref`', async () => {
+    const rings = {
+      RingA: { ...ref('Tags'), allOf: [ref('RingB')] },
+      RingB: { ...ref('Tags'), allOf: [ref('RingA')] },
+      RingC: { ...ref('Tags'), allOf: [ref('RingD')] },
+      RingD: { ...ref('Tags'), type: 'array', allOf: [ref('RingC')] },
+    };
+    const read = async (openapi: Version, value: unknown) => valueOf(await parse(site(openapi, value, rings)));
+    expect(await read('3.1.0', ref('RingA'))).toBe('Tag[] | null');
+    expect(await read('3.1.0', ref('RingC'))).toBe('Tag[]');
+    expect(await read('3.1.0', { ...ref('Tags'), allOf: [ref('RingC')] })).toBe('Tag[]');
+    expect(await read('3.1.0', { ...ref('Tags'), allOf: [ref('RingA')] })).toBe('Tag[] | null');
+    expect(await read('3.0.3', ref('RingC'))).toBe('Tag[] | null');
+    expect(await read('3.0.3', { ...ref('Tags'), allOf: [ref('RingC')] })).toBe('Tag[] | null');
+  });
+
+  it('the vote, a pair and the pinned values read the same word', () => {
+    // Outside a parse the keywords beside a `$ref` are read as in an OAS 3.1 document.
+    const schemas: Doc = {
+      Owner: { type: ['object', 'null'], properties: { name: string } },
+      Plain: { type: 'object', properties: { id: string } },
+      CatKind: { type: ['string', 'null'], enum: ['cat', null] },
+    };
+    const at = (name: string, beside: Doc = {}): SchemaObject => ({ ...ref(name), ...beside }) as SchemaObject;
+    within(schemas, () => {
+      expect(nullVote(at('Owner'))).toBe('admits');
+      expect(nullVote(at('Owner', { type: 'object' }))).toBe('rejects');
+      expect(nullVote(at('Owner', { type: ['object', 'string'] }))).toBe('rejects');
+      expect(nullVote(at('Owner', { allOf: [{ type: 'object' }] }))).toBe('rejects');
+      expect(schemaAdmitsNull(at('Owner', { type: ['object', 'null'] }))).toBe(true);
+      expect(schemaAdmitsNull(at('Owner', { type: 'object', nullable: true }))).toBe(true);
+      expect(schemaAdmitsNull(at('Owner', { description: 'Text.' }))).toBe(true);
+      // A `type` that names `null` adds none: the reference admits what its component admits (#646).
+      expect(schemaAdmitsNull(at('Plain', { type: ['object', 'null'] }))).toBe(false);
+      expect(schemaToTypeRef(at('Plain', { type: ['object', 'null'] }), 'tags', 'Holder')).toEqual({
+        kind: 'model',
+        name: 'Plain',
+      });
+      // A member of a merge votes as the `allOf` spelling of it does.
+      const merge = (member: SchemaObject): SchemaObject => ({
+        allOf: [at('Owner'), { type: ['object', 'null'], properties: { a: string } }, member],
+      });
+      expect(schemaAdmitsNull(merge(at('Owner')))).toBe(true);
+      expect(schemaAdmitsNull(merge(at('Owner', { type: 'object' })))).toBe(false);
+      expect(schemaAdmitsNull(merge({ type: 'object', allOf: [at('Owner')] }))).toBe(false);
+      const admits = (declaration: SchemaObject) =>
+        pinnedDeclarationAdmitsNull(declaration, schemas as Record<string, SchemaObject>);
+      expect(admits(at('CatKind'))).toBe(true);
+      expect(admits(at('CatKind', { type: 'string' }))).toBe(false);
+      expect(admits(at('CatKind', { type: ['string', 'null'] }))).toBe(true);
+    });
+  });
+
+  it('what stays as it was beside a `$ref`', async () => {
+    const lines: string[] = [];
+    for (const [label, declared] of [
+      // A `not` written beside the `$ref` vetoes nothing, as before (#716); beside the `allOf` it does.
+      ['a `not` beside the `$ref`', { ...ref('Owner'), ...notNull }],
+      ['a `not` beside the `allOf`', { ...notNull, allOf: [ref('Owner')] }],
+      // A `type` that names `null` rejects nothing, and adds no `null` to a component that admits none.
+      ['a type list with `null` beside the `$ref`', { ...ref('Owner'), type: ['object', 'null'] }],
+      ['the same beside a `$ref` to a component that admits none', { ...ref('Tag'), type: ['object', 'null'] }],
+      ['the `allOf` spelling of that', { type: ['object', 'null'], allOf: [ref('Tag')] }],
+      // A `nullable` that is not `true`: the type builder takes it for the flag, in both spellings.
+      ['`nullable: "yes"` beside the `$ref` and a `type`', { ...ref('Owner'), type: 'object', nullable: 'yes' }],
+      ['`nullable: "yes"` beside the `allOf` and a `type`', { type: 'object', nullable: 'yes', allOf: [ref('Owner')] }],
+      // A keyword that is no `type`: nothing is read for `null`.
+      ['an `enum:` list without `null` beside a `$ref` to a nullable enum', { ...ref('Kind'), enum: ['cat'] }],
+    ] as const) {
+      lines.push(`${label}: ${tagsOf(await parse(pets('3.1.0', declared)))}`);
+    }
+    expect(lines.join('\n')).toMatchInlineSnapshot(`
+      "a \`not\` beside the \`$ref\`: Owner | null
+      a \`not\` beside the \`allOf\`: Owner
+      a type list with \`null\` beside the \`$ref\`: Owner | null
+      the same beside a \`$ref\` to a component that admits none: Tag
+      the \`allOf\` spelling of that: Tag | null
+      \`nullable: "yes"\` beside the \`$ref\` and a \`type\`: Owner | null
+      \`nullable: "yes"\` beside the \`allOf\` and a \`type\`: Owner | null
+      an \`enum:\` list without \`null\` beside a \`$ref\` to a nullable enum: Kind | null"
+    `);
+  });
+
+  it('left as is: a pointer with a `type` that names `null`, under a nullable wrapper, is nullable twice in the `$ref` spelling', async () => {
+    // Before this issue both spellings gave `nullable<nullable<string>>` here: a pointer `$ref` under a
+    // nullable wrapper is settled to its own `nullable` inside the wrapper. The `allOf` spelling is now
+    // nullable once (the `type` inside the wrapper rejects the pointer's own `null`), and the `$ref`
+    // spelling keeps the doubled wrapper. The two admit the same values; the cure is in the pointer settle.
+    const pointer = { $ref: '#/components/schemas/Source/properties/name' };
+    const Source = { type: 'object', properties: { name: { type: ['string', 'null'] } } };
+    const wrapped = (declared: unknown) => site('3.1.0', { oneOf: [declared, { type: 'null' }] }, { Source });
+    const type = async (declared: unknown) => fieldOf(await parse(wrapped(declared)), 'Holder', 'value')?.type;
+    const once = { kind: 'nullable', inner: { kind: 'primitive', type: 'string' } };
+    expect(await type({ type: ['string', 'null'], allOf: [pointer] })).toEqual(once);
+    expect(await type({ ...pointer, type: ['string', 'null'] })).toEqual({ kind: 'nullable', inner: once });
+    expect(await type(pointer)).toEqual({ kind: 'nullable', inner: once });
+  });
+
+  it('left as is: a `type` that is no type name, declared after a plain `$ref`', async () => {
+    // `{ type: 5, allOf: [{ $ref: Owner }] }` is not conjoined with the `$ref` declared before it, so the
+    // pair is that `$ref` (`Owner | null`, as before). `{ $ref: Owner, type: 5 }` describes the object its
+    // `$ref` names, so the pair is conjoined, and the `type` rejects `null`. Before, both were `Owner | null`.
+    const after = async (declared: unknown) => tagsOf(await parse(pets('3.1.0', ref('Owner'), declared)));
+    expect(await after({ type: 5, allOf: [ref('Owner')] })).toBe('Owner | null');
+    expect(await after({ ...ref('Owner'), type: 5 })).toBe('Owner');
+    // Declared alone, the two agree.
+    expect(tagsOf(await parse(pets('3.1.0', { type: 5, allOf: [ref('Owner')] })))).toBe('Owner');
+    expect(tagsOf(await parse(pets('3.1.0', { ...ref('Owner'), type: 5 })))).toBe('Owner');
+  });
+
+  it('every document that parsed before parses still: any value beside a `$ref`', async () => {
+    const values: unknown[] = [true, false, null, 5, 'x', [], [5], [null], {}, { allOf: 'x' }, { not: 5 }, { type: 5 }];
+    const places: Record<string, (value: unknown) => Doc> = {
+      'the `type` beside the `$ref`': (value) => ({ ...ref('Owner'), type: value }),
+      'the `nullable` beside the `$ref` and a `type`': (value) => ({
+        ...ref('Owner'),
+        type: 'object',
+        nullable: value,
+      }),
+      'the `allOf` beside the `$ref`': (value) => ({ ...ref('Tags'), allOf: value }),
+      'a member of the `allOf` beside the `$ref`': (value) => ({ ...ref('Tags'), allOf: [value] }),
+      'a member of a wrapper beside the `$ref`': (value) => ({ ...ref('Tags'), allOf: [{ allOf: [value] }] }),
+    };
+    const lines: string[] = [];
+    for (const [place, around] of Object.entries(places)) {
+      const read = new Map<string, number>();
+      for (const value of values) {
+        // `fails` is a document that failed before too (the base and the branch are compared row by row).
+        const outcome = await parse(pets('3.1.0', around(value))).then(
+          (spec) => tagsOf(spec),
+          () => 'fails',
+        );
+        read.set(outcome, (read.get(outcome) ?? 0) + 1);
+      }
+      lines.push(`${place}: ${[...read].map(([outcome, count]) => `${outcome} x${count}`).join(', ')}`);
+    }
+    expect(lines.join('\n')).toMatchInlineSnapshot(`
+      "the \`type\` beside the \`$ref\`: Owner x12
+      the \`nullable\` beside the \`$ref\` and a \`type\`: Owner | null x10, Owner x2
+      the \`allOf\` beside the \`$ref\`: fails x9, Tag[] | null x3
+      a member of the \`allOf\` beside the \`$ref\`: Tag[] | null x9, fails x2, Tag[] x1
+      a member of a wrapper beside the \`$ref\`: Tag[] | null x9, fails x2, Tag[] x1"
+    `);
+  });
+});
