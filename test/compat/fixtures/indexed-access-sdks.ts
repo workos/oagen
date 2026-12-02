@@ -35,6 +35,12 @@ export interface Row {
   unseen?: string;
   /** The one key the type parameter can stand for, as a literal (`'created'`). */
   single?: string;
+  /**
+   * What the twin reports, where that is not what the row reports: the type
+   * checker resolves a generic around the access for the literal key, and the
+   * walk does not read that generic.
+   */
+  literal?: string[];
 }
 
 /** The same SDK with the literal key in place of the type parameter `K`. */
@@ -83,6 +89,7 @@ interface Shape {
   breaks: boolean;
   unseen?: string;
   single?: string;
+  literal?: string[];
   lines?: string[];
   /** Whether `Pet%` stays the same. The row then changes a type of its own. */
   samePet?: boolean;
@@ -100,6 +107,7 @@ const row = (name: string, shape: Shape): Row => ({
   lines: shape.lines ?? (shape.breaks && shape.unseen === undefined ? NAME : []),
   ...(shape.unseen === undefined ? {} : { unseen: shape.unseen }),
   ...(shape.single === undefined ? {} : { single: shape.single }),
+  ...(shape.literal === undefined ? {} : { literal: shape.literal }),
 });
 
 /** A row that is reported: the caller breaks. */
@@ -133,6 +141,10 @@ export const TYPE_ARGUMENT =
   'the type parameter is an argument of a generic the SDK declares, and a generic written with a local name is read without its arguments';
 export const NUMBER_NAME =
   "an alias records a member by the type checker's name, which is the same for the string `'404'` and the number `404`";
+export const RESOLVED_FOR_A_LITERAL_KEY =
+  'the type checker resolves the generic around the access once the key is known, and the walk reads only `NonNullable`, `Exclude` of `null` or `undefined`, and `Awaited`';
+export const CAN_HAVE_A_THEN =
+  'the snapshot does not show that the member has no `then`, so what `Awaited` of it comes to is not known';
 export const SHADOWED =
   'the text of the method lists the name as one of its own (a type parameter), so the name is not read as the type the snapshot declares';
 
@@ -888,6 +900,213 @@ export interface Events% { created: Report% }
   }),
 ];
 
+/** A `Tombstone%` that has a `name` as well, so that `Pick<Events%[K], 'name'>` is a type. */
+const NAMED_EVENTS = (member = 'created: Pet%'): string =>
+  `export interface Tombstone% { id: string; name: string }\nexport interface Events% { ${member}; removed: Tombstone% }\n`;
+
+/**
+ * A generic around the access: how it is written around a type, how a caller
+ * reads `name` off a value `v` of it, and what becomes of the row.
+ * `reported`: the caller breaks and the line is there. `compiles`: the
+ * generic hands out no `name` that the edit takes away. `resolved`: the type
+ * checker resolves it for a literal key only, and the walk does not read it.
+ */
+const WRAPPERS: [
+  name: string,
+  write: (type: string) => string,
+  read: string,
+  fate: 'reported' | 'compiles' | 'resolved',
+][] = [
+  ['NonNullable<T>', (type) => `NonNullable<${type}>`, 'v.name.length;', 'reported'],
+  ['Awaited<T>', (type) => `Awaited<${type}>`, 'v.name.length;', 'reported'],
+  ['Exclude<T, undefined>', (type) => `Exclude<${type}, undefined>`, 'v.name.length;', 'reported'],
+  ['Exclude<T, null | undefined>', (type) => `Exclude<${type}, null | undefined>`, 'v.name.length;', 'reported'],
+  ['NonNullable<Awaited<T>>', (type) => `NonNullable<Awaited<${type}>>`, 'v.name.length;', 'reported'],
+  ['Awaited<NonNullable<T>>', (type) => `Awaited<NonNullable<${type}>>`, 'v.name.length;', 'reported'],
+  ['Promise<Awaited<T>>', (type) => `Promise<Awaited<${type}>>`, '(await v).name.length;', 'reported'],
+  ['NonNullable<T>[]', (type) => `NonNullable<${type}>[]`, 'v[0]!.name.length;', 'reported'],
+  ['Readonly<T>', (type) => `Readonly<${type}>`, 'v.name.length;', 'reported'],
+  ["Pick<T, 'name'>", (type) => `Pick<${type}, 'name'>`, 'v.name.length;', 'reported'],
+  ['ReadonlyArray<T>', (type) => `ReadonlyArray<${type}>`, 'v[0]!.name.length;', 'reported'],
+  ['Required<T>', (type) => `Required<${type}>`, 'v.name.length;', 'compiles'],
+  ['Partial<T>', (type) => `Partial<${type}>`, 'v.name?.length;', 'compiles'],
+  ["Omit<T, 'name'>", (type) => `Omit<${type}, 'name'>`, 'v.id.length;', 'compiles'],
+  ['Extract<T, Pet>', (type) => `Extract<${type}, Pet%>`, 'v.name.length;', 'resolved'],
+];
+
+/** A position of the generic: the member of the client, and how a caller gets the value `v`. */
+const WRAPPED_AT: [name: string, client: (text: string) => string, caller: (read: string) => string][] = [
+  [
+    'returned',
+    (text) => `get<K extends keyof Events%>(event: K): ${text};`,
+    (read) => `const v = client.get('created'); ${read}`,
+  ],
+  [
+    'returned in a promise',
+    (text) => `get<K extends keyof Events%>(event: K): Promise<${text}>;`,
+    (read) => `const v = await client.get('created'); ${read}`,
+  ],
+  [
+    "a listener's payload",
+    (text) => `on<K extends keyof Events%>(event: K, listener: (payload: ${text}) => void): void;`,
+    (read) => `client.on('created', async (v) => { ${read} });`,
+  ],
+];
+
+/** One row for a generic around the access at one position, over one member of the events. */
+const wrapped = (
+  name: string,
+  write: (type: string) => string,
+  read: string,
+  fate: 'reported' | 'compiles' | 'resolved',
+  at: (typeof WRAPPED_AT)[number],
+  member?: string,
+): Row =>
+  row(name, {
+    types: NAMED_EVENTS(member),
+    client: at[1](write('Events%[K]')),
+    caller: at[2](read),
+    breaks: fate !== 'compiles',
+    single: KEY,
+    ...(fate === 'resolved' ? { unseen: RESOLVED_FOR_A_LITERAL_KEY, literal: NAME } : {}),
+  });
+
+/** A generic around the access that the type checker resolves once the key is known, and its neighbors. */
+const WRAPPED: Row[] = [
+  ...WRAPPERS.flatMap(([name, write, read, fate]) =>
+    WRAPPED_AT.map((at) => wrapped(`${name} around the access, ${at[0]}`, write, read, fate, at)),
+  ),
+  // The generics the walk resolves, over members they take something out of.
+  wrapped(
+    'NonNullable<T> over an optional member',
+    (type) => `NonNullable<${type}>`,
+    'v.name.length;',
+    'reported',
+    WRAPPED_AT[0],
+    'created?: Pet%',
+  ),
+  wrapped(
+    'NonNullable<T> over a member that is the type or null',
+    (type) => `NonNullable<${type}>`,
+    'v.name.length;',
+    'reported',
+    WRAPPED_AT[0],
+    'created: Pet% | null',
+  ),
+  wrapped(
+    'NonNullable<T> over a member that is a promise',
+    (type) => `NonNullable<${type}>`,
+    '(await v).name.length;',
+    'reported',
+    WRAPPED_AT[0],
+    'created: Promise<Pet%>',
+  ),
+  wrapped(
+    'Awaited<T> over an optional member',
+    (type) => `Awaited<${type}>`,
+    'v?.name.length;',
+    'reported',
+    WRAPPED_AT[0],
+    'created?: Pet%',
+  ),
+  wrapped(
+    'Awaited<T> over a member that is the type or null',
+    (type) => `Awaited<${type}>`,
+    'v?.name.length;',
+    'reported',
+    WRAPPED_AT[0],
+    'created: Pet% | null',
+  ),
+  wrapped(
+    'Awaited<T> over a member that is a promise',
+    (type) => `Awaited<${type}>`,
+    'v.name.length;',
+    'reported',
+    WRAPPED_AT[0],
+    'created: Promise<Pet%>',
+  ),
+  wrapped(
+    'Awaited<T> over a member that is a promise of a promise or null',
+    (type) => `Awaited<${type}>`,
+    'v?.name.length;',
+    'reported',
+    WRAPPED_AT[0],
+    'created: Promise<Promise<Pet%> | null>',
+  ),
+  wrapped(
+    'NonNullable<Awaited<T>> over a member that is a promise or undefined',
+    (type) => `NonNullable<Awaited<${type}>>`,
+    'v.name.length;',
+    'reported',
+    WRAPPED_AT[0],
+    'created: Promise<Pet%> | undefined',
+  ),
+  wrapped(
+    "Omit<NonNullable<T>, 'id'> over an optional member",
+    (type) => `Omit<NonNullable<${type}>, 'id'>`,
+    'v.name.length;',
+    'reported',
+    WRAPPED_AT[0],
+    'created?: Pet%',
+  ),
+  reported("NonNullable<T> over a member that is the SDK's alias of the type or null", {
+    types: `export type MaybePet% = Pet% | null;\n${NAMED_EVENTS('created: MaybePet%')}`,
+    client: WRAPPED_AT[0][1]('NonNullable<Events%[K]>'),
+    caller: WRAPPED_AT[0][2]('v.name.length;'),
+    single: KEY,
+  }),
+  reported('Awaited<T> over a member that is a promise or a type a reader tells from it', {
+    types: `${TOMBSTONE}export interface Events% { created: Promise<Pet%> | Tombstone%; removed: Tombstone% }\n`,
+    client: WRAPPED_AT[0][1]('Awaited<Events%[K]>'),
+    caller: WRAPPED_AT[0][2]("if ('name' in v) v.name.length;"),
+    single: KEY,
+  }),
+  reported("Awaited<T> over a member that is the SDK's generic with no then", {
+    types: `export interface Page%<T> { data: T[] }\n${NAMED_EVENTS('created: Page%<Pet%>')}`,
+    client: WRAPPED_AT[0][1]('Awaited<Events%[K]>'),
+    caller: WRAPPED_AT[0][2]('v.data[0]!.name.length;'),
+    single: KEY,
+  }),
+  // A member with a `then` settles to what that method hands on, and not to itself.
+  silent('Awaited<T> over a member with a then, which settles to another type', {
+    types: `${TOMBSTONE}export interface Later% { pet: Pet%; then(onfulfilled: (value: Tombstone%) => void): void }
+export interface Events% { created: Later%; removed: Tombstone% }
+`,
+    client: WRAPPED_AT[0][1]('Awaited<Events%[K]>'),
+    caller: WRAPPED_AT[0][2]('v.id.length;'),
+    single: KEY,
+  }),
+  reported('the same member with no Awaited: the member itself is handed out', {
+    types: `${TOMBSTONE}export interface Later% { pet: Pet%; then(onfulfilled: (value: Tombstone%) => void): void }
+export interface Events% { created: Later%; removed: Tombstone% }
+`,
+    client: WRAPPED_AT[0][1]('Events%[K]'),
+    caller: WRAPPED_AT[0][2]('v.pet.name.length;'),
+    single: KEY,
+  }),
+  missed('Awaited<T> over a member that is an alias of a promise', CAN_HAVE_A_THEN, {
+    types: `export type Later% = Promise<Pet%>;\n${NAMED_EVENTS('created: Later%')}`,
+    client: WRAPPED_AT[0][1]('Awaited<Events%[K]>'),
+    caller: WRAPPED_AT[0][2]('v.name.length;'),
+    single: KEY,
+    literal: NAME,
+  }),
+  missed('Awaited<T> over a member that is an intersection', CAN_HAVE_A_THEN, {
+    types: `${TAGGED}${NAMED_EVENTS('created: Pet% & Tagged%')}`,
+    client: WRAPPED_AT[0][1]('Awaited<Events%[K]>'),
+    caller: WRAPPED_AT[0][2]('v.name.length;'),
+    single: KEY,
+    literal: NAME,
+  }),
+  missed('Exclude<T, string>, of a type and not of null or undefined', RESOLVED_FOR_A_LITERAL_KEY, {
+    types: NAMED_EVENTS('created: Pet% | string'),
+    client: WRAPPED_AT[0][1]('Exclude<Events%[K], string>'),
+    caller: WRAPPED_AT[0][2]('v.name.length;'),
+    single: KEY,
+    literal: NAME,
+  }),
+];
+
 export const ROWS: Row[] = [
   ...ISSUE,
   ...CONTROLS,
@@ -895,6 +1114,7 @@ export const ROWS: Row[] = [
   ...INDEXED_TYPES,
   ...MEMBERS,
   ...POSITIONS,
+  ...WRAPPED,
   ...OTHER_EDITS,
 ];
 
@@ -923,6 +1143,10 @@ export const WRITTEN: [name: string, write: (type: string) => string][] = [
   ['T', (type) => type],
   ['T | null', (type) => `${type} | null`],
   ['T | undefined', (type) => `${type} | undefined`],
+  ['NonNullable<T>', (type) => `NonNullable<${type}>`],
+  ['Awaited<T>', (type) => `Awaited<${type}>`],
+  ['Exclude<T, undefined>', (type) => `Exclude<${type}, undefined>`],
+  ['NonNullable<Awaited<T>>', (type) => `NonNullable<Awaited<${type}>>`],
   ['T | Partial<T>', (type) => `${type} | Partial<${type}>`],
   ['T & { name: string }', (type) => `${type} & { name: string }`],
   ['T & { name?: string }', (type) => `${type} & { name?: string }`],
