@@ -10541,15 +10541,20 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
   // its own `properties` are read as a member — or, with none, that of the
   // one typing member the `allOf` is read as under members that only
   // annotate or limit it (`allOfReadAsMember`, as the type builder reads
-  // the same `allOf` inline), is the catch-all field `extractModel` gives
-  // the same schema written plain: one reading for every spelling of a map
-  // component beside an annotating layer (#679). A `$ref` member's stays
-  // on the component it names, as its fields do under a merge, and a merge
-  // of several typing members carries none, as before.
-  const member = allOfReadAsMember(schema);
-  const catchAll =
-    catchAllFieldOf(schema, name, schemas) ??
-    (member && !member.$ref ? catchAllFieldOf(member, name, schemas) : undefined);
+  // the same `allOf` inline), followed through wrappers that nest, is the
+  // catch-all field `extractModel` gives the same schema written plain:
+  // one reading for every spelling of a map component beside an
+  // annotating layer (#679). A `$ref` member's stays on the component it
+  // names, as its fields do under a merge, and a merge of several typing
+  // members carries none, as before.
+  let catchAll = catchAllFieldOf(schema, name, schemas);
+  for (
+    let member = allOfReadAsMember(schema);
+    member && !member.$ref && !catchAll;
+    member = allOfReadAsMember(member)
+  ) {
+    catchAll = catchAllFieldOf(member, name, schemas);
+  }
   if (catchAll) fields.push(catchAll);
 
   // The text, link, flag and extensions are the wrapper layer's: the

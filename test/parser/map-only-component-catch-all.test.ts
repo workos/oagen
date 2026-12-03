@@ -97,6 +97,12 @@ describe.each(VERSIONS)(
         'wrapped in an `allOf` beside an annotating member',
         { allOf: [{ type: 'object', additionalProperties: ref('Key') }, { description: 'Keys by id.' }] },
       ],
+      [
+        'wrapped in an `allOf` inside an `allOf`, beside an annotating member',
+        {
+          allOf: [{ allOf: [{ type: 'object', additionalProperties: ref('Key') }] }, { description: 'Keys by id.' }],
+        },
+      ],
     ];
 
     it.each(spellings)('is the model of its catch-all field: %s', async (_label, KeyMap) => {
