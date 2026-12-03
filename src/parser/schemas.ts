@@ -6901,30 +6901,8 @@ function extractModel(name: string, schema: SchemaObject, schemas?: Record<strin
     ),
   );
 
-  // When additionalProperties is an object schema alongside properties,
-  // surface it as a catch-all map field so emitters can generate Map<string, T>.
-  // `additionalProperties: false` allows none and gives no such field, and
-  // `true` and `{}` say nothing of the values and give none either. A `$ref`
-  // there is read as the schema it names (`namedSchema`), which decides as
-  // the same schema written in its place does: none for a `$ref` to `false`
-  // (#746), to `true` or to `{}` (#767: the `$ref` is an object with a key,
-  // so each gave `additionalProperties: map<unknown>`), and for a `$ref` to
-  // any schema with a keyword the field, its values typed by the reference.
-  // A keyword beside the `$ref` makes it such a schema where the document
-  // reads it, in OAS 3.1 (`namedSchema`): the field stays.
-  const named = namedSchema(schema.additionalProperties, schemas);
-  if (named && typeof named === 'object' && schema.properties) {
-    const apKeys = Object.keys(named);
-    if (apKeys.length > 0) {
-      const valueType = schemaToTypeRef(schema.additionalProperties as SchemaObject, 'additionalProperties', name);
-      fields.push({
-        name: 'additionalProperties',
-        type: { kind: 'map', valueType },
-        required: false,
-        description: 'Additional properties not captured by named fields',
-      });
-    }
-  }
+  const catchAll = catchAllFieldOf(schema, name, schemas);
+  if (catchAll) fields.push(catchAll);
 
   // A named union keeps its variants and discriminator beside the merged
   // fields, the way the same schema written inline keeps them on its union
@@ -10559,6 +10537,21 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
     buildFieldFromSchema(entry.name, declaredComponentProperty(entry), name, requiredSet, schemas, siblings),
   );
 
+  // The component's own `additionalProperties` — beside its `allOf`, as
+  // its own `properties` are read as a member — or, with none, that of the
+  // one typing member the `allOf` is read as under members that only
+  // annotate or limit it (`allOfReadAsMember`, as the type builder reads
+  // the same `allOf` inline), is the catch-all field `extractModel` gives
+  // the same schema written plain: one reading for every spelling of a map
+  // component beside an annotating layer (#679). A `$ref` member's stays
+  // on the component it names, as its fields do under a merge, and a merge
+  // of several typing members carries none, as before.
+  const member = allOfReadAsMember(schema);
+  const catchAll =
+    catchAllFieldOf(schema, name, schemas) ??
+    (member && !member.$ref ? catchAllFieldOf(member, name, schemas) : undefined);
+  if (catchAll) fields.push(catchAll);
+
   // The text, link, flag and extensions are the wrapper layer's: the
   // component's own, with an annotating member's — one that declares no
   // type — where it declares none (`allOfWrapperLayer`), as the merged
@@ -10586,6 +10579,40 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
   // unchanged (`provenanceOf`), as the model of the same `allOf` written
   // inline names them (`buildMergedModel`; #755).
   return withProvenance(model, provenanceOf(reading.ledger, reading));
+}
+
+/**
+ * The catch-all map field a component's `additionalProperties` object
+ * schema is surfaced as, so emitters can generate Map<string, T> — the
+ * last of the model's fields, beside the named properties, or the whole
+ * model of a component that declares none (`Keys: { type: object,
+ * additionalProperties: { $ref: Key } }` is `Keys { additionalProperties:
+ * map<Key> }`; such a component was a model with no fields, and its values
+ * were lost) — or `undefined` when the schema gives none.
+ * `additionalProperties: false` allows none and gives no such field, and
+ * `true` and `{}` say nothing of the values and give none either. A `$ref`
+ * there is read as the schema it names (`namedSchema`), which decides as
+ * the same schema written in its place does: none for a `$ref` to `false`
+ * (#746), to `true` or to `{}` (#767: the `$ref` is an object with a key,
+ * so each gave `additionalProperties: map<unknown>`), and for a `$ref` to
+ * any schema with a keyword the field, its values typed by the reference.
+ * A keyword beside the `$ref` makes it such a schema where the document
+ * reads it, in OAS 3.1 (`namedSchema`): the field stays.
+ */
+function catchAllFieldOf(
+  schema: SchemaObject,
+  name: string,
+  schemas: Record<string, SchemaObject> | undefined,
+): Field | undefined {
+  const named = namedSchema(schema.additionalProperties, schemas);
+  if (!named || typeof named !== 'object' || Object.keys(named).length === 0) return undefined;
+  const valueType = schemaToTypeRef(schema.additionalProperties as SchemaObject, 'additionalProperties', name);
+  return {
+    name: 'additionalProperties',
+    type: { kind: 'map', valueType },
+    required: false,
+    description: 'Additional properties not captured by named fields',
+  };
 }
 
 /**
