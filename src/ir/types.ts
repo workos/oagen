@@ -1495,6 +1495,17 @@ export interface Model {
    * model and renames nothing (#441).
    */
   deprecated?: boolean;
+  /**
+   * The model's fields. A component's `additionalProperties` schema, when it
+   * declares values (an object with a keyword; not `true`, `{}` or `false`),
+   * is the last field, named `additionalProperties` and typed `map`: a
+   * catch-all beside the named properties, or the whole model of a component
+   * that declares no `properties` (`Keys: { type: object,
+   * additionalProperties: { $ref: Key } }` is `Keys { additionalProperties:
+   * map<Key> }`; a `$ref` to such a component stays a reference to the
+   * model). An emitter reads that field as the keys no named field claims,
+   * never as a property named `additionalProperties` on the wire.
+   */
   fields: Field[];
   /**
    * The components the `allOf` a model is built from names, one `{ kind:
