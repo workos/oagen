@@ -23,6 +23,10 @@ export async function generateCommand(opts: {
    * reachable shared models are emitted; the rest of the SDK tree is left intact.
    */
   services?: string | string[];
+  /** From `--public-client`: generate the public-client surface only. */
+  publicClient?: boolean;
+  /** Config `publicClientOmitFields`: request fields a public client never sends. */
+  publicClientOmitFields?: string[];
   operationIdTransform?: (id: string) => string;
   schemaNameTransform?: SchemaNameTransform;
   transformSpec?: (spec: OpenApiDocument) => OpenApiDocument;
@@ -83,6 +87,8 @@ export async function generateCommand(opts: {
     emitterOptions: opts.emitterOptions,
     noPrune: opts.prune === false,
     services: services && services.length > 0 ? services : undefined,
+    publicClient: opts.publicClient === true,
+    publicClientOmitFields: opts.publicClientOmitFields,
   });
 
   if (opts.dryRun) {

@@ -16,6 +16,7 @@ oagen generate --spec openapi.yml --lang node --output ./sdk --namespace Acme
 | `--lang <language>`    | Yes      |                         | Target language — must have a registered emitter (via `oagen.config.ts`)                                                                                                                                 |
 | `--output <dir>`       | Yes      |                         | Directory to write generated files into                                                                                                                                                                  |
 | `--namespace <name>`   | No       | Spec's `info.title`     | SDK namespace in PascalCase — used directly for code identifiers (e.g., `Acme::Client`) and converted to `snake_case` for file paths (e.g., `lib/acme/`). Use PascalCase with the exact casing you want. |
+| `--public-client`      | No       | off                     | Generate only the operations marked `x-public-client: true`, with the request fields named in `publicClientOmitFields` removed. See [`--public-client`](./advanced/public-client.md).                    |
 | `--dry-run`            | No       | `false`                 | Print the list of file paths that would be generated, without writing anything to disk                                                                                                                   |
 | `--api-surface <path>` | No       |                         | Path to baseline API surface JSON for compat overlay                                                                                                                                                     |
 | `--target <dir>`       | No       |                         | Target directory for live SDK integration — generated files are merged into this directory instead of `--output`                                                                                         |
@@ -376,6 +377,8 @@ oagen resolve --spec openapi.yml --format json
 | `--format <format>` | No       | `table`                 | Output format: `table` (markdown) or `json`.     |
 
 When `oagen.config.ts` defines `operationHints` and/or `mountRules`, they are applied automatically. The table format flags operations that have no hint and are resolved purely by algorithm.
+
+Add `--public-client` to resolve only the operations `generate --public-client` would write.
 
 ## `--config <path>`
 
