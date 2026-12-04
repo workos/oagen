@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.0](https://github.com/workos/oagen/compare/v0.37.0...v0.38.0) (2026-12-04)
+
+
+### Features
+
+* **generate:** add --public-client to generate the public-client surface ([#804](https://github.com/workos/oagen/issues/804)) ([76c1cc8](https://github.com/workos/oagen/commit/76c1cc8907a104a8d200ddf843dbab4442f08858))
+
 ## [0.37.0](https://github.com/workos/oagen/compare/v0.36.0...v0.37.0) (2026-12-03)
 
 
