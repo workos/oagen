@@ -61,6 +61,12 @@ function cleanGeneratedFiles(dir: string): void {
 
 export async function runOverlayRetryLoop(opts: {
   baseline: ApiSurface;
+  /**
+   * The spec the compat scope reads: the IR the emitter wrote the SDK in
+   * `outputDir` from. For a public-client SDK, it is the narrowed surface
+   * (`toPublicClientSurface`), not the spec `generate` read. The retry
+   * regenerates from it only when `generateFrom` is absent.
+   */
   parsedSpec: ApiSpec;
   outputDir: string;
   lang: string;
@@ -71,6 +77,12 @@ export async function runOverlayRetryLoop(opts: {
   // another one: without `mountRules` and `operationHints` it wrote a `Pets`
   // service with `list_pets` beside the `Animals` service with `list_all`
   // that `generate` writes (#567).
+  /**
+   * The hints the compat scope resolves the operations with. For a
+   * public-client SDK, they are the hints that `toPublicClientSurface`
+   * narrowed with the surface. The retry regenerates with them only when
+   * `generateFrom` is absent.
+   */
   operationHints?: Record<string, OperationHint>;
   mountRules?: Record<string, string>;
   operationNaming?: OperationNaming;
@@ -79,9 +91,24 @@ export async function runOverlayRetryLoop(opts: {
   /** Regenerate the public-client surface, as `generate --public-client` wrote it. */
   publicClient?: boolean;
   publicClientOmitFields?: string[];
+  /**
+   * The spec and the hints `generate` read when it wrote the SDK, if they
+   * are not `parsedSpec` and `operationHints`. `generate --public-client`
+   * reads the full spec and the hints of the config, and narrows them
+   * itself. Set both here for a public-client SDK. The retry then builds the
+   * overlay from this spec and regenerates from it, as `generate
+   * --api-surface` does. `generate` checks `modelHints` against the full
+   * spec, so a hint for a model of a dropped service passes (#809). If
+   * `generateFrom` is absent, the retry regenerates from `parsedSpec` and
+   * `operationHints`.
+   */
+  generateFrom?: { spec: ApiSpec; operationHints?: Record<string, OperationHint> };
   onRetry?: (attemptNumber: number, maxRetries: number, patchableCount: number) => void;
 }): Promise<OverlayRetryResult> {
   const { baseline, parsedSpec, outputDir, lang, maxRetries, namespace, onRetry } = opts;
+  // What `generate` read when it wrote the SDK. Unless the caller sets
+  // `generateFrom`, that is the spec and the hints of the compat scope.
+  const generateFrom = opts.generateFrom ?? { spec: parsedSpec, operationHints: opts.operationHints };
   // The compat scope reads the classes and methods the same settings resolve
   // the operations to, so each check compares the SDK `generate` wrote (#600),
   // and the overlay of the attempt, so a baseline method it keeps (the
@@ -97,7 +124,10 @@ export async function runOverlayRetryLoop(opts: {
   // Pass language-specific hints so property-to-class matching works correctly
   // (e.g., Ruby snake_case "api_keys" → PascalCase "ApiKeys").
   const extractor = getExtractor(lang);
-  let overlay = buildOverlayLookup(baseline, manifest, parsedSpec, extractor.hints);
+  // The overlay maps the models of the spec `generate` read, as `generate
+  // --api-surface` builds it. The compat check reads only its
+  // `methodByOperation`, which comes from the manifest and the baseline.
+  let overlay = buildOverlayLookup(baseline, manifest, generateFrom.spec, extractor.hints);
   let prevPreserved = -1;
   const patchedPerIteration: number[] = [];
 
@@ -154,12 +184,12 @@ export async function runOverlayRetryLoop(opts: {
     cleanGeneratedFiles(outputDir);
 
     const emitter = getEmitter(lang);
-    await generate(parsedSpec, emitter, {
-      namespace: namespace ?? parsedSpec.name,
+    await generate(generateFrom.spec, emitter, {
+      namespace: namespace ?? generateFrom.spec.name,
       outputDir,
       overlayLookup: overlay,
       apiSurface: baseline,
-      operationHints: opts.operationHints,
+      operationHints: generateFrom.operationHints,
       mountRules: opts.mountRules,
       operationNaming: opts.operationNaming,
       modelHints: opts.modelHints,

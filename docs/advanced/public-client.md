@@ -58,7 +58,7 @@ A request-body model that a response also uses keeps its fields there: the reque
 3. Emitters run as usual over the narrowed spec. `EmitterContext.publicClient` is `true`, for an emitter that wants to adjust what it says about credentials.
 4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory. The guard reads the manifest on its own, so `--no-prune` does not skip it; a directory that holds generated files but no manifest is not checked, so start a public SDK from an empty directory or one with a manifest.
 
-`oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks, and its retry regenerates with `--public-client`, so a patched SDK stays public.
+`oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks. Its retry gives `generate` the full spec and the hints of the config with `--public-client` set, as `oagen generate --public-client` gets them. A patched SDK thus stays public, and a `modelHints` entry can place a model on a service the surface drops.
 
 `oagen resolve --public-client` prints the narrowed operation table, so the surface can be reviewed before an SDK is generated.
 
