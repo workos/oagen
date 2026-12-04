@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { execFile } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // The smoke step finds nothing here: these tests are about the compat retry.
 vi.mock('node:child_process', async (importOriginal) => ({
@@ -315,10 +317,24 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
   // (marked) and `POST /auth/token` (through the marked variant `CodeGrant`,
   // which the response also uses), and drops the two `Admin` operations.
   const sinkDoc =
-    (opts: { marked?: boolean; reversed?: boolean } = {}) =>
+    (opts: { marked?: boolean; reversed?: boolean; tokenBody?: 'component' | 'nullable' | 'two media types' } = {}) =>
     (openapi: string) => {
+      const oas31 = openapi.startsWith('3.1');
       const grantType = (value: string) =>
-        openapi.startsWith('3.1') ? { type: 'string', const: value } : { type: 'string', enum: [value] };
+        oas31 ? { type: 'string', const: value } : { type: 'string', enum: [value] };
+      const grants = [ref('PasswordGrant'), ref('CodeGrant')];
+      // The four ways the test documents write the body of `POST /auth/token`.
+      const tokenBody = {
+        inline: json({ oneOf: grants }),
+        component: json(ref('Grant')),
+        nullable: json(oas31 ? { oneOf: [...grants, { type: 'null' }] } : { nullable: true, oneOf: grants }),
+        'two media types': {
+          content: {
+            'application/json': { schema: { oneOf: grants } },
+            'application/x-www-form-urlencoded': { schema: { oneOf: grants } },
+          },
+        },
+      }[opts.tokenBody ?? 'inline'];
       const paths = {
         '/admin/owners': {
           get: { operationId: 'AdminController_listOwners', tags: ['Admin'], responses: list('Owner') },
@@ -342,8 +358,9 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
           post: {
             operationId: 'AuthController_authenticate',
             tags: ['Auth'],
-            requestBody: json({ oneOf: [ref('PasswordGrant'), ref('CodeGrant')] }),
-            responses: ok(ref('CodeGrant')),
+            requestBody: tokenBody,
+            // The response uses the body too, so the surface copies it.
+            responses: ok(ref(opts.tokenBody === 'component' ? 'Grant' : 'CodeGrant')),
           },
         },
         '/auth/device': {
@@ -369,6 +386,7 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
           { grant_type: grantType('authorization_code'), client_id: str, client_secret: str, code: str },
           { required: ['grant_type', 'client_id', 'code'], 'x-public-client': true },
         ),
+        ...(opts.tokenBody === 'component' ? { Grant: { oneOf: grants } } : {}),
       };
       const reverse = <T>(value: Record<string, T>) => Object.fromEntries(Object.entries(value).reverse());
       return {
@@ -522,6 +540,18 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       [
         'every setting, without publicClientOmitFields',
         { doc: sinkDoc(), config: { ...sinkConfig({ Owner: 'Admin' }), publicClientOmitFields: undefined } },
+      ],
+      [
+        'the token body is a $ref to a union component that a response uses',
+        { doc: sinkDoc({ tokenBody: 'component' }), config: sinkConfig({ Owner: 'Admin' }) },
+      ],
+      [
+        'the token body is nullable',
+        { doc: sinkDoc({ tokenBody: 'nullable' }), config: sinkConfig({ Owner: 'Admin' }) },
+      ],
+      [
+        'the token body has two media types',
+        { doc: sinkDoc({ tokenBody: 'two media types' }), config: sinkConfig({ Owner: 'Admin' }) },
       ],
       [
         'the mark comes from transformSpec',
@@ -704,5 +734,109 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       expect(log).toContain('  [symbol_removed] breaking: Pet — Symbol "Pet" was removed');
       expect(Object.keys(outcome.verified)).toEqual(['.oagen-manifest.json', 'Pets.ts', 'client.ts']);
     });
+
+    it('exits 0 through the CLI, with the emitter and the config of the issue', async () => {
+      // The config registers the emitter of the issue, an extractor that
+      // reads the file names back, and a smoke runner that finds nothing.
+      const src = fileURLToPath(new URL('../../src', import.meta.url));
+      const config = join(tmp, 'oagen.config.mjs');
+      const smoke = join(tmp, 'smoke.js');
+      writeFileSync(smoke, 'process.exit(0);\n');
+      writeFileSync(
+        config,
+        `import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { nodeHints } from ${JSON.stringify(join(src, 'compat/language-hints.ts'))};
+
+const names = (dir) =>
+  existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => f.slice(0, -3)) : [];
+const byName = (list, entry) => Object.fromEntries(list.map((name) => [name, entry(name)]));
+
+export default {
+  emitters: [
+    {
+      fileHeader: () => '// This file is auto-generated by oagen. Do not edit.',
+      generateClient: () => [],
+      generateEnums: () => [],
+      generateErrors: () => [],
+      generateModels: (models) => models.map(({ name }) => ({ content: name, path: \`models/\${name}.ts\` })),
+      generateResources: (services) => services.map(({ name }) => ({ content: name, path: \`\${name}.ts\` })),
+      generateTests: () => [],
+      language: 'pets',
+    },
+  ],
+  extractors: [
+    {
+      language: 'pets',
+      hints: nodeHints,
+      extract: async (sdk) => ({
+        language: 'pets',
+        extractedFrom: sdk,
+        extractedAt: '2026-01-01T00:00:00Z',
+        classes: byName(names(sdk), (name) => ({ name, methods: {}, properties: {}, constructorParams: [] })),
+        interfaces: byName(names(join(sdk, 'models')), (name) => ({ name, fields: {}, extends: [] })),
+        typeAliases: {},
+        enums: {},
+        exports: {},
+      }),
+      extractSnapshot: async () => {
+        throw new Error('not used');
+      },
+    },
+  ],
+  smokeRunners: { pets: ${JSON.stringify(smoke)} },
+  modelHints: { Owner: 'Admin' },
+};
+`,
+      );
+      const cli = (...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
+        new Promise((done) => {
+          execFile(
+            'node',
+            ['--import', 'tsx', join(src, 'cli/index.ts'), ...args, '--config', config, '--lang', 'pets'],
+            { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
+            (error, stdout, stderr) =>
+              done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
+          );
+        });
+      const spec = join(tmp, 'repro.json');
+      writeFileSync(spec, JSON.stringify(issueDoc(openapi)));
+      const sdk = join(tmp, 'sdk');
+      const sources = () => Object.keys(readTree(sdk)).filter((path) => path.endsWith('.ts'));
+
+      const generated = await cli('generate', '--spec', spec, '--output', sdk, '--public-client');
+      expect(generated).toMatchObject({ code: 0, stderr: '' });
+      expect(sources()).toEqual(['Pets.ts', 'models/Pet.ts']);
+
+      // The baseline is the SDK as generated. Then the SDK loses `Pet`.
+      const apiSurface = join(tmp, 'baseline.json');
+      writeFileSync(
+        apiSurface,
+        JSON.stringify({
+          language: 'pets',
+          extractedFrom: sdk,
+          extractedAt: '2026-01-01T00:00:00Z',
+          classes: { Pets: { name: 'Pets', methods: {}, properties: {}, constructorParams: [] } },
+          interfaces: { Pet: { name: 'Pet', fields: {}, extends: [] } },
+          typeAliases: {},
+          enums: {},
+          exports: {},
+        }),
+      );
+      rmSync(join(sdk, 'models/Pet.ts'));
+      const rawResults = join(tmp, 'raw.json');
+      writeFileSync(rawResults, '[]');
+
+      const files = ['--spec', spec, '--output', sdk, '--api-surface', apiSurface, '--raw-results', rawResults];
+      const verified = await cli('verify', ...files, '--public-client');
+      // Before: exit 1, `ConfigError: modelHints: unknown service "Admin" for
+      // model "Owner"` on stderr, and no generated file left.
+      expect(verified.stderr).toBe('');
+      expect(verified.code).toBe(0);
+      expect(verified.stdout).toContain('Retry 1/3: patching 1 violation(s)...');
+      expect(verified.stdout).toContain('Compat: converged after 1 retry iteration(s)');
+      expect(verified.stdout).toContain('Verify: all checks passed');
+      expect(sources()).toEqual(['Pets.ts', 'models/Pet.ts']);
+    }, 60_000);
   });
 });
