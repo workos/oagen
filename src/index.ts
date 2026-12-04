@@ -89,6 +89,10 @@ export {
   findResolvedMethodCollisions,
 } from './ir/operation-hints.js';
 
+// Public-client surface
+export type { PublicClientOptions, PublicClientSurface } from './ir/public-client.js';
+export { PUBLIC_CLIENT_EXTENSION, isPublicClient, toPublicClientSurface } from './ir/public-client.js';
+
 // SDK Behavior IR
 export type {
   SdkBehavior,

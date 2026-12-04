@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = resolve(__dirname, '../fixtures');
 const MINIMAL_SPEC = resolve(FIXTURES, 'minimal.yml');
+const PUBLIC_SPEC = resolve(FIXTURES, 'public-client.yml');
+const PUBLIC_SHARED_SPEC = resolve(FIXTURES, 'public-client-shared.yml');
 
 // Mock child_process.execFileSync to avoid launching real smoke scripts
 vi.mock('node:child_process', () => ({
@@ -567,6 +569,89 @@ describe('verifyCommand', () => {
     expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Retry 1/3'));
     expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('converged after 1 retry'));
     expect(mockGenerate).toHaveBeenCalledTimes(1);
+  });
+
+  it('regenerates with --public-client on retry', async () => {
+    const surfacePath = resolve(tmpDir, 'surface.json');
+    writeFileSync(surfacePath, JSON.stringify(makeSurface()));
+    const rawPath = resolve(tmpDir, 'raw.json');
+    writeFileSync(rawPath, '[]');
+
+    const { execFileSync } = await import('node:child_process');
+    (execFileSync as ReturnType<typeof vi.fn>).mockImplementation(() => '');
+
+    mockExtract.mockResolvedValueOnce({ ...makeSurface(), interfaces: {} }).mockResolvedValue(makeSurface());
+
+    await verifyCommand({
+      spec: PUBLIC_SPEC,
+      lang: 'test-lang',
+      output: tmpDir,
+      apiSurface: surfacePath,
+      rawResults: rawPath,
+      maxRetries: 3,
+      publicClient: true,
+      publicClientOmitFields: ['client_secret'],
+    });
+
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+    expect(mockGenerate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ publicClient: true, publicClientOmitFields: ['client_secret'] }),
+    );
+    // The retry regenerates the narrowed surface, not the full spec.
+    const regenerated = mockGenerate.mock.calls[0][0] as { services: { operations: { path: string }[] }[] };
+    expect(regenerated.services.flatMap((s) => s.operations.map((o) => o.path)).sort()).toEqual([
+      '/auth/token',
+      '/sso/jwks',
+    ]);
+  });
+
+  it('keeps a wrapper whose target variant was copied through to the retry', async () => {
+    const surfacePath = resolve(tmpDir, 'surface.json');
+    writeFileSync(surfacePath, JSON.stringify(makeSurface()));
+    const rawPath = resolve(tmpDir, 'raw.json');
+    writeFileSync(rawPath, '[]');
+
+    const { execFileSync } = await import('node:child_process');
+    (execFileSync as ReturnType<typeof vi.fn>).mockImplementation(() => '');
+
+    mockExtract.mockResolvedValueOnce({ ...makeSurface(), interfaces: {} }).mockResolvedValue(makeSurface());
+
+    await verifyCommand({
+      spec: PUBLIC_SHARED_SPEC,
+      lang: 'test-lang',
+      output: tmpDir,
+      apiSurface: surfacePath,
+      rawResults: rawPath,
+      maxRetries: 3,
+      publicClient: true,
+      publicClientOmitFields: ['client_secret'],
+      operationHints: {
+        'POST /auth/token': {
+          split: [
+            {
+              name: 'authenticate_with_code',
+              targetVariant: 'CodeGrant',
+              inferFromClient: ['client_id', 'client_secret'],
+              exposedParams: ['code'],
+            },
+          ],
+        },
+      },
+    });
+
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+    const [regenerated, , options] = mockGenerate.mock.calls[0] as [
+      { models: { name: string }[] },
+      unknown,
+      { operationHints?: Record<string, { split?: { targetVariant: string }[] }> },
+    ];
+    // CodeGrant is also the response, so the request got a stripped copy and the wrapper follows it.
+    expect(regenerated.models.map((m) => m.name)).toContain('CodeGrantPublicClient');
+    expect(options.operationHints?.['POST /auth/token']?.split?.map((s) => s.targetVariant)).toEqual([
+      'CodeGrantPublicClient',
+    ]);
   });
 
   it('exits 1 after exhausting max retries without convergence', async () => {

@@ -366,7 +366,7 @@ function withdrawDerivedMapping(site: DiscriminatedUnionSite, source: DerivedMap
   for (const value of Object.keys(mapping)) delete mapping[value];
 }
 
-/** The map a model carries its `additionalProperties` values in: the last field named `additionalProperties` that is a map (`extractModel` pushes it after the named properties). */
+/** The map a model carries its `additionalProperties` values in: the last field named `additionalProperties` that is a map (`extractModel` pushes it after the named properties, or alone for a component that declares none). */
 function catchAllField(model: Model | undefined): MapType | undefined {
   for (let index = (model?.fields.length ?? 0) - 1; index >= 0; index--) {
     const field = model!.fields[index]!;
@@ -1161,9 +1161,10 @@ class PointerResolver {
             type = bare.valueType;
             break;
           }
-          // A model with named properties carries its `additionalProperties`
-          // as a catch-all map field (`extractModel`), the last of its fields
-          // so named; its values are that field's. `pointerSteps` admits no
+          // A model carries its `additionalProperties` as a catch-all map
+          // field (`extractModel`), the last of its fields so named — beside
+          // its named properties, or alone for a component that declares
+          // none; its values are that field's. `pointerSteps` admits no
           // pattern beside named properties.
           const model = bare.kind === 'model' ? this.modelsByName.get(bare.name) : undefined;
           const catchAll = keyword === 'additionalProperties' ? catchAllField(model) : undefined;

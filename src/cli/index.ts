@@ -54,6 +54,7 @@ let configCollapseErrorBodies: boolean | undefined;
 let configEmitterOptions: Record<string, Record<string, unknown>> | undefined;
 let configCompat: import('../compat/config.js').CompatConfig | undefined;
 let configDiff: import('../differ/types.js').DiffConfig | undefined;
+let configPublicClientOmitFields: string[] | undefined;
 try {
   const config = await loadConfig(explicitConfigPath);
   if (config) {
@@ -70,6 +71,7 @@ try {
     configFieldHints = config.fieldHints;
     configCollapseErrorBodies = config.collapseErrorBodies;
     configEmitterOptions = config.emitterOptions;
+    configPublicClientOmitFields = config.publicClientOmitFields;
     configCompat = config.compat;
     configDiff = config.diff;
   }
@@ -117,6 +119,7 @@ const generationSettings = (lang: string) => ({
   ...resolutionSettings,
   modelHints: configModelHints,
   emitterOptions: configEmitterOptions?.[lang],
+  publicClientOmitFields: configPublicClientOmitFields,
 });
 
 const program = new Command()
@@ -151,6 +154,10 @@ program
   .option('--no-compat-check', 'Skip compat overlay even if --api-surface is provided')
   .option('--no-prune', 'Skip deletion of stale files recorded in the previous .oagen-manifest.json')
   .option('--services <list>', 'Comma-separated post-mount service names to generate (default: all)')
+  .option(
+    '--public-client',
+    'Generate only the operations marked x-public-client: true, without the request fields a public client never sends',
+  )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
     if (!opts.spec) {
@@ -235,6 +242,10 @@ program
   .option('--compat-fail-on <level>', 'Fail threshold: none, breaking, or soft-risk')
   .option('--compat-baseline <path>', 'Path to baseline compatibility snapshot')
   .option('--compat-explain', 'Include provenance explanations in compat output')
+  .option(
+    '--public-client',
+    'Verify a public-client SDK: read the public surface of the spec, and regenerate with --public-client on retry',
+  )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
     // --spec is only required when we need to generate a baseline (no --raw-results
@@ -259,13 +270,23 @@ program
   .description('Resolve operation names from spec and output a review table')
   .option('--spec <path>', 'Path to OpenAPI spec file (or set OPENAPI_SPEC_PATH)')
   .option('--format <format>', 'Output format: table or json', 'table')
+  .option(
+    '--public-client',
+    'Resolve only the operations marked x-public-client: true, as generate --public-client would',
+  )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
     if (!opts.spec) {
       console.error('error: --spec <path> or OPENAPI_SPEC_PATH env var is required');
       process.exit(1);
     }
-    resolveCommand({ ...opts, ...parseSettings, docUrl: configDocUrl, ...resolutionSettings }).catch(handleError);
+    resolveCommand({
+      ...opts,
+      ...parseSettings,
+      docUrl: configDocUrl,
+      ...resolutionSettings,
+      publicClientOmitFields: configPublicClientOmitFields,
+    }).catch(handleError);
   });
 
 program

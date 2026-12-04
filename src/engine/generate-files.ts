@@ -30,6 +30,7 @@ export function buildEmitterContext(
     priorTargetManifestPaths?: Set<string>;
     scopedServices?: Set<string>;
     presentServiceKeys?: Set<string>;
+    publicClient?: boolean;
   },
 ): EmitterContext {
   const resolvedOperations = resolveOperations(
@@ -96,6 +97,7 @@ export function buildEmitterContext(
     presentServiceKeys: options.presentServiceKeys,
     scopedModelNames,
     scopedEnumNames,
+    publicClient: options.publicClient,
   };
 }
 
@@ -286,8 +288,11 @@ export function generateAllFiles(spec: ApiSpec, emitter: Emitter, ctx: EmitterCo
   // would still be force-included and emit orphaned converters/variants.
   // Webhooks are not a service, so no scope selects or excludes them: their
   // payload models are in surface in every run, exactly as in a full one.
+  // A public-client run also skips the blanket: the surface is the handful of
+  // operations a client without an API key may call, and every model with an
+  // `object` or `event` field would otherwise ride along.
   const referenced = collectReferencedNames(surfaceServices, spec.models, {
-    preserveAllDiscriminated: !scoped,
+    preserveAllDiscriminated: !scoped && !ctx.publicClient,
     webhooks: spec.webhooks,
   });
   const reachableModels = spec.models.filter((m) => referenced.models.has(m.name));
@@ -335,6 +340,8 @@ export function generateFiles(
     scopedServices?: Set<string>;
     /** Canonical keys of services already on disk (prior manifest); narrows the scoped aggregate surface. */
     presentServiceKeys?: Set<string>;
+    /** Public-client run: the spec is already narrowed; set on ctx and switch off the discriminated-model blanket. */
+    publicClient?: boolean;
   },
 ): { files: GeneratedFile[]; ctx: EmitterContext; header: string; operations?: OperationsMap } {
   const ctx = buildEmitterContext(spec, options);

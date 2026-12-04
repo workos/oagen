@@ -132,6 +132,15 @@ export interface OagenConfig {
    * language's option bag to that emitter.
    */
   emitterOptions?: Record<string, Record<string, unknown>>;
+  /**
+   * Wire names of request-body fields a public client must never send, for
+   * `generate --public-client` and `resolve --public-client`: `['client_secret']`
+   * for an OAuth-style API. They are removed from the kept operations' request
+   * bodies and from the hints' `inferFromClient`, so the public surface has no
+   * method that reads a secret from the client or sends one. See
+   * `docs/advanced/public-client.md`.
+   */
+  publicClientOmitFields?: string[];
 }
 
 const CONFIG_NAMES = ['oagen.config.ts', 'oagen.config.js', 'oagen.config.mjs'];
