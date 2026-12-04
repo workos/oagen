@@ -35,7 +35,46 @@ When an operation takes a `oneOf` request body and only some variants are public
 
 The parser keeps the key in `Operation.extensions` and `Model.extensions`. A consumer whose upstream spec cannot carry it yet can add it in `transformSpec`.
 
-The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper, in any of its media types. Every union keeps exactly the variants whose schema carries the mark: an unmarked object, a bare string or any other variant without a model is dropped. Each media type is narrowed by its own marks, so a form body that refers to a different component than the JSON body keeps its own marked variants; a media type left with no variant is dropped. A component only requests use is narrowed once, in place. A component a response also uses keeps every variant there: the request gets a copy named `<Name>PublicClient` with the public variants only, and every request reference points at the copy.
+The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper, in any of its media types. Every union keeps exactly the variants whose schema carries the mark: an unmarked object, a bare string or any other variant without a model is dropped. Each media type is narrowed by its own marks, so a form body that refers to a different component than the JSON body keeps its own marked variants; a media type left with no variant is dropped.
+
+An operation that carries `x-public-client: true` itself is public as a whole. It keeps its body as written, with every variant, in every media type.
+
+### A `oneOf` component with more than one reader
+
+The run narrows only the bodies of the operations kept through their variants. A `oneOf` component keeps every variant for each other reader of the surface:
+
+- a parameter, a response, an error, a response header or a callback of a kept operation;
+- the request body of an operation that carries `x-public-client: true` itself, in any of its media types;
+- a model that one of these reaches through a field, a variant, a base, or the discriminator mapping of a `oneOf` component.
+
+When such a reader reaches the component, the narrowed bodies get a copy named `<Name>PublicClient` with the public variants only, and each of them refers to the copy:
+
+```yaml
+paths:
+  /pets:
+    post:
+      x-public-client: true # public as a whole: sends NewPet (Dog | Cat)
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewPet" }
+  /pets/drafts:
+    post: # public with Dog only: sends NewPetPublicClient (Dog)
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewPet" }
+components:
+  schemas:
+    NewPet:
+      oneOf:
+        - $ref: "#/components/schemas/Dog" # carries x-public-client: true
+        - $ref: "#/components/schemas/Cat"
+```
+
+The run makes the copy once, and every narrowed body shares it. The copy replaces the body reference only. A deeper reference from a narrowed body keeps the name `NewPet` and every variant: a field of `Dog` of type `NewPet`, or a form body that is an array of `NewPet`. If the document already has a model named `<Name>PublicClient`, the run stops with an error that names both models.
+
+When only narrowed bodies read a component, the run narrows it once, in place, and the component keeps its name. Each reference to it then has the public variants only, a field of a kept variant included. An operation that the surface drops is not a reader.
 
 ## Fields a public client never sends
 
