@@ -45,11 +45,12 @@ import {
   mediaTypeNameFragment,
   mediaTypeNamingOrder,
 } from '../utils/media-type.js';
-import { pickRequestBodyMediaType, requestBodyContentHasSchema, requestBodyEncodingOf } from '../ir/media-type.js';
+import { pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
 import type { RequestBodyEncoding } from '../ir/media-type.js';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
   TEXT_RESPONSE_MEDIA_TYPES,
+  markUntypedSchema,
   mediaTypesOf,
   responseBodyReading,
   unreadResponseBodyType,
@@ -4934,14 +4935,15 @@ export function requestBodyContentEntries(body: RequestBodyObject | undefined): 
 /**
  * Give an entry of `requestBodyContents` its type. `media` is the Media
  * Type Object of the entry. When it declares a schema and the type does not
- * say so (the schema gives `unknown`), the entry gets `untypedSchema`. So
- * the pick over the entries of the IR reads what the pick over the document
- * reads (`requestBodyContentHasSchema`, `pickRequestBodyContent`).
- * `toPublicClientSurface` relies on this when it drops a media type.
+ * say so (the schema gives `unknown`), the entry gets `untypedSchema`
+ * (`markUntypedSchema`). `toPublicClientSurface` relies on this when it
+ * drops a media type.
  *
  * Each place that types an entry calls this: the operation reader for the
  * pick and for an entry without a schema, the deferred pass for each other
  * entry (`resolveDeferredInlineTypes`), and `mintPayload` for a webhook.
+ * A type that is a pointer into a component is not known here. The pass
+ * that settles it gives the flag (`resolveSchemaPointers`).
  */
 export function setRequestBodyContentType(
   entry: RequestBodyContent,
@@ -4949,7 +4951,7 @@ export function setRequestBodyContentType(
   media: { schema?: SchemaObject } | undefined,
 ): void {
   entry.type = type;
-  if (declaresSchema(media) && !requestBodyContentHasSchema(entry)) entry.untypedSchema = true;
+  if (declaresSchema(media)) markUntypedSchema(entry);
 }
 
 /**

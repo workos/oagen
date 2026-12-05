@@ -135,7 +135,9 @@ function petsDoc({ openapi, content, requestBody, operation }: PetsDoc) {
         Dog: animal('dog', MARK),
         CatOrBird: cats(),
         DogOrBird: dogs(),
-        Pet: { type: 'object', properties: { id: { type: 'string' } } },
+        // `anything` says nothing. A body can point at it: `#/components/schemas/Pet/properties/anything`.
+        Pet: { type: 'object', properties: { id: { type: 'string' }, anything: {} } },
+        Anything: {},
       },
     },
   };
@@ -428,6 +430,53 @@ const ORACLE_CASES: OracleCase[] = [
       requestBodyEncoding: 'json',
       requestBodyContentType: PLUS_JSON_TYPE,
       requestBodyDescription: 'Any JSON value.',
+    },
+  },
+  {
+    // The review of this follow-up: the type of a pointer is not known when the parser reads the
+    // operation, and the entry got no flag. The run then read the form body.
+    name: 'a +json entry written as a pointer to a property that says nothing: the parser reads it',
+    content: {
+      [JSON_TYPE]: { schema: cats('A cat or a bird.') },
+      [PLUS_JSON_TYPE]: { schema: schemaRef('Pet/properties/anything') },
+      [FORM_TYPE]: { schema: dogs('A dog or a bird.') },
+    },
+    dropped: [JSON_TYPE],
+    expected: {
+      requestBody: 'unknown',
+      requestBodyEncoding: 'json',
+      requestBodyContentType: PLUS_JSON_TYPE,
+      requestBodyDescription: undefined,
+    },
+  },
+  {
+    name: 'a +json entry written as a pointer to a property with a type',
+    content: {
+      [FORM_TYPE]: { schema: dogs('A dog or a bird.') },
+      [PLUS_JSON_TYPE]: { schema: { ...schemaRef('Pet/properties/id'), description: 'The id of the pet.' } },
+      [JSON_TYPE]: { schema: cats('A cat or a bird.') },
+    },
+    dropped: [JSON_TYPE],
+    expected: {
+      requestBody: 'string',
+      requestBodyEncoding: 'json',
+      requestBodyContentType: PLUS_JSON_TYPE,
+      requestBodyDescription: 'The id of the pet.',
+    },
+  },
+  {
+    name: 'a multipart entry written as a $ref to a component that says nothing',
+    content: {
+      [JSON_TYPE]: { schema: cats('A cat or a bird.') },
+      [FORM_TYPE]: { schema: dogs('A dog or a bird.') },
+      [MULTIPART_TYPE]: { schema: schemaRef('Anything') },
+    },
+    dropped: [JSON_TYPE],
+    expected: {
+      requestBody: 'unknown',
+      requestBodyEncoding: 'form-data',
+      requestBodyContentType: MULTIPART_TYPE,
+      requestBodyDescription: undefined,
     },
   },
   {

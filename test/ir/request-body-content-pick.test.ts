@@ -111,9 +111,9 @@ describe('#f10: pickRequestBodyContent', () => {
 // document that declares only those media types.
 // ---------------------------------------------------------------------------
 
-const dirs: string[] = [];
+let dir: Promise<string> | undefined;
 afterAll(async () => {
-  await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true })));
+  if (dir) await fs.rm(await dir, { recursive: true, force: true });
 });
 
 const parsed = new Map<string, Promise<ApiSpec>>();
@@ -122,10 +122,10 @@ function parse(doc: unknown): Promise<ApiSpec> {
   const text = JSON.stringify(doc);
   let result = parsed.get(text);
   if (!result) {
+    const index = parsed.size;
     result = (async () => {
-      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'oagen-f10-pick-'));
-      dirs.push(dir);
-      const file = path.join(dir, 'spec.json');
+      dir ??= fs.mkdtemp(path.join(os.tmpdir(), 'oagen-f10-pick-'));
+      const file = path.join(await dir, `spec-${index}.json`);
       await fs.writeFile(file, text);
       return parseSpec(file);
     })();
@@ -151,6 +151,23 @@ const KINDS: Record<string, (mediaType: string) => Record<string, unknown>> = {
   'a typed schema with a text': (mediaType) => ({ schema: { type: 'string', description: `A pet as ${mediaType}.` } }),
   'a $ref': () => ({ schema: { $ref: '#/components/schemas/Pet' } }),
 };
+/**
+ * Schemas whose type is not in the schema of the entry. A pointer into a component is a pending
+ * reference until the parser settles it, after it reads each operation. The review of this
+ * follow-up found that a pointer to `{}` got no flag, and the pick did not read its entry.
+ */
+const REFERENCE_KINDS: Record<string, (mediaType: string) => Record<string, unknown>> = {
+  'a pointer to a property that says nothing': () => ({
+    schema: { $ref: '#/components/schemas/Pet/properties/anything' },
+  }),
+  'a pointer to a property with a type': () => ({ schema: { $ref: '#/components/schemas/Pet/properties/name' } }),
+  'a pointer with a text beside it': (mediaType) => ({
+    schema: { $ref: '#/components/schemas/Pet/properties/anything', description: `Any value as ${mediaType}.` },
+  }),
+  'a $ref to a component that says nothing': () => ({ schema: { $ref: '#/components/schemas/Anything' } }),
+};
+const BASE_KINDS = Object.keys(KINDS);
+Object.assign(KINDS, REFERENCE_KINDS);
 const OWN: Array<Record<string, unknown>> = [{}, { description: 'The pet to add.' }];
 
 type Declared = Array<[mediaType: string, kind: string]>;
@@ -170,7 +187,9 @@ const document = (openapi: string, own: Record<string, unknown>, declared: Decla
       },
     },
   },
-  components: { schemas: { Pet: { type: 'object', properties: { name: { type: 'string' } } } } },
+  components: {
+    schemas: { Pet: { type: 'object', properties: { name: { type: 'string' }, anything: {} } }, Anything: {} },
+  },
 });
 const operationOf = (spec: ApiSpec): Operation => spec.services[0].operations[0];
 
@@ -223,7 +242,7 @@ async function check(
 describe.each(['3.0.3', '3.1.0'])(
   '#f10: the pick over entries of the IR is the pick of the parser, OpenAPI %s',
   (openapi) => {
-    const kinds = Object.keys(KINDS);
+    const kinds = BASE_KINDS;
 
     it.each(MEDIA_TYPES)('for each pair of media types that has %s first', async (first) => {
       for (const own of OWN) {
@@ -241,6 +260,30 @@ describe.each(['3.0.3', '3.1.0'])(
         }
       }
     });
+
+    it.each(Object.keys(REFERENCE_KINDS))(
+      'for %s under each media type, before and after another entry',
+      async (reference) => {
+        const others = ['no schema', 'a typed schema with a text', reference];
+        const beside = ['application/json', 'application/x-www-form-urlencoded', 'application/xml'];
+        for (const own of OWN) {
+          for (const first of MEDIA_TYPES) {
+            for (const second of beside) {
+              if (second === first) continue;
+              for (const other of others) {
+                const declared: Declared = [
+                  [first, reference],
+                  [second, other],
+                ];
+                await check(openapi, own, declared, [[declared[0]], [declared[1]]]);
+                const exchanged: Declared = [declared[1], declared[0]];
+                if (other !== reference) await check(openapi, own, exchanged, [[exchanged[0]], [exchanged[1]]]);
+              }
+            }
+          }
+        }
+      },
+    );
 
     it('for three media types: each one alone, and each two of them', async () => {
       const triples: Declared[] = [
@@ -263,6 +306,16 @@ describe.each(['3.0.3', '3.1.0'])(
           ['application/json', 'no schema'],
           ['multipart/form-data', 'no schema'],
           ['application/xml', 'the schema {}'],
+        ],
+        [
+          ['application/json', 'a $ref'],
+          ['application/vnd.pet+json', 'a pointer to a property that says nothing'],
+          ['application/x-www-form-urlencoded', 'a typed schema with a text'],
+        ],
+        [
+          ['application/x-www-form-urlencoded', 'a pointer to a property that says nothing'],
+          ['multipart/form-data', 'a $ref to a component that says nothing'],
+          ['application/json', 'a pointer to a property with a type'],
         ],
       ];
       for (const own of OWN) {

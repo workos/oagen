@@ -55,7 +55,19 @@ async function parse(doc: unknown): Promise<ApiSpec> {
 
 const schemaRef = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const DONE = { 204: { description: 'Done' } };
-const PET = { type: 'object', description: 'A pet in the shelter.', properties: { name: { type: 'string' } } };
+const PET = {
+  type: 'object',
+  description: 'A pet in the shelter.',
+  properties: {
+    name: { type: 'string' },
+    // Properties that a body can point at (`#/components/schemas/Pet/properties/<name>`).
+    anything: {},
+    described: { description: 'Any value of a pet.' },
+    owner: { type: 'object', properties: { id: { type: 'string' } } },
+  },
+};
+/** A component whose schema says nothing. */
+const ANYTHING = {};
 
 /** One Media Type Object for each key. */
 type Content = Record<string, Record<string, unknown>>;
@@ -86,7 +98,11 @@ function document({ openapi, requestBody, webhooks, callbacks, requestBodies, pa
       },
     },
     ...(webhooks && { webhooks }),
-    components: { schemas: { Pet: PET }, ...(requestBodies && { requestBodies }), ...(pathItems && { pathItems }) },
+    components: {
+      schemas: { Pet: PET, Anything: ANYTHING },
+      ...(requestBodies && { requestBodies }),
+      ...(pathItems && { pathItems }),
+    },
   };
 }
 
@@ -549,3 +565,164 @@ describe.each(VERSIONS)('#f10: untypedSchema of each request body media type, Op
     expect(entriesOf(replace)[1]).not.toBe(entriesOf(create)[1]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// A body whose type is not known when the entry is built
+// ---------------------------------------------------------------------------
+
+/**
+ * A `$ref` that is a pointer into a component (`#/components/schemas/Pet/properties/anything`)
+ * is a pending reference until `resolveSchemaPointers` settles it, after each operation, webhook
+ * and callback is read. The review of this follow-up found that the flag was decided before that
+ * pass: a body written as a pointer to `{}` had the type `unknown` and no flag.
+ */
+describe.each(VERSIONS)(
+  '#f10: untypedSchema of a body written as a pointer into a component, OpenAPI %s',
+  (openapi) => {
+    const pointer = (property: string) => ({ schema: { $ref: `#/components/schemas/Pet/properties/${property}` } });
+    const ANY = pointer('anything');
+
+    it('marks the entry of requestBody when the pointer names a schema that says nothing', async () => {
+      const op = operationOf(await parse(document({ openapi, requestBody: { content: { [JSON_TYPE]: ANY } } })));
+      // The parser reads the entry: it declares a schema.
+      expect(op.requestBody).toEqual(UNKNOWN);
+      expect(op.requestBodyEncoding).toBe('json');
+      expect(entriesOf(op)).toEqual([{ contentType: JSON_TYPE, type: UNKNOWN, untypedSchema: true }]);
+      expect(entriesOf(op)[0].type).toBe(op.requestBody);
+    });
+
+    it('marks each entry outside requestBody by the type that its pointer settles to', async () => {
+      const content = {
+        [JSON_TYPE]: { schema: schemaRef('Pet') },
+        'application/a+json': ANY,
+        'application/b+json': pointer('name'),
+        'application/c+json': pointer('described'),
+        'application/d+json': pointer('owner'),
+        'application/e+json': { schema: { ...ANY.schema, description: 'Beside the pointer.' } },
+        [FORM_TYPE]: ANY,
+        [XML_TYPE]: ANY,
+        [TEXT_TYPE]: ANY,
+      };
+      const op = operationOf(await parse(document({ openapi, requestBody: { content } })));
+      expect(entriesOf(op)).toEqual([
+        { contentType: JSON_TYPE, type: { kind: 'model', name: 'Pet' } },
+        { contentType: 'application/a+json', type: UNKNOWN, untypedSchema: true },
+        { contentType: 'application/b+json', type: { kind: 'primitive', type: 'string' } },
+        { contentType: 'application/c+json', type: UNKNOWN, untypedSchema: true },
+        { contentType: 'application/d+json', type: { kind: 'model', name: 'PetOwner' } },
+        { contentType: 'application/e+json', type: UNKNOWN, description: 'Beside the pointer.', untypedSchema: true },
+        { contentType: FORM_TYPE, type: UNKNOWN, untypedSchema: true },
+        { contentType: XML_TYPE, type: UNKNOWN, untypedSchema: true },
+        { contentType: TEXT_TYPE, type: UNKNOWN, untypedSchema: true },
+      ]);
+      expect(untyped(op)).toEqual([
+        'application/a+json',
+        'application/c+json',
+        'application/e+json',
+        FORM_TYPE,
+        XML_TYPE,
+        TEXT_TYPE,
+      ]);
+    });
+
+    it('marks an entry whose pointer names no schema: the entry declares a schema, and the parser reads it', async () => {
+      for (const target of ['#/components/schemas/Pet/properties', '#/info/title']) {
+        const content = { [PLUS_JSON_TYPE]: { schema: { $ref: target } }, [FORM_TYPE]: { schema: schemaRef('Pet') } };
+        const op = operationOf(await parse(document({ openapi, requestBody: { content } })));
+        expect(entriesOf(op)[0], target).toEqual({ contentType: PLUS_JSON_TYPE, type: UNKNOWN, untypedSchema: true });
+        expect(op.requestBodyContentType, target).toBe(PLUS_JSON_TYPE);
+        expect(entriesOf(op)[0].type, target).toBe(op.requestBody);
+      }
+    });
+
+    it('reads the pointer under a wrapper by the type that the wrapper settles to', async () => {
+      const nullable =
+        openapi === '3.0.3' ? { nullable: true, allOf: [ANY.schema] } : { oneOf: [ANY.schema, { type: 'null' }] };
+      const content = {
+        [JSON_TYPE]: { schema: schemaRef('Pet') },
+        'application/a+json': { schema: nullable },
+        'application/b+json': { schema: { allOf: [ANY.schema] } },
+        'application/c+json': { schema: { type: 'array', items: ANY.schema } },
+      };
+      const op = operationOf(await parse(document({ openapi, requestBody: { content } })));
+      const [, wrapped, member, items] = entriesOf(op);
+      // OAS 3.1: `oneOf: [pointer, null]` is `nullable<unknown>`, a type that says that the entry
+      // declares a schema. OAS 3.0: `nullable: true` beside the `allOf` leaves the type `unknown`.
+      expect(wrapped).toEqual(
+        openapi === '3.0.3'
+          ? { contentType: 'application/a+json', type: UNKNOWN, untypedSchema: true }
+          : { contentType: 'application/a+json', type: { kind: 'nullable', inner: UNKNOWN } },
+      );
+      expect(member).toEqual({ contentType: 'application/b+json', type: UNKNOWN, untypedSchema: true });
+      expect(items).toEqual({ contentType: 'application/c+json', type: { kind: 'array', items: UNKNOWN } });
+    });
+
+    it('marks a $ref to a component that says nothing as it marks the schema {}', async () => {
+      const content = {
+        [PLUS_JSON_TYPE]: { schema: schemaRef('Anything') },
+        [XML_TYPE]: { schema: schemaRef('Anything') },
+      };
+      const op = operationOf(await parse(document({ openapi, requestBody: { content } })));
+      // The parser reads the `+json` entry: it declares a schema.
+      expect(op.requestBody).toEqual(UNKNOWN);
+      expect(op.requestBodyEncoding).toBe('json');
+      expect(entriesOf(op)).toEqual([
+        { contentType: PLUS_JSON_TYPE, type: UNKNOWN, untypedSchema: true },
+        { contentType: XML_TYPE, type: UNKNOWN, untypedSchema: true },
+      ]);
+    });
+
+    it('marks the entries of a callback payload written as a pointer', async () => {
+      const callbacks = {
+        onAdopted: {
+          '{$request.body#/url}': {
+            post: {
+              requestBody: { content: { [JSON_TYPE]: ANY, [PLUS_JSON_TYPE]: pointer('name'), [XML_TYPE]: ANY } },
+              responses: { 200: { description: 'ok' } },
+            },
+          },
+        },
+      };
+      const requestBody = { content: { [JSON_TYPE]: { schema: schemaRef('Pet') } } };
+      const callback = operationOf(await parse(document({ openapi, requestBody, callbacks }))).callbacks![0];
+      expect(callback.requestBody).toEqual(UNKNOWN);
+      expect(entriesOf(callback)).toEqual([
+        { contentType: JSON_TYPE, type: UNKNOWN, untypedSchema: true },
+        { contentType: PLUS_JSON_TYPE, type: { kind: 'primitive', type: 'string' } },
+        { contentType: XML_TYPE, type: UNKNOWN, untypedSchema: true },
+      ]);
+      expect(entriesOf(callback)[0].type).toBe(callback.requestBody);
+    });
+
+    it('marks the entries of a webhook payload written as a pointer, for each webhook of one path item', async () => {
+      if (openapi === '3.0.3') return; // `webhooks` and `components/pathItems` are OpenAPI 3.1
+      const moved = {
+        post: {
+          operationId: 'petMoved',
+          requestBody: { content: { [JSON_TYPE]: ANY, [CSV_TYPE]: pointer('name'), [XML_TYPE]: ANY } },
+          responses: DONE,
+        },
+      };
+      const item = { $ref: '#/components/pathItems/PetMoved' };
+      const requestBody = { content: { [JSON_TYPE]: { schema: schemaRef('Pet') } } };
+      const spec = await parse(
+        document({
+          openapi,
+          requestBody,
+          webhooks: { petAdopted: item, petReturned: item },
+          pathItems: { PetMoved: moved },
+        }),
+      );
+      expect(spec.webhooks).toHaveLength(2);
+      for (const hook of spec.webhooks!) {
+        expect(hook.requestBody).toEqual(UNKNOWN);
+        expect(entriesOf(hook)).toEqual([
+          { contentType: JSON_TYPE, type: UNKNOWN, untypedSchema: true },
+          { contentType: CSV_TYPE, type: { kind: 'primitive', type: 'string' } },
+          { contentType: XML_TYPE, type: UNKNOWN, untypedSchema: true },
+        ]);
+        expect(entriesOf(hook)[0].type).toBe(hook.requestBody);
+      }
+    });
+  },
+);
