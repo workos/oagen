@@ -142,7 +142,8 @@ export interface PublicClientSurface {
  * - `bodyOwnedQueryParams`. A query parameter that the body owned goes
  *   back to `queryParams` when the narrowed body has no field of its name
  *   (`releaseBodyOwnedQueryParams`). That occurs when the run drops the
- *   media type that `requestBody` was read from.
+ *   media type that `requestBody` was read from. A parameter with a name of
+ *   `omitFields` never goes back.
  *
  * So each group has the variants and the members that it has on the surface
  * of the same document with the unmarked variants deleted by hand from the
@@ -248,7 +249,7 @@ export function toPublicClientSurface(
   let services: Service[] = bodiesByService.map(({ service, operations }) => ({
     ...service,
     operations: operations.map(({ kept, op }) =>
-      kept.variantNames ? narrowBodyReaders(kept.op, op, modelsByName, narrowedModels, groupChanges) : op,
+      kept.variantNames ? narrowBodyReaders(kept.op, op, modelsByName, narrowedModels, groupChanges, omit) : op,
     ),
   }));
   services = separateChangedGroups(services, groupChanges);
@@ -756,6 +757,7 @@ function narrowBodyReaders(
   documentModels: ModelLookup,
   narrowedModels: ModelLookup,
   changes: GroupChanges,
+  omit: ReadonlySet<string>,
 ): Operation {
   const groups = narrowBodyGroups(
     op,
@@ -770,6 +772,7 @@ function narrowBodyReaders(
     groups,
     sharedFieldNames(written.requestBody, documentModels),
     sharedFieldNames(op.requestBody, narrowedModels),
+    omit,
   );
 }
 
@@ -1124,10 +1127,25 @@ function sharedFieldNames(
  * (`sharedFieldNames`), and a parameter that moves by error is not sent
  * in the URL. So such a parameter stays in `queryParams`, as the parser
  * wrote it.
+ *
+ * A parameter whose name is in `omit` (`omitFields`) never goes back. A
+ * public client must not send that value, and an emitter does not write a
+ * parameter of `bodyOwnedQueryParams` into the URL. Pass 3 removes an
+ * omitted name from the body models and from the groups, not from
+ * `queryParams`. So the parameter stays where the parser put it. Example:
+ * the dropped JSON body owns the query parameter `client_secret`, and the
+ * form body that stays has no such field. With
+ * `omitFields: ['client_secret']`, `client_secret` stays in
+ * `bodyOwnedQueryParams`.
  */
-function releaseBodyOwnedQueryParams(op: Operation, wasOwned: Set<string>, nowOwned: Set<string>): Operation {
+function releaseBodyOwnedQueryParams(
+  op: Operation,
+  wasOwned: Set<string>,
+  nowOwned: Set<string>,
+  omit: ReadonlySet<string>,
+): Operation {
   const owned = op.bodyOwnedQueryParams ?? [];
-  const released = owned.filter((p) => wasOwned.has(p.name) && !nowOwned.has(p.name));
+  const released = owned.filter((p) => wasOwned.has(p.name) && !nowOwned.has(p.name) && !omit.has(p.name));
   if (released.length === 0) return op;
   const stillOwned = owned.filter((p) => !released.includes(p));
   return {
