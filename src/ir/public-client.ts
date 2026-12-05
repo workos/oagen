@@ -102,6 +102,9 @@ export interface PublicClientSurface {
  * place; the engine prunes them to the ones the kept operations reach, as it
  * does in every run.
  *
+ * The run stops when a copy needs a name that the document itself holds: a
+ * model or an enum (`documentTypeNames`). The message names both.
+ *
  * `omitFields` names the request-body fields a public client never sends.
  * A body model that loses a field and that a response also uses is copied,
  * and the bodies refer to the copy. The copy is named `<Name>PublicClient`
@@ -160,7 +163,7 @@ export function toPublicClientSurface(
     keptByService.flatMap(({ kept }) => kept),
     spec.models,
   );
-  const copyNames = new CopyNames(modelsByName, new Set(spec.enums.map((e) => e.name)));
+  const copyNames = new CopyNames(documentTypeNames(spec));
   const unions = new UnionNarrower(modelsByName, publicModels, readAsWritten, copyNames);
   let services: Service[] = keptByService.map(({ service, kept }) => ({
     ...service,
@@ -274,6 +277,30 @@ function bodyModelNamesOf(op: Operation, modelsByName: Map<string, Model>): stri
   return names;
 }
 
+/** The kind of a type that the document holds, as an error message names it. */
+type DocumentTypeKind = 'a model' | 'an enum';
+
+/**
+ * The type names that the document itself holds, each with the kind of the
+ * type that has it: the models and the enums of `spec`. The two lists are
+ * one namespace. An emitter gets each named type from one of the two
+ * (`generateModels`, `generateEnums`), and can write both into one
+ * namespace of the SDK. The parser keeps a model name and an enum name
+ * apart for that reason, and it puts each inline enum into `spec.enums`. So
+ * a copy must not take the name of a model, or the name of an enum. For a
+ * name that a model and an enum both have, the kind is the model.
+ *
+ * No other name is in that namespace. A service, an operation, a parameter
+ * and a `split` wrapper have names of other kinds, and the parser does not
+ * keep a model name apart from them.
+ */
+function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
+  const names = new Map<string, DocumentTypeKind>();
+  for (const e of spec.enums) names.set(e.name, 'an enum');
+  for (const model of spec.models) names.set(model.name, 'a model');
+  return names;
+}
+
 /**
  * The names of the request-only copies of one run. Pass 2 (`UnionNarrower`)
  * and pass 3 (`stripOmittedFields`) each ask it for the name of a copy, so
@@ -296,11 +323,11 @@ function bodyModelNamesOf(op: Operation, modelsByName: Map<string, Model>): stri
  * operations does not change a name. Pass 2 narrows every body before
  * pass 3 asks for a name.
  *
- * The run stops when a copy needs a name that a model of the document has.
- * A copy that this run made is not a model of the document. The second
- * name is refused for an enum of the document too: an emitter can write
- * models and enums into one namespace. The first name is checked against
- * the models only.
+ * The run stops when a copy needs a name that the document itself holds: a
+ * model or an enum (`documentTypeNames`). Each copy name of the two passes
+ * goes through that one check (`refuseDocumentName`), and the message names
+ * the kind of the type that has the name. A copy that this run made is not
+ * a type of the document.
  *
  * Two models of the result never have the same name: the two suffixes end
  * differently, so equal names mean the two copies of one component, and
@@ -312,11 +339,8 @@ class CopyNames {
   /** The components of which a body of the surface sends the narrowed copy. */
   private readonly sentNarrowed = new Set<string>();
 
-  /** `modelNames` and `enumNames` hold the models and the enums of the input, before the run adds a copy. */
-  constructor(
-    private readonly modelNames: { has(name: string): boolean },
-    private readonly enumNames: { has(name: string): boolean },
-  ) {}
+  /** `documentTypes` holds the type names of the input (`documentTypeNames`), before the run adds a copy. */
+  constructor(private readonly documentTypes: ReadonlyMap<string, DocumentTypeKind>) {}
 
   /** The name of the copy of union component `name` that has the marked variants only. */
   narrowedCopyOf(name: string): string {
@@ -324,7 +348,6 @@ class CopyNames {
     this.refuseDocumentName(
       copy,
       `${name} is sent with its public variants only by one operation and read with every variant by another reader,`,
-      false,
     );
     this.narrowedCopies.set(copy, name);
     return copy;
@@ -338,19 +361,19 @@ class CopyNames {
 
   /** The name of the copy of model `name` that loses the omitted fields only. */
   strippedCopyOf(name: string): string {
-    const second = this.sentNarrowed.has(name);
-    const copy = `${name}${second ? PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX : PUBLIC_CLIENT_COPY_SUFFIX}`;
-    this.refuseDocumentName(copy, `${name} is both request and response surface`, second);
+    const suffix = this.sentNarrowed.has(name) ? PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX : PUBLIC_CLIENT_COPY_SUFFIX;
+    const copy = `${name}${suffix}`;
+    this.refuseDocumentName(copy, `${name} is both request and response surface`);
     return copy;
   }
 
   /**
-   * Stop the run when the document has a model named `copy`, or an enum of
-   * that name when `enumsToo`. `why` says which model needs the copy, and
-   * for what. The message names the kind of the type that has the name.
+   * Stop the run when the document holds a type named `copy`: a model or an
+   * enum. `why` says which model needs the copy, and for what. The message
+   * names the kind of the type that has the name.
    */
-  private refuseDocumentName(copy: string, why: string, enumsToo: boolean): void {
-    const holder = this.modelNames.has(copy) ? 'a model' : enumsToo && this.enumNames.has(copy) ? 'an enum' : undefined;
+  private refuseDocumentName(copy: string, why: string): void {
+    const holder = this.documentTypes.get(copy);
     if (holder === undefined) return;
     throw new Error(`public-client: ${why} and would be copied as ${copy}, but ${holder} of that name already exists`);
   }
@@ -721,7 +744,7 @@ function stripOmittedFields(
 
   // A copy made here can have the name of a model of `models`: a narrowed
   // copy that no body sends (`CopyNames`). The copy made here replaces it.
-  // No other model has such a name: `CopyNames` stops the run when a model
+  // No other model has such a name: `CopyNames` stops the run when a type
   // of the document has the name of a copy.
   const copyNamesTaken = new Set(renames.values());
   const out: Model[] = [];
