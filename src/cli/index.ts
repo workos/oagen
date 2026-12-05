@@ -109,6 +109,7 @@ const resolutionSettings = {
  * The settings `generate` reads beyond the parse, from the loaded config: the
  * doc URL base it expands the IR with, the hints the engine resolves
  * operations and places models with, and the language's emitter options.
+ * With `--public-client`, `generate` also reads `publicClientOmitFields`.
  * `verify`'s overlay retry regenerates the SDK in `--output` with the same
  * ones, so it rewrites the SDK `generate` wrote rather than another one (#567).
  */
