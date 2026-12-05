@@ -463,6 +463,88 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
     },
   });
 
+  const owners = { get: { operationId: 'listOwners', tags: ['Admin'], responses: list('Owner') } };
+  const kind = (value: string, more: Record<string, unknown> = {}) =>
+    object({ kind: { type: 'string', enum: [value] }, name: str }, { required: ['kind'], ...more });
+
+  // The document of #807 and #808, with the confidential operation of this
+  // issue. `POST /token` carries the mark and sends each variant of `Grant`.
+  // `POST /token/exchange` is kept through `CodeGrant`, and returns `Grant`.
+  const grantDoc = (openapi: string) => {
+    const grant = (value: string, more: Record<string, unknown> = {}) =>
+      object(
+        { client_secret: str, grant_type: { type: 'string', enum: [value] } },
+        { required: ['client_secret', 'grant_type'], ...more },
+      );
+    return {
+      ...info(openapi),
+      paths: {
+        '/admin/owners': owners,
+        '/token': {
+          post: {
+            operationId: 'createToken',
+            tags: ['Tokens'],
+            'x-public-client': true,
+            requestBody: json(ref('Grant')),
+            responses: ok(ref('Token')),
+          },
+        },
+        '/token/exchange': {
+          post: {
+            operationId: 'exchangeToken',
+            tags: ['Tokens'],
+            requestBody: json(ref('Grant')),
+            responses: ok(ref('Grant')),
+          },
+        },
+      },
+      components: {
+        schemas: {
+          CodeGrant: grant('code', { 'x-public-client': true }),
+          PasswordGrant: grant('password'),
+          Grant: { oneOf: [ref('PasswordGrant'), ref('CodeGrant')] },
+          Owner: object({ id: str }),
+          Token: object({ access_token: str }),
+        },
+      },
+    };
+  };
+
+  // The document of #810, with the confidential operation of this issue.
+  // Only `Dog` carries the mark, so only one media type of `POST /pets` has
+  // a public variant.
+  const mediaTypeDoc = (jsonVariant: string, formVariant: string) => (openapi: string) => ({
+    ...info(openapi),
+    paths: {
+      '/admin/owners': owners,
+      '/pets': {
+        post: {
+          operationId: 'createPet',
+          tags: ['Pets'],
+          requestBody: {
+            content: {
+              'application/json': { schema: { oneOf: [ref(jsonVariant), ref('Bird')] } },
+              'application/x-www-form-urlencoded': { schema: { oneOf: [ref(formVariant), ref('Bird')] } },
+            },
+          },
+          responses: ok(ref('Pet')),
+        },
+      },
+    },
+    components: {
+      schemas: {
+        Bird: kind('bird'),
+        Cat: kind('cat'),
+        Dog: kind('dog', { 'x-public-client': true }),
+        Owner: object({ id: str }),
+        Pet: object({ id: str }),
+      },
+    },
+  });
+
+  /** The record that the test emitter wrote for one service or for the client. */
+  const recordOf = (tree: Tree, path: string) => JSON.parse(tree[path].split('export default ')[1].slice(0, -2));
+
   describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
     it('regenerates the SDK of the issue: Pet and Pets, and Owner left out with its service', async () => {
       const outcome = await run(openapi, { doc: issueDoc, config: { modelHints: { Owner: 'Admin' } } });
@@ -595,7 +677,7 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
         'models/Pet.ts',
         'models/Session.ts',
       ]);
-      const authentication = JSON.parse(outcome.verified['Authentication.ts'].split('export default ')[1].slice(0, -2));
+      const authentication = recordOf(outcome.verified, 'Authentication.ts');
       const [token, device] = authentication.methods;
       // The wrapper for the confidential variant is gone, the other one
       // follows the stripped copy, and no hint reads `client_secret`.
@@ -614,7 +696,7 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       expect(token.defaults).toEqual({ audience: 'api' });
       expect(token.inferFromClient).toEqual(['client_id']);
       expect(device.inferFromClient).toEqual(['client_id']);
-      const client = JSON.parse(outcome.verified['client.ts'].split('export default ')[1].slice(0, -2));
+      const client = recordOf(outcome.verified, 'client.ts');
       expect(client.services).toEqual(['Pets', 'Auth']);
       expect(client.modelHints).toEqual({ Owner: 'Admin', Pet: 'Admin', CodeGrant: 'Auth' });
       expect(client.emitterOptions).toEqual({ flavor: 'retry' });
@@ -626,7 +708,7 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
         ['DeviceRequest', 'DeviceRequest'],
         ['CodeGrant', 'CodeGrant'],
       ]);
-      const animals = JSON.parse(outcome.verified['Animals.ts'].split('export default ')[1].slice(0, -2));
+      const animals = recordOf(outcome.verified, 'Animals.ts');
       expect(animals.methods[0]).toMatchObject({
         name: 'list_all',
         description: 'Lists every [Pet](https://docs.example.com/reference/pets/pet).',
@@ -671,6 +753,106 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       ]);
       expect(outcome.verified).toEqual(outcome.generated);
     });
+
+    it('writes what generate --public-client writes for a union that a marked and a narrowed operation send', async () => {
+      const outcome = await run(openapi, {
+        doc: grantDoc,
+        config: {
+          publicClientOmitFields: ['client_secret'],
+          modelHints: { Owner: 'Admin' },
+          operationHints: {
+            'POST /token': {
+              split: [
+                { name: 'create_with_password', targetVariant: 'PasswordGrant', inferFromClient: ['client_secret'] },
+                { name: 'create_with_code', targetVariant: 'CodeGrant', inferFromClient: ['client_secret'] },
+              ],
+            },
+            'POST /token/exchange': {
+              split: [
+                { name: 'exchange_password', targetVariant: 'PasswordGrant', inferFromClient: ['client_secret'] },
+                { name: 'exchange_code', targetVariant: 'CodeGrant', inferFromClient: ['client_secret'] },
+              ],
+            },
+          },
+        },
+        lose: 'models/Token.ts',
+      });
+
+      expect(outcome.generateError).toBeUndefined();
+      expect(outcome.verifyError).toBeUndefined();
+      expect(log).toContain('Compat: converged after 1 retry iteration(s)');
+      expect(outcome.verified).toEqual(outcome.generated);
+      expect(Object.keys(outcome.verified)).toEqual([
+        '.oagen-manifest.json',
+        'Tokens.ts',
+        'client.ts',
+        'models/CodeGrant.ts',
+        'models/CodeGrantPublicClient.ts',
+        'models/Grant.ts',
+        'models/GrantPublicClient.ts',
+        'models/GrantPublicClientAllVariants.ts',
+        'models/PasswordGrant.ts',
+        'models/PasswordGrantPublicClient.ts',
+        'models/Token.ts',
+      ]);
+      // The marked operation sends each variant without `client_secret`, and
+      // the other operation sends the public variant only. Each wrapper
+      // follows the copy of its variant, and no wrapper reads `client_secret`.
+      const [create, exchange] = recordOf(outcome.verified, 'Tokens.ts').methods;
+      const wrappers = (method: { wrappers: { name: string; targetVariant: string; inferFromClient: string[] }[] }) =>
+        method.wrappers.map((w) => [w.name, w.targetVariant, w.inferFromClient]);
+      expect(create.body).toEqual({ kind: 'model', name: 'GrantPublicClientAllVariants' });
+      expect(wrappers(create)).toEqual([
+        ['create_with_password', 'PasswordGrantPublicClient', []],
+        ['create_with_code', 'CodeGrantPublicClient', []],
+      ]);
+      expect(exchange.body).toEqual({ kind: 'model', name: 'GrantPublicClient' });
+      expect(exchange.response).toEqual({ kind: 'model', name: 'Grant' });
+      expect(wrappers(exchange)).toEqual([['exchange_code', 'CodeGrantPublicClient', []]]);
+    });
+
+    it.each<[string, string, string, string]>([
+      ['the form body', 'Cat', 'Dog', 'application/x-www-form-urlencoded'],
+      ['the JSON body', 'Dog', 'Cat', 'application/json'],
+    ])(
+      'writes what generate --public-client writes when only %s has a public variant',
+      async (_name, json, form, mediaType) => {
+        const outcome = await run(openapi, {
+          doc: mediaTypeDoc(json, form),
+          config: {
+            modelHints: { Owner: 'Admin' },
+            operationHints: {
+              'POST /pets': {
+                split: [
+                  { name: 'create_cat', targetVariant: 'Cat' },
+                  { name: 'create_dog', targetVariant: 'Dog' },
+                ],
+              },
+            },
+          },
+        });
+
+        expect(outcome.generateError).toBeUndefined();
+        expect(outcome.verifyError).toBeUndefined();
+        expect(log).toContain('Compat: converged after 1 retry iteration(s)');
+        expect(outcome.verified).toEqual(outcome.generated);
+        expect(Object.keys(outcome.verified)).toEqual([
+          '.oagen-manifest.json',
+          'Pets.ts',
+          'client.ts',
+          'models/Dog.ts',
+          'models/Pet.ts',
+        ]);
+        // The operation is kept with that media type only, and with the wrapper
+        // for the public variant only.
+        const [create] = recordOf(outcome.verified, 'Pets.ts').methods;
+        expect(create.contents.map((content: { contentType: string }) => content.contentType)).toEqual([mediaType]);
+        expect(create.body.variants).toEqual([{ kind: 'model', name: 'Dog' }]);
+        expect(create.wrappers.map((w: { name: string; targetVariant: string }) => [w.name, w.targetVariant])).toEqual([
+          ['create_dog', 'Dog'],
+        ]);
+      },
+    );
 
     it.each<[string, Config, string]>([
       [
