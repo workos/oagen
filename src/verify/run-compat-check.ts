@@ -24,7 +24,8 @@ import type { CompatCheckResult } from './types.js';
  * there maps (`buildOverlayLookup`), and nothing without a manifest. The
  * compat scope and the staleness check read it, so a baseline method the
  * overlay keeps (`Animals.fetchAll` for `GET /pets`) stays in scope under
- * the name `generate` wrote.
+ * the name `generate` wrote. `spec` is the spec `generate` builds its overlay
+ * from: the spec as parsed, before `--public-client` narrows it.
  */
 export function manifestOverlay(baseline: ApiSurface, outputDir: string, spec: ApiSpec, lang: string): OverlayLookup {
   return buildOverlayLookup(baseline, readManifestSync(outputDir), spec, getExtractor(lang).hints);

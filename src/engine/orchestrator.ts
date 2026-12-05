@@ -52,6 +52,11 @@ export async function generate(
      * hints to the operations marked `x-public-client: true` before anything
      * else runs, so the emitter writes only what a client without an API key
      * may call. See `toPublicClientSurface`.
+     *
+     * Give `generate` the full spec and the hints of the config, not a
+     * surface that the caller narrowed. `generate` checks `modelHints`
+     * against the spec it gets. Thus a hint for a model of a dropped service
+     * passes only with the full spec (#809).
      */
     publicClient?: boolean;
     /** Wire names of request-body fields a public client never sends (config `publicClientOmitFields`). */
