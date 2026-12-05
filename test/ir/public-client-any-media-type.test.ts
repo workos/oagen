@@ -1014,6 +1014,20 @@ describe.each(VERSIONS)('#810: the copies of a component, beside a dropped media
       }).paths,
     });
     expect(() => toPublicClientSurface(exchanged, undefined)).toThrow(/would be copied as DogOrBirdPublicClient/);
+    // With omitFields the same holds for the copy of a variant that a response returns.
+    const stripped = await parse(
+      petsDoc({
+        openapi,
+        content,
+        returns: 'Dog',
+        schemas: { DogPublicClient: { type: 'object', properties: { taken: { type: 'boolean' } } } },
+      }),
+    );
+    expect(narrow(stripped).spec.models.map((m) => m.name)).toContain('DogPublicClient');
+    expect(() => toPublicClientSurface(stripped, undefined, OMIT)).toThrow(
+      'public-client: Dog is both request and response surface and would be copied as DogPublicClient, ' +
+        'but a model of that name already exists',
+    );
   });
 
   it('makes the operation that enters the surface a reader: a component it returns is copied for another narrowed body', async () => {
@@ -1025,6 +1039,19 @@ describe.each(VERSIONS)('#810: the copies of a component, beside a dropped media
       `POST /pets/drafts: ${JSON_TYPE}: DogOrPuppyPublicClient (Dog | Puppy)`,
     ]);
     expect(show(opAt(spec).response, spec.models)).toBe('DogOrPuppy (Dog | Puppy)');
+  });
+  it('copies a body model of another operation that the operation that enters returns, with omitFields', async () => {
+    // `draftPet` sends `DogOrPuppy`. Alone on the surface, its variants lose the field in place.
+    // `createPet` enters the surface and returns `Dog`, so `Dog` keeps the field for that response,
+    // and the two bodies refer to the copy.
+    const spec = await surfaceOf({ paths: draftSender('DogOrPuppy'), returns: 'Dog' }, OMIT);
+    expect(bodies(spec)).toEqual([
+      `POST /pets: ${FORM_TYPE}: DogOrBird (DogPublicClient)`,
+      `POST /pets/drafts: ${JSON_TYPE}: DogOrPuppy (DogPublicClient | Puppy)`,
+    ]);
+    expect(find(spec, 'Dog').fields.map((f) => f.name)).toEqual(['kind', 'name', SECRET]);
+    expect(find(spec, 'DogPublicClient').fields.map((f) => f.name)).toEqual(['kind', 'name']);
+    expect(find(spec, 'Puppy').fields.map((f) => f.name)).toEqual(['kind', 'name']);
   });
 });
 
@@ -1092,9 +1119,16 @@ describe.each(VERSIONS)('#810: a body that the parser reads from no media type, 
     const content = { [JSON_TYPE]: oneOf('Cat', 'Bird'), [XML_TYPE]: oneOf('Dog', 'Bird') };
     const input = await parse(petsDoc({ openapi, content }));
     expect(primary(opAt(input))).toBe(`${JSON_TYPE} (json)`);
-    const { spec } = narrow(input);
-    expect(bodies(spec)).toEqual([`POST /pets: ${XML_TYPE}: inline (Dog)`]);
-    expect(primary(opAt(spec))).toBe('(none)');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { spec } = narrow(input);
+      expect(bodies(spec)).toEqual([`POST /pets: ${XML_TYPE}: inline (Dog)`]);
+      expect(primary(opAt(spec))).toBe('(none)');
+      // The parser warns about a body that it reads from no media type. The run prints nothing.
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('points a body that is in `requestBodyContents` only at the copy of its variant', async () => {
