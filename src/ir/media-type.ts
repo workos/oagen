@@ -1,4 +1,4 @@
-import type { Operation } from './types.js';
+import type { Operation, RequestBodyContent } from './types.js';
 
 /**
  * How a media type is read, and which media type a request body is read
@@ -214,4 +214,43 @@ export function pickRequestBodyMediaType<T>(
     }
   }
   return undefined;
+}
+
+/**
+ * Pick the entry of `Operation.requestBodyContents` that `requestBody` is
+ * read from, among `contents`. This is the pick that the parser makes for
+ * the document that declares only those media types
+ * (`pickRequestBodyMediaType`). `toPublicClientSurface` asks it when it
+ * drops the media type that the parser picked.
+ *
+ * The pick over all the entries of an operation is the entry that shares
+ * the TypeRef of `requestBody`.
+ */
+export function pickRequestBodyContent(
+  contents: readonly RequestBodyContent[],
+): PickedRequestBodyMediaType<RequestBodyContent> | undefined {
+  return pickRequestBodyMediaType(contents, (content) => content.contentType, requestBodyContentHasSchema);
+}
+
+/**
+ * Whether an entry of `requestBodyContents` declares a schema, as the pick
+ * asks it of a JSON entry and of a form entry. Such an entry says it in one
+ * of two ways:
+ *
+ * - by its type: an entry without a schema has the type `unknown`, so each
+ *   other type comes from a schema;
+ * - by `RequestBodyContent.untypedSchema`, when its schema gives the type
+ *   `unknown` too (`{}`).
+ *
+ * The parser writes the flag with this function: it sets the flag on an
+ * entry that declares a schema when the answer here is `false` without it.
+ * So the answer is the fact of the document for each entry that the pick
+ * asks. An IR built without the flag is read by the type only.
+ *
+ * Do not ask this of an `application/octet-stream` or `text/plain` entry.
+ * Such an entry has a string type without a schema, and the pick reads it
+ * with or without one.
+ */
+export function requestBodyContentHasSchema(content: RequestBodyContent): boolean {
+  return content.untypedSchema === true || !(content.type.kind === 'primitive' && content.type.type === 'unknown');
 }
