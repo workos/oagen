@@ -45,7 +45,7 @@ This page writes `oneOf`. The run does not read the keyword, so each rule for a 
 
 A value of an `anyOf` body can match more than one variant at a time. The narrowed body is still an `anyOf`, with the marked variants only. Thus a value can match the marked variants only, and each value that the narrowed body permits is a value that the full body permits.
 
-The run reads the marks of a body only when the parser reads that body as a union. A union is a `union` type or a model with `variants`, under a `nullable` wrapper or not. A body that is not a union keeps no operation. In an operation that another media type keeps, it stays as written (see [A body with more than one media type](#a-body-with-more-than-one-media-type)).
+The run reads the marks of a body only when the parser reads that body as a union. A union is a `union` type or a model with `variants`, under a `nullable` wrapper or not. A body that is not a union keeps no operation. In an operation that another media type keeps, it stays (see [A body with more than one media type](#a-body-with-more-than-one-media-type)).
 
 | The schema of the body                                                                                   | The parser reads                                                                                             | On the public-client surface                                            |
 | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
@@ -81,7 +81,7 @@ An operation without the mark is kept when the `oneOf` body of at least one of i
 | -------------------------------------------------------------------------- | ------------------------------------ |
 | a `oneOf` with a marked variant                                            | stays, with the marked variants only |
 | a `oneOf` with no marked variant (a `oneOf` component with no variant too) | dropped                              |
-| not a `oneOf`: an object, an array, a string, a binary body                | stays as written                     |
+| not a `oneOf`: an object, an array, a string, a binary body                | stays, with each variant             |
 
 ```yaml
 /pets:
@@ -101,6 +101,8 @@ An operation without the mark is kept when the `oneOf` body of at least one of i
 ```
 
 `POST /pets` is kept. Its only media type is `application/x-www-form-urlencoded`, and its body is `Dog`. With the two schemas exchanged, the operation is kept with the JSON body `Dog`, and the form body is dropped.
+
+A body that is not a `oneOf` has no variant to mark, so the run removes nothing from it. When it refers to a `oneOf` component that another media type of the same operation sends, that reference reads the component with the public variants only (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)).
 
 The parser reads `Operation.requestBody` from one media type of the document: `application/json`, then a `+json` type, then `multipart/form-data`, then `application/x-www-form-urlencoded`, then `application/octet-stream`, then `text/plain`. When that media type stays, `requestBody` does not move. When the run drops it, `requestBody`, `requestBodyEncoding` and `requestBodyContentType` are read from the media types that stay, in the same order. In the example they become the form body, `form-urlencoded` and `application/x-www-form-urlencoded`. When the parser reads none of the media types that stay (only `application/xml`, for example), the operation has no `requestBody`, and its body is in `requestBodyContents` only.
 
@@ -154,11 +156,64 @@ components:
         - $ref: "#/components/schemas/Cat"
 ```
 
-The run makes the copy once, and every narrowed body shares it. The copy replaces the body reference only. A deeper reference from a narrowed body keeps the name `NewPet` and every variant: a field of `Dog` of type `NewPet`, or a form body that is an array of `NewPet`. If the document already has a model or an enum named `<Name>PublicClient`, the run stops (see [A name that the document already has](#a-name-that-the-document-already-has)).
+The run makes the copy once, and every narrowed body shares it. Each reference to `NewPet` that a narrowed body reaches follows the copy, not only the reference of the body (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). If the document already has a model or an enum named `<Name>PublicClient`, the run stops (see [A name that the document already has](#a-name-that-the-document-already-has)).
 
 This copy always has the name `<Name>PublicClient`, with and without `publicClientOmitFields`.
 
-When only narrowed bodies read a component, the run narrows it once, in place, and the component keeps its name. Each reference to it then has the public variants only, a field of a kept variant included. An operation that the surface drops is not a reader.
+When only the narrowed bodies that send a component read it, the run narrows it once, in place, and the component keeps its name. Each reference to it then has the public variants only, a field of a kept variant included. An operation that the surface drops is not a reader.
+
+A component of which each variant carries the mark loses no variant. Its copy has the content of the component, and each other reference keeps the name of the component.
+
+### A deeper reference from a narrowed body
+
+A narrowed body can reach its `oneOf` component again: through a field of a variant that stays, through a base, through the items of an array body, through a discriminator mapping. Each such reference reads the component with the public variants only, as the body does. Thus a body kept through its variants reaches no variant without the mark of a component that it sends.
+
+```yaml
+paths:
+  /pets:
+    post: # public with Dog only; returns NewPet
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewPet" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NewPet" }
+components:
+  schemas:
+    NewPet:
+      oneOf:
+        - $ref: "#/components/schemas/Dog" # carries x-public-client: true
+        - $ref: "#/components/schemas/Cat"
+    Dog:
+      type: object
+      x-public-client: true
+      properties:
+        friend: { $ref: "#/components/schemas/NewPet" }
+```
+
+The response reads `NewPet` and `Dog` as written, so the body gets a copy of each:
+
+| Model                | Content                      | Reader       |
+| -------------------- | ---------------------------- | ------------ |
+| `NewPet`             | `Dog`, `Cat`                 | the response |
+| `Dog`                | `friend: NewPet`             | the response |
+| `NewPetPublicClient` | `DogPublicClient`            | the body     |
+| `DogPublicClient`    | `friend: NewPetPublicClient` | the body     |
+
+The rule is the same for each model:
+
+- A model gets a new form when the narrowed body reaches it and it reaches a component that the body sends. A variant, a base of a variant and a model in a field of a variant are such models. The new form refers to the new forms: `friend: NewPetPublicClient`.
+- When another reader reads the model as written, the new form is a copy named `<Name>PublicClient`, and the model stays. Without such a reader, the run changes the model in place, and it keeps its name.
+- A model that does not reach such a component is not changed. A copy refers to it by its name.
+
+Thus the body of an operation kept through its variants has the models that it has when that operation is the only kept operation of the document. Only the names of the copies differ.
+
+A body kept through its variants narrows only the components that it sends. It is a reader as written of each other model that it reaches. For example, `Dog` has a field `toy: Toy`, `POST /pets` sends `NewPet`, and `POST /toys` sends the `oneOf` component `Toy` with `Ball` only. `POST /pets` does not send `Toy`, so its `Dog.toy` reads `Toy` with every variant. `Toy` thus stays as written, and `POST /toys` sends the copy `ToyPublicClient`.
+
+**The limit.** A model has one copy. Two operations kept through their variants can need two different copies of one model. For example, `POST /pets` sends `NewPet`, and `POST /adoptions` sends `NewPet` as JSON and `Toy` as a form. Alone, `POST /pets` reads `Dog.toy` with every variant of `Toy`, and `POST /adoptions` reads it with `Ball` only. Such operations then read the models together: each of them reads each component that one of them sends with the public variants only. So `Dog.toy` is `Toy` with `Ball` only for the two. A body then has fewer variants than its operation has alone, and never more. An operation that needs no second copy is not changed by this.
 
 ### Parameter groups and query parameters of a narrowed body
 
@@ -270,6 +325,7 @@ The names follow one rule:
 
 - The copy with the public variants only is always `<Name>PublicClient`.
 - The copy without the omitted fields is `<Name>PublicClient` too. It is `<Name>PublicClientAllVariants` only when a request body of the surface sends the copy with the public variants of the same component.
+- The two rules are the same for a model that refers to the component (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). When `CodeGrant` has a field of type `Grant`, the narrowed body reads `CodeGrantPublicClient`, which refers to `GrantPublicClient`. The body that sends every variant then reads `CodeGrantPublicClientAllVariants`, which has the fields of `CodeGrant` without the omitted fields.
 
 Thus the name of a copy comes from the name of the component and from the copies that the surface needs of it. The order of the paths, the operations and the components does not change a name. Without `publicClientOmitFields`, the document above gives `Grant` for `POST /token` and `GrantPublicClient` for `POST /token/exchange`. When you add `publicClientOmitFields`, `POST /token/exchange` keeps `GrantPublicClient`.
 
@@ -277,7 +333,7 @@ Thus the name of a copy comes from the name of the component and from the copies
 
 The run stops when the document already has a model or an enum with the name that a copy needs. Models and enums are one namespace of types: an emitter can write the two into one directory or one module. Thus a copy does not take the name of a model, and it does not take the name of an enum. The error gives the model that needs the copy, the name, and the kind of the type that has the name. A copy that the same run made is not such a type.
 
-The rule is the same for each copy name: `<Name>PublicClient` for the copy with the public variants only, `<Name>PublicClient` for the copy without the omitted fields, and `<Name>PublicClientAllVariants`. The run reads each model and each enum of the document. A type that no kept operation reads stops the run too.
+The rule is the same for each copy name: `<Name>PublicClient` for the copy with the public variants only and for the copy of a model that refers to it, `<Name>PublicClient` for the copy without the omitted fields, and `<Name>PublicClientAllVariants`. The run reads each model and each enum of the document. A type that no kept operation reads stops the run too.
 
 The parser gives a name to each inline enum, and that name can be the name of a copy:
 
