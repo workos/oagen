@@ -74,6 +74,8 @@ components:
 
 The run makes the copy once, and every narrowed body shares it. The copy replaces the body reference only. A deeper reference from a narrowed body keeps the name `NewPet` and every variant: a field of `Dog` of type `NewPet`, or a form body that is an array of `NewPet`. If the document already has a model named `<Name>PublicClient`, the run stops with an error that names both models.
 
+This copy always has the name `<Name>PublicClient`, with and without `publicClientOmitFields`.
+
 When only narrowed bodies read a component, the run narrows it once, in place, and the component keeps its name. Each reference to it then has the public variants only, a field of a kept variant included. An operation that the surface drops is not a reader.
 
 ## Fields a public client never sends
@@ -89,6 +91,62 @@ export default {
 They are removed from the kept operations' request-body models, in every media type, and from the bases those models extend; and from the hints' `defaults`, `inferFromClient`, `exposedParams` and `optionalParams`. The generated methods neither read them from the client configuration nor accept them as parameters.
 
 A request-body model that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed, and every request reference, including a `split` hint's `targetVariant`, points at the copy. A model only a request uses is changed in place, so the public SDK keeps its type names.
+
+### A `oneOf` component with two copies
+
+One `oneOf` component can need two copies in one run:
+
+- the copy with the public variants only, for the bodies of the operations kept through their variants (see [A `oneOf` component with more than one reader](#a-oneof-component-with-more-than-one-reader));
+- the copy with every variant and without the omitted fields, when a reader outside the request bodies (a response, for example) also reads the component. A body that sends every variant refers to this copy: the body of an operation that carries `x-public-client: true` itself, for example.
+
+The first copy keeps the name `<Name>PublicClient`. The second copy gets the name `<Name>PublicClientAllVariants`:
+
+```yaml
+paths:
+  /token:
+    post:
+      x-public-client: true # public as a whole: sends every variant of Grant
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Grant" }
+  /token/exchange:
+    post: # public with CodeGrant only; returns Grant
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Grant" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Grant" }
+components:
+  schemas:
+    Grant:
+      oneOf:
+        - $ref: "#/components/schemas/PasswordGrant" # declares client_secret
+        - $ref: "#/components/schemas/CodeGrant" # declares client_secret; carries x-public-client: true
+```
+
+With `publicClientOmitFields: ["client_secret"]`, the run gives three models for `Grant`:
+
+| Model                          | Variants                                             | Reader                                 |
+| ------------------------------ | ---------------------------------------------------- | -------------------------------------- |
+| `Grant`                        | `PasswordGrant`, `CodeGrant`                         | the response of `POST /token/exchange` |
+| `GrantPublicClientAllVariants` | `PasswordGrantPublicClient`, `CodeGrantPublicClient` | the body of `POST /token`              |
+| `GrantPublicClient`            | `CodeGrantPublicClient`                              | the body of `POST /token/exchange`     |
+
+`Grant` and its variants keep `client_secret` for the response. `PasswordGrantPublicClient` and `CodeGrantPublicClient` do not have `client_secret`. The run strips a variant once, and the two copies of `Grant` refer to that one model. The discriminator mapping of each copy names the variants of that copy.
+
+The names follow one rule:
+
+- The copy with the public variants only is always `<Name>PublicClient`.
+- The copy without the omitted fields is `<Name>PublicClient` too. It is `<Name>PublicClientAllVariants` only when a request body of the surface sends the copy with the public variants of the same component.
+
+Thus the name of a copy comes from the name of the component and from the copies that the surface needs of it. The order of the paths, the operations and the components does not change a name. Without `publicClientOmitFields`, the document above gives `Grant` for `POST /token` and `GrantPublicClient` for `POST /token/exchange`. When you add `publicClientOmitFields`, `POST /token/exchange` keeps `GrantPublicClient`.
+
+If the document already has a model with the name that a copy needs, the run stops with an error that names both models. A copy that the same run made is not such a model. An enum of the document named `<Name>PublicClientAllVariants` stops the run too, when a copy needs that name.
 
 ## What the run does
 
