@@ -979,6 +979,13 @@ const UNION_ROWS: ShapeRow[] = [
     shown: 'U (Dog)',
   },
   {
+    // The parser reads the `$ref` and not the keyword beside it (#815).
+    name: 'a $ref to a union component, with the keyword beside it',
+    schema: (k) => ({ ...schemaRef('U'), ...union(k, 'Puppy', 'Bird') }),
+    schemas: (k) => ({ U: union(k, 'Dog', 'Cat') }),
+    shown: 'U (Dog)',
+  },
+  {
     name: 'a discriminator without a mapping, in a component',
     schema: () => schemaRef('Sorted'),
     schemas: (k) => ({ Sorted: { ...union(k, 'Dog', 'Cat'), discriminator: { propertyName: 'kind' } } }),
@@ -1017,6 +1024,12 @@ const NOT_A_UNION_ROWS: ShapeRow[] = [
     name: 'one $ref variant with nullable: true',
     schema: (k) => ({ ...union(k, 'Dog'), nullable: true }),
     shown: 'Dog | null',
+  },
+  {
+    // The parser reads the `$ref` and not the keyword beside it (#815).
+    name: 'the keyword beside a $ref to an object',
+    schema: (k) => ({ ...schemaRef('Result'), ...union(k, 'Dog', 'Cat') }),
+    shown: 'Result',
   },
   { name: 'a $ref to a marked model', schema: () => schemaRef('Dog'), shown: 'Dog' },
   { name: 'an allOf of one marked model', schema: () => ({ allOf: [schemaRef('Dog')] }), shown: 'Dog' },
@@ -1266,6 +1279,16 @@ describe('#f12: a type list of OAS 3.1', () => {
     expectOnlyUnmarkedVariantsRemoved(input, spec);
   });
 
+  describe.each(POSITIONS)('as %s', (_position, at) => {
+    it.each(KEYWORDS)('reads null in the list beside an inline %s as a nullable wrapper', async (k) => {
+      const schema = { type: ['object', 'null'], ...union(k, 'Dog', 'Cat') };
+      const input = await parse(petsDoc({ openapi, content: { [at]: schema } }));
+      const { spec } = narrow(input);
+      expect(bodies(spec)).toEqual([`POST /pets: ${at}: inline (Dog) | null`]);
+      expectOnlyUnmarkedVariantsRemoved(input, spec);
+    });
+  });
+
   it('keeps the object type of a list of two types: the model of that type carries the mark of the schema', async () => {
     const input = await parse(
       petsDoc({
@@ -1321,59 +1344,65 @@ describe.each(VERSIONS)('#f12: the bodies that the parser reads by the keyword, 
     discriminator: { propertyName: 'grant_type' },
   });
 
-  it('reads a JSON oneOf of inline objects under a discriminator keyword as one object: it keeps no operation', async () => {
-    const input = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: discriminated('oneOf', MARK) } }));
-    // The parser folds the variants into one model, and no model has the mark of a variant.
-    const body = opAt(input).requestBody;
-    expect(body?.kind).toBe('model');
-    expect(unionOf(body, input)).toBeUndefined();
-    expect(narrow(input).spec.services).toEqual([]);
-  });
+  // The parser gives a request body schema one type in each media type (#815), so each reading
+  // holds for the JSON body and for the form body.
+  describe.each(POSITIONS)('as %s', (_position, at, besideAt) => {
+    it('reads a oneOf of inline objects under a discriminator keyword as one object: it keeps no operation', async () => {
+      const input = await parse(petsDoc({ openapi, content: { [at]: discriminated('oneOf', MARK) } }));
+      // The parser folds the variants into one model, and no model has the mark of a variant.
+      const body = entryOf(opAt(input), at);
+      expect(body?.kind).toBe('model');
+      expect(unionOf(body, input)).toBeUndefined();
+      expect(narrow(input).spec.services).toEqual([]);
+    });
 
-  it('keeps that folded oneOf body as written, with the fields of each variant, beside a body that keeps the operation', async () => {
-    const input = await parse(
-      petsDoc({
-        openapi,
-        content: { [JSON_TYPE]: discriminated('oneOf', {}), [FORM_TYPE]: schemaRef('Other') },
-        schemas: OTHER('oneOf'),
-      }),
-    );
-    const { spec } = narrow(input);
-    const json = entryOf(opAt(spec), JSON_TYPE);
-    expect(json).toEqual(entryOf(opAt(input), JSON_TYPE));
-    expect(json?.kind === 'model' && find(spec, json.name).fields.map((f) => f.name)).toEqual([
-      'grant_type',
-      'password',
-      'code',
-    ]);
-    expect(show(entryOf(opAt(spec), FORM_TYPE), spec.models)).toBe('Other (Puppy)');
-  });
+    it('keeps that folded oneOf body as written, with the fields of each variant, beside a body that keeps the operation', async () => {
+      const input = await parse(
+        petsDoc({
+          openapi,
+          content: { [at]: discriminated('oneOf', MARK), [besideAt]: schemaRef('Other') },
+          schemas: OTHER('oneOf'),
+        }),
+      );
+      const { spec } = narrow(input);
+      const folded = entryOf(opAt(spec), at);
+      expect(folded).toEqual(entryOf(opAt(input), at));
+      expect(folded?.kind === 'model' && find(spec, folded.name).fields.map((f) => f.name)).toEqual([
+        'grant_type',
+        'password',
+        'code',
+      ]);
+      expect(show(entryOf(opAt(spec), besideAt), spec.models)).toBe('Other (Puppy)');
+    });
 
-  it('reads the same body with anyOf as a union: it keeps the operation with the marked variant', async () => {
-    const input = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: discriminated('anyOf', MARK) } }));
-    const { spec } = narrow(input);
-    const narrowed = unionOf(opAt(spec).requestBody, spec);
-    expect(narrowed?.variants).toHaveLength(1);
-    expect(Object.keys(narrowed?.discriminator?.mapping ?? {})).toEqual(['code']);
-    expectOnlyUnmarkedVariantsRemoved(input, spec);
-    // Without a marked variant, that media type is dropped beside a body that keeps the operation.
-    const beside = await parse(
-      petsDoc({
-        openapi,
-        content: { [JSON_TYPE]: discriminated('anyOf', {}), [FORM_TYPE]: schemaRef('Other') },
-        schemas: OTHER('anyOf'),
-      }),
-    );
-    expect(bodies(narrow(beside).spec)).toEqual([`POST /pets: ${FORM_TYPE}: Other (Puppy)`]);
-  });
+    it('reads the same body with anyOf as a union: it keeps the operation with the marked variant', async () => {
+      const input = await parse(petsDoc({ openapi, content: { [at]: discriminated('anyOf', MARK) } }));
+      const { spec } = narrow(input);
+      const narrowed = unionOf(entryOf(opAt(spec), at), spec);
+      expect(narrowed?.variants).toHaveLength(1);
+      expect(Object.keys(narrowed?.discriminator?.mapping ?? {})).toEqual(['code']);
+      expectOnlyUnmarkedVariantsRemoved(input, spec);
+      // Without a marked variant, that media type is dropped beside a body that keeps the operation.
+      const beside = await parse(
+        petsDoc({
+          openapi,
+          content: { [at]: discriminated('anyOf', {}), [besideAt]: schemaRef('Other') },
+          schemas: OTHER('anyOf'),
+        }),
+      );
+      expect(bodies(narrow(beside).spec)).toEqual([`POST /pets: ${besideAt}: Other (Puppy)`]);
+    });
 
-  it('reads a JSON body of one inline object beside null as a union for oneOf, and as a nullable model for anyOf', async () => {
-    const schema = (keyword: Keyword) => union(keyword, object({ a: STRING }, MARK), NULL);
-    const withOneOf = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schema('oneOf') } }));
-    expect(unionOf(opAt(withOneOf).requestBody, withOneOf)?.variants).toHaveLength(1);
-    expect(allOps(narrow(withOneOf).spec).map(keyOf)).toEqual(['POST /pets']);
-    const withAnyOf = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schema('anyOf') } }));
-    expect(unionOf(opAt(withAnyOf).requestBody, withAnyOf)).toBeUndefined();
-    expect(narrow(withAnyOf).spec.services).toEqual([]);
+    it('reads one inline object beside null as a union for oneOf, and as a nullable model for anyOf', async () => {
+      const schema = (keyword: Keyword) => union(keyword, object({ a: STRING }, MARK), NULL);
+      const withOneOf = await parse(petsDoc({ openapi, content: { [at]: schema('oneOf') } }));
+      expect(entryOf(opAt(withOneOf), at)?.kind).toBe('nullable');
+      expect(unionOf(entryOf(opAt(withOneOf), at), withOneOf)?.variants).toHaveLength(1);
+      expect(allOps(narrow(withOneOf).spec).map(keyOf)).toEqual(['POST /pets']);
+      const withAnyOf = await parse(petsDoc({ openapi, content: { [at]: schema('anyOf') } }));
+      expect(entryOf(opAt(withAnyOf), at)?.kind).toBe('nullable');
+      expect(unionOf(entryOf(opAt(withAnyOf), at), withAnyOf)).toBeUndefined();
+      expect(narrow(withAnyOf).spec.services).toEqual([]);
+    });
   });
 });
