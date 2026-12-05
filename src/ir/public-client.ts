@@ -9,7 +9,7 @@ import type {
   UnionType,
 } from './types.js';
 import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
-import { pickRequestBodyMediaType } from './media-type.js';
+import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
 
 /**
@@ -116,6 +116,8 @@ export interface PublicClientSurface {
  * `application/json: oneOf [Cat, Bird]` and
  * `application/x-www-form-urlencoded: oneOf [Dog, Bird]`, where only `Dog`
  * carries the mark, becomes the form body `(Dog)`.
+ * `requestBodyDescription` is then the doc text of that form body
+ * (`RequestBodyContent.description`).
  *
  * A union component can have a reader that takes no narrowing
  * (`namesReadAsWritten`): the body of an operation that carries the mark
@@ -471,7 +473,8 @@ class UnionNarrower {
  * `requestBody` stays the entry it was read from while that entry stays,
  * and the two share one TypeRef. When that entry is dropped, `requestBody`,
  * `requestBodyEncoding` and `requestBodyContentType` are read from the
- * entries that stay (`primaryOf`). An operation of which the parser read
+ * entries that stay (`primaryOf`). `requestBodyDescription` is read with
+ * them (`descriptionOf`). An operation of which the parser read
  * no media type as `requestBody` has none after the run either: the run
  * only removes media types.
  */
@@ -497,7 +500,18 @@ function narrowBodies(op: Operation, unions: UnionNarrower): Operation {
   if (primary !== undefined) return { ...next, requestBody: primary };
   if (op.requestBody === undefined) return next;
   // The entry that `requestBody` was read from is dropped.
-  const picked = primaryOf(next.requestBodyContents ?? []);
+  const kept = next.requestBodyContents ?? [];
+  // In an IR of the parser, `requestBodyDescription` is the text of that
+  // entry, so it is read again with the three other fields. An IR built
+  // without `RequestBodyContent.description` has another text there, and
+  // keeps it.
+  const dropped = op.requestBodyContents?.find((content) => content.type === op.requestBody);
+  if (dropped?.description === op.requestBodyDescription) {
+    const description = descriptionOf(kept);
+    if (description === undefined) delete next.requestBodyDescription;
+    else next.requestBodyDescription = description;
+  }
+  const picked = primaryOf(kept);
   if (picked) return { ...next, ...picked };
   delete next.requestBody;
   delete next.requestBodyEncoding;
@@ -516,24 +530,33 @@ function narrowBodies(op: Operation, unions: UnionNarrower): Operation {
  * only, and the operation has none of the three fields.
  *
  * The parser reads a JSON entry or a form entry only when it declares a
- * schema. The IR does not keep that fact: an entry without a schema has the
- * type `unknown`, and so has an entry whose schema says nothing (`{}`).
- * This pick reads an entry of type `unknown` as an entry without a schema.
+ * schema, and each entry says if it does: by its type, or by
+ * `RequestBodyContent.untypedSchema` when its schema gives the type
+ * `unknown` (`{}`). So the pick reads such an entry, and does not read an
+ * entry without a schema (`pickRequestBodyContent`).
  */
 function primaryOf(
   contents: readonly RequestBodyContent[],
 ): Required<Pick<Operation, 'requestBody' | 'requestBodyEncoding' | 'requestBodyContentType'>> | undefined {
-  const picked = pickRequestBodyMediaType(
-    contents,
-    (content) => content.contentType,
-    (content) => !(content.type.kind === 'primitive' && content.type.type === 'unknown'),
-  );
+  const picked = pickRequestBodyContent(contents);
   if (!picked) return undefined;
   return {
     requestBody: picked.entry.type,
     requestBodyEncoding: picked.encoding,
     requestBodyContentType: picked.essence,
   };
+}
+
+/**
+ * `requestBodyDescription` of an operation whose media types are
+ * `contents`: the text that the parser gives for a document that declares
+ * only those media types. That is the text of the entry that `requestBody`
+ * is read from (`RequestBodyContent.description`). When the parser reads
+ * none of the media types, the body has the text of the Request Body Object
+ * only, and each entry has that text.
+ */
+function descriptionOf(contents: readonly RequestBodyContent[]): string | undefined {
+  return (pickRequestBodyContent(contents)?.entry ?? contents[0])?.description;
 }
 
 /**
