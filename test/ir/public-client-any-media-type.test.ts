@@ -1030,6 +1030,45 @@ describe.each(VERSIONS)('#810: the copies of a component, beside a dropped media
     );
   });
 
+  it('stops when an enum of the document has the name of the second copy, as the document without the JSON media type does', async () => {
+    // The enum is a component that `createPet` reads as a query parameter. A marked operation sends
+    // `component`, and `createPet` returns it.
+    const doc = (written: Content, component: string) =>
+      petsDoc({
+        openapi,
+        content: written,
+        returns: component,
+        paths: markedSender(component),
+        operation: {
+          parameters: [{ name: 'mode', in: 'query', schema: schemaRef(`${component}PublicClientAllVariants`) }],
+        },
+        schemas: { [`${component}PublicClientAllVariants`]: { type: 'string', enum: ['a', 'b'] } },
+      });
+    const message =
+      'public-client: DogOrBird is both request and response surface and would be copied as ' +
+      'DogOrBirdPublicClientAllVariants, but an enum of that name already exists';
+    // The form body stays and sends the narrowed copy of `DogOrBird`, so the stripped copy needs
+    // the second name. On the base the operation was not on the surface, and the run did not stop.
+    const input = await parse(doc(content, 'DogOrBird'));
+    expect(input.enums.map((e) => e.name)).toEqual(['DogOrBirdPublicClientAllVariants']);
+    expect(() => toPublicClientSurface(input, undefined, OMIT)).toThrow(message);
+    const byHand = await parse(doc(without(content, [JSON_TYPE]), 'DogOrBird'));
+    expect(() => toPublicClientSurface(byHand, undefined, OMIT)).toThrow(message);
+    // Without omitFields the surface needs the narrowed copy only, and the run does not stop.
+    expect(bodies(narrow(input).spec)).toEqual([
+      `POST /pets: ${FORM_TYPE}: DogOrBirdPublicClient (Dog)`,
+      `POST /pets/import: ${JSON_TYPE}: DogOrBird (Dog | Bird)`,
+    ]);
+    // The component of the dropped body has no narrowed copy, so its stripped copy needs the first
+    // name, and an enum with the second name does not stop the run.
+    const dropped = narrow(await parse(doc(content, 'CatOrBird')), undefined, OMIT).spec;
+    expect(bodies(dropped)).toEqual([
+      `POST /pets: ${FORM_TYPE}: DogOrBird (Dog)`,
+      `POST /pets/import: ${JSON_TYPE}: CatOrBirdPublicClient (CatPublicClient | BirdPublicClient)`,
+    ]);
+    expect(dropped.enums.map((e) => e.name)).toEqual(['CatOrBirdPublicClientAllVariants']);
+  });
+
   it('makes the operation that enters the surface a reader: a component it returns is copied for another narrowed body', async () => {
     // `draftPet` sends `DogOrPuppy` and was the only kept operation. `createPet` enters the surface
     // through its form body and returns `DogOrPuppy`, so the body of `draftPet` now refers to the copy.
