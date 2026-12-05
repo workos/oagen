@@ -8,7 +8,9 @@
  * `schemaToTypeRef` references it by, by construction. The resulting models
  * are checked against a spec-wide registry of model shapes; the rules for a
  * taken name are the same everywhere this is used (see
- * `materializeInlineSchema`).
+ * `materializeInlineSchema`). Some sites are not typed as a field is. Such
+ * a site gives the function that types it (`InlineSchemaTyper`). The same
+ * rules apply to the models of that function.
  */
 import type { EnumRef, EnumValue, Model, TypeRef } from '../ir/types.js';
 import { collectModelTypeRefs, renameModelRefs, renameTypeRefModels, walkTypeRef } from '../ir/types.js';
@@ -311,9 +313,39 @@ export interface MaterializeInlineOptions {
    * name on an identical fingerprint only.
    */
   kept?: Map<string, KeptDefinition>;
+  /**
+   * The function that types the schema in each trial (`InlineSchemaTyper`),
+   * for a site that is not typed as a field is. A media type of a request
+   * body outside the pick gives the function that types a request body
+   * (`typeRequestBodySchema`). When this is absent, a trial types the schema
+   * as a property of `parentName`.
+   */
+  typer?: InlineSchemaTyper;
   /** Where the materialized models go. */
   models: Model[];
 }
+
+/**
+ * A function that types a schema under one candidate property name. It
+ * returns the type and the models that the schema mints: a new type and a
+ * new list for each call. Each trial relies on three rules:
+ *
+ *   - The root model, when the schema mints one, has the name that a field
+ *     model of that property has: the property name in PascalCase, under
+ *     `parentName` when the site has one (`qualifyInlineModelName`). A name
+ *     that comes from the position of a schema moves with the property
+ *     name, so a step of the stem clears a clash on it.
+ *   - A name in `reserved` belongs to another shape in the registry. The
+ *     function steps around it where its naming rule can.
+ *   - A `ModelRef` built from a `$ref` to a component has the component
+ *     mark (`isComponentModelRef`), as `schemaToTypeRef` sets it. So a
+ *     rename does not repoint it (`componentModelRefTargets`).
+ */
+export type InlineSchemaTyper = (
+  schema: SchemaObject,
+  propertyName: string,
+  reserved: ReadonlySet<string> | undefined,
+) => { type: TypeRef; models: Model[] };
 
 /**
  * Attempts before the loop gives up moving names and numbers the clashing
@@ -404,11 +436,11 @@ export function materializeInlineSchema(schema: SchemaObject, given: Materialize
   let firstClashOwners: InlineModelOwner[] = [];
   const candidateAt = (index: number): Candidate => candidateStem(index, options, firstClashOwners);
   // The last clashing trial and the move made after it.
-  let previous: { trial: Trial; move: 'reserve' | 'stem' } | undefined;
+  let previous: (Attempt & { move: 'reserve' | 'stem' }) | undefined;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const trial = runTrial(schema, candidateAt(stemIndex), reserved, options);
-    if (trial.clashing.length === 0) return commit(trial, options);
+    const { trial, kept } = attemptTrial(schema, candidateAt(stemIndex), reserved, options);
+    if (trial.clashing.length === 0) return commit(kept(), options);
 
     if (firstClashOwners.length === 0) {
       firstClashOwners = trial.clashing.map((name) => registry.get(name)).filter((o): o is InlineModelOwner => !!o);
@@ -416,19 +448,49 @@ export function materializeInlineSchema(schema: SchemaObject, given: Materialize
     const unreserved = trial.clashing.filter((name) => !reserved.has(name));
     if (unreserved.length > 0) {
       for (const name of unreserved) reserved.add(name);
-      previous = { trial, move: 'reserve' };
+      previous = { trial, kept, move: 'reserve' };
       continue;
     }
     if (previous?.move === 'stem' && sameNames(previous.trial.clashing, trial.clashing)) {
       // The stem advance changed nothing: the fixed point. The earlier of the
       // two identical trials carries the lower stem, so it is the one kept.
-      return commit(renameClashing(previous.trial, options, candidateAt), options);
+      return commit(renameClashing(previous.kept(), options, candidateAt), options);
     }
     stemIndex++;
-    previous = { trial, move: 'stem' };
+    previous = { trial, kept, move: 'stem' };
   }
 
-  return commit(renameClashing(previous!.trial, options, candidateAt), options);
+  return commit(renameClashing(previous!.kept(), options, candidateAt), options);
+}
+
+/** One trial of the loop, and the trial to commit when the loop keeps it. */
+interface Attempt {
+  trial: Trial;
+  kept: () => Trial;
+}
+
+/**
+ * Run one trial under `candidate`. Without a typer, `kept` gives the trial
+ * itself. A site with a typer of its own types the schema in each trial, and
+ * the typer can warn. So each trial of such a site is a rehearsal
+ * (`rehearse`), and `kept` runs the same trial one more time with its
+ * warnings. Thus the site gives each warning one time, for the names that
+ * it ends with, and not one time for each name that the loop tries.
+ */
+function attemptTrial(
+  schema: SchemaObject,
+  candidate: Candidate,
+  reservedNames: Set<string>,
+  options: ResolvedOptions,
+): Attempt {
+  if (!options.typer) {
+    const trial = runTrial(schema, candidate, reservedNames, options);
+    return { trial, kept: () => trial };
+  }
+  // The loop adds names to `reservedNames` after this trial: keep the set as it is now.
+  const reserved = new Set(reservedNames);
+  const trial = rehearse(() => runTrial(schema, candidate, reserved, options));
+  return { trial, kept: () => runTrial(schema, candidate, reserved, options) };
 }
 
 /**
@@ -527,7 +589,12 @@ function shares(enumSite: readonly EnumValue[] | undefined, site: SettledSite): 
  * is recorded with its settlement (`SettledSite.enumValues`).
  */
 function enumSiteValues(schema: SchemaObject, options: ResolvedOptions): readonly EnumValue[] | undefined {
-  const ref = enumRefOf(rehearse(() => schemaToTypeRef(schema, options.stem(0, []), options.parentName)));
+  const stem = options.stem(0, []);
+  const ref = enumRefOf(
+    rehearse(() =>
+      options.typer ? options.typer(schema, stem, undefined).type : schemaToTypeRef(schema, stem, options.parentName),
+    ),
+  );
   return ref && enumValuesOf(ref);
 }
 
@@ -547,7 +614,12 @@ interface Trial {
   fingerprints: Map<Model, string>;
   /** Names the registry gives another shape, sorted. */
   clashing: string[];
-  /** Set once the trial's references have been rewritten and the type must not be rebuilt. */
+  /**
+   * Set once the trial's references have been rewritten and the type must
+   * not be rebuilt. A site with a typer of its own
+   * (`MaterializeInlineOptions.typer`) sets it from the start: one call
+   * gives the type and the models, and no other call can rebuild the type.
+   */
   type?: TypeRef;
   /**
    * The stem the root is settled under — the trial's own, or the one the root
@@ -557,6 +629,33 @@ interface Trial {
   settledStem: string | undefined;
   /** Every rename made on the trial so far, in order: replayed from an earlier site, then `renameClashing`'s own. */
   renames: Array<readonly [string, string]>;
+}
+
+/**
+ * The models that one trial mints for `schema` under `propertyName`. A site
+ * with a typer of its own (`MaterializeInlineOptions.typer`) gets its type
+ * here too. Without a typer, the schema is extracted as a property of
+ * `options.parentName`. The trial then builds the type only when it needs
+ * it (`runTrial`, `commit`, `renameClashing`), from the same property name
+ * and the same reserved names.
+ */
+function typeTrial(
+  schema: SchemaObject,
+  propertyName: string,
+  reserved: ReadonlySet<string> | undefined,
+  options: ResolvedOptions,
+): { models: Model[]; type?: TypeRef } {
+  if (options.typer) return options.typer(schema, propertyName, reserved);
+  const models: Model[] = [];
+  extractInlineModelsFromProperties(
+    { properties: { [propertyName]: schema } },
+    models,
+    options.parentName,
+    options.componentSchemas,
+    undefined,
+    reserved,
+  );
+  return { models };
 }
 
 /**
@@ -582,19 +681,14 @@ function runTrial(
 ): Trial {
   const { stem: propertyName } = candidate;
   const reserved = reservedNames.size > 0 ? new Set(reservedNames) : undefined;
-  const models: Model[] = [];
-  extractInlineModelsFromProperties(
-    { properties: { [propertyName]: schema } },
-    models,
-    options.parentName,
-    options.componentSchemas,
-    undefined,
-    reserved,
-  );
+  const typed = typeTrial(schema, propertyName, reserved, options);
+  const { models } = typed;
   const renames: Array<readonly [string, string]> = [];
-  let type: TypeRef | undefined;
+  // A site with a typer of its own has its type from the start. One call
+  // gives the type and the models, and no other call can rebuild the type.
+  let type: TypeRef | undefined = typed.type;
   if (candidate.renames.length > 0) {
-    const rewritten = schemaToTypeRef(schema, propertyName, options.parentName, undefined, reserved);
+    const rewritten = type ?? schemaToTypeRef(schema, propertyName, options.parentName, undefined, reserved);
     const referenced = componentModelRefTargets(rewritten, models);
     for (const [from, to] of candidate.renames) {
       if (!models.some((model) => model.name === from) || models.some((model) => model.name === to)) continue;
