@@ -318,6 +318,10 @@ With `--public-client`, `verify` reads each spec as `generate --public-client` r
 
 The retry gives `generate` the full spec and the `operationHints` of the config, with `--public-client` set. `generate` checks `modelHints` against the full spec, and then narrows the spec and the hints. A `modelHints` entry such as `{ Owner: 'Admin' }` thus passes when the surface drops the `Admin` service. The retry rewrites the SDK that `generate --public-client --api-surface` wrote: when its patches change no name, the paths and the content are the same. If `generate --public-client` rejects a config, the retry stops with the same error.
 
+Each retry deletes the generated files in `--output` and writes them again. A retry that stops leaves each file that was in `--output` with the bytes it had. Before the delete, the retry does the checks that `generate` does before it calls the emitter: the check of `modelHints`, the public-client narrow step, and the check of the mode in the manifest. If one of them stops, no file is deleted. For example, after a config edit adds `modelHints: { Pet: 'Nope' }`, `verify` prints `ConfigError: modelHints: unknown service "Nope" for model "Pet"` and exits with `1`, and the SDK stays in place.
+
+The emitter runs one time in each retry, after the delete, because an emitter can read the SDK in `--output`. If the emitter or a write stops then, the retry writes each deleted file back. Such a stop is, for example, an `emitterOptions` entry that the emitter rejects, or `operationHints` that give two operations one method name. In each case `verify` stops with the error and the exit code of `generate`. A file that the stopped run added, and that was not there before, stays. If the retry cannot write a file back, a warning names that file.
+
 **Exit codes:**
 
 | Code | Meaning                                                                 | Details                     |

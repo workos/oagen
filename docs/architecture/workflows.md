@@ -73,6 +73,15 @@ writes. The staleness check reads the same resolution and overlay.
 `--spec` are provided (the spec is needed to regenerate). Without both,
 verify runs a single pass.
 
+**A retry that stops:** Step 4 deletes the generated files before it writes
+them again, so that the writer does not merge old names into the new files.
+Before the delete, the loop does the checks of `generate` that need no emitter
+(`prepareGeneration`): a `modelHints` entry that names no service stops the
+retry there, and no file is deleted. The emitter runs one time, after the
+delete. If the emitter or a write stops then, the loop writes the deleted files
+back. In each case `verify` exits with the error of `generate`, and each file of
+the SDK has the bytes it had.
+
 **What it can't fix:** Structural emitter issues (e.g., wrong method signature
 shape, async/sync mismatches). Those require changing emitter code — the loop
 exits 1 and the emitter-fixing loop takes over.

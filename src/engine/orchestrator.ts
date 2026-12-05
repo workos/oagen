@@ -1,13 +1,10 @@
 import type { ApiSpec } from '../ir/types.js';
-import { validateModelHints } from '../ir/types.js';
 import type { OperationHint, OperationNaming } from '../ir/operation-hints.js';
 import type { Emitter, GeneratedFile } from './types.js';
 import type { ApiSurface, OverlayLookup } from '../compat/types.js';
 import { writeFiles } from './writer.js';
 import { generateFiles } from './generate-files.js';
-import { resolveScopedServices } from './scoped-services.js';
-import { toPublicClientSurface } from '../ir/public-client.js';
-import { CommandError } from '../errors.js';
+import { prepareGeneration } from './prepare-generation.js';
 import { integrateGeneratedFiles } from './integrate.js';
 import { formatTargetFiles } from './formatter.js';
 import {
@@ -18,7 +15,6 @@ import {
   pruneStaleFiles,
   readManifest,
   writeManifest,
-  type Manifest,
 } from './manifest.js';
 
 export async function generate(
@@ -63,56 +59,20 @@ export async function generate(
     publicClientOmitFields?: string[];
   },
 ): Promise<GeneratedFile[]> {
-  // Fail loud on modelHints typos up front, against the FULL spec. Placement
-  // (assignModelsToServices) is intentionally lenient because it runs over
-  // partial model/service slices; this single check is where typos are caught,
-  // and it stays correct in scoped runs because the spec is not filtered.
-  if (options.modelHints) {
-    validateModelHints(fullSpec.models, fullSpec.services, options.modelHints);
-  }
-
-  // A public-client run generates from a narrowed spec. Unlike a scoped run,
-  // the IR itself is filtered: the output is a different, smaller SDK, and
-  // nothing outside the kept operations may be wired into it.
-  const { spec, operationHints } = options.publicClient
-    ? toPublicClientSurface(fullSpec, options.operationHints, { omitFields: options.publicClientOmitFields })
-    : { spec: fullSpec, operationHints: options.operationHints };
-
-  // Scoped generation: validate + expand the selection to POST-MOUNT names. The
-  // spec is NOT filtered — placement/dedup/shared-schemas are computed over the
-  // full spec so shared files stay byte-identical; emitters gate only per-service
-  // resource/test emission on this set.
-  const scopedServices =
-    options.services && options.services.length > 0
-      ? resolveScopedServices(spec, options.services, options.mountRules)
-      : undefined;
+  // Each step that comes before the emitter runs: the check of `modelHints`,
+  // the public-client narrow step, the `--services` selection, the manifests
+  // of the earlier run and their mode. `prepareGeneration` holds those steps,
+  // so that a caller that removes files first can do them before the removal.
+  const {
+    spec,
+    operationHints,
+    scopedServices,
+    outputManifest: outputPrevManifestForCtx,
+    targetManifest: targetManifestForCtx,
+  } = await prepareGeneration(fullSpec, options);
   const scoped = scopedServices !== undefined;
   // Scoped mode implies no-prune so unselected services' files survive.
   const noPrune = options.noPrune === true || scoped;
-
-  // Read previous manifests up front so emitters can mark files the prior run
-  // wrote as safe-to-overwrite (vs files a human hand-maintains), and so scoped
-  // runs can merge prior records. Skipped only when --no-prune is set on a
-  // non-scoped run (opting out of lifecycle tracking). Scoped runs always read,
-  // even though they force no-prune, because the merge needs the prior records.
-  const skipManifestRead = options.noPrune === true && !scoped;
-  const outputPrevManifestForCtx = skipManifestRead ? null : await readManifest(options.outputDir);
-  const targetManifestForCtx = options.target && !skipManifestRead ? await readManifest(options.target) : null;
-  // A directory generated in the other mode is not written over: prune removes
-  // whole files only, and a merged file keeps members the other mode never
-  // writes. The user clears it or picks another directory. The guard reads
-  // the manifests on its own, so `--no-prune` does not skip it.
-  const publicClient = options.publicClient === true;
-  assertSameMode(
-    skipManifestRead ? await readManifest(options.outputDir) : outputPrevManifestForCtx,
-    options.outputDir,
-    publicClient,
-  );
-  assertSameMode(
-    skipManifestRead && options.target ? await readManifest(options.target) : targetManifestForCtx,
-    options.target,
-    publicClient,
-  );
   const priorManifestForCtx = targetManifestForCtx ?? outputPrevManifestForCtx;
   const priorTargetManifestPaths = priorManifestForCtx ? new Set(priorManifestForCtx.files) : undefined;
   // Services already generated on disk (from the prior manifest's operations).
@@ -284,22 +244,4 @@ async function applyManifestPrune(opts: {
   }
 
   await writeManifest(opts.dir, manifestOpts);
-}
-
-/**
- * Refuse to write a public-client SDK over a full one, or the reverse. The
- * prior manifest records the mode; a directory with no manifest is taken as
- * fresh.
- */
-function assertSameMode(prior: Manifest | null, dir: string | undefined, publicClient: boolean): void {
-  if (!prior || !dir) return;
-  const priorPublic = prior.publicClient === true;
-  if (priorPublic === publicClient) return;
-  const was = priorPublic ? 'as a public-client SDK' : 'in full mode';
-  const now = publicClient ? 'a public-client SDK' : 'a full SDK';
-  throw new CommandError(
-    `${dir} was generated ${was}; this run would write ${now} over it`,
-    `Delete the files its ${MANIFEST_FILENAME} lists and the manifest, or use a separate output directory. A file that survives a mode change can keep members the other mode never writes.`,
-    1,
-  );
 }
