@@ -1379,10 +1379,11 @@ describe.each(VERSIONS)('#810: left as it is, OpenAPI %s', (openapi) => {
     expect(opAt(withOwn.spec).requestBodyDescription).toBe('The pet to add.');
   });
 
-  it('keeps a query parameter that the dropped body declares in `bodyOwnedQueryParams`', async () => {
+  it('moves a query parameter that only the dropped body declares back to `queryParams`', async () => {
     // `Cat` and `Bird` declare `indoor`; `Dog` does not. The parser reads the body-owned names from
     // the schema that `requestBody` is read from, so the document without the JSON media type has
-    // `indoor` in `queryParams`.
+    // `indoor` in `queryParams`. Follow-up F11: the run reads the names again from the body that
+    // stays. Before, `indoor` stayed in `bodyOwnedQueryParams`, and `queryParams` was empty.
     const indoor = { type: 'object', properties: { kind: { type: 'string' }, indoor: { type: 'boolean' } } };
     const doc = (written: Content) =>
       petsDoc({
@@ -1393,8 +1394,8 @@ describe.each(VERSIONS)('#810: left as it is, OpenAPI %s', (openapi) => {
       });
     const refs = { [JSON_TYPE]: schemaRef('CatOrBird'), [FORM_TYPE]: schemaRef('DogOrBird') };
     const kept = opAt(narrow(await parse(doc(refs))).spec);
-    expect(kept.bodyOwnedQueryParams?.map((p) => p.name)).toEqual(['indoor']);
-    expect(kept.queryParams).toEqual([]);
+    expect(kept.bodyOwnedQueryParams).toBeUndefined();
+    expect(kept.queryParams.map((p) => p.name)).toEqual(['indoor']);
     const byHand = opAt(narrow(await parse(doc(without(refs, [JSON_TYPE])))).spec);
     expect(byHand.queryParams.map((p) => p.name)).toEqual(['indoor']);
   });
@@ -1419,10 +1420,13 @@ describe.each(VERSIONS)('#810: left as it is, OpenAPI %s', (openapi) => {
     expect(bodies(byHand.spec)).toEqual([`POST /pets: ${FORM_TYPE}: inline (CreatePetRequest)`]);
   });
 
-  it('keeps the parameter groups that the parser typed from the dropped body', async () => {
+  it('removes the variant of a parameter group that needs a field of the dropped body', async () => {
     // `x-mutually-exclusive-body-groups` is typed from the schema that `requestBody` is read from:
     // `indoor` is a boolean of `Cat`. The document without the JSON media type finds no `indoor`
-    // in the form body, and the parser types it as a string, with a warning.
+    // in the form body, and the parser types it as a string, with a warning. Follow-up F11: the
+    // body that stays has no field `indoor`, so the variant `cat` of the group leaves, and the
+    // group with it. Before, the member stayed a boolean on the surface of the document, and a
+    // string on the surface of the document without the JSON media type.
     const doc = (written: Content) =>
       petsDoc({
         openapi,
@@ -1434,8 +1438,10 @@ describe.each(VERSIONS)('#810: left as it is, OpenAPI %s', (openapi) => {
       });
     const refs = { [JSON_TYPE]: schemaRef('CatOrBird'), [FORM_TYPE]: schemaRef('DogOrBird') };
     const typeOfIndoor = (o: Operation): string => show(o.parameterGroups?.[0].variants[0].parameters[0].type, []);
-    expect(typeOfIndoor(opAt(narrow(await parse(doc(refs))).spec))).toBe('boolean');
-    expect(typeOfIndoor(opAt(narrow(await parse(doc(without(refs, [JSON_TYPE])))).spec))).toBe('string');
+    expect(opAt(narrow(await parse(doc(refs))).spec).parameterGroups).toBeUndefined();
+    const byHand = await parse(doc(without(refs, [JSON_TYPE])));
+    expect(typeOfIndoor(opAt(byHand))).toBe('string');
+    expect(opAt(narrow(byHand).spec).parameterGroups).toBeUndefined();
   });
 
   it('reads a JSON entry whose schema says nothing as `requestBody`, and not a JSON entry without a schema', async () => {
