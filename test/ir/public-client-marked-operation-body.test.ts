@@ -648,9 +648,9 @@ describe('#807: the body of an operation marked as a whole is read as written', 
     expect(bodies(spec)).toEqual(['POST /pets: FormPet (Cat | Bird)', `POST /pets/drafts: ${JSON_TYPE}: NewPet (Dog)`]);
     expect(spec.services[0].operations[1].requestBodyContentTypes).toEqual([JSON_TYPE]);
     expect(find(spec, 'FormPet').variants).toEqual([ref('Cat'), ref('Bird')]);
-    // The copy made for the dropped media type has no variant and no reader: the engine prunes it,
-    // as it does when a response reads the component.
-    expect(find(spec, 'FormPetPublicClient').variants).toEqual([]);
+    // The run makes no copy for the dropped media type (#810). Before that fix a copy with no
+    // variant and no reader stayed in the models, and the engine pruned it.
+    expect(spec.models.some((m) => m.name === 'FormPetPublicClient')).toBe(false);
     const reachable = collectReferencedNames(spec.services, spec.models, { preserveAllDiscriminated: false });
     expect(reachable.models.has('FormPetPublicClient')).toBe(false);
     expect(reachable.models.has('Bird')).toBe(true);

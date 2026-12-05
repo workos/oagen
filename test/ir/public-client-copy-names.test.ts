@@ -1575,9 +1575,10 @@ describe.each<[string, PublicClientOptions]>([
 // Left as it is
 // ---------------------------------------------------------------------------
 
-describe('#808: a narrowed copy that no body sends', () => {
+describe('#808: a media type that the run drops gets no narrowed copy', () => {
   // The form body of the narrowed operation has no marked variant, so the run drops that entry.
-  // Pass 2 made the narrowed copy of `FormGrant` for it: a model with no variant and no reader.
+  // Before #810 pass 2 made the narrowed copy of `FormGrant` for it: a model with no variant and
+  // no reader. Now the run makes no copy for a media type that it drops.
   const dropped = (exchangeBodies: [string, TypeRef][]): ApiSpec =>
     api(
       [
@@ -1597,7 +1598,7 @@ describe('#808: a narrowed copy that no body sends', () => {
   const byHand = (): ApiSpec => dropped([[JSON_TYPE, ref('Grant')]]);
 
   it('gives its name to the stripped copy: the surface needs one copy of the component', () => {
-    // Before the fix the run stopped on the name of the copy that no body sends.
+    // Before the fix the run stopped on the name of the copy that pass 2 made for the dropped entry.
     const { spec } = narrow(written(), undefined, OMIT);
     expect(bodies(spec)).toEqual([
       'POST /token: FormGrantPublicClient (FormPasswordPublicClient | FormCodePublicClient)',
@@ -1608,13 +1609,16 @@ describe('#808: a narrowed copy that no body sends', () => {
     expect(narrow(written(), undefined, OMIT)).toEqual(narrow(byHand(), undefined, OMIT));
   });
 
-  it('stays in the models when no stripped copy takes its name, as before', () => {
+  it('makes no narrowed copy for the dropped media type, with and without omitFields', () => {
     const without = narrow(written()).spec;
     expect(bodies(without)).toEqual([
       'POST /token: FormGrant (FormPassword | FormCode)',
       `POST /token/exchange: ${JSON_TYPE}: Grant (CodeGrant)`,
     ]);
-    expect(find(without, 'FormGrantPublicClient').variants).toEqual([]);
+    // Before #810 a copy `FormGrantPublicClient` with no variant stayed in the models.
+    expect(names(without)).not.toContain('FormGrantPublicClient');
+    // The surface is the surface of the document without that media type.
+    expect(narrow(written())).toEqual(narrow(byHand()));
     // No response reads `FormGrant` here, so omitFields strips it in place and needs no copy.
     const noReader = api(
       [
@@ -1633,8 +1637,8 @@ describe('#808: a narrowed copy that no body sends', () => {
     );
     const { spec } = narrow(noReader, undefined, OMIT);
     expect(bodies(spec)[0]).toBe('POST /token: FormGrant (FormPassword | FormCode)');
-    expect(find(spec, 'FormGrantPublicClient').variants).toEqual([]);
-    // The engine prunes it: no operation reaches it.
+    expect(names(spec)).not.toContain('FormGrantPublicClient');
+    // No operation reaches a model of that name.
     const reachable = collectReferencedNames(spec.services, spec.models, { preserveAllDiscriminated: false });
     expect(reachable.models.has('FormGrantPublicClient')).toBe(false);
   });
