@@ -265,6 +265,42 @@ function isDiscriminatedModel(model: Model): boolean {
 }
 
 /**
+ * `surfaceSpec` with the models and the enums that a run gives the emitter,
+ * and no other. `generateAllFiles` gives `generateModels` and
+ * `generateEnums` those two lists. Thus the SDK has no file for a model or
+ * an enum that the result does not hold.
+ *
+ * The lists hold the types that the services and the webhooks of
+ * `surfaceSpec` reach (`collectReferencedNames`). A full run also keeps each
+ * discriminated model. A `--services` run (`mode.scoped`) and a
+ * public-client run (`mode.publicClient`) do not keep them.
+ *
+ * `surfaceSpec` holds the services of the run: each service of the spec, or
+ * the services that a `--services` run keeps (`aggregateSurfaceServices`).
+ * For a public-client run, it is the surface of `toPublicClientSurface`.
+ * That surface leaves each model and each enum of the document in place,
+ * and this function removes the ones that no kept operation reaches.
+ *
+ * The result of a second call with the same `mode` is the same spec. The
+ * compat scope of `verify --public-client` reads this function too
+ * (`compatScopeSpec`), so that the scope and the SDK hold the same types.
+ */
+export function reachableSpecOf(
+  surfaceSpec: ApiSpec,
+  mode: { scoped?: boolean; publicClient?: boolean } = {},
+): ApiSpec {
+  const referenced = collectReferencedNames(surfaceSpec.services, surfaceSpec.models, {
+    preserveAllDiscriminated: !mode.scoped && !mode.publicClient,
+    webhooks: surfaceSpec.webhooks,
+  });
+  return {
+    ...surfaceSpec,
+    models: surfaceSpec.models.filter((m) => referenced.models.has(m.name)),
+    enums: surfaceSpec.enums.filter((e) => referenced.enums.has(e.name)),
+  };
+}
+
+/**
  * Collect all generated files from an emitter (no headers, no path prefixes).
  *
  * A full run emits over the whole spec. A scoped (`--services`) run still emits
@@ -291,18 +327,12 @@ export function generateAllFiles(spec: ApiSpec, emitter: Emitter, ctx: EmitterCo
   // A public-client run also skips the blanket: the surface is the handful of
   // operations a client without an API key may call, and every model with an
   // `object` or `event` field would otherwise ride along.
-  const referenced = collectReferencedNames(surfaceServices, spec.models, {
-    preserveAllDiscriminated: !scoped && !ctx.publicClient,
-    webhooks: spec.webhooks,
-  });
-  const reachableModels = spec.models.filter((m) => referenced.models.has(m.name));
-  const reachableEnums = spec.enums.filter((e) => referenced.enums.has(e.name));
   const surfaceSpec: ApiSpec = { ...spec, services: surfaceServices };
-  const reachableSpec: ApiSpec = { ...surfaceSpec, models: reachableModels, enums: reachableEnums };
+  const reachableSpec = reachableSpecOf(surfaceSpec, { scoped, publicClient: ctx.publicClient === true });
 
   return [
-    ...emitter.generateModels(reachableModels, ctx),
-    ...emitter.generateEnums(reachableEnums, ctx),
+    ...emitter.generateModels(reachableSpec.models, ctx),
+    ...emitter.generateEnums(reachableSpec.enums, ctx),
     ...emitter.generateResources(surfaceServices, ctx),
     ...emitter.generateClient(surfaceSpec, ctx),
     ...emitter.generateErrors(ctx),

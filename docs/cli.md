@@ -316,6 +316,19 @@ oagen verify --lang node --output ./sdk --spec openapi.yml \
 
 With `--public-client`, `verify` reads each spec as `generate --public-client` reads it: one time in full, and one time narrowed to the public-client surface. The compat scope, the staleness check and the smoke step read the surface and the hints narrowed with it. The emitter wrote the SDK from them, so a class of a confidential service is out of scope, and `verify` does not find it stale. `verify` builds the compat overlay from the full spec, as `generate --api-surface` builds it.
 
+The surface leaves each model and each enum of the document in place. `generate --public-client` gives the emitter only the ones that a kept operation reaches, so the SDK holds no other. The compat scope and the staleness check read those types only, and they get them from the function that `generate` prunes with. Thus a type that only a confidential operation reaches is out of scope, as the class of its service is. For example, `GET /pets` carries the mark and returns `Pet`, and `GET /admin/owners` carries no mark and returns `Owner`. A baseline that holds `Pets`, `Pet` and `Owner` is then scoped `2/3`, and `verify` does not report `Owner` as removed.
+
+The same rule holds for each type that the public-client SDK does not get:
+
+- a type that only a webhook reaches;
+- a variant that the narrow step removed from a union;
+- a type of a media type that the narrow step dropped;
+- a type that no operation reaches.
+
+A copy that the narrow step made (`<Name>PublicClient`, `<Name>PublicClientAllVariants`) is a model that a kept request body reaches, so it is in scope. A type that a kept operation reaches stays in scope too: if the SDK loses it, `verify` reports `symbol_removed`, and the retry writes it again. `--scope full`, and a run with no `--spec`, compare each baseline symbol as before, so they report `Owner` as removed.
+
+With `--old-spec`, the staleness check reads the two specs in the same way. A type is stale when the public-client SDK of the old spec held it and the public-client SDK of the new spec does not. For example, after `GET /admin/owners` loses the mark, `verify` finds the class `Admin` and the model `Owner` stale. A type that no public operation of the two specs reaches is not stale, and that holds when the type leaves the document too. The message is the same in the two modes: `Interface "Owner" is no longer defined in the OpenAPI spec`.
+
 The retry gives `generate` the full spec and the `operationHints` of the config, with `--public-client` set. `generate` checks `modelHints` against the full spec, and then narrows the spec and the hints. A `modelHints` entry such as `{ Owner: 'Admin' }` thus passes when the surface drops the `Admin` service. The retry rewrites the SDK that `generate --public-client --api-surface` wrote: when its patches change no name, the paths and the content are the same. If `generate --public-client` rejects a config, the retry stops with the same error.
 
 Each retry deletes the generated files in `--output` and writes them again. A retry that stops removes no file from `--output`, and `verify` stops with the error and the exit code of `generate`. Before the delete, the retry does the checks that `generate` does before it calls the emitter: the check of `modelHints`, the public-client narrow step, and the check of the mode in the manifest. If one of them stops, no file is deleted. For example, after a config edit adds `modelHints: { Pet: 'Nope' }`, `verify` prints `ConfigError: modelHints: unknown service "Nope" for model "Pet"` and exits with `1`, and the SDK stays in place.
