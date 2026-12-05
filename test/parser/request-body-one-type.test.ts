@@ -492,11 +492,65 @@ const BODIES: Record<string, { schema: (version: Version) => Schema; moved?: tru
     moved: true,
   },
   'oneOf with no variant': { schema: () => ({ oneOf: [] }), moved: true },
-  // --- OpenAPI 3.0 `nullable: true` beside `type: object`: two types before the fix, in 3.0 only
+  // --- a `null` beside a `type`: the pick lost it before the fix, and the other media types read it
   'nullable object': {
     schema: (v) =>
       v === '3.0.3' ? obj({ name: str }, { nullable: true }) : { type: ['object', 'null'], properties: { name: str } },
     moved: '3.0.3',
+  },
+  'object beside `nullable: true` and a `type`': { schema: () => obj({ name: str }, { nullable: true }), moved: true },
+  'oneOf of refs beside `type: object` and `nullable: true`': {
+    schema: () => ({ type: 'object', nullable: true, oneOf: [ref('Dog'), ref('Bird')] }),
+    moved: true,
+  },
+  'oneOf of inline objects beside `type: object` and `nullable: true`': {
+    schema: (v) => ({ type: 'object', nullable: true, oneOf: [kindObject(v, 'dog'), kindObject(v, 'bird')] }),
+    moved: true,
+  },
+  'oneOf of refs beside a nullable `type`': {
+    schema: (v) =>
+      v === '3.0.3'
+        ? { type: 'object', nullable: true, description: 'A pet.', oneOf: [ref('Dog'), ref('Bird')] }
+        : { type: ['object', 'null'], oneOf: [ref('Dog'), ref('Bird')] },
+    moved: true,
+  },
+  'oneOf of inline objects with a discriminator beside a nullable `type`': {
+    schema: (v) => ({
+      ...(v === '3.0.3' ? { type: 'object', nullable: true } : { type: ['object', 'null'] }),
+      oneOf: [kindObject(v, 'dog'), kindObject(v, 'bird')],
+      discriminator: { propertyName: 'kind' },
+    }),
+    moved: true,
+  },
+  'oneOf of one inline object beside `nullable: true` and a `type`': {
+    schema: () => ({ type: 'object', nullable: true, oneOf: [obj({ name: str })] }),
+    moved: true,
+  },
+  // --- a `$ref` with a keyword beside it: the pick lost the `$ref` before the fix
+  '$ref beside `type: object` and `properties`': {
+    schema: () => ({ ...ref('Dog'), type: 'object', properties: { note: str } }),
+    moved: true,
+  },
+  '$ref beside `properties`': { schema: () => ({ ...ref('Dog'), properties: { note: str } }), moved: true },
+  '$ref beside a oneOf of refs': { schema: () => ({ ...ref('Pet'), oneOf: [ref('Dog'), ref('Bird')] }), moved: true },
+  '$ref beside a oneOf of inline objects': {
+    schema: (v) => ({ ...ref('Pet'), oneOf: [kindObject(v, 'dog'), kindObject(v, 'bird')] }),
+    moved: true,
+  },
+  '$ref beside a oneOf of inline objects with a discriminator': {
+    schema: (v) => ({
+      ...ref('Pet'),
+      oneOf: [kindObject(v, 'dog'), kindObject(v, 'bird')],
+      discriminator: { propertyName: 'kind' },
+    }),
+    moved: true,
+  },
+  // --- `properties` beside another keyword that can type the schema, with no `type`: two types before the fix
+  '`properties` beside an `enum`': { schema: () => ({ properties: { note: str }, enum: ['x', 'y'] }), moved: true },
+  '`properties` beside a `const`': { schema: () => ({ properties: { note: str }, const: 'x' }), moved: true },
+  '`properties` beside `items`': {
+    schema: () => ({ properties: { note: str }, items: obj({ label: str }) }),
+    moved: true,
   },
   // --- each other body: one type before the fix too
   object: { schema: () => obj({ name: str }) },
@@ -566,6 +620,10 @@ const BODIES: Record<string, { schema: (version: Version) => Schema; moved?: tru
   },
   'map of inline objects': { schema: () => ({ type: 'object', additionalProperties: obj({ name: str }) }) },
   ref: { schema: () => ref('Dog') },
+  '$ref beside a description': { schema: () => ({ ...ref('Dog'), description: 'The dog.' }) },
+  '`properties` beside `nullable: true` and no `type`': {
+    schema: () => ({ nullable: true, properties: { name: str } }),
+  },
   'ref to a oneOf component': { schema: () => ref('AnyPet') },
   string: { schema: () => str },
   'inline enum': { schema: () => ({ type: 'string', enum: ['a', 'b'] }) },
@@ -1211,19 +1269,124 @@ describe('#f04: what does not change', () => {
 // Left as it is
 // ---------------------------------------------------------------------------
 
+describe.each(VERSIONS)('#f04: what the pick lost, and each media type reads now, OpenAPI %s', (version) => {
+  /** `requestBody` with the schema as the JSON body, and the type of the same schema under `text/csv`. */
+  const both = async (schema: Schema): Promise<{ pick: string; outside: string; models: string[] }> => {
+    const { spec } = await parse(petsDoc({ [JSON_TYPE]: schema, [CSV_TYPE]: schema }, { version }));
+    const op = opOf(spec);
+    return {
+      pick: show(op.requestBody),
+      outside: show(entryOf(op, CSV_TYPE)),
+      models: spec.models.filter((m) => !COMPONENTS.includes(m.name)).map(showModel),
+    };
+  };
+
+  it('reads a body that writes a `$ref` as the reference, with `properties` beside it', async () => {
+    // Before the fix `requestBody` was `CreatePetRequest { note }`: the pick lost `Pet`. A media
+    // type outside the pick was `Pet`. Nothing beside a `$ref` is read, as at each other site.
+    expect(await both({ ...ref('Pet'), type: 'object', properties: { note: str } })).toEqual({
+      pick: 'Pet',
+      outside: 'Pet',
+      models: [],
+    });
+    expect(await both({ ...ref('Pet'), properties: { note: str } })).toEqual({
+      pick: 'Pet',
+      outside: 'Pet',
+      models: [],
+    });
+  });
+
+  it('reads a body that writes a `$ref` as the reference, with a `oneOf` beside it', async () => {
+    // Before the fix `requestBody` was the union of the `oneOf`, or its one folded object.
+    const refs = { ...ref('Pet'), oneOf: [ref('Dog'), ref('Bird')] };
+    expect(await both(refs)).toEqual({ pick: 'Pet', outside: 'Pet', models: [] });
+    const inline = { ...ref('Pet'), oneOf: [kindObject(version, 'dog'), kindObject(version, 'bird')] };
+    expect(await both(inline)).toEqual({ pick: 'Pet', outside: 'Pet', models: [] });
+    expect(await both({ ...inline, discriminator: { propertyName: 'kind' } })).toEqual({
+      pick: 'Pet',
+      outside: 'Pet',
+      models: [],
+    });
+  });
+
+  it('reads OpenAPI 3.0 `nullable: true` beside `type: object`, as `type: [object, null]`', async () => {
+    // Before the fix `requestBody` was `CreatePetRequest`: the pick lost the flag.
+    expect(await both(obj({ name: str }, { nullable: true }))).toEqual({
+      pick: 'nullable<CreatePetRequest>',
+      outside: 'nullable<CreatePetTextCsvRequest>',
+      models: ['model CreatePetRequest { name?: string }', 'model CreatePetTextCsvRequest { name?: string }'],
+    });
+    if (version === '3.1.0') {
+      // The 3.1 spelling was nullable before the fix too.
+      expect(await both({ type: ['object', 'null'], properties: { name: str } })).toEqual({
+        pick: 'nullable<CreatePetRequest>',
+        outside: 'nullable<CreatePetTextCsvRequest>',
+        models: ['model CreatePetRequest { name?: string }', 'model CreatePetTextCsvRequest { name?: string }'],
+      });
+    }
+  });
+
+  it('reads a `null` beside the `type` of a `oneOf` body', async () => {
+    // Before the fix `requestBody` was `union(Dog | Bird)`: the pick read `null` from a `null`
+    // variant, and from the flag beside a `oneOf` without a `type`, and from no other place.
+    const nullable = { pick: 'nullable<union(Dog | Bird)>', outside: 'nullable<union(Dog | Bird)>', models: [] };
+    expect(await both({ type: 'object', nullable: true, oneOf: [ref('Dog'), ref('Bird')] })).toEqual(nullable);
+    if (version === '3.1.0') {
+      expect(await both({ type: ['object', 'null'], oneOf: [ref('Dog'), ref('Bird')] })).toEqual(nullable);
+    }
+    // The spellings that the pick read before the fix give the same type.
+    expect(await both({ nullable: true, oneOf: [ref('Dog'), ref('Bird')] })).toEqual(nullable);
+    if (version === '3.1.0') {
+      expect(await both({ oneOf: [ref('Dog'), ref('Bird'), { type: 'null' }] })).toEqual(nullable);
+    }
+  });
+
+  it('does not fold a `oneOf` that writes `null` beside its `type` into one object', async () => {
+    // A body that can be `null` is not one object. Before the fix the pick folded this one and
+    // lost the `null`. A `null` variant, and the flag without a `type`, kept the union.
+    const union = {
+      oneOf: [kindObject(version, 'dog'), kindObject(version, 'bird')],
+      discriminator: { propertyName: 'kind' },
+    };
+    const typed = await both({ type: 'object', nullable: true, ...union });
+    const flagged = await both({ nullable: true, ...union });
+    expect(typed).toEqual(flagged);
+    expect(typed.pick).toMatch(/^nullable<union\(.*; discriminator kind \{\}\)>$/);
+    expect(typed.outside).toMatch(/^nullable<union\(.*; discriminator kind \{\}\)>$/);
+    expect(typed.models).toHaveLength(4);
+  });
+
+  it('keeps each body that writes no `$ref` and no `null` beside a `type`', async () => {
+    // `nullable: true` with no `type` and no `oneOf` beside it declares nothing, here as at each other site.
+    expect(await both({ nullable: true, properties: { name: str } })).toMatchObject({
+      pick: 'CreatePetRequest',
+      outside: 'CreatePetTextCsvRequest',
+    });
+    expect(await both(ref('Pet'))).toEqual({ pick: 'Pet', outside: 'Pet', models: [] });
+    expect(await both({ ...ref('Pet'), description: 'The pet.' })).toEqual({ pick: 'Pet', outside: 'Pet', models: [] });
+    expect(await both(obj({ name: str }))).toMatchObject({
+      pick: 'CreatePetRequest',
+      outside: 'CreatePetTextCsvRequest',
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Left as it is
+// ---------------------------------------------------------------------------
+
 describe('#f04: left as it is', () => {
-  it('reads no `null` from OpenAPI 3.0 `nullable: true` beside `type: object`, in the pick and outside it', async () => {
-    // The pick drops the flag on the base: `requestBody` is `CreatePetRequest`. In OpenAPI 3.1,
-    // `type: ['object', 'null']` is `nullable<CreatePetRequest>`. Before the fix a body outside the
-    // pick was `nullable<…>` in 3.0 too. It has the type of the pick now.
-    const flagged = obj({ name: str }, { nullable: true });
-    const old = await parse(petsDoc({ [JSON_TYPE]: flagged, [CSV_TYPE]: flagged }, { version: '3.0.3' }));
-    expect(show(opOf(old.spec).requestBody)).toBe('CreatePetRequest');
-    expect(show(entryOf(opOf(old.spec), CSV_TYPE))).toBe('CreatePetTextCsvRequest');
-    const listed = { type: ['object', 'null'], properties: { name: str } };
-    const current = await parse(petsDoc({ [JSON_TYPE]: listed, [CSV_TYPE]: listed }, { version: '3.1.0' }));
-    expect(show(opOf(current.spec).requestBody)).toBe('nullable<CreatePetRequest>');
-    expect(show(entryOf(opOf(current.spec), CSV_TYPE))).toBe('nullable<CreatePetTextCsvRequest>');
+  it('reads `properties` before an `enum`, a `const` or `items` beside it when the body has no `type`', async () => {
+    // Two keywords type such a schema. `requestBody` is the object of `properties`. Before the fix
+    // a media type outside the pick was the enum, the literal or the array. It follows the pick now.
+    const second = async (schema: Schema): Promise<string[]> => {
+      const { spec } = await parse(petsDoc({ [JSON_TYPE]: schema, [CSV_TYPE]: schema }));
+      return [show(opOf(spec).requestBody), show(entryOf(opOf(spec), CSV_TYPE))];
+    };
+    const object = ['CreatePetRequest', 'CreatePetTextCsvRequest'];
+    expect(await second({ properties: { note: str }, enum: ['x', 'y'] })).toEqual(object);
+    expect(await second({ properties: { note: str }, const: 'x' })).toEqual(object);
+    expect(await second({ properties: { note: str }, items: obj({ label: str }) })).toEqual(object);
   });
 
   it('types a `oneOf` with no variant as a union of no variant, without a warning, in the pick and outside it', async () => {

@@ -5290,6 +5290,25 @@ function typeRequestBodySchema(
   warnOnUnreadUnion(schema, contextName);
   schema = foldSiblingProperties(schema);
 
+  // A body that writes a `$ref` is the reference, as a schema with a `$ref`
+  // is at each other site: the parser does not read `properties` or a
+  // `oneOf` beside it (#618). The three branches below build a body from
+  // those keywords, so such a body does not go into them. It goes to the
+  // end of the function, where `schemaToTypeRef` types it as the reference.
+  // Before, the pick built the object or the union and lost the `$ref`,
+  // and a media type outside the pick kept it.
+  const reference = typeof schema.$ref === 'string';
+  // A body can write `null` beside a `type`: a type list with `null`, or
+  // OAS 3.0 `nullable: true`. The type builder reads the two as a nullable
+  // wrapper. The branches below read `null` from a `null` variant, or from
+  // the flag beside a `oneOf` that has no `type` (`unionFlaggedNullable`).
+  // So they read this `null` too: an object with the flag goes to the end
+  // of the function, as `type: ['object', 'null']` does, and a `oneOf` is a
+  // nullable union that does not fold into one object. Before, the pick
+  // lost this `null`, and a media type outside the pick kept it.
+  const flagged = schema.nullable === true && schema.type !== undefined;
+  const typedNull = flagged || (Array.isArray(schema.type) && schema.type.includes('null'));
+
   // A discriminated-union request body (`oneOf` + an explicit `discriminator`)
   // compiles to a `oneOf` that code generators can't spread into named method
   // arguments — the caller is handed an opaque union and the generated snippets
@@ -5297,7 +5316,7 @@ function typeRequestBodySchema(
   // string-const discriminator, the union is equivalent to a single object, so
   // fold it into that object and let the normal object path below emit
   // ergonomic, spread-able arguments. See flattenDiscriminatedUnionBody.
-  if (schema.oneOf && schema.discriminator) {
+  if (!reference && !typedNull && schema.oneOf && schema.discriminator) {
     const merged = flattenDiscriminatedUnionBody(schema, componentSchemas);
     if (merged) schema = merged;
   }
@@ -5306,7 +5325,13 @@ function typeRequestBodySchema(
   // model. An empty `properties: {}` beside a composition that types the
   // body is not its object (`composedWithoutFields`): the `oneOf` branch or
   // the fall-through reads the composition, as for a response body.
-  if (schema.properties && !composedWithoutFields(schema) && (schema.type === 'object' || !schema.type)) {
+  if (
+    !reference &&
+    !flagged &&
+    schema.properties &&
+    !composedWithoutFields(schema) &&
+    (schema.type === 'object' || !schema.type)
+  ) {
     const requiredSet = new Set(schema.required ?? []);
     const siblings = collectProperties(schema);
     const fields: Field[] = [];
@@ -5362,7 +5387,8 @@ function typeRequestBodySchema(
   // as everywhere (`unionFlaggedNullable`; #677), so `{ oneOf: [{ $ref: Pet
   // }], nullable: true }` is the wrapper `oneOf: [{ $ref: Pet }, { type:
   // 'null' }]` is, and takes the fall-through with it.
-  const admitsNull = schema.oneOf !== undefined && (schema.oneOf.some(isNullSchema) || unionFlaggedNullable(schema));
+  const admitsNull =
+    schema.oneOf !== undefined && (schema.oneOf.some(isNullSchema) || unionFlaggedNullable(schema) || typedNull);
   const nullableWrapper =
     schema.allOf === undefined &&
     schema.oneOf !== undefined &&
@@ -5385,7 +5411,12 @@ function typeRequestBodySchema(
 
   // If the request body is a oneOf, extract each variant as an inline model
   // and build a union type pointing to them by name.
-  if (schema.oneOf && !constUnion && (!nullableWrapper || (branch !== undefined && isInlineObjectSchema(branch)))) {
+  if (
+    !reference &&
+    schema.oneOf &&
+    !constUnion &&
+    (!nullableWrapper || (branch !== undefined && isInlineObjectSchema(branch)))
+  ) {
     const variants: TypeRef[] = [];
     // The inline object variants of this union and the names its const-less
     // variants have taken so far, for `deriveOneOfVariantName`.
