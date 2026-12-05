@@ -124,12 +124,15 @@ export interface OagenConfig {
    */
   emitterOptions?: Record<string, Record<string, unknown>>;
   /**
-   * Wire names of request-body fields a public client must never send, for
-   * `generate --public-client` and `resolve --public-client`: `['client_secret']`
-   * for an OAuth-style API. They are removed from the kept operations' request
-   * bodies and from the hints' `inferFromClient`, so the public surface has no
-   * method that reads a secret from the client or sends one. See
-   * `docs/advanced/public-client.md`.
+   * Wire names of the request-body fields that a public client must never
+   * send: `['client_secret']` for an OAuth-style API. `generate`, `resolve`
+   * and `verify` read the key, and only with `--public-client`. They remove
+   * the fields from the request bodies of the kept operations, and from the
+   * `defaults`, `inferFromClient`, `exposedParams` and `optionalParams` of
+   * the hints. Thus the public surface has no method that reads a secret from
+   * the client or sends one. `verify` reads that surface for its checks, and
+   * its retry gives the key to `generate`. See
+   * `PublicClientOptions.omitFields` and `docs/advanced/public-client.md`.
    */
   publicClientOmitFields?: string[];
 }
