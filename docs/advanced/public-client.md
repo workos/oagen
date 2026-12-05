@@ -154,7 +154,7 @@ components:
         - $ref: "#/components/schemas/Cat"
 ```
 
-The run makes the copy once, and every narrowed body shares it. The copy replaces the body reference only. A deeper reference from a narrowed body keeps the name `NewPet` and every variant: a field of `Dog` of type `NewPet`, or a form body that is an array of `NewPet`. If the document already has a model named `<Name>PublicClient`, the run stops with an error that names both models.
+The run makes the copy once, and every narrowed body shares it. The copy replaces the body reference only. A deeper reference from a narrowed body keeps the name `NewPet` and every variant: a field of `Dog` of type `NewPet`, or a form body that is an array of `NewPet`. If the document already has a model or an enum named `<Name>PublicClient`, the run stops (see [A name that the document already has](#a-name-that-the-document-already-has)).
 
 This copy always has the name `<Name>PublicClient`, with and without `publicClientOmitFields`.
 
@@ -228,7 +228,45 @@ The names follow one rule:
 
 Thus the name of a copy comes from the name of the component and from the copies that the surface needs of it. The order of the paths, the operations and the components does not change a name. Without `publicClientOmitFields`, the document above gives `Grant` for `POST /token` and `GrantPublicClient` for `POST /token/exchange`. When you add `publicClientOmitFields`, `POST /token/exchange` keeps `GrantPublicClient`.
 
-If the document already has a model with the name that a copy needs, the run stops with an error that names both models. A copy that the same run made is not such a model. An enum of the document named `<Name>PublicClientAllVariants` stops the run too, when a copy needs that name.
+## A name that the document already has
+
+The run stops when the document already has a model or an enum with the name that a copy needs. Models and enums are one namespace of types: an emitter can write the two into one directory or one module. Thus a copy does not take the name of a model, and it does not take the name of an enum. The error gives the model that needs the copy, the name, and the kind of the type that has the name. A copy that the same run made is not such a type.
+
+The rule is the same for each copy name: `<Name>PublicClient` for the copy with the public variants only, `<Name>PublicClient` for the copy without the omitted fields, and `<Name>PublicClientAllVariants`. The run reads each model and each enum of the document. A type that no kept operation reads stops the run too.
+
+The parser gives a name to each inline enum, and that name can be the name of a copy:
+
+```yaml
+paths:
+  /apps:
+    post:
+      x-public-client: true # sends App and returns App
+components:
+  schemas:
+    App:
+      type: object
+      properties:
+        client_secret: { type: string }
+        public_client: # an inline enum: the parser names it AppPublicClient
+          type: string
+          enum: [native, browser]
+```
+
+With `publicClientOmitFields: ["client_secret"]`, the run needs a copy of `App` named `AppPublicClient`, and it stops:
+
+```
+public-client: App is both request and response surface and would be copied as AppPublicClient, but an enum of that name already exists
+```
+
+To continue, give another name to the type that has the name. `schemaNameTransform` in the config does that:
+
+```ts
+export default {
+  publicClientOmitFields: ["client_secret"],
+  schemaNameTransform: (name) =>
+    name === "AppPublicClient" ? "AppClientKind" : name,
+};
+```
 
 ## What the run does
 

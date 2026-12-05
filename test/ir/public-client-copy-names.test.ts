@@ -1656,15 +1656,15 @@ describe('#808: left as it is', () => {
     ]);
   });
 
-  it('does not read the enums of the document for the name `<Name>PublicClient`, as before', () => {
-    // An enum named `GrantPublicClient` does not stop the run: the result has a model and an enum of
-    // that name. The base gives the same surface, with and without omitFields for one narrowed operation.
+  it('reads the enums of the document for the name `<Name>PublicClient` too, since the follow-up of #813', () => {
+    // An enum named `GrantPublicClient` stops the run, with and without omitFields for one narrowed
+    // operation. Before, the result had a model and an enum of that name.
     const enums = [{ name: 'GrantPublicClient', values: [{ name: 'FAST', value: 'fast' }] }];
     const input: ApiSpec = { ...api([svc('Tokens', [exchangeToken()])]), enums };
     for (const options of [{}, OMIT]) {
-      const { spec } = narrow(input, undefined, options);
-      expect(names(spec)).toContain('GrantPublicClient');
-      expect(spec.enums.map((e) => e.name)).toEqual(['GrantPublicClient']);
+      expect(() => toPublicClientSurface(input, undefined, options)).toThrow(
+        'public-client: Grant is sent with its public variants only by one operation and read with every variant by another reader, and would be copied as GrantPublicClient, but an enum of that name already exists',
+      );
     }
   });
 
