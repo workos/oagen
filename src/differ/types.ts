@@ -1903,7 +1903,9 @@ export interface ChangeApproval {
   approved: boolean;
   /**
    * The `kind` of the change and the keys that name it: the start of an
-   * entry for this change. Add a `reason` to approve the change as a whole.
+   * entry for this change. Add the keys of one of the `parts` and a `reason`
+   * to accept that part. With a `reason` only, the entry accepts each part
+   * of the change, also a part that breaks in a later document.
    * It has a `count` when the report has more than one breaking change of
    * this kind and these keys; each of them then prints the same `approval`,
    * with the parts of them all, and one entry approves them together.

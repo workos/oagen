@@ -164,7 +164,7 @@ diff.allow has entries that approve nothing:
   diff.allow[0] (operation-modified serviceName="Pets" operationName="createPet"): The report has no such change.
 ```
 
-**To write an entry.** Set `diff: { allow: [] }` and run `oagen diff`. An empty list accepts nothing, and each breaking change then prints its `approval`. Copy `approval.entry` into `diff.allow` and add a `reason`. To accept one part only, also copy the keys of that `part` into the entry.
+**To write an entry.** Set `diff: { allow: [] }` and run `oagen diff`. An empty list accepts nothing, and each breaking change then prints its `approval`. For each part to accept, copy `approval.entry` and the keys of that `part` into `diff.allow`. Add a `reason` to the entry. An entry without parts accepts each part of the change. It also accepts a part that breaks in a later document, such as a required parameter added to the same operation.
 
 Without an `allow` list (no `diff` section, or `diff: {}`), the output and the exit code are the same as before: the report has no `approval`, no `approvals` and no new `summary` key.
 
