@@ -160,7 +160,7 @@ export function toPublicClientSurface(
     keptByService.flatMap(({ kept }) => kept),
     spec.models,
   );
-  const copyNames = new CopyNames(modelsByName);
+  const copyNames = new CopyNames(modelsByName, new Set(spec.enums.map((e) => e.name)));
   const unions = new UnionNarrower(modelsByName, publicModels, readAsWritten, copyNames);
   let services: Service[] = keptByService.map(({ service, kept }) => ({
     ...service,
@@ -297,10 +297,14 @@ function bodyModelNamesOf(op: Operation, modelsByName: Map<string, Model>): stri
  * pass 3 asks for a name.
  *
  * The run stops when a copy needs a name that a model of the document has.
- * A copy that this run made is not a model of the document. Two models of
- * the result never have the same name: the two suffixes end differently, so
- * equal names mean the two copies of one component, and then no body sends
- * the narrowed one and the stripped one replaces it.
+ * A copy that this run made is not a model of the document. The second
+ * name is refused for an enum of the document too: an emitter can write
+ * models and enums into one namespace. The first name is checked against
+ * the models only.
+ *
+ * Two models of the result never have the same name: the two suffixes end
+ * differently, so equal names mean the two copies of one component, and
+ * then no body sends the narrowed one and the stripped one replaces it.
  */
 class CopyNames {
   /** The component of each narrowed copy that this run made, by the name of the copy. */
@@ -308,8 +312,11 @@ class CopyNames {
   /** The components of which a body of the surface sends the narrowed copy. */
   private readonly sentNarrowed = new Set<string>();
 
-  /** `documentNames` holds the models of the input, before the run adds a copy. */
-  constructor(private readonly documentNames: { has(name: string): boolean }) {}
+  /** `modelNames` and `enumNames` hold the models and the enums of the input, before the run adds a copy. */
+  constructor(
+    private readonly modelNames: { has(name: string): boolean },
+    private readonly enumNames: { has(name: string): boolean },
+  ) {}
 
   /** The name of the copy of union component `name` that has the marked variants only. */
   narrowedCopyOf(name: string): string {
@@ -317,6 +324,7 @@ class CopyNames {
     this.refuseDocumentName(
       copy,
       `${name} is sent with its public variants only by one operation and read with every variant by another reader,`,
+      false,
     );
     this.narrowedCopies.set(copy, name);
     return copy;
@@ -330,16 +338,21 @@ class CopyNames {
 
   /** The name of the copy of model `name` that loses the omitted fields only. */
   strippedCopyOf(name: string): string {
-    const suffix = this.sentNarrowed.has(name) ? PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX : PUBLIC_CLIENT_COPY_SUFFIX;
-    const copy = `${name}${suffix}`;
-    this.refuseDocumentName(copy, `${name} is both request and response surface`);
+    const second = this.sentNarrowed.has(name);
+    const copy = `${name}${second ? PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX : PUBLIC_CLIENT_COPY_SUFFIX}`;
+    this.refuseDocumentName(copy, `${name} is both request and response surface`, second);
     return copy;
   }
 
-  /** Stop the run when the document has a model named `copy`. `why` says which model needs the copy, and for what. */
-  private refuseDocumentName(copy: string, why: string): void {
-    if (!this.documentNames.has(copy)) return;
-    throw new Error(`public-client: ${why} and would be copied as ${copy}, but a model of that name already exists`);
+  /**
+   * Stop the run when the document has a model named `copy`, or an enum of
+   * that name when `enumsToo`. `why` says which model needs the copy, and
+   * for what. The message names the kind of the type that has the name.
+   */
+  private refuseDocumentName(copy: string, why: string, enumsToo: boolean): void {
+    const holder = this.modelNames.has(copy) ? 'a model' : enumsToo && this.enumNames.has(copy) ? 'an enum' : undefined;
+    if (holder === undefined) return;
+    throw new Error(`public-client: ${why} and would be copied as ${copy}, but ${holder} of that name already exists`);
   }
 }
 
@@ -708,6 +721,8 @@ function stripOmittedFields(
 
   // A copy made here can have the name of a model of `models`: a narrowed
   // copy that no body sends (`CopyNames`). The copy made here replaces it.
+  // No other model has such a name: `CopyNames` stops the run when a model
+  // of the document has the name of a copy.
   const copyNamesTaken = new Set(renames.values());
   const out: Model[] = [];
   for (const model of models) {

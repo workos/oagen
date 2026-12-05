@@ -146,7 +146,7 @@ The names follow one rule:
 
 Thus the name of a copy comes from the name of the component and from the copies that the surface needs of it. The order of the paths, the operations and the components does not change a name. Without `publicClientOmitFields`, the document above gives `Grant` for `POST /token` and `GrantPublicClient` for `POST /token/exchange`. When you add `publicClientOmitFields`, `POST /token/exchange` keeps `GrantPublicClient`.
 
-If the document already has a model with the name that a copy needs, the run stops with an error that names both models. A copy that the same run made is not such a model.
+If the document already has a model with the name that a copy needs, the run stops with an error that names both models. A copy that the same run made is not such a model. An enum of the document named `<Name>PublicClientAllVariants` stops the run too, when a copy needs that name.
 
 ## What the run does
 

@@ -444,6 +444,9 @@ async function writtenBy(input: ApiSpec): Promise<string[]> {
 const reversed = <T>(record: Record<string, T>): Record<string, T> =>
   Object.fromEntries(Object.entries(record).reverse());
 
+/** The name of the second copy of `Grant`, for a document that already has a type of that name. */
+const ENUM_NAME = `Grant${PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX}`;
+
 /** What the issue asks for: each operation sends a union of its own name, without `client_secret`. */
 const EXPECTED_BODIES = [
   'POST /token: GrantPublicClientAllVariants (PasswordGrantPublicClient | CodeGrantPublicClient)',
@@ -589,6 +592,31 @@ describe.each(['3.0.3', '3.1.0'])('#808: the document of the issue, OpenAPI %s',
         "GrantPublicClient = CodeGrantPublicClient [code: CodeGrantPublicClient, authorization_code: CodeGrantPublicClient]",
       ]
     `);
+  });
+
+  it('stops when an enum component of the document has the name of the second copy', async () => {
+    const doc = issueDoc(openapi);
+    const exchange = (doc.paths['/token/exchange'] as { post: Record<string, unknown> }).post;
+    const withEnum = {
+      ...doc,
+      paths: {
+        ...doc.paths,
+        // A kept operation reads the enum, so an emitter would get the enum and the copy under one name.
+        '/token/exchange': {
+          post: { ...exchange, parameters: [{ name: 'mode', in: 'query', schema: schemaRef(ENUM_NAME) }] },
+        },
+      },
+      components: { schemas: { ...doc.components.schemas, [ENUM_NAME]: { type: 'string', enum: ['fast', 'slow'] } } },
+    };
+    const input = await parse(withEnum);
+    expect(input.enums.map((e) => e.name)).toEqual([ENUM_NAME]);
+    expect(() => toPublicClientSurface(input, undefined, OMIT)).toThrow(
+      'public-client: Grant is both request and response surface and would be copied as GrantPublicClientAllVariants, but an enum of that name already exists',
+    );
+    // Without omitFields the run does not need that name.
+    const { spec } = narrow(input);
+    expect(names(spec)).not.toContain(ENUM_NAME);
+    expect(spec.enums).toEqual(input.enums);
   });
 
   it('resolves both operations through `oagen resolve --public-client`', async () => {
@@ -979,6 +1007,48 @@ describe('#808: one narrowed operation needs the two copies when its body reache
     `);
   });
 
+  it.each(['3.0.3', '3.1.0'])(
+    'gives the two copies for a document in which each variant is an `allOf` of the component, OpenAPI %s',
+    async (openapi) => {
+      // The parser reads `allOf: [{ $ref: Grant }, ...]` on a variant of `Grant` as a model that extends `Grant`.
+      const doc = issueDoc(openapi);
+      const { '/token/exchange': exchange } = doc.paths;
+      const polymorphic = {
+        ...doc,
+        paths: { '/token/exchange': exchange },
+        components: {
+          schemas: {
+            ...doc.components.schemas,
+            Grant: {
+              oneOf: [schemaRef('PasswordGrant'), schemaRef('CodeGrant')],
+              discriminator: { propertyName: 'grant_type' },
+            },
+            CodeGrant: { allOf: [schemaRef('Grant'), grantSchema('code')], 'x-public-client': true },
+            PasswordGrant: { allOf: [schemaRef('Grant'), grantSchema('password')] },
+          },
+        },
+      };
+      const input = await parse(polymorphic);
+      expect(find(input, 'CodeGrant').bases).toEqual([ref('Grant')]);
+      // Before the fix: `Error: public-client: Grant is both request and response surface and would be
+      // copied as GrantPublicClient, but a model of that name already exists`, with one kept operation.
+      const { spec } = narrow(input, undefined, OMIT);
+      expect(primaryBodies(spec)).toEqual(['POST /token/exchange: GrantPublicClient (CodeGrantPublicClient)']);
+      expect(modelLines(spec)).toMatchInlineSnapshot(`
+        [
+          "CodeGrant { client_secret, grant_type } extends Grant",
+          "CodeGrantPublicClient { grant_type } extends GrantPublicClientAllVariants",
+          "PasswordGrant { client_secret, grant_type } extends Grant",
+          "PasswordGrantPublicClient { grant_type } extends GrantPublicClientAllVariants",
+          "Grant = PasswordGrant | CodeGrant [password: PasswordGrant, code: CodeGrant]",
+          "GrantPublicClientAllVariants = PasswordGrantPublicClient | CodeGrantPublicClient [password: PasswordGrantPublicClient, code: CodeGrantPublicClient]",
+          "GrantPublicClient = CodeGrantPublicClient [code: CodeGrantPublicClient]",
+          "Token { access_token }",
+        ]
+      `);
+    },
+  );
+
   it('gives the two copies when two union components have each other as a variant', () => {
     const input = api([svc('Tokens', [exchangeToken()])], mutualModels());
     expect(bodies(narrow(input).spec)).toEqual(['POST /token/exchange: GrantPublicClient (CodeGrant | Group)']);
@@ -1131,6 +1201,22 @@ describe('#808: a document that already has a model with the name of a copy', ()
     const { spec } = narrow(input);
     expect(bodies(spec)[1]).toBe('POST /token/exchange: GrantPublicClient (CodeGrant)');
     expect(find(spec, 'GrantPublicClientAllVariants')).toBe(find(input, 'GrantPublicClientAllVariants'));
+  });
+
+  it('stops when the document has an enum with the name of the stripped copy with every variant', () => {
+    // An emitter can write models and enums into one namespace: the copy must not take the name of an enum.
+    const input: ApiSpec = { ...issue(), enums: [{ name: ENUM_NAME, values: [{ name: 'FAST', value: 'fast' }] }] };
+    expect(() => toPublicClientSurface(input, undefined, OMIT)).toThrowErrorMatchingInlineSnapshot(
+      `[Error: public-client: Grant is both request and response surface and would be copied as GrantPublicClientAllVariants, but an enum of that name already exists]`,
+    );
+    // The run does not need that name without omitFields, or when no body sends the narrowed copy.
+    expect(bodies(narrow(input).spec)[1]).toBe('POST /token/exchange: GrantPublicClient (CodeGrant)');
+    const marked: ApiSpec = { ...input, services: [svc('Tokens', [createToken({ response: ref('Grant') })])] };
+    const { spec } = narrow(marked, undefined, OMIT);
+    expect(bodies(spec)).toEqual([
+      'POST /token: GrantPublicClient (PasswordGrantPublicClient | CodeGrantPublicClient)',
+    ]);
+    expect(spec.enums).toBe(input.enums);
   });
 
   it('stops when the document has the name of the narrowed copy, with and without omitFields', () => {
@@ -1564,6 +1650,18 @@ describe('#808: left as it is', () => {
       'POST /token: GrantPublicClientAllVariants (PasswordGrantPublicClient | CodeGrantPublicClient)',
       'POST /token/exchange: GrantPublicClient (PasswordGrantPublicClient | CodeGrantPublicClient)',
     ]);
+  });
+
+  it('does not read the enums of the document for the name `<Name>PublicClient`, as before', () => {
+    // An enum named `GrantPublicClient` does not stop the run: the result has a model and an enum of
+    // that name. The base gives the same surface, with and without omitFields for one narrowed operation.
+    const enums = [{ name: 'GrantPublicClient', values: [{ name: 'FAST', value: 'fast' }] }];
+    const input: ApiSpec = { ...api([svc('Tokens', [exchangeToken()])]), enums };
+    for (const options of [{}, OMIT]) {
+      const { spec } = narrow(input, undefined, options);
+      expect(names(spec)).toContain('GrantPublicClient');
+      expect(spec.enums.map((e) => e.name)).toEqual(['GrantPublicClient']);
+    }
   });
 
   it('stops, as before, when a surface narrowed without omitFields is narrowed again with it', () => {
