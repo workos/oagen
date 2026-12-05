@@ -53,6 +53,7 @@ let configFieldHints: Record<string, Record<string, string>> | undefined;
 let configCollapseErrorBodies: boolean | undefined;
 let configEmitterOptions: Record<string, Record<string, unknown>> | undefined;
 let configCompat: import('../compat/config.js').CompatConfig | undefined;
+let configDiff: import('../differ/types.js').DiffConfig | undefined;
 let configPublicClientOmitFields: string[] | undefined;
 try {
   const config = await loadConfig(explicitConfigPath);
@@ -72,6 +73,7 @@ try {
     configEmitterOptions = config.emitterOptions;
     configPublicClientOmitFields = config.publicClientOmitFields;
     configCompat = config.compat;
+    configDiff = config.diff;
   }
 } catch (err) {
   handleError(err);
@@ -171,7 +173,7 @@ program
   .requiredOption('--old <path>', 'Path to old spec')
   .requiredOption('--new <path>', 'Path to new spec')
   .action((opts) => {
-    diffCommand({ ...opts, ...parseSettings, docUrl: configDocUrl }).catch(handleError);
+    diffCommand({ ...opts, ...parseSettings, docUrl: configDocUrl, diff: configDiff }).catch(handleError);
   });
 
 program
