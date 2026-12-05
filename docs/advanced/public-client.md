@@ -72,7 +72,7 @@ components:
         - $ref: "#/components/schemas/Cat"
 ```
 
-The run makes the copy once, and every narrowed body shares it. The copy replaces the body reference only. A deeper reference from a narrowed body keeps the name `NewPet` and every variant: a field of `Dog` of type `NewPet`, or a form body that is an array of `NewPet`. If the document already has a model or an enum named `<Name>PublicClient`, the run stops with an error that names the component and that type.
+The run makes the copy once, and every narrowed body shares it. The copy replaces the body reference only. A deeper reference from a narrowed body keeps the name `NewPet` and every variant: a field of `Dog` of type `NewPet`, or a form body that is an array of `NewPet`. If the document already has a model named `<Name>PublicClient`, the run stops with an error that names both models.
 
 This copy always has the name `<Name>PublicClient`, with and without `publicClientOmitFields`.
 
@@ -146,7 +146,7 @@ The names follow one rule:
 
 Thus the name of a copy comes from the name of the component and from the copies that the surface needs of it. The order of the paths, the operations and the components does not change a name. Without `publicClientOmitFields`, the document above gives `Grant` for `POST /token` and `GrantPublicClient` for `POST /token/exchange`. When you add `publicClientOmitFields`, `POST /token/exchange` keeps `GrantPublicClient`.
 
-If the document already has a model or an enum with the name that a copy needs, the run stops with an error that names the copied model and that type. Models and enums are one namespace in an SDK, so a copy takes the name of neither. A copy that the same run made is not such a type.
+If the document already has a model with the name that a copy needs, the run stops with an error that names both models. A copy that the same run made is not such a model. An enum of the document named `<Name>PublicClientAllVariants` stops the run too, when a copy needs that name.
 
 ## What the run does
 
