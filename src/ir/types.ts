@@ -2805,6 +2805,30 @@ export interface ResponseContent {
 export interface RequestBodyContent {
   contentType: string;
   type: TypeRef;
+  /**
+   * Doc text for the body in this media type. It is the value that
+   * `requestBodyDescription` has for a document that declares this media
+   * type alone: the `description` of the Request Body Object, else the
+   * `description` on the schema of this entry, read by the same rule. The
+   * parser reads the text of a schema only where it reads the media type as
+   * `requestBody`. So an entry that it does not read (`application/xml`, a
+   * JSON entry without a schema) has the text of the Request Body Object
+   * only. The entry that `requestBody` is read from has the text of
+   * `requestBodyDescription`. Present only when the text has non-whitespace
+   * content, kept verbatim.
+   */
+  description?: string;
+  /**
+   * Present, and `true`, when the entry declares a schema and the parser
+   * reads no type from that schema (`{}`): `type` is `unknown`. An entry
+   * without a schema is `unknown` too, under each media type other than
+   * `application/octet-stream` and `text/plain`. The parser reads a JSON
+   * entry or a form entry as `requestBody` only when it declares a schema,
+   * so this flag tells the two apart (`pickRequestBodyContent`). Absent in
+   * each other case: a type other than `unknown` already says that a JSON
+   * entry or a form entry declares a schema.
+   */
+  untypedSchema?: true;
 }
 
 /**

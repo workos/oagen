@@ -1364,11 +1364,13 @@ describe.each(VERSIONS)('#810: left as it is, OpenAPI %s', (openapi) => {
     [FORM_TYPE]: { description: 'A dog or a bird.', ...oneOf('Dog', 'Bird') },
   };
 
-  it('keeps the doc text of the dropped schema when the body has no description of its own', async () => {
-    // The IR holds the text of the schema that `requestBody` was read from, and not the text of
-    // another media type. The document without the JSON media type gives "A dog or a bird.".
+  it('reads the doc text of the schema that stays when the body has no description of its own', async () => {
+    // Follow-up F10: each entry of `requestBodyContents` holds the doc text of its media type
+    // (`RequestBodyContent.description`), so the text follows `requestBody`. Before, the
+    // operation kept "A cat or a bird.", the text of the dropped schema. The document without
+    // the JSON media type gives "A dog or a bird.".
     const { spec } = narrow(await parse(petsDoc({ openapi, content })));
-    expect(opAt(spec).requestBodyDescription).toBe('A cat or a bird.');
+    expect(opAt(spec).requestBodyDescription).toBe('A dog or a bird.');
     const byHand = narrow(await parse(petsDoc({ openapi, content: without(content, [JSON_TYPE]) })));
     expect(opAt(byHand.spec).requestBodyDescription).toBe('A dog or a bird.');
     // The description of the Request Body Object itself is the same in the two.
@@ -1436,7 +1438,7 @@ describe.each(VERSIONS)('#810: left as it is, OpenAPI %s', (openapi) => {
     expect(typeOfIndoor(opAt(narrow(await parse(doc(without(refs, [JSON_TYPE])))).spec))).toBe('string');
   });
 
-  it('does not read a JSON entry of type `unknown` as `requestBody`: the IR does not say if it has a schema', async () => {
+  it('reads a JSON entry whose schema says nothing as `requestBody`, and not a JSON entry without a schema', async () => {
     const written = (plusJson: unknown): Content => ({
       [JSON_TYPE]: schemaRef('CatOrBird'),
       'application/vnd.pet+json': plusJson,
@@ -1446,9 +1448,11 @@ describe.each(VERSIONS)('#810: left as it is, OpenAPI %s', (openapi) => {
     const none = opAt(narrow(await parse(petsDoc({ openapi, content: written(NO_SCHEMA) }))).spec);
     expect(primary(none)).toBe(`${FORM_TYPE} (form-urlencoded)`);
     // With a schema that says nothing, the parser reads it in the document without the JSON media
-    // type. The two entries have one type in the IR, so the run reads the form body.
+    // type. Follow-up F10: the entry says that it declares a schema
+    // (`RequestBodyContent.untypedSchema`), so the run reads it too. Before, the two entries had
+    // one type and no flag in the IR, and the run read the form body.
     const empty = opAt(narrow(await parse(petsDoc({ openapi, content: written({}) }))).spec);
-    expect(primary(empty)).toBe(`${FORM_TYPE} (form-urlencoded)`);
+    expect(primary(empty)).toBe('application/vnd.pet+json (json)');
     expect(mediaTypes(empty)).toEqual(['application/vnd.pet+json', FORM_TYPE]);
     const byHand = opAt(narrow(await parse(petsDoc({ openapi, content: without(written({}), [JSON_TYPE]) }))).spec);
     expect(primary(byHand)).toBe('application/vnd.pet+json (json)');

@@ -50,6 +50,7 @@ import type { RequestBodyEncoding } from '../ir/media-type.js';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
   TEXT_RESPONSE_MEDIA_TYPES,
+  markUntypedSchema,
   mediaTypesOf,
   responseBodyReading,
   unreadResponseBodyType,
@@ -4881,11 +4882,76 @@ export function selectRequestBodyContent(body: RequestBodyObject | undefined): S
   const picked = pickRequestBodyMediaType(
     Object.entries(content),
     ([contentType]) => contentType,
-    ([, media]) => Boolean(media?.schema),
+    ([, media]) => declaresSchema(media),
   );
   if (!picked) return undefined;
   const [contentType, media] = picked.entry;
   return { contentType, essence: picked.essence, encoding: picked.encoding, schema: media?.schema };
+}
+
+/**
+ * Whether a Media Type Object of a request body declares a schema. The pick
+ * reads a JSON entry or a form entry only when this is true
+ * (`selectRequestBodyContent`). The entry of the media type says the same
+ * to a reader of the IR (`setRequestBodyContentType`).
+ */
+function declaresSchema(media: { schema?: SchemaObject } | undefined): boolean {
+  return Boolean(media?.schema);
+}
+
+/**
+ * The entries of `requestBodyContents` for a request body: one for each
+ * media type that the body declares, in document order, with the key as
+ * written. The operation reader (`extractRequestBodyContents`) and the
+ * reader of a webhook or callback payload (`mintPayload`) build their
+ * entries here, so an entry has the same fields in each place.
+ *
+ * Each entry has its `description`: the doc text that the body has when the
+ * document declares this media type alone. The function reads it by the
+ * rule of `requestBodyDescription`, from the pick over that one entry
+ * (`requestBodyDescriptionOf`, `selectRequestBodyContent`). So the entry
+ * that `requestBody` is read from has the text of `requestBodyDescription`.
+ *
+ * `type` is `unknown` here. The caller gives each entry its type with
+ * `setRequestBodyContentType`. The result is `undefined` when the body
+ * declares no media type (`mediaTypesOf`).
+ */
+export function requestBodyContentEntries(body: RequestBodyObject | undefined): RequestBodyContent[] | undefined {
+  const content = mediaTypesOf<{ schema?: SchemaObject }>(body?.content);
+  if (!content) return undefined;
+  const contentTypes = Object.keys(content);
+  if (contentTypes.length === 0) return undefined;
+  return contentTypes.map((contentType): RequestBodyContent => {
+    const alone = selectRequestBodyContent({ content: { [contentType]: content[contentType] } });
+    const description = requestBodyDescriptionOf(body, alone);
+    return {
+      contentType,
+      type: { kind: 'primitive', type: 'unknown' },
+      ...(description !== undefined && { description }),
+    };
+  });
+}
+
+/**
+ * Give an entry of `requestBodyContents` its type. `media` is the Media
+ * Type Object of the entry. When it declares a schema and the type does not
+ * say so (the schema gives `unknown`), the entry gets `untypedSchema`
+ * (`markUntypedSchema`). `toPublicClientSurface` relies on this when it
+ * drops a media type.
+ *
+ * Each place that types an entry calls this: the operation reader for the
+ * pick and for an entry without a schema, the deferred pass for each other
+ * entry (`resolveDeferredInlineTypes`), and `mintPayload` for a webhook.
+ * A type that is a pointer into a component is not known here. The pass
+ * that settles it gives the flag (`resolveSchemaPointers`).
+ */
+export function setRequestBodyContentType(
+  entry: RequestBodyContent,
+  type: TypeRef,
+  media: { schema?: SchemaObject } | undefined,
+): void {
+  entry.type = type;
+  if (declaresSchema(media)) markUntypedSchema(entry);
 }
 
 /**
@@ -5092,7 +5158,7 @@ function extractRequestBody(
   if (!selected) warnUnreadRequestBody(body, opLabel);
   const primary = selected ? typeRequestBody(selected, op, pathModelBaseName, inlineModels, componentSchemas) : {};
   const contents = extractRequestBodyContents(
-    body?.content,
+    body,
     selected?.contentType,
     primary.body,
     requestModelStem(op, pathModelBaseName),
@@ -5113,9 +5179,12 @@ function extractRequestBody(
  * type at all — no `content`, an empty map, or a `content` that is no
  * object, which is no map (`mediaTypesOf`; `warnUnreadRequestBody` reports
  * it, #710) — so the caller leaves both keys off.
+ *
+ * `requestBodyContentEntries` builds each entry, with its doc text. Each
+ * entry gets its type through `setRequestBodyContentType`.
  */
 function extractRequestBodyContents(
-  declared: Record<string, { schema?: SchemaObject }> | undefined,
+  body: RequestBodyObject | undefined,
   primaryContentType: string | undefined,
   primaryType: TypeRef | undefined,
   stem: string,
@@ -5123,29 +5192,19 @@ function extractRequestBodyContents(
   fromOperationId: boolean,
   ctx: RequestTypingContext,
 ): { contentTypes: string[]; contents: RequestBodyContent[] } | undefined {
-  const content = mediaTypesOf<{ schema?: SchemaObject }>(declared);
-  if (!content) return undefined;
-  const contentTypes = Object.keys(content);
-  if (contentTypes.length === 0) return undefined;
-  const contents = contentTypes.map((contentType): RequestBodyContent => ({
-    contentType,
-    type: { kind: 'primitive', type: 'unknown' },
-  }));
+  const contents = requestBodyContentEntries(body);
+  if (!contents) return undefined;
+  const content = mediaTypesOf<{ schema?: SchemaObject }>(body?.content) ?? {};
+  const contentTypes = contents.map((entry) => entry.contentType);
   // Typed — so deferred, and named — in naming order; listed as written.
   for (const contentType of mediaTypeNamingOrder(contentTypes)) {
     const entry = contents[contentTypes.indexOf(contentType)];
-    entry.type =
-      primaryType !== undefined && contentType === primaryContentType
-        ? primaryType
-        : typeSecondaryRequestContent(
-            contentType,
-            content[contentType]?.schema,
-            stem,
-            fromOperationId,
-            ctx,
-            entry,
-            contentTypes,
-          );
+    const media = content[contentType];
+    if (primaryType !== undefined && contentType === primaryContentType) {
+      setRequestBodyContentType(entry, primaryType, media);
+    } else {
+      typeSecondaryRequestContent(contentType, media, stem, fromOperationId, ctx, entry, contentTypes);
+    }
   }
   return { contentTypes, contents };
 }
@@ -5156,7 +5215,7 @@ function extractRequestBodyContents(
  * inline object materialized as `<Op><MediaType>Request`
  * (`ReplaceWidgetTextCsvRequest`), named once every primary model is known
  * (`resolveDeferredInlineTypes`), so the schema is deferred and the
- * placeholder returned here is filled in then — else as
+ * placeholder type of `target` is filled in then — else as
  * `schemalessRequestContentType` types it. The function that types the pick
  * types the deferred schema too (`typeRequestBodySchema`, through
  * `deferredSiteTyper`). So a `oneOf` there is the union, or the one folded
@@ -5170,14 +5229,18 @@ function extractRequestBodyContents(
  */
 function typeSecondaryRequestContent(
   contentType: string,
-  schema: SchemaObject | undefined,
+  media: { schema?: SchemaObject } | undefined,
   stem: string,
   fromOperationId: boolean,
   ctx: RequestTypingContext,
   target: RequestBodyContent,
   siblings: readonly string[],
-): TypeRef {
-  if (!schema) return schemalessRequestContentType(contentType);
+): void {
+  const schema = media?.schema;
+  if (!schema) {
+    setRequestBodyContentType(target, schemalessRequestContentType(contentType), media);
+    return;
+  }
   ctx.deferred.push({
     kind: 'request',
     schema,
@@ -5186,8 +5249,8 @@ function typeSecondaryRequestContent(
     operationQualifier: ctx.operationQualifier,
     componentSchemas: ctx.componentSchemas,
     targets: [target],
+    requestContent: target,
   });
-  return target.type;
 }
 
 /**
@@ -5937,6 +6000,13 @@ interface DeferredInlineType {
    */
   fromOperationId?: boolean;
   /**
+   * Set for a secondary request body (`kind: 'request'`): the entry of
+   * `requestBodyContents` that gets the type. It is one of `targets`. The
+   * pass gives it the type with `setRequestBodyContentType`, so the entry
+   * says that it declares a schema when the type does not.
+   */
+  requestContent?: RequestBodyContent;
+  /**
    * Set for the secondary media-type body of the operation's own 2xx or 3xx
    * entry: the definitions its Operation Object keeps for those bodies
    * (`KeptSuccessModels.secondaryBodies`, #672). The sites of one bare name
@@ -6186,6 +6256,7 @@ function resolveDeferredInlineTypes(
       registryOwner(item),
     );
     for (const target of item.targets) target.type = type;
+    if (item.requestContent) setRequestBodyContentType(item.requestContent, type, { schema: item.schema });
     // The one TypeRef every target shares is the site's root; the models
     // minted for it are the site's own (a shape that shared another site's
     // model minted nothing here, see `attachSharedRefs`).

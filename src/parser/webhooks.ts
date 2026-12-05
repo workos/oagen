@@ -43,6 +43,7 @@ import {
   operationIdModelBase,
   parameterSchema,
   presentText,
+  requestBodyContentEntries,
   requestBodyDescriptionOf,
   resolveOperationDocs,
   resolveParameterRef,
@@ -50,6 +51,7 @@ import {
   schemalessRequestBodyType,
   schemalessRequestContentType,
   selectRequestBodyContent,
+  setRequestBodyContentType,
   warnUnreadParameterContent,
   warnUnreadRequestBody,
   type DeclaredCallbacks,
@@ -1901,9 +1903,10 @@ function cloneMintedShape(shape: MintedShape): MintedShape {
     ...(requestBody ? { requestBody: clone(requestBody) } : {}),
     ...(requestBodyContents
       ? {
-          requestBodyContents: requestBodyContents.map(({ type, ...entry }) => ({
-            ...structuredClone(entry),
+          requestBodyContents: requestBodyContents.map(({ contentType, type, ...entry }) => ({
+            contentType,
             type: clone(type),
+            ...structuredClone(entry),
           })),
         }
       : {}),
@@ -1985,7 +1988,10 @@ function mintPayload(
           : schemalessRequestContentType(contentType);
     types.set(contentType, type);
   }
-  for (const contentType of contentTypes) minted.contents.push({ contentType, type: types.get(contentType)! });
+  for (const entry of requestBodyContentEntries(body) ?? []) {
+    setRequestBodyContentType(entry, types.get(entry.contentType)!, content[entry.contentType]);
+    minted.contents.push(entry);
+  }
   return minted;
 }
 
