@@ -1229,10 +1229,10 @@ describe.each(VERSIONS)('#f11: the wrapper name of a group that the run changes,
     expectOneShapeForEachName(spec);
   });
 
-  it('keeps one name for the body groups that lose the same member, beside a group of parameters', async () => {
+  it('gives each body group a name of its own when two of them lose a member that a group of parameters keeps', async () => {
     // Two body groups and one group of parameters have the wrapper name `pet`. The two body
-    // groups lose `secret`, and each of them gets a name of its own: the run does not make a
-    // new wrapper name for two operations.
+    // groups lose `secret`, and each of them gets the name of its operation: the run does not
+    // make a new wrapper name for two operations.
     const groups: Groups = { pet: { variants: { dog: ['breed', SECRET] } } };
     const paths = { ...searchPets(), ...sender('/pets/import', 'importPet', schemaRef('Dog'), groups, true) };
     const input = await parse(
