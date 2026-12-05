@@ -1,8 +1,12 @@
 import type {
   ApiSpec,
   Extensions,
+  Field,
   Model,
   Operation,
+  Parameter,
+  ParameterGroup,
+  ParameterGroupVariant,
   RequestBodyContent,
   Service,
   TypeRef,
@@ -10,6 +14,7 @@ import type {
 } from './types.js';
 import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
 import { pickRequestBodyContent } from './media-type.js';
+import { BODY_CARRYING_METHODS } from './http-methods.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
 
 /**
@@ -68,7 +73,8 @@ export interface PublicClientOptions {
   /**
    * Wire names of request-body fields a public client must never send
    * (`client_secret`, for example). They are removed from the request-body
-   * models of every kept operation, from the bases those models extend, and
+   * models of every kept operation, from the bases those models extend,
+   * from the members of its body groups (`Operation.parameterGroups`), and
    * from the `defaults`, `inferFromClient`, `exposedParams` and
    * `optionalParams` of its hints, so no emitter writes a method that reads
    * them from the client configuration or sends them. A model a response
@@ -119,6 +125,30 @@ export interface PublicClientSurface {
  * `requestBodyDescription` is then the doc text of that form body
  * (`RequestBodyContent.description`).
  *
+ * The parser reads two more properties of an operation from the body that
+ * `requestBody` is read from. In an operation kept through its variants
+ * they follow the narrowed body too (`narrowBodyReaders`):
+ *
+ * - `parameterGroups`. A group of `x-mutually-exclusive-body-groups` names
+ *   fields of the body. A member stays only when the body that
+ *   `requestBody` is read from has a field of its name, and it has the type
+ *   that the narrowed body gives it. A variant of the group that needs a
+ *   member that leaves leaves too, and a group without a variant leaves.
+ *   For example, the body `oneOf [Dog, Cat]` has the group
+ *   `pet: { dog: [breed], cat: [indoor] }`, and only `Dog` carries the
+ *   mark. The body becomes `Dog`, and the group becomes
+ *   `pet: { dog: [breed] }`. A changed group gets a wrapper name of its own
+ *   when a group of the surface with the same wrapper name has other
+ *   members (`separateChangedGroups`).
+ * - `bodyOwnedQueryParams`. A query parameter is in that list when each
+ *   value of the narrowed body has a field of its name
+ *   (`moveBodyOwnedQueryParams`).
+ *
+ * So each group has the variants and the members, and each of the two
+ * lists has the parameters, that the surface of the same document has when
+ * the unmarked variants are deleted by hand from the body. An operation
+ * that carries the mark itself keeps the two properties as written.
+ *
  * A union component can have a reader that takes no narrowing
  * (`namesReadAsWritten`): the body of an operation that carries the mark
  * itself; a parameter, a response, an error, a header or a callback of a
@@ -140,7 +170,9 @@ export interface PublicClientSurface {
  * the copy with every variant is named `<Name>PublicClientAllVariants`.
  * Each name comes from the name of the model and from the kinds of copy
  * that the surface needs of it (`CopyNames`), not from the order of the
- * document.
+ * document. A member of a group of `x-mutually-exclusive-body-groups` with
+ * an omitted name leaves the group, in each kept operation
+ * (`omitGroupMembers`).
  *
  * The run stops when a copy needs a name that a type of the document has:
  * a model or an enum (`documentTypeNames`). The message gives the model
@@ -198,11 +230,27 @@ export function toPublicClientSurface(
   );
   const copyNames = new CopyNames(documentTypeNames(spec));
   const unions = new UnionNarrower(modelsByName, publicModels, readAsWritten, copyNames);
-  let services: Service[] = keptByService.map(({ service, kept }) => ({
-    ...service,
-    operations: kept.map((k) => (k.variantNames ? narrowBodies(k.op, unions) : k.op)),
+  const bodiesByService = keptByService.map(({ service, kept }) => ({
+    service,
+    operations: kept.map((k) => ({ kept: k, op: k.variantNames ? narrowBodies(k.op, unions) : k.op })),
   }));
   let models = unions.apply(spec.models);
+
+  // The parser reads two more properties of an operation from the body that
+  // `requestBody` is read from: the members of its body groups, and the
+  // query parameters that the body owns. In an operation kept through its
+  // variants they follow the narrowed body (`narrowBodyReaders`). The models
+  // of the result are complete here, so the run reads each variant as the
+  // narrowed bodies read it.
+  const narrowedModels = new Map(models.map((m) => [m.name, m]));
+  const groupChanges: GroupChanges = new Map();
+  let services: Service[] = bodiesByService.map(({ service, operations }) => ({
+    ...service,
+    operations: operations.map(({ kept, op }) =>
+      kept.variantNames ? narrowBodyReaders(kept.op, op, modelsByName, narrowedModels, groupChanges) : op,
+    ),
+  }));
+  services = separateChangedGroups(services, groupChanges);
 
   // Pass 3: the fields a public client never sends. A body model that a
   // response also uses is copied and the copy is stripped. Pass 2 and this
@@ -233,6 +281,9 @@ export function toPublicClientSurface(
         if (nextHints) nextHints = renameHintTargets(nextHints, stripped.renames);
       }
     }
+    // A member of a body group is a field of the body, so an omitted field
+    // leaves the groups of each kept operation too.
+    services = services.map((s) => ({ ...s, operations: s.operations.map((op) => omitGroupMembers(op, omit)) }));
   }
 
   const { webhooks: _webhooks, ...rest } = spec;
@@ -272,7 +323,7 @@ function unwrapNullable(ref: TypeRef): TypeRef {
  * component that is `oneOf: []`, for example. The result is `undefined` for
  * a body that is not a union: an object, an array, a primitive.
  */
-function bodyUnionOf(ref: TypeRef | undefined, modelsByName: Map<string, Model>): BodyUnion | undefined {
+function bodyUnionOf(ref: TypeRef | undefined, modelsByName: ReadonlyMap<string, Model>): BodyUnion | undefined {
   if (!ref) return undefined;
   const inner = unwrapNullable(ref);
   if (inner.kind === 'union') return { variants: inner.variants, inline: inner };
@@ -641,6 +692,422 @@ function narrowNamedUnion(model: Model, publicModels: Set<string>): Model {
     next.discriminator = { ...model.discriminator, mapping };
   }
   return next;
+}
+
+// ---------------------------------------------------------------------------
+// What the parser reads from the body
+// ---------------------------------------------------------------------------
+
+/** The models of a spec by name: those of the document, or those of the result. */
+type ModelLookup = ReadonlyMap<string, Model>;
+
+/** A field that a variant of a body declares, with the name of the model that declares it. */
+interface DeclaredField {
+  owner: string;
+  field: Field;
+}
+
+/** What a body says about a member of a body group (`narrowBodyGroups`). */
+interface BodyFields {
+  /** Whether the narrowed body has a field of that name (`bodyHasField`). */
+  sends(name: string): boolean;
+  /** The field that the parser read the member from, in the body of the document (`lastDeclaredField`). */
+  was(name: string): DeclaredField | undefined;
+  /** The field that the parser reads the member from, in the narrowed body. */
+  now(name: string): DeclaredField | undefined;
+}
+
+/**
+ * The groups that pass 2 changed, each with the name of its operation and
+ * with the changes as one text. Two groups with the same text got the same
+ * changes. A group that only got another doc text is not in the map.
+ */
+type GroupChanges = Map<ParameterGroup, { operation: string; edits: string }>;
+
+/**
+ * The operation `op`, kept through its variants, with the two properties
+ * that the parser reads from the body that `requestBody` is read from:
+ *
+ * - the members of the groups of `x-mutually-exclusive-body-groups`
+ *   (`narrowBodyGroups`);
+ * - the query parameters that the body owns (`moveBodyOwnedQueryParams`).
+ *
+ * `written` is the operation of the document, and `op` is the same
+ * operation after `narrowBodies`. The parser read the two properties from
+ * the body of `written`. They must be those of the body of `op`: that body
+ * can have fewer variants, and it can be the body of another media type.
+ * The run asks only the body of `op` which members and which parameters
+ * stay. So the result is the same for the document and for the same
+ * document with the unmarked variants deleted by hand from the body.
+ */
+function narrowBodyReaders(
+  written: Operation,
+  op: Operation,
+  documentModels: ModelLookup,
+  narrowedModels: ModelLookup,
+  changes: GroupChanges,
+): Operation {
+  const groups = narrowBodyGroups(
+    op,
+    {
+      sends: (name) => bodyHasField(op.requestBody, name, narrowedModels),
+      was: (name) => lastDeclaredField(name, typedVariantsOf(written.requestBody, documentModels), documentModels),
+      now: (name) => lastDeclaredField(name, typedVariantsOf(op.requestBody, narrowedModels), narrowedModels),
+    },
+    changes,
+  );
+  return moveBodyOwnedQueryParams(
+    groups,
+    sharedFieldNames(written.requestBody, documentModels),
+    sharedFieldNames(op.requestBody, narrowedModels),
+  );
+}
+
+/**
+ * Whether a request body has a field named `name`: a field of its model,
+ * or a field of a variant of the union that it is. A union component is
+ * read by its variants: its own `fields` can hold a field of a variant
+ * that left. A body that is not a model or a union has no field, and an
+ * operation without `requestBody` has none. A model on the path is not read
+ * again, so a union that names itself ends.
+ */
+function bodyHasField(
+  ref: TypeRef | undefined,
+  name: string,
+  models: ModelLookup,
+  path: ReadonlySet<string> = new Set(),
+): boolean {
+  if (!ref) return false;
+  const inner = unwrapNullable(ref);
+  if (inner.kind === 'union') return inner.variants.some((v) => bodyHasField(v, name, models, path));
+  if (inner.kind !== 'model' || path.has(inner.name)) return false;
+  const model = models.get(inner.name);
+  if (!model) return false;
+  if (!model.variants) return model.fields.some((f) => f.name === name);
+  const next = new Set([...path, model.name]);
+  return model.variants.some((v) => bodyHasField(v, name, models, next));
+}
+
+/**
+ * The variants that the run reads the type of a member of a body group
+ * from: the variants of a `oneOf` body. Two bodies give none, and their
+ * members stay as the parser typed them:
+ *
+ * - An `anyOf` body. The parser does not read the branches of an `anyOf`
+ *   for a group, and each member has the type `string`.
+ * - A body that is not a union. The run does not narrow it.
+ */
+function typedVariantsOf(ref: TypeRef | undefined, models: ModelLookup): readonly TypeRef[] {
+  const union = bodyUnionOf(ref, models);
+  if (!union || (union.inline ?? union.named)?.compositionKind === 'anyOf') return [];
+  return union.variants;
+}
+
+/**
+ * The field named `name` that the variants of a body union declare, with the
+ * model that declares it. The parser types a member of a body group from the
+ * last `oneOf` branch that declares a property of its name: a later variant
+ * comes after an earlier one, and the variants of a variant that is a union
+ * itself come after that variant. This function reads the models in that
+ * order. A union component is read by its variants, as in `bodyHasField`.
+ * A model on the path is not read again.
+ */
+function lastDeclaredField(
+  name: string,
+  variants: readonly TypeRef[],
+  models: ModelLookup,
+  path: ReadonlySet<string> = new Set(),
+): DeclaredField | undefined {
+  let found: DeclaredField | undefined;
+  for (const variant of variants) {
+    const inner = unwrapNullable(variant);
+    if (inner.kind === 'union') {
+      found = lastDeclaredField(name, inner.variants, models, path) ?? found;
+      continue;
+    }
+    if (inner.kind !== 'model' || path.has(inner.name)) continue;
+    const model = models.get(inner.name);
+    if (!model) continue;
+    if (model.variants) {
+      found = lastDeclaredField(name, model.variants, models, new Set([...path, model.name])) ?? found;
+      continue;
+    }
+    const field = model.fields.find((f) => f.name === name);
+    if (field) found = { owner: model.name, field };
+  }
+  return found;
+}
+
+/**
+ * The parameters that an operation lists in a location, as objects. The
+ * parser puts those same objects into the variants of a group of
+ * `x-mutually-exclusive-parameter-groups`. A member of a group of
+ * `x-mutually-exclusive-body-groups` is an object of its own: it is a field
+ * of the body, and no list holds it. So a member that is not in this set is
+ * a field of the body.
+ *
+ * The name does not tell the two apart: a query parameter and a field of a
+ * variant can have one name. An IR that does not share the objects has no
+ * parameter in a group, and the run then reads each member as a field of
+ * the body. An IR that was written to JSON and read again is such an IR.
+ */
+function listedParameters(op: Operation): Set<Parameter> {
+  return new Set([
+    ...op.pathParams,
+    ...op.queryParams,
+    ...(op.bodyOwnedQueryParams ?? []),
+    ...op.headerParams,
+    ...(op.cookieParams ?? []),
+  ]);
+}
+
+/**
+ * The operation with each variant of each of its groups given to `narrow`.
+ * `narrow` returns the members that stay, or `undefined` for a variant that
+ * leaves. A variant without a member leaves too. A variant keeps the
+ * `optionalParameters` that name a member that stays. A group without a
+ * variant leaves, and an operation without a group has no `parameterGroups`.
+ * `changed` gets each group that stays with other variants.
+ */
+function narrowGroups(
+  op: Operation,
+  narrow: (variant: ParameterGroupVariant, group: ParameterGroup) => Parameter[] | undefined,
+  changed?: (group: ParameterGroup, written: ParameterGroup) => void,
+): Operation {
+  if (!op.parameterGroups) return op;
+  let touched = false;
+  const groups = op.parameterGroups.flatMap((group) => {
+    const variants = group.variants.flatMap((variant): ParameterGroupVariant[] => {
+      const members = narrow(variant, group);
+      if (members === undefined || members.length === 0) return [];
+      if (members.length === variant.parameters.length && members.every((m, i) => m === variant.parameters[i])) {
+        return [variant];
+      }
+      const names = new Set(members.map((m) => m.name));
+      const { optionalParameters, ...rest } = variant;
+      const optional = (optionalParameters ?? []).filter((name) => names.has(name));
+      return [{ ...rest, parameters: members, ...(optional.length > 0 ? { optionalParameters: optional } : {}) }];
+    });
+    if (variants.length === group.variants.length && variants.every((v, i) => v === group.variants[i])) return [group];
+    touched = true;
+    if (variants.length === 0) return [];
+    const next: ParameterGroup = { ...group, variants };
+    changed?.(next, group);
+    return [next];
+  });
+  return touched ? { ...op, parameterGroups: groups.length > 0 ? groups : undefined } : op;
+}
+
+/**
+ * The operation with the groups of `x-mutually-exclusive-body-groups` that
+ * its narrowed body can send. A group of
+ * `x-mutually-exclusive-parameter-groups` stays as written: its members are
+ * parameters of the operation (`listedParameters`).
+ *
+ * A member that is a field of the body stays only when the body that
+ * `requestBody` is read from has a field of its name (`BodyFields.sends`).
+ * The members of one variant of a group go together. So a variant of the
+ * group leaves with a member that leaves, unless `optionalParameters` names
+ * that member.
+ *
+ * A member that stays has the type that the parser gives it for the
+ * narrowed body. The parser reads a member from the last `oneOf` branch
+ * that declares it (`lastDeclaredField`). When that is the model that the
+ * parser read it from in the document, the member stays as written. When
+ * it is another model, the member gets the type and the doc text of the
+ * field of that model. When the parser reads the member from no branch of
+ * the narrowed body, the member stays as written too.
+ *
+ * Example: the body is `oneOf: [Dog, Cat]`, only `Dog` carries the mark, and
+ * the group `pet` has the variants `dog: [breed]` and `cat: [indoor]`. The
+ * narrowed body is `Dog`, which has no field `indoor`. So the group `pet`
+ * keeps `dog: [breed]` only.
+ */
+function narrowBodyGroups(op: Operation, body: BodyFields, changes: GroupChanges): Operation {
+  const parameters = listedParameters(op);
+  // The changes of each group, by the group as written. A change of the doc
+  // text of a member is not a change of the shape of the group.
+  const edits = new Map<ParameterGroup, unknown[]>();
+  const note = (group: ParameterGroup, ...edit: unknown[]): void => {
+    edits.set(group, [...(edits.get(group) ?? []), edit]);
+  };
+  return narrowGroups(
+    op,
+    (variant, group) => {
+      const optional = new Set(variant.optionalParameters ?? []);
+      const gone: string[] = [];
+      const retyped: [name: string, type: TypeRef][] = [];
+      const members = variant.parameters.flatMap((member): Parameter[] => {
+        if (parameters.has(member)) return [member];
+        if (!body.sends(member.name)) {
+          gone.push(member.name);
+          return [];
+        }
+        const to = body.now(member.name);
+        if (!to || body.was(member.name)?.owner === to.owner) return [member];
+        const sameType = JSON.stringify(member.type) === JSON.stringify(to.field.type);
+        if (sameType && member.description === to.field.description) return [member];
+        if (!sameType) retyped.push([member.name, to.field.type]);
+        return [{ ...member, type: to.field.type, description: to.field.description }];
+      });
+      if (gone.some((name) => !optional.has(name)) || members.length === 0) {
+        note(group, 'variant', variant.name);
+        return undefined;
+      }
+      for (const name of gone) note(group, 'member', variant.name, name);
+      for (const [name, type] of retyped) note(group, 'type', variant.name, name, type);
+      return members;
+    },
+    (group, written) => {
+      const shape = edits.get(written);
+      if (shape) changes.set(group, { operation: op.name, edits: JSON.stringify(shape) });
+    },
+  );
+}
+
+/**
+ * The wrapper names of the groups that pass 2 changed. Emitters name the
+ * type of a group from `wrapperName`, and the parser gives one wrapper name
+ * to the groups of two operations only when the groups have the same
+ * members. That must hold on the surface too:
+ *
+ * - A changed group keeps its wrapper name when each group of the surface
+ *   with that wrapper name got the same changes. The groups had the same
+ *   members before, so they have the same members now.
+ * - In each other case a group of another shape has that wrapper name: a
+ *   group that the run did not change (the group of an operation marked as
+ *   a whole, for example), or a group that got other changes. The changed
+ *   group then gets the wrapper name `<operation>_<group>`, the name that
+ *   the parser gives to a group that differs from the group of another
+ *   operation. When a group of the surface has that name already, the name
+ *   gets a number: `_2`, `_3`.
+ *
+ * A group that the run did not change keeps its wrapper name.
+ */
+function separateChangedGroups(services: Service[], changes: GroupChanges): Service[] {
+  if (changes.size === 0) return services;
+  const wrapperOf = (group: ParameterGroup): string => group.wrapperName ?? group.name;
+  const byWrapper = new Map<string, ParameterGroup[]>();
+  for (const service of services) {
+    for (const op of service.operations) {
+      for (const group of op.parameterGroups ?? []) {
+        byWrapper.set(wrapperOf(group), [...(byWrapper.get(wrapperOf(group)) ?? []), group]);
+      }
+    }
+  }
+  const taken = new Set(byWrapper.keys());
+  const renames = new Map<ParameterGroup, string>();
+  for (const [group, { operation, edits }] of changes) {
+    const sharers = byWrapper.get(wrapperOf(group)) ?? [];
+    if (sharers.every((other) => changes.get(other)?.edits === edits)) continue;
+    const base = `${operation}_${group.name}`;
+    let name = base;
+    for (let n = 2; taken.has(name); n++) name = `${base}_${n}`;
+    taken.add(name);
+    renames.set(group, name);
+  }
+  if (renames.size === 0) return services;
+  const rename = (group: ParameterGroup): ParameterGroup => {
+    const wrapperName = renames.get(group);
+    return wrapperName === undefined ? group : { ...group, wrapperName };
+  };
+  return services.map((service) => ({
+    ...service,
+    operations: service.operations.map((op) =>
+      op.parameterGroups?.some((group) => renames.has(group))
+        ? { ...op, parameterGroups: op.parameterGroups.map(rename) }
+        : op,
+    ),
+  }));
+}
+
+/**
+ * The operation without the omitted fields in its body groups. A member of
+ * a group of `x-mutually-exclusive-body-groups` is a field of the body, and
+ * pass 3 removes an omitted field from each body model. So the member
+ * leaves by its name, as an omitted name leaves `exposedParams` of a hint.
+ * The variant stays with its other members, as a variant model stays
+ * without the field. A parameter of the operation with that name stays: it
+ * is not a field of the body (`listedParameters`).
+ */
+function omitGroupMembers(op: Operation, omit: Set<string>): Operation {
+  const parameters = listedParameters(op);
+  return narrowGroups(op, (variant) =>
+    variant.parameters.filter((member) => parameters.has(member) || !omit.has(member.name)),
+  );
+}
+
+/**
+ * The names of the fields that each value of a request body has: the fields
+ * of a model, and for a union the fields that each of its variants has. The
+ * parser reads the same names from the schema of the body, to find the
+ * query parameters that the body owns (`Operation.bodyOwnedQueryParams`). A
+ * union component is read by its variants: its own `fields` hold the fields
+ * of some variants only. A model on the path is not read again.
+ */
+function sharedFieldNames(
+  ref: TypeRef | undefined,
+  models: ModelLookup,
+  path: ReadonlySet<string> = new Set(),
+): Set<string> {
+  if (!ref) return new Set();
+  const inner = unwrapNullable(ref);
+  const inEach = (variants: readonly TypeRef[], on: ReadonlySet<string>): Set<string> => {
+    let shared: Set<string> | undefined;
+    for (const variant of variants) {
+      const names = sharedFieldNames(variant, models, on);
+      shared = shared ? new Set([...shared].filter((name) => names.has(name))) : names;
+    }
+    return shared ?? new Set();
+  };
+  if (inner.kind === 'union') return inEach(inner.variants, path);
+  if (inner.kind !== 'model' || path.has(inner.name)) return new Set();
+  const model = models.get(inner.name);
+  if (!model) return new Set();
+  if (model.variants) return inEach(model.variants, new Set([...path, model.name]));
+  return new Set(model.fields.map((f) => f.name));
+}
+
+/**
+ * The operation with its query parameters in the list that the narrowed
+ * body gives them. On a `POST`, `PUT` or `PATCH`, the parser moves a query
+ * parameter to `bodyOwnedQueryParams` when each value of the body has a
+ * field of its name: the value then goes in the body only. `wasOwned` holds
+ * the field names of the body that the parser read, and `nowOwned` those of
+ * the narrowed body (`sharedFieldNames`).
+ *
+ * - A query parameter whose name is only in `nowOwned` moves to
+ *   `bodyOwnedQueryParams`. Example: the body is `oneOf: [Dog, Cat]`, only
+ *   `Dog` declares `breed`, and only `Dog` carries the mark. The narrowed
+ *   body is `Dog`, so the body owns the query parameter `breed` now.
+ * - A parameter of `bodyOwnedQueryParams` whose name is only in `wasOwned`
+ *   moves back to `queryParams`. That occurs when the run drops the media
+ *   type that `requestBody` was read from.
+ *
+ * Each other parameter stays where it is. Two parameters stay in
+ * `queryParams` in each case: a member of a group, as in the parser, and a
+ * parameter that `pagination` names, because `PaginationMeta.param` is
+ * always a query parameter. The two lists do not hold the place of a
+ * parameter in the document, so a parameter that moves goes to the end of
+ * its new list.
+ */
+function moveBodyOwnedQueryParams(op: Operation, wasOwned: Set<string>, nowOwned: Set<string>): Operation {
+  const owned = op.bodyOwnedQueryParams ?? [];
+  const grouped = new Set((op.parameterGroups ?? []).flatMap((g) => g.variants.flatMap((v) => v.parameters)));
+  const paging = new Set([op.pagination?.param, op.pagination?.limitParam]);
+  const toBody = BODY_CARRYING_METHODS.has(op.httpMethod)
+    ? op.queryParams.filter(
+        (p) => nowOwned.has(p.name) && !wasOwned.has(p.name) && !grouped.has(p) && !paging.has(p.name),
+      )
+    : [];
+  const toQuery = owned.filter((p) => wasOwned.has(p.name) && !nowOwned.has(p.name));
+  if (toBody.length === 0 && toQuery.length === 0) return op;
+  const nextOwned = [...owned.filter((p) => !toQuery.includes(p)), ...toBody];
+  return {
+    ...op,
+    queryParams: [...op.queryParams.filter((p) => !toBody.includes(p)), ...toQuery],
+    bodyOwnedQueryParams: nextOwned.length > 0 ? nextOwned : undefined,
+  };
 }
 
 // ---------------------------------------------------------------------------
