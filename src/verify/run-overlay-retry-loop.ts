@@ -182,9 +182,10 @@ export async function runOverlayRetryLoop(opts: {
    * itself. Set both here for a public-client SDK. The retry then builds the
    * overlay from this spec and regenerates from it, as `generate
    * --api-surface` does. `generate` checks `modelHints` against the full
-   * spec, so a hint for a model of a dropped service passes (#809). If
-   * `generateFrom` is absent, the retry regenerates from `parsedSpec` and
-   * `operationHints`.
+   * spec, so a hint for a model of a dropped service passes (#809). A hint
+   * for a copy of the surface (`<Name>PublicClient`) passes too
+   * (`hintableModels`). If `generateFrom` is absent, the retry regenerates
+   * from `parsedSpec` and `operationHints`.
    */
   generateFrom?: { spec: ApiSpec; operationHints?: Record<string, OperationHint> };
   onRetry?: (attemptNumber: number, maxRetries: number, patchableCount: number) => void;
@@ -284,8 +285,8 @@ export async function runOverlayRetryLoop(opts: {
     };
 
     // Check before the delete. `prepareGeneration` holds each step of
-    // `generate` that comes before the emitter: it checks `modelHints`,
-    // narrows a public-client spec and compares the mode with the manifest.
+    // `generate` that comes before the emitter: it narrows a public-client
+    // spec, checks `modelHints` and compares the mode with the manifest.
     // `generate` calls the same function, so a check it gets later applies
     // here with no second edit. If a check stops, no file is deleted. Before,
     // the SDK was gone when `generate` read the config.
