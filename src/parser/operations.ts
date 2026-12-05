@@ -46,7 +46,6 @@ import {
   mediaTypeNamingOrder,
 } from '../utils/media-type.js';
 import { pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
-import { BODY_CARRYING_METHODS } from '../ir/http-methods.js';
 import type { RequestBodyEncoding } from '../ir/media-type.js';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
@@ -4834,6 +4833,9 @@ interface VariantFieldSchema {
 }
 
 export type { RequestBodyEncoding };
+
+/** HTTP methods whose request body is the primary parameter carrier. */
+const BODY_CARRYING_METHODS: ReadonlySet<HttpMethod> = new Set<HttpMethod>(['post', 'put', 'patch']);
 
 /**
  * The type of a request content entry that declares no schema, by media type

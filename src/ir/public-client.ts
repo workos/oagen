@@ -14,7 +14,6 @@ import type {
 } from './types.js';
 import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
 import { pickRequestBodyContent } from './media-type.js';
-import { BODY_CARRYING_METHODS } from './http-methods.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
 
 /**
@@ -140,14 +139,15 @@ export interface PublicClientSurface {
  *   `pet: { dog: [breed] }`. A changed group gets a wrapper name of its own
  *   when a group of the surface with the same wrapper name has other
  *   members (`separateChangedGroups`).
- * - `bodyOwnedQueryParams`. A query parameter is in that list when each
- *   value of the narrowed body has a field of its name
- *   (`moveBodyOwnedQueryParams`).
+ * - `bodyOwnedQueryParams`. A query parameter that the body owned goes
+ *   back to `queryParams` when the narrowed body has no field of its name
+ *   (`releaseBodyOwnedQueryParams`). That occurs when the run drops the
+ *   media type that `requestBody` was read from.
  *
- * So each group has the variants and the members, and each of the two
- * lists has the parameters, that the surface of the same document has when
- * the unmarked variants are deleted by hand from the body. An operation
- * that carries the mark itself keeps the two properties as written.
+ * So each group has the variants and the members that it has on the surface
+ * of the same document with the unmarked variants deleted by hand from the
+ * body. An operation that carries the mark itself keeps the two properties
+ * as written.
  *
  * A union component can have a reader that takes no narrowing
  * (`namesReadAsWritten`): the body of an operation that carries the mark
@@ -172,7 +172,8 @@ export interface PublicClientSurface {
  * that the surface needs of it (`CopyNames`), not from the order of the
  * document. A member of a group of `x-mutually-exclusive-body-groups` with
  * an omitted name leaves the group, in each kept operation
- * (`omitGroupMembers`).
+ * (`omitGroupMembers`). A group that changes in that way gets a wrapper
+ * name of its own by the rule of pass 2 (`separateChangedGroups`).
  *
  * The run stops when a copy needs a name that a type of the document has:
  * a model or an enum (`documentTypeNames`). The message gives the model
@@ -282,8 +283,15 @@ export function toPublicClientSurface(
       }
     }
     // A member of a body group is a field of the body, so an omitted field
-    // leaves the groups of each kept operation too.
-    services = services.map((s) => ({ ...s, operations: s.operations.map((op) => omitGroupMembers(op, omit)) }));
+    // leaves the groups of each kept operation too. Each body group loses
+    // the same names. A group of parameters loses none, so a body group
+    // that had its wrapper name gets a name of its own.
+    const omitChanges: GroupChanges = new Map();
+    services = services.map((s) => ({
+      ...s,
+      operations: s.operations.map((op) => omitGroupMembers(op, omit, omitChanges)),
+    }));
+    services = separateChangedGroups(services, omitChanges);
   }
 
   const { webhooks: _webhooks, ...rest } = spec;
@@ -718,9 +726,10 @@ interface BodyFields {
 }
 
 /**
- * The groups that pass 2 changed, each with the name of its operation and
- * with the changes as one text. Two groups with the same text got the same
- * changes. A group that only got another doc text is not in the map.
+ * The groups that one pass changed, each with the name of its operation and
+ * with the changes as one text (`shapeChanges`). Two groups with the same
+ * text got the same changes. A group that only got another doc text is not
+ * in the map.
  */
 type GroupChanges = Map<ParameterGroup, { operation: string; edits: string }>;
 
@@ -730,15 +739,16 @@ type GroupChanges = Map<ParameterGroup, { operation: string; edits: string }>;
  *
  * - the members of the groups of `x-mutually-exclusive-body-groups`
  *   (`narrowBodyGroups`);
- * - the query parameters that the body owns (`moveBodyOwnedQueryParams`).
+ * - the query parameters that the body owns
+ *   (`releaseBodyOwnedQueryParams`).
  *
  * `written` is the operation of the document, and `op` is the same
  * operation after `narrowBodies`. The parser read the two properties from
  * the body of `written`. They must be those of the body of `op`: that body
  * can have fewer variants, and it can be the body of another media type.
- * The run asks only the body of `op` which members and which parameters
- * stay. So the result is the same for the document and for the same
- * document with the unmarked variants deleted by hand from the body.
+ * The run asks only the body of `op` which members stay. So the groups
+ * are the same for the document and for the same document with the
+ * unmarked variants deleted by hand from the body.
  */
 function narrowBodyReaders(
   written: Operation,
@@ -756,7 +766,7 @@ function narrowBodyReaders(
     },
     changes,
   );
-  return moveBodyOwnedQueryParams(
+  return releaseBodyOwnedQueryParams(
     groups,
     sharedFieldNames(written.requestBody, documentModels),
     sharedFieldNames(op.requestBody, narrowedModels),
@@ -867,18 +877,18 @@ function listedParameters(op: Operation): Set<Parameter> {
  * leaves. A variant without a member leaves too. A variant keeps the
  * `optionalParameters` that name a member that stays. A group without a
  * variant leaves, and an operation without a group has no `parameterGroups`.
- * `changed` gets each group that stays with other variants.
+ * `changes` gets each group that stays with another shape (`shapeChanges`).
  */
 function narrowGroups(
   op: Operation,
-  narrow: (variant: ParameterGroupVariant, group: ParameterGroup) => Parameter[] | undefined,
-  changed?: (group: ParameterGroup, written: ParameterGroup) => void,
+  narrow: (variant: ParameterGroupVariant) => Parameter[] | undefined,
+  changes: GroupChanges,
 ): Operation {
   if (!op.parameterGroups) return op;
   let touched = false;
   const groups = op.parameterGroups.flatMap((group) => {
     const variants = group.variants.flatMap((variant): ParameterGroupVariant[] => {
-      const members = narrow(variant, group);
+      const members = narrow(variant);
       if (members === undefined || members.length === 0) return [];
       if (members.length === variant.parameters.length && members.every((m, i) => m === variant.parameters[i])) {
         return [variant];
@@ -892,10 +902,38 @@ function narrowGroups(
     touched = true;
     if (variants.length === 0) return [];
     const next: ParameterGroup = { ...group, variants };
-    changed?.(next, group);
+    const edits = shapeChanges(group, next);
+    if (edits.length > 0) changes.set(next, { operation: op.name, edits: JSON.stringify(edits) });
     return [next];
   });
   return touched ? { ...op, parameterGroups: groups.length > 0 ? groups : undefined } : op;
+}
+
+/**
+ * What `next` lost or got, compared with the group `written` that it was
+ * made from: each variant that left, each member that left a variant that
+ * stays, and each member that has another type. Emitters write the type of
+ * a group from these three, so two groups with the same members that get
+ * the same changes still have the same members. The doc text of a member is
+ * not in the list.
+ */
+function shapeChanges(written: ParameterGroup, next: ParameterGroup): unknown[] {
+  const edits: unknown[] = [];
+  for (const variant of written.variants) {
+    const kept = next.variants.find((v) => v.name === variant.name);
+    if (!kept) {
+      edits.push(['variant', variant.name]);
+      continue;
+    }
+    for (const member of variant.parameters) {
+      const now = kept.parameters.find((p) => p.name === member.name);
+      if (!now) edits.push(['member', variant.name, member.name]);
+      else if (JSON.stringify(now.type) !== JSON.stringify(member.type)) {
+        edits.push(['type', variant.name, member.name, now.type]);
+      }
+    }
+  }
+  return edits;
 }
 
 /**
@@ -925,64 +963,48 @@ function narrowGroups(
  */
 function narrowBodyGroups(op: Operation, body: BodyFields, changes: GroupChanges): Operation {
   const parameters = listedParameters(op);
-  // The changes of each group, by the group as written. A change of the doc
-  // text of a member is not a change of the shape of the group.
-  const edits = new Map<ParameterGroup, unknown[]>();
-  const note = (group: ParameterGroup, ...edit: unknown[]): void => {
-    edits.set(group, [...(edits.get(group) ?? []), edit]);
-  };
   return narrowGroups(
     op,
-    (variant, group) => {
+    (variant) => {
       const optional = new Set(variant.optionalParameters ?? []);
-      const gone: string[] = [];
-      const retyped: [name: string, type: TypeRef][] = [];
+      let complete = true;
       const members = variant.parameters.flatMap((member): Parameter[] => {
         if (parameters.has(member)) return [member];
         if (!body.sends(member.name)) {
-          gone.push(member.name);
+          if (!optional.has(member.name)) complete = false;
           return [];
         }
         const to = body.now(member.name);
         if (!to || body.was(member.name)?.owner === to.owner) return [member];
         const sameType = JSON.stringify(member.type) === JSON.stringify(to.field.type);
         if (sameType && member.description === to.field.description) return [member];
-        if (!sameType) retyped.push([member.name, to.field.type]);
         return [{ ...member, type: to.field.type, description: to.field.description }];
       });
-      if (gone.some((name) => !optional.has(name)) || members.length === 0) {
-        note(group, 'variant', variant.name);
-        return undefined;
-      }
-      for (const name of gone) note(group, 'member', variant.name, name);
-      for (const [name, type] of retyped) note(group, 'type', variant.name, name, type);
-      return members;
+      return complete ? members : undefined;
     },
-    (group, written) => {
-      const shape = edits.get(written);
-      if (shape) changes.set(group, { operation: op.name, edits: JSON.stringify(shape) });
-    },
+    changes,
   );
 }
 
 /**
- * The wrapper names of the groups that pass 2 changed. Emitters name the
- * type of a group from `wrapperName`, and the parser gives one wrapper name
- * to the groups of two operations only when the groups have the same
- * members. That must hold on the surface too:
+ * The wrapper names of the groups that one pass changed: pass 2, and then
+ * pass 3. Emitters name the type of a group from `wrapperName`, and the
+ * parser gives one wrapper name to the groups of two operations only when
+ * the groups have the same members. That must hold on the surface too:
  *
  * - A changed group keeps its wrapper name when each group of the surface
  *   with that wrapper name got the same changes. The groups had the same
  *   members before, so they have the same members now.
  * - In each other case a group of another shape has that wrapper name: a
- *   group that the run did not change (the group of an operation marked as
- *   a whole, for example), or a group that got other changes. The changed
- *   group then gets the wrapper name `<operation>_<group>`, the name that
- *   the parser gives to a group that differs from the group of another
- *   operation. When a group of the surface has that name already, the name
- *   gets a number: `_2`, `_3`.
+ *   group that the pass did not change, or a group that got other changes.
+ *   In pass 2 the first one is the group of an operation marked as a
+ *   whole, for example. In pass 3 it is a group of parameters, which keeps
+ *   a member with an omitted name. The changed group then gets the wrapper
+ *   name `<operation>_<group>`, the name that the parser gives to a group
+ *   that differs from the group of another operation. When a group of the
+ *   surface has that name already, the name gets a number: `_2`, `_3`.
  *
- * A group that the run did not change keeps its wrapper name.
+ * A group that the pass did not change keeps its wrapper name.
  */
 function separateChangedGroups(services: Service[], changes: GroupChanges): Service[] {
   if (changes.size === 0) return services;
@@ -1030,20 +1052,30 @@ function separateChangedGroups(services: Service[], changes: GroupChanges): Serv
  * without the field. A parameter of the operation with that name stays: it
  * is not a field of the body (`listedParameters`).
  */
-function omitGroupMembers(op: Operation, omit: Set<string>): Operation {
+function omitGroupMembers(op: Operation, omit: Set<string>, changes: GroupChanges): Operation {
   const parameters = listedParameters(op);
-  return narrowGroups(op, (variant) =>
-    variant.parameters.filter((member) => parameters.has(member) || !omit.has(member.name)),
+  return narrowGroups(
+    op,
+    (variant) => variant.parameters.filter((member) => parameters.has(member) || !omit.has(member.name)),
+    changes,
   );
 }
 
 /**
- * The names of the fields that each value of a request body has: the fields
- * of a model, and for a union the fields that each of its variants has. The
- * parser reads the same names from the schema of the body, to find the
- * query parameters that the body owns (`Operation.bodyOwnedQueryParams`). A
- * union component is read by its variants: its own `fields` hold the fields
- * of some variants only. A model on the path is not read again.
+ * The names of the fields of a request body that each of its values can
+ * have: the fields of a model, and for a union the fields that each of its
+ * variants has. A union component is read by its variants: its own `fields`
+ * hold the fields of some variants only. A model on the path is not read
+ * again.
+ *
+ * The parser reads such names from the schema of the body, to find the
+ * query parameters that the body owns (`Operation.bodyOwnedQueryParams`).
+ * This set can hold more names than the parser reads. A model that is an
+ * `allOf` with a `oneOf` member, for example, has the fields of each branch
+ * of that `oneOf`, and the IR does not tell such a field from a property of
+ * the model. The parser does not read a field of one branch as a field of
+ * the body. So a name that is not in this set is not a name of the parser,
+ * and a name that is in this set can be one or not.
  */
 function sharedFieldNames(
   ref: TypeRef | undefined,
@@ -1069,44 +1101,39 @@ function sharedFieldNames(
 }
 
 /**
- * The operation with its query parameters in the list that the narrowed
- * body gives them. On a `POST`, `PUT` or `PATCH`, the parser moves a query
- * parameter to `bodyOwnedQueryParams` when each value of the body has a
- * field of its name: the value then goes in the body only. `wasOwned` holds
- * the field names of the body that the parser read, and `nowOwned` those of
- * the narrowed body (`sharedFieldNames`).
+ * The operation with the query parameters that its body does not own now
+ * back in `queryParams`. On a `POST`, `PUT` or `PATCH`, the parser moves a
+ * query parameter to `bodyOwnedQueryParams` when each value of the body has
+ * a place for a property of its name: the value then goes in the body only.
+ * `wasOwned` holds the field names of the body that the parser read, and
+ * `nowOwned` those of the narrowed body (`sharedFieldNames`).
  *
- * - A query parameter whose name is only in `nowOwned` moves to
- *   `bodyOwnedQueryParams`. Example: the body is `oneOf: [Dog, Cat]`, only
- *   `Dog` declares `breed`, and only `Dog` carries the mark. The narrowed
- *   body is `Dog`, so the body owns the query parameter `breed` now.
- * - A parameter of `bodyOwnedQueryParams` whose name is only in `wasOwned`
- *   moves back to `queryParams`. That occurs when the run drops the media
- *   type that `requestBody` was read from.
+ * A parameter of `bodyOwnedQueryParams` whose name is in `wasOwned` and not
+ * in `nowOwned` goes back to `queryParams`: the narrowed body has no field
+ * for its value. That occurs when the run drops the media type that
+ * `requestBody` was read from. Example: the JSON body `oneOf: [Cat, Bird]`
+ * owns the query parameter `indoor`, and the run drops that body. The form
+ * body `Dog` has no field `indoor`, so `indoor` is a query parameter again.
+ * The two lists do not hold the place of a parameter in the document, so
+ * the parameter goes to the end of `queryParams`.
  *
- * Each other parameter stays where it is. Two parameters stay in
- * `queryParams` in each case: a member of a group, as in the parser, and a
- * parameter that `pagination` names, because `PaginationMeta.param` is
- * always a query parameter. The two lists do not hold the place of a
- * parameter in the document, so a parameter that moves goes to the end of
- * its new list.
+ * The run does not move a parameter in the other direction. A narrowed body
+ * can own a query parameter that the full body did not own: `breed`, when
+ * only `Dog` declares it and only `Dog` stays. But `nowOwned` can hold a
+ * name that the parser does not read as a field of each value of the body
+ * (`sharedFieldNames`), and a parameter that moves by error is not sent
+ * in the URL. So such a parameter stays in `queryParams`, as the parser
+ * wrote it.
  */
-function moveBodyOwnedQueryParams(op: Operation, wasOwned: Set<string>, nowOwned: Set<string>): Operation {
+function releaseBodyOwnedQueryParams(op: Operation, wasOwned: Set<string>, nowOwned: Set<string>): Operation {
   const owned = op.bodyOwnedQueryParams ?? [];
-  const grouped = new Set((op.parameterGroups ?? []).flatMap((g) => g.variants.flatMap((v) => v.parameters)));
-  const paging = new Set([op.pagination?.param, op.pagination?.limitParam]);
-  const toBody = BODY_CARRYING_METHODS.has(op.httpMethod)
-    ? op.queryParams.filter(
-        (p) => nowOwned.has(p.name) && !wasOwned.has(p.name) && !grouped.has(p) && !paging.has(p.name),
-      )
-    : [];
-  const toQuery = owned.filter((p) => wasOwned.has(p.name) && !nowOwned.has(p.name));
-  if (toBody.length === 0 && toQuery.length === 0) return op;
-  const nextOwned = [...owned.filter((p) => !toQuery.includes(p)), ...toBody];
+  const released = owned.filter((p) => wasOwned.has(p.name) && !nowOwned.has(p.name));
+  if (released.length === 0) return op;
+  const stillOwned = owned.filter((p) => !released.includes(p));
   return {
     ...op,
-    queryParams: [...op.queryParams.filter((p) => !toBody.includes(p)), ...toQuery],
-    bodyOwnedQueryParams: nextOwned.length > 0 ? nextOwned : undefined,
+    queryParams: [...op.queryParams, ...released],
+    bodyOwnedQueryParams: stillOwned.length > 0 ? stillOwned : undefined,
   };
 }
 
