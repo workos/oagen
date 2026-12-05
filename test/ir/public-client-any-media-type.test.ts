@@ -368,16 +368,11 @@ describe.each(VERSIONS)('#810: the documents of the issue, OpenAPI %s', (openapi
     byHand.paths['/pets'].post.requestBody.content = formOnly;
     const surface = narrow(await parse(doc));
     const expected = narrow(await parse(byHand));
-    // The parser gives an inline `oneOf` outside `requestBody` its composition kind and the
-    // discriminator that it finds; it gives the same schema neither as `requestBody`. The run
-    // keeps the type that the parser gave the form body.
+    // The parser gives an inline `oneOf` one type, as `requestBody` and outside it (follow-up F04
+    // of this issue). Before, the form body had a composition kind and a discriminator that the
+    // parser found, and the same schema had neither as `requestBody`.
     const formBody = opAt(surface.spec).requestBody;
-    expect(formBody).toEqual({
-      kind: 'union',
-      variants: [{ kind: 'model', name: 'Dog' }],
-      compositionKind: 'oneOf',
-      discriminator: { property: 'kind', mapping: { dog: 'Dog' } },
-    });
+    expect(formBody).toEqual({ kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] });
     expect(opAt(expected.spec).requestBody).toEqual({ kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] });
     // Nothing else differs.
     const plain = (s: PublicClientSurface): unknown =>

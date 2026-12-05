@@ -530,7 +530,9 @@ export interface Operation {
    * declared: from its schema when it has one (an inline object materialized
    * as `<Op><MediaType>Request`, `ReplaceWidgetTextCsvRequest`), else a
    * binary string for `application/octet-stream`, a string for `text/plain`,
-   * and `unknown` for any other media type. Present only when
+   * and `unknown` for any other media type. One function types the schema of
+   * each media type. So a `oneOf` has one type in the two places. Only the
+   * names of its inline variants carry the media type. Present only when
    * `requestBodyContentTypes` is.
    */
   requestBodyContents?: RequestBodyContent[];
