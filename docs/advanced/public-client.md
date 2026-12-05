@@ -35,7 +35,90 @@ When an operation takes a `oneOf` request body and only some variants are public
 
 The parser keeps the key in `Operation.extensions` and `Model.extensions`. A consumer whose upstream spec cannot carry it yet can add it in `transformSpec`.
 
-The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper, in any of its media types. Every union keeps exactly the variants whose schema carries the mark: an unmarked object, a bare string or any other variant without a model is dropped. Each media type is narrowed by its own marks, so a form body that refers to a different component than the JSON body keeps its own marked variants; a media type left with no variant is dropped. A component only requests use is narrowed once, in place. A component a response also uses keeps every variant there: the request gets a copy named `<Name>PublicClient` with the public variants only, and every request reference points at the copy.
+The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper, in any of its media types. Every union keeps exactly the variants whose schema carries the mark: an unmarked object, a bare string or any other variant without a model is dropped. Each media type is narrowed by its own marks, so a form body that refers to a different component than the JSON body keeps its own marked variants; a media type left with no variant is dropped (see [A body with more than one media type](#a-body-with-more-than-one-media-type)).
+
+An operation that carries `x-public-client: true` itself is public as a whole. It keeps its body as written, with every variant, in every media type.
+
+### A body with more than one media type
+
+An operation without the mark is kept when the `oneOf` body of at least one of its media types has a marked variant. No media type has a special place. The run then reads each media type of the operation by one rule:
+
+| The body of the media type                                                 | On the public-client surface         |
+| -------------------------------------------------------------------------- | ------------------------------------ |
+| a `oneOf` with a marked variant                                            | stays, with the marked variants only |
+| a `oneOf` with no marked variant (a `oneOf` component with no variant too) | dropped                              |
+| not a `oneOf`: an object, an array, a string, a binary body                | stays as written                     |
+
+```yaml
+/pets:
+  post:
+    requestBody:
+      content:
+        application/json: # no public variant: dropped
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/Cat"
+              - $ref: "#/components/schemas/Bird"
+        application/x-www-form-urlencoded: # kept with Dog only
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/Dog" # carries x-public-client: true
+              - $ref: "#/components/schemas/Bird"
+```
+
+`POST /pets` is kept. Its only media type is `application/x-www-form-urlencoded`, and its body is `Dog`. With the two schemas exchanged, the operation is kept with the JSON body `Dog`, and the form body is dropped.
+
+The parser reads `Operation.requestBody` from one media type of the document: `application/json`, then a `+json` type, then `multipart/form-data`, then `application/x-www-form-urlencoded`, then `application/octet-stream`, then `text/plain`. When that media type stays, `requestBody` does not move. When the run drops it, `requestBody`, `requestBodyEncoding` and `requestBodyContentType` are read from the media types that stay, in the same order. In the example they become the form body, `form-urlencoded` and `application/x-www-form-urlencoded`. When the parser reads none of the media types that stay (only `application/xml`, for example), the operation has no `requestBody`, and its body is in `requestBodyContents` only.
+
+A dropped media type leaves nothing on the surface: `requestBodyContentTypes` and `requestBodyContents` do not list it, a `oneOf` component that only it refers to keeps every variant, and the run makes no copy for it. The surface is the surface of the same document without that media type.
+
+Some properties of an operation come from the media type that the parser read, and the run does not read them again from another media type:
+
+- `requestBodyDescription` keeps the text of the dropped schema when the Request Body Object has no `description` of its own.
+- A query parameter that the dropped body also declares stays in `bodyOwnedQueryParams`.
+- The `parameterGroups` of `x-mutually-exclusive-body-groups` keep the types of the dropped body.
+- An inline `oneOf` that becomes `requestBody` keeps the type that the parser gives to a body outside `requestBody`: its `compositionKind`, its `discriminator`, and the names of its inline variants (`<Op><MediaType>Request`).
+
+A body that is a `$ref` to a component has one type in each place.
+
+### A `oneOf` component with more than one reader
+
+The run narrows only the bodies of the operations kept through their variants. A `oneOf` component keeps every variant for each other reader of the surface:
+
+- a parameter, a response, an error, a response header or a callback of a kept operation;
+- the request body of an operation that carries `x-public-client: true` itself, in any of its media types;
+- a model that one of these reaches through a field, a variant, a base, or the discriminator mapping of a `oneOf` component.
+
+When such a reader reaches the component, the narrowed bodies get a copy named `<Name>PublicClient` with the public variants only, and each of them refers to the copy:
+
+```yaml
+paths:
+  /pets:
+    post:
+      x-public-client: true # public as a whole: sends NewPet (Dog | Cat)
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewPet" }
+  /pets/drafts:
+    post: # public with Dog only: sends NewPetPublicClient (Dog)
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewPet" }
+components:
+  schemas:
+    NewPet:
+      oneOf:
+        - $ref: "#/components/schemas/Dog" # carries x-public-client: true
+        - $ref: "#/components/schemas/Cat"
+```
+
+The run makes the copy once, and every narrowed body shares it. The copy replaces the body reference only. A deeper reference from a narrowed body keeps the name `NewPet` and every variant: a field of `Dog` of type `NewPet`, or a form body that is an array of `NewPet`. If the document already has a model named `<Name>PublicClient`, the run stops with an error that names both models.
+
+This copy always has the name `<Name>PublicClient`, with and without `publicClientOmitFields`.
+
+When only narrowed bodies read a component, the run narrows it once, in place, and the component keeps its name. Each reference to it then has the public variants only, a field of a kept variant included. An operation that the surface drops is not a reader.
 
 ## Fields a public client never sends
 
@@ -50,6 +133,62 @@ export default {
 They are removed from the kept operations' request-body models, in every media type, and from the bases those models extend; and from the hints' `defaults`, `inferFromClient`, `exposedParams` and `optionalParams`. The generated methods neither read them from the client configuration nor accept them as parameters.
 
 A request-body model that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed, and every request reference, including a `split` hint's `targetVariant`, points at the copy. A model only a request uses is changed in place, so the public SDK keeps its type names.
+
+### A `oneOf` component with two copies
+
+One `oneOf` component can need two copies in one run:
+
+- the copy with the public variants only, for the bodies of the operations kept through their variants (see [A `oneOf` component with more than one reader](#a-oneof-component-with-more-than-one-reader));
+- the copy with every variant and without the omitted fields, when a reader outside the request bodies (a response, for example) also reads the component. A body that sends every variant refers to this copy: the body of an operation that carries `x-public-client: true` itself, for example.
+
+The first copy keeps the name `<Name>PublicClient`. The second copy gets the name `<Name>PublicClientAllVariants`:
+
+```yaml
+paths:
+  /token:
+    post:
+      x-public-client: true # public as a whole: sends every variant of Grant
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Grant" }
+  /token/exchange:
+    post: # public with CodeGrant only; returns Grant
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Grant" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Grant" }
+components:
+  schemas:
+    Grant:
+      oneOf:
+        - $ref: "#/components/schemas/PasswordGrant" # declares client_secret
+        - $ref: "#/components/schemas/CodeGrant" # declares client_secret; carries x-public-client: true
+```
+
+With `publicClientOmitFields: ["client_secret"]`, the run gives three models for `Grant`:
+
+| Model                          | Variants                                             | Reader                                 |
+| ------------------------------ | ---------------------------------------------------- | -------------------------------------- |
+| `Grant`                        | `PasswordGrant`, `CodeGrant`                         | the response of `POST /token/exchange` |
+| `GrantPublicClientAllVariants` | `PasswordGrantPublicClient`, `CodeGrantPublicClient` | the body of `POST /token`              |
+| `GrantPublicClient`            | `CodeGrantPublicClient`                              | the body of `POST /token/exchange`     |
+
+`Grant` and its variants keep `client_secret` for the response. `PasswordGrantPublicClient` and `CodeGrantPublicClient` do not have `client_secret`. The run strips a variant once, and the two copies of `Grant` refer to that one model. The discriminator mapping of each copy names the variants of that copy.
+
+The names follow one rule:
+
+- The copy with the public variants only is always `<Name>PublicClient`.
+- The copy without the omitted fields is `<Name>PublicClient` too. It is `<Name>PublicClientAllVariants` only when a request body of the surface sends the copy with the public variants of the same component.
+
+Thus the name of a copy comes from the name of the component and from the copies that the surface needs of it. The order of the paths, the operations and the components does not change a name. Without `publicClientOmitFields`, the document above gives `Grant` for `POST /token` and `GrantPublicClient` for `POST /token/exchange`. When you add `publicClientOmitFields`, `POST /token/exchange` keeps `GrantPublicClient`.
+
+If the document already has a model with the name that a copy needs, the run stops with an error that names both models. A copy that the same run made is not such a model. An enum of the document named `<Name>PublicClientAllVariants` stops the run too, when a copy needs that name.
 
 ## What the run does
 
