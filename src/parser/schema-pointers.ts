@@ -115,6 +115,7 @@ import type {
   Model,
   ModelRef,
   Operation,
+  RequestBodyContent,
   Service,
   TypeRef,
   UnionType,
@@ -147,6 +148,7 @@ import {
   withTypeFormat,
   type SchemaObject,
 } from './schemas.js';
+import { markUntypedSchema } from './body-media-types.js';
 import { cloneTypeRef, mapValueSchema, readInlineAllOf, replaceTypeRef, writtenTypingMember } from './inline-models.js';
 import {
   collectObjectProperties,
@@ -435,6 +437,9 @@ function visitOperation(
   ]) {
     visitSite(p, `${context}.${p.name}`);
   }
+  // Read before the bodies are visited: the entry that `requestBody` comes
+  // from shares its reference (`pendingRequestContents`).
+  const pointerBodies = pendingRequestContents(op);
   if (op.requestBody) visit(op.requestBody, `${context}.requestBody`);
   // The iterator's item type was chosen from the response as the pending
   // reference it was — the response itself, since no reference is an array
@@ -467,6 +472,7 @@ function visitOperation(
   for (const header of collectResponseHeaders(op)) visit(header.type, `${context}.headers.${header.name}`);
   for (const { type, source } of collectResponseBodyTypes(op)) visit(type, `${context}.${source}`);
   for (const { type, source } of collectRequestBodyTypes(op)) visit(type, `${context}.${source}`);
+  for (const content of pointerBodies) markUntypedSchema(content);
   for (const group of op.parameterGroups ?? []) {
     for (const variant of group.variants) {
       for (const p of variant.parameters)
@@ -486,11 +492,28 @@ function visitReceived(
   for (const p of [...node.headerParams, ...node.queryParams, ...(node.cookieParams ?? [])]) {
     visitSite(p, `${context}.${p.name}`);
   }
+  const pointerBodies = pendingRequestContents(node);
   if (node.requestBody) visit(node.requestBody, `${context}.requestBody`);
   for (const content of node.requestBodyContents ?? []) {
     if (content.type !== node.requestBody) visit(content.type, `${context}.requestBodyContents.${content.contentType}`);
   }
+  for (const content of pointerBodies) markUntypedSchema(content);
   visitCallbacks(node, context, visit, visitSite);
+}
+
+/**
+ * The entries of `requestBodyContents` whose type is a pending reference: a
+ * body written as a pointer into a component. Such an entry declares a
+ * schema. Its type does not say what the pointer names until the settle, so
+ * the reader that typed the entry decided nothing about `untypedSchema`.
+ * The caller reads this list before it visits the bodies, and calls
+ * `markUntypedSchema` for each entry after: a pointer that settles to
+ * `unknown` (a property written as `{}`, a pointer that names no schema)
+ * gives the flag. This is one more thing that a site decides again from the
+ * settled type (see the module comment).
+ */
+function pendingRequestContents(node: { requestBodyContents?: RequestBodyContent[] }): RequestBodyContent[] {
+  return (node.requestBodyContents ?? []).filter((content) => isPendingVariant(content.type));
 }
 
 /** Each callback of an operation, webhook or callback, under `<context>.callbacks.<name>.<expression>.<method>` (#382). */
