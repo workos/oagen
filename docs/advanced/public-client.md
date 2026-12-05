@@ -39,6 +39,40 @@ The body may be written inline, as a `$ref` to a `oneOf` component, or under a `
 
 An operation that carries `x-public-client: true` itself is public as a whole. It keeps its body as written, with every variant, in every media type.
 
+### A body with `anyOf`, and the other union bodies
+
+This page writes `oneOf`. The run does not read the keyword, so each rule for a `oneOf` body or a `oneOf` component is the rule for `anyOf` too. An `anyOf` body with a marked variant keeps the operation, and each of its media types keeps the marked variants only.
+
+A value of an `anyOf` body can match more than one variant at a time. The narrowed body is still an `anyOf`, with the marked variants only. Thus a value can match the marked variants only, and each value that the narrowed body permits is a value that the full body permits.
+
+The run reads the marks of a body only when the parser reads that body as a union. A union is a `union` type or a model with `variants`, under a `nullable` wrapper or not. A body that is not a union keeps no operation. In an operation that another media type keeps, it stays as written (see [A body with more than one media type](#a-body-with-more-than-one-media-type)).
+
+| The schema of the body                                                                                   | The parser reads                                                                                             | On the public-client surface                                            |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| a `oneOf` or an `anyOf` of two or more variants                                                          | a union                                                                                                      | the marked variants only                                                |
+| a `oneOf` or an `anyOf` with one variant: `oneOf: [{ $ref: Dog }]`                                       | a union with one variant                                                                                     | stays when that variant carries the mark                                |
+| a `null` variant or `nullable: true`, beside two or more variants                                        | a union under a `nullable` wrapper                                                                           | the marked variants, and `null`: `null` needs no mark                   |
+| one `$ref` variant beside a `null` variant or `nullable: true`, written in the media type itself         | that model under a `nullable` wrapper                                                                        | not a union                                                             |
+| the same schema as a component                                                                           | a union with one variant under a `nullable` wrapper                                                          | stays when that variant carries the mark                                |
+| one inline object variant beside a `null` variant                                                        | `oneOf`: a union with one variant under a `nullable` wrapper. `anyOf`: that model under a `nullable` wrapper | `oneOf`: stays when that variant carries the mark. `anyOf`: not a union |
+| an `allOf` with one member that is a union, written in the media type itself                             | that union                                                                                                   | the marked variants only                                                |
+| each other `allOf` with a union as a member: with a second member (a base, an object), or as a component | an object model                                                                                              | not a union                                                             |
+| a component with `properties` beside the keyword                                                         | an object model                                                                                              | not a union                                                             |
+| a component with `oneOf` and `anyOf`                                                                     | an object model                                                                                              | not a union                                                             |
+| a `oneOf` or an `anyOf` beside a `$ref`                                                                  | the `$ref` only                                                                                              | as the component that the `$ref` names                                  |
+| a component that is only a `$ref` to a union component, or an `allOf` of that one `$ref`                 | a model of its own                                                                                           | not a union                                                             |
+| a component with a `discriminator` mapping and no `oneOf` or `anyOf`                                     | an object model                                                                                              | not a union                                                             |
+| a `oneOf` or an `anyOf` of string `const` values                                                         | an enum                                                                                                      | not a union                                                             |
+| an array of a union                                                                                      | an array                                                                                                     | not a union                                                             |
+
+A `discriminator` on the union does not change the rule. The `mapping` of a narrowed union keeps the entries that name a variant that stays.
+
+One body with a `discriminator` is not a union: the inline `oneOf` that the parser makes one object of (see [A body with more than one media type](#a-body-with-more-than-one-media-type)). The parser does not do that to an `anyOf`. An `anyOf` of the same variants is a union in each media type, and a marked variant keeps the operation.
+
+A `type` list of OAS 3.1 follows the same rule. `null` in the list beside a `oneOf` or an `anyOf` gives a `nullable` wrapper. A list of two or more other types (`type: [object, string]`) is a union with one variant for each type. Only the variant of the object type has a model, and that model carries the mark of the schema. Such a body thus stays with the object type only.
+
+The mark must be on the model of the variant. That is the component that a `$ref` variant names, or the inline object schema of the variant. The run does not read a mark beside the `$ref`, on an `allOf` around the `$ref`, or on the union schema itself. A component that extends a marked component with `allOf` does not get the mark. A variant that is a union itself is one variant. With the mark on that union component it stays as written, and the run does not read the marks of its own variants.
+
 ### A body with more than one media type
 
 An operation without the mark is kept when the `oneOf` body of at least one of its media types has a marked variant. No media type has a special place. The run then reads each media type of the operation by one rule:
@@ -287,6 +321,8 @@ export default {
 4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory. The guard reads the manifest on its own, so `--no-prune` does not skip it; a directory that holds generated files but no manifest is not checked, so start a public SDK from an empty directory or one with a manifest.
 
 `oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks. Its retry gives `generate` the full spec and the hints of the config with `--public-client` set, as `oagen generate --public-client` gets them. A patched SDK thus stays public, and a `modelHints` entry can place a model on a service the surface drops.
+
+The two checks hold the models and the enums of step 2, and no other. A baseline can hold more: the surface of the full SDK holds each type of a confidential operation. Such a type is out of scope, so `oagen verify --public-client` does not report it as removed. With `--old-spec`, a type is stale only when the public-client SDK of the old spec held it. See [`oagen verify`](../cli.md#oagen-verify).
 
 `oagen resolve --public-client` prints the narrowed operation table, so the surface can be reviewed before an SDK is generated.
 

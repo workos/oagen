@@ -11,7 +11,7 @@ import { severityMeetsThreshold } from '../compat/config.js';
 import { generateReport, formatHumanSummary } from '../compat/report.js';
 import { unapprovedChanges } from '../compat/approvals.js';
 import type { LanguageId } from '../compat/ir.js';
-import { runCompatCheck, manifestOverlay } from '../verify/run-compat-check.js';
+import { runCompatCheck, manifestOverlay, compatScopeSpec } from '../verify/run-compat-check.js';
 import { runOverlayRetryLoop } from '../verify/run-overlay-retry-loop.js';
 import { runStalenessCheck } from '../verify/run-staleness-check.js';
 import { runSmokeCheck } from '../verify/run-smoke-check.js';
@@ -39,10 +39,20 @@ interface ParsedSpec {
   /**
    * The spec the emitter wrote the SDK in `--output` from. Under
    * `--public-client` it is the surface that `toPublicClientSurface` makes
-   * from `fullSpec`. The compat scope, the staleness check and the smoke
-   * step read this spec, with `emittedHints`.
+   * from `fullSpec`. The smoke step reads this spec. The retry loop gets it
+   * as `parsedSpec`, with `emittedHints`, and makes its compat scope from it
+   * as `scopeSpec` is made.
    */
   emittedSpec: ApiSpec;
+  /**
+   * `emittedSpec` with the models and the enums that the SDK in `--output`
+   * holds, and no other (`compatScopeSpec`). The compat scope and the
+   * staleness check read it, with `emittedHints`. Under `--public-client`
+   * the surface leaves each type of the document in place, and the engine
+   * gives the emitter only the ones that a kept operation reaches. Thus a
+   * model that only a confidential operation reaches is not in this spec.
+   */
+  scopeSpec: ApiSpec;
   /**
    * The hints the emitter resolved the operations with. Under
    * `--public-client`, the same call narrows them together with `emittedSpec`.
@@ -148,6 +158,9 @@ export async function verifyCommand(opts: {
   // name the copy that replaced a `split` target. `generate` itself read the
   // full spec and the hints of the config, and narrowed them. Thus the
   // overlay and the retry read those (#809). See `ParsedSpec`.
+  // The surface holds each model and each enum of the document, and the SDK
+  // holds only the ones that the engine gives the emitter. The compat scope
+  // and the staleness check read those types only (`compatScopeSpec`).
   const parseAsGenerate = async (path: string): Promise<ParsedSpec> => {
     const ir = await parseSpec(path, {
       operationIdTransform,
@@ -158,9 +171,15 @@ export async function verifyCommand(opts: {
       collapseErrorBodies,
     });
     const fullSpec = docUrl ? expandDocUrls(ir, docUrl) : ir;
-    if (!opts.publicClient) return { fullSpec, emittedSpec: fullSpec, emittedHints: operationHints };
-    const surface = toPublicClientSurface(fullSpec, operationHints, { omitFields: opts.publicClientOmitFields });
-    return { fullSpec, emittedSpec: surface.spec, emittedHints: surface.operationHints };
+    const emitted = opts.publicClient
+      ? toPublicClientSurface(fullSpec, operationHints, { omitFields: opts.publicClientOmitFields })
+      : { spec: fullSpec, operationHints };
+    return {
+      fullSpec,
+      emittedSpec: emitted.spec,
+      emittedHints: emitted.operationHints,
+      scopeSpec: compatScopeSpec(emitted.spec, { publicClient: opts.publicClient }),
+    };
   };
   // `--spec`, parsed once for every step that reads it.
   const parsed = spec ? await parseAsGenerate(spec) : undefined;
@@ -203,7 +222,7 @@ export async function verifyCommand(opts: {
       throw new CommandError('error: --scope spec-only requires --spec <path>', '', 1);
     }
     const scoped = effectiveScope === 'spec-only' ? parsed : undefined;
-    const scopeSpec = scoped?.emittedSpec;
+    const scopeSpec = scoped?.scopeSpec;
 
     const compatFlow =
       scoped && maxRetries > 0
@@ -313,13 +332,16 @@ export async function verifyCommand(opts: {
     stepNum++;
   }
 
-  if (oldSpec && emittedSpec && apiSurface && baseline) {
+  if (oldSpec && parsed && apiSurface && baseline) {
     console.log(`\n${separator}`);
     console.log(`Step ${stepNum}: Staleness detection`);
     console.log(separator);
 
-    const oldEmittedSpec = (await parseAsGenerate(oldSpec)).emittedSpec;
-    const stalenessResult = runStalenessCheck(baseline, oldEmittedSpec, emittedSpec, lang, resolution, overlay);
+    // The two specs are read as the compat scope reads `--spec`. Under
+    // `--public-client`, a type is stale when the SDK of the old surface held
+    // it and the SDK of the new surface does not hold it.
+    const oldScopeSpec = (await parseAsGenerate(oldSpec)).scopeSpec;
+    const stalenessResult = runStalenessCheck(baseline, oldScopeSpec, parsed.scopeSpec, lang, resolution, overlay);
 
     if (stalenessResult.violations.length > 0) {
       console.log(`Found ${stalenessResult.violations.length} stale symbol(s):`);

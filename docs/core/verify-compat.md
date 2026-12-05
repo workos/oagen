@@ -233,3 +233,5 @@ Safe to ship. No action needed.
 ## Overlay Retry Loop
 
 The existing overlay retry loop (`--max-retries`) continues to work with the legacy compat system. It patches `public-api` and `export-structure` violations by correcting overlay mappings and regenerating with the settings `generate` reads from the config (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `emitterOptions`), so each retry rewrites the SDK `generate` wrote. The classified compat report runs after the overlay loop has converged.
+
+A retry that stops removes no file from `--output`. The retry does the checks of `generate` before it deletes the generated files, and it writes those files back with their bytes if the regeneration stops after the delete. `verify` then stops with the error of `generate`. See [`oagen verify`](../cli.md#oagen-verify) for what a write that stops can leave.

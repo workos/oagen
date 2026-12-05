@@ -19,7 +19,7 @@ import type { OperationHint, SplitHint } from './operation-hints.js';
 /**
  * The Operation Object and Schema Object extension that marks public-client
  * surface. `x-public-client: true` on an operation means a client that holds
- * no API key may call it. On a request-body `oneOf` variant it means the
+ * no API key may call it. On a request-body `oneOf` or `anyOf` variant it means the
  * operation may be called that way with that variant only; the operation's
  * other variants stay confidential. The parser keeps the key in the node's
  * `extensions`; nothing else in oagen reads it.
@@ -97,7 +97,7 @@ export interface PublicClientSurface {
  * Narrow a spec and its operation hints to the public-client surface.
  *
  * An operation is kept when it carries `x-public-client: true`, or when its
- * request body is a `oneOf` in at least one of its media types — written
+ * request body is a union (a `oneOf`, an `anyOf`, a `type` list) in at least one of its media types — written
  * inline, or as a `$ref` to a union component, under a `nullable` wrapper
  * or not — and at least one variant model carries it. An operation that
  * carries the mark itself keeps its body as written, with every variant, in
@@ -326,7 +326,7 @@ function unwrapNullable(ref: TypeRef): TypeRef {
 }
 
 /**
- * The `oneOf` a request body is, through a `nullable` wrapper and a `$ref`
+ * The union a request body is (a `oneOf`, an `anyOf`, a `type` list), through a `nullable` wrapper and a `$ref`
  * to a union component. A union with no variant is a union too: a
  * component that is `oneOf: []`, for example. The result is `undefined` for
  * a body that is not a union: an object, an array, a primitive.
