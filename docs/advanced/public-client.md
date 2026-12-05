@@ -35,9 +35,51 @@ When an operation takes a `oneOf` request body and only some variants are public
 
 The parser keeps the key in `Operation.extensions` and `Model.extensions`. A consumer whose upstream spec cannot carry it yet can add it in `transformSpec`.
 
-The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper, in any of its media types. Every union keeps exactly the variants whose schema carries the mark: an unmarked object, a bare string or any other variant without a model is dropped. Each media type is narrowed by its own marks, so a form body that refers to a different component than the JSON body keeps its own marked variants; a media type left with no variant is dropped.
+The body may be written inline, as a `$ref` to a `oneOf` component, or under a `nullable` wrapper, in any of its media types. Every union keeps exactly the variants whose schema carries the mark: an unmarked object, a bare string or any other variant without a model is dropped. Each media type is narrowed by its own marks, so a form body that refers to a different component than the JSON body keeps its own marked variants; a media type left with no variant is dropped (see [A body with more than one media type](#a-body-with-more-than-one-media-type)).
 
 An operation that carries `x-public-client: true` itself is public as a whole. It keeps its body as written, with every variant, in every media type.
+
+### A body with more than one media type
+
+An operation without the mark is kept when the `oneOf` body of at least one of its media types has a marked variant. No media type has a special place. The run then reads each media type of the operation by one rule:
+
+| The body of the media type                                                 | On the public-client surface         |
+| -------------------------------------------------------------------------- | ------------------------------------ |
+| a `oneOf` with a marked variant                                            | stays, with the marked variants only |
+| a `oneOf` with no marked variant (a `oneOf` component with no variant too) | dropped                              |
+| not a `oneOf`: an object, an array, a string, a binary body                | stays as written                     |
+
+```yaml
+/pets:
+  post:
+    requestBody:
+      content:
+        application/json: # no public variant: dropped
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/Cat"
+              - $ref: "#/components/schemas/Bird"
+        application/x-www-form-urlencoded: # kept with Dog only
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/Dog" # carries x-public-client: true
+              - $ref: "#/components/schemas/Bird"
+```
+
+`POST /pets` is kept. Its only media type is `application/x-www-form-urlencoded`, and its body is `Dog`. With the two schemas exchanged, the operation is kept with the JSON body `Dog`, and the form body is dropped.
+
+The parser reads `Operation.requestBody` from one media type of the document: `application/json`, then a `+json` type, then `multipart/form-data`, then `application/x-www-form-urlencoded`, then `application/octet-stream`, then `text/plain`. When that media type stays, `requestBody` does not move. When the run drops it, `requestBody`, `requestBodyEncoding` and `requestBodyContentType` are read from the media types that stay, in the same order. In the example they become the form body, `form-urlencoded` and `application/x-www-form-urlencoded`. When the parser reads none of the media types that stay (only `application/xml`, for example), the operation has no `requestBody`, and its body is in `requestBodyContents` only.
+
+A dropped media type leaves nothing on the surface: `requestBodyContentTypes` and `requestBodyContents` do not list it, a `oneOf` component that only it refers to keeps every variant, and the run makes no copy for it. The surface is the surface of the same document without that media type.
+
+Some properties of an operation come from the media type that the parser read, and the run does not read them again from another media type:
+
+- `requestBodyDescription` keeps the text of the dropped schema when the Request Body Object has no `description` of its own.
+- A query parameter that the dropped body also declares stays in `bodyOwnedQueryParams`.
+- The `parameterGroups` of `x-mutually-exclusive-body-groups` keep the types of the dropped body.
+- An inline `oneOf` that becomes `requestBody` keeps the type that the parser gives to a body outside `requestBody`: its `compositionKind`, its `discriminator`, and the names of its inline variants (`<Op><MediaType>Request`).
+
+A body that is a `$ref` to a component has one type in each place.
 
 ### A `oneOf` component with more than one reader
 

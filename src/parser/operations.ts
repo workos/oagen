@@ -45,6 +45,8 @@ import {
   mediaTypeNameFragment,
   mediaTypeNamingOrder,
 } from '../utils/media-type.js';
+import { pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
+import type { RequestBodyEncoding } from '../ir/media-type.js';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
   TEXT_RESPONSE_MEDIA_TYPES,
@@ -4828,54 +4830,10 @@ interface VariantFieldSchema {
   owner: string | undefined;
 }
 
-export type RequestBodyEncoding = 'json' | 'form-data' | 'form-urlencoded' | 'binary' | 'text';
+export type { RequestBodyEncoding };
 
 /** HTTP methods whose request body is the primary parameter carrier. */
 const BODY_CARRYING_METHODS: ReadonlySet<HttpMethod> = new Set<HttpMethod>(['post', 'put', 'patch']);
-
-/**
- * The media types a request body is read from, in the order the pick tries
- * them (`selectRequestBodyContent`). Each is matched by essence — `type/subtype`
- * with parameters stripped and case folded (`mediaTypeEssence`), so
- * `application/json; charset=utf-8`, `APPLICATION/JSON` and
- * `multipart/form-data; boundary=x` read as their bare types — and a `+json`
- * media type (`application/vnd.api+json`, `application/merge-patch+json`) is
- * JSON. A media range (`application/*`, `application/*+json`) is never read:
- * the picked essence is the request's `Content-Type`, which a range cannot
- * be. A JSON or form body is read only when it declares a schema, so an
- * `application/json` entry without one yields to a later media type that has
- * one; a binary or text body may legitimately declare none.
- */
-const REQUEST_BODY_MEDIA_TYPES: ReadonlyArray<{
-  matches: (essence: string) => boolean;
-  encoding: RequestBodyEncoding;
-  schemaRequired: boolean;
-}> = [
-  // The one JSON rule requests and responses share (`isJsonMediaType`), in
-  // the order `jsonResponseSchema` applies it: `application/json` itself
-  // first, then any `+json` type — on a request a concrete one only, while a
-  // response is still read under `application/*+json`.
-  { matches: isPlainJsonMediaType, encoding: 'json', schemaRequired: true },
-  {
-    matches: (essence) => isJsonMediaType(essence) && !isPlainJsonMediaType(essence) && !essence.includes('*'),
-    encoding: 'json',
-    schemaRequired: true,
-  },
-  { matches: (essence) => essence === 'multipart/form-data', encoding: 'form-data', schemaRequired: true },
-  {
-    matches: (essence) => essence === 'application/x-www-form-urlencoded',
-    encoding: 'form-urlencoded',
-    schemaRequired: true,
-  },
-  { matches: (essence) => essence === 'application/octet-stream', encoding: 'binary', schemaRequired: false },
-  { matches: (essence) => essence === 'text/plain', encoding: 'text', schemaRequired: false },
-];
-
-/** The wire encoding a media type implies by essence (`REQUEST_BODY_MEDIA_TYPES`); `undefined` for one the pick never reads. */
-function requestBodyEncodingOf(contentType: string): RequestBodyEncoding | undefined {
-  const essence = mediaTypeEssence(contentType);
-  return REQUEST_BODY_MEDIA_TYPES.find(({ matches }) => matches(essence))?.encoding;
-}
 
 /**
  * The type of a request content entry that declares no schema, by media type
@@ -4903,7 +4861,8 @@ export interface SelectedRequestBodyContent {
 
 /**
  * Pick the content entry a request body is read from, by media type essence
- * in the fixed order of `REQUEST_BODY_MEDIA_TYPES`: `application/json`, then
+ * in the fixed order of `pickRequestBodyMediaType` (`src/ir/media-type.ts`,
+ * the rule that the public-client surface asks too): `application/json`, then
  * a concrete `+json` media type, then `multipart/form-data`, then
  * `application/x-www-form-urlencoded` — each only with a schema — then
  * `application/octet-stream`, then `text/plain`. Within one tier the first
@@ -4918,16 +4877,14 @@ export interface SelectedRequestBodyContent {
 export function selectRequestBodyContent(body: RequestBodyObject | undefined): SelectedRequestBodyContent | undefined {
   const content = mediaTypesOf<{ schema?: SchemaObject }>(body?.content);
   if (!content) return undefined;
-  const entries = Object.entries(content);
-  for (const { matches, encoding, schemaRequired } of REQUEST_BODY_MEDIA_TYPES) {
-    const match = entries.find(
-      ([contentType, media]) => matches(mediaTypeEssence(contentType)) && (!schemaRequired || media?.schema),
-    );
-    if (match) {
-      return { contentType: match[0], essence: mediaTypeEssence(match[0]), encoding, schema: match[1]?.schema };
-    }
-  }
-  return undefined;
+  const picked = pickRequestBodyMediaType(
+    Object.entries(content),
+    ([contentType]) => contentType,
+    ([, media]) => Boolean(media?.schema),
+  );
+  if (!picked) return undefined;
+  const [contentType, media] = picked.entry;
+  return { contentType, essence: picked.essence, encoding: picked.encoding, schema: media?.schema };
 }
 
 /**
@@ -4994,7 +4951,7 @@ export function requestBodyDescriptionOf(
 /**
  * The type of a picked request body that declares no schema: a binary body is
  * a binary string, a text body a string. A JSON or form body is picked only
- * with a schema (`REQUEST_BODY_MEDIA_TYPES`), so for those encodings this is
+ * with a schema (`pickRequestBodyMediaType`), so for those encodings this is
  * never reached and returns `undefined`.
  */
 export function schemalessRequestBodyType(encoding: RequestBodyEncoding): TypeRef | undefined {
