@@ -86,7 +86,13 @@ function cleanGeneratedFiles(dir: string, deleted: DeletedFile[]): void {
 /**
  * Write back the files that a retry deleted, after its regeneration stopped.
  * A file that the stopped regeneration wrote at the same path gets the bytes
- * it had before the retry. A file that the stopped regeneration added stays.
+ * it had before the retry.
+ *
+ * This is not an undo of the regeneration. An emitter that stops wrote
+ * nothing, so the directory is then as it was. A write that stops comes
+ * after other writes: a file that the retry did not delete keeps what the
+ * writer merged into it (a `.json` file, a hand-written file), and a file
+ * that the regeneration added stays, as after a stopped `generate` run.
  *
  * A file that cannot be written back does not stop the others. The caller
  * gets the error of the regeneration, and a warning names each such file.
@@ -116,17 +122,20 @@ function restoreDeletedFiles(deleted: DeletedFile[]): void {
  * Run the compat check and, while it finds patchable changes, patch the
  * overlay and regenerate the SDK in `outputDir`.
  *
- * A retry that stops leaves each file that was in `outputDir` with the bytes
- * it had. Each retry has three steps, in this order:
+ * A retry that stops removes no file from `outputDir`. Each retry has three
+ * steps, in this order:
  *
  * 1. The checks of `generate` that need no emitter (`prepareGeneration`). If
  *    one of them throws, no file is deleted.
  * 2. The delete of the generated files. The loop keeps their bytes.
  * 3. The regeneration. The emitter runs one time, after the delete. If the
- *    regeneration throws, the loop writes the deleted files back. A warning
- *    names a file that it cannot write back.
+ *    regeneration throws, the loop writes each deleted file back with its
+ *    bytes. A warning names a file that it cannot write back.
  *
- * In the two cases the loop throws the error of `generate`.
+ * In the two cases the loop throws the error of `generate`. After a stop in
+ * step 1, or a stop of the emitter in step 3, `outputDir` is byte for byte
+ * as it was. A write that stops in step 3 can leave other changes: see
+ * `restoreDeletedFiles`.
  */
 export async function runOverlayRetryLoop(opts: {
   baseline: ApiSurface;
@@ -280,7 +289,8 @@ export async function runOverlayRetryLoop(opts: {
     // as a check before the delete: an emitter can read the SDK in
     // `outputDir`, and it can keep state from one run to the next, so a
     // second run can change what it writes. Thus a stop of the emitter or of
-    // a write comes after the delete, and the loop writes the files back.
+    // a write comes after the delete, and the loop writes the deleted files
+    // back.
     try {
       await generate(generateFrom.spec, emitter, regeneration);
     } catch (error) {

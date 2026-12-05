@@ -114,8 +114,12 @@ const emitter: Emitter = {
       path: `${name}.ts`,
       content: record({ kind: 'service', name, methods }),
     }));
-    // A path below a hand-written file: the writer cannot make the directory.
-    if (ctx.emitterOptions?.badPath) files.push({ path: 'README.md/child.ts', content: record({ kind: 'bad' }) });
+    if (ctx.emitterOptions?.badPath) {
+      // A `.json` file: the writer merges it into the file that is there.
+      files.push({ path: 'package.json', content: JSON.stringify({ generated: true }) });
+      // A path below a hand-written file: the writer cannot make the directory.
+      files.push({ path: 'README.md/child.ts', content: record({ kind: 'bad' }) });
+    }
     return files;
   },
   generateClient: (spec, ctx) => [
@@ -455,25 +459,77 @@ describe('runOverlayRetryLoop: a retry that stops keeps the SDK (follow-up of #8
         expect(statSync(join(sdk, 'Pets.ts')).mode & 0o777).toBe(0o755);
       });
 
-      it('writes each file back when a write fails, and keeps a file that the stopped run added', async () => {
+      it('writes each deleted file back when a write fails, and does not undo the other writes', async () => {
         const options = await setup({ emitterOptions: { badPath: true } });
         rmSync(join(sdk, 'models/Pet.ts'));
         extract.mockResolvedValue(without('Pet'));
         chmodSync(join(sdk, 'client.ts'), 0o755);
+        // A hand-written `.json` file. The delete skips it, and the emitter gives a file of that name.
+        const packageJson = `${JSON.stringify({ name: 'pets', version: '1.0.0' }, null, 2)}\n`;
+        writeFileSync(join(sdk, 'package.json'), packageJson);
         const before = readTree(sdk);
+        const deletedBefore = generatedFiles(sdk);
 
         // `README.md` is a file, so the writer cannot make that directory.
         await expect(runOverlayRetryLoop(options)).rejects.toThrow(/EEXIST|ENOTDIR/);
 
         // The writer stopped at `README.md/child.ts`. It wrote the files
         // before that path, `client.ts` with new content among them, and
-        // not `Toys.ts`. Each file that was there has its bytes again.
+        // not `Toys.ts`. Each file that the retry deleted has its bytes again.
         const after = readTree(sdk);
-        for (const [path, content] of Object.entries(before)) expect(after[path], path).toBe(content);
+        expect(unlinked.map((file) => relative(sdk, file)).sort()).toEqual([...deletedBefore].sort());
+        for (const path of deletedBefore) expect(after[path], path).toBe(before[path]);
         // The stopped run wrote `client.ts` again: its permission bits come back too.
         expect(statSync(join(sdk, 'client.ts')).mode & 0o777).toBe(0o755);
-        // The stopped run added the file that the SDK lost.
+
+        // The retry does not undo what the stopped run wrote in a file that
+        // the retry did not delete. The writer merged `package.json` before
+        // the stop, and the merge stays: no key of the file is lost.
+        expect(JSON.parse(after['package.json'])).toEqual({ name: 'pets', version: '1.0.0', generated: true });
+        // The file that the stopped run added stays too: the SDK lost it before the run.
         expect(Object.keys(after).filter((path) => !(path in before))).toEqual(['models/Pet.ts']);
+        // No other file changed, and no file is gone.
+        const changed = Object.keys(before).filter((path) => after[path] !== before[path]);
+        expect(changed).toEqual(['package.json']);
+      });
+
+      it('leaves the files that the retry did not delete as a stopped generate leaves them', async () => {
+        // The same stop in two directories: one `generate` call after the
+        // delete, and the retry. They differ only in the deleted files,
+        // which the retry writes back.
+        const options = await setup({ emitterOptions: { badPath: true } });
+        rmSync(join(sdk, 'models/Pet.ts'));
+        extract.mockResolvedValue(without('Pet'));
+        writeFileSync(join(sdk, 'package.json'), `${JSON.stringify({ name: 'pets' }, null, 2)}\n`);
+        const before = readTree(sdk);
+        const deletedBefore = generatedFiles(sdk);
+        const reference = join(tmp, 'reference');
+        cpSync(sdk, reference, { recursive: true });
+        for (const path of generatedFiles(reference)) rmSync(join(reference, path));
+
+        await expect(runOverlayRetryLoop(options)).rejects.toThrow(/EEXIST|ENOTDIR/);
+        const overlayLookup = runs[runs.length - 1].overlay;
+        await expect(
+          generate(options.generateFrom.spec, emitter, {
+            namespace: options.generateFrom.spec.name,
+            outputDir: reference,
+            overlayLookup,
+            apiSurface: complete,
+            emitterOptions: { badPath: true },
+            publicClient: publicClient || undefined,
+          }),
+        ).rejects.toThrow(/EEXIST|ENOTDIR/);
+
+        const stopped = readTree(reference);
+        const after = readTree(sdk);
+        // What the stopped `generate` did not write is gone there. The retry has it again.
+        const gone = deletedBefore.filter((path) => !(path in stopped));
+        expect(gone).toContain('Toys.ts');
+        for (const path of deletedBefore) expect(after[path], path).toBe(before[path]);
+        // Each other file is the same in the two directories.
+        const others = (tree: Tree) =>
+          Object.fromEntries(Object.entries(tree).filter(([path]) => !deletedBefore.includes(path)));
+        expect(others(after)).toEqual(others(stopped));
       });
 
       it('writes the other files back and names a file that it cannot write back', async () => {
