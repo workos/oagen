@@ -1,4 +1,4 @@
-import type { ApiSpec } from '../ir/types.js';
+import type { ApiSpec, Model } from '../ir/types.js';
 import { validateModelHints } from '../ir/types.js';
 import type { OperationHint } from '../ir/operation-hints.js';
 import { toPublicClientSurface } from '../ir/public-client.js';
@@ -34,8 +34,8 @@ export interface PreparedGeneration {
 }
 
 /**
- * Do each step of `generate` that comes before the emitter runs: check
- * `modelHints`, narrow a public-client spec, check `--services`, read the
+ * Do each step of `generate` that comes before the emitter runs: narrow a
+ * public-client spec, check `modelHints`, check `--services`, read the
  * manifests and compare their mode with the mode of this run. The function
  * writes nothing.
  *
@@ -49,20 +49,24 @@ export async function prepareGeneration(
   fullSpec: ApiSpec,
   options: PrepareGenerationOptions,
 ): Promise<PreparedGeneration> {
-  // Fail loud on modelHints typos up front, against the FULL spec. Placement
-  // (assignModelsToServices) is intentionally lenient because it runs over
-  // partial model/service slices; this single check is where typos are caught,
-  // and it stays correct in scoped runs because the spec is not filtered.
-  if (options.modelHints) {
-    validateModelHints(fullSpec.models, fullSpec.services, options.modelHints);
-  }
-
   // A public-client run generates from a narrowed spec. Unlike a scoped run,
   // the IR itself is filtered: the output is a different, smaller SDK, and
   // nothing outside the kept operations may be wired into it.
   const { spec, operationHints } = options.publicClient
     ? toPublicClientSurface(fullSpec, options.operationHints, { omitFields: options.publicClientOmitFields })
     : { spec: fullSpec, operationHints: options.operationHints };
+
+  // Fail loud on modelHints typos up front. Placement (assignModelsToServices)
+  // is intentionally lenient because it runs over partial model/service
+  // slices; this single check is where typos are caught, and it stays correct
+  // in scoped runs because the spec is not filtered. The services are those
+  // of the FULL spec, and the models are those of `hintableModels`. The check
+  // comes after the narrow step, because only that step knows the copies:
+  // without a surface, the name of a copy and an unknown name look the same.
+  // Thus a document that the narrow step refuses stops the run first.
+  if (options.modelHints) {
+    validateModelHints(hintableModels(fullSpec, spec), fullSpec.services, options.modelHints);
+  }
 
   // Scoped generation: validate + expand the selection to POST-MOUNT names. The
   // spec is NOT filtered — placement/dedup/shared-schemas are computed over the
@@ -99,6 +103,34 @@ export async function prepareGeneration(
   );
 
   return { spec, operationHints, scopedServices, outputManifest, targetManifest };
+}
+
+/**
+ * The models that a `modelHints` key can name in one run: each model of
+ * `fullSpec`, and each model that only `emittedSpec` holds. `emittedSpec` is
+ * the spec that the emitter gets.
+ *
+ * Without `--public-client` the two specs are one, and the result is the
+ * models of the full spec. With `--public-client`, `emittedSpec` is the
+ * surface of `toPublicClientSurface`. The surface holds each model of the
+ * full spec, and the copies that the narrow step made: `<Name>PublicClient`
+ * and `<Name>PublicClientAllVariants`. The emitter gets each copy, because a
+ * request body of the surface reaches it. Thus a hint can place a copy:
+ * `{ GrantPublicClient: 'Tokens' }`.
+ *
+ * The result holds each model of the full spec. Thus a hint for a model that
+ * only a dropped operation reads stays valid (#809). A key that names no
+ * model of the result is unknown. The name of a copy that this run does not
+ * make is such a key: `GrantPublicClientAllVariants` in a run with no
+ * `publicClientOmitFields`, or `GrantPublicClient` in a full run.
+ *
+ * A copy has no hint but its own. It does not take the hint of the model
+ * that it copies.
+ */
+export function hintableModels(fullSpec: ApiSpec, emittedSpec: ApiSpec): Model[] {
+  if (emittedSpec === fullSpec) return fullSpec.models;
+  const inFullSpec = new Set(fullSpec.models.map((m) => m.name));
+  return [...fullSpec.models, ...emittedSpec.models.filter((m) => !inFullSpec.has(m.name))];
 }
 
 /**

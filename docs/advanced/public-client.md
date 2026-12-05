@@ -313,6 +313,42 @@ export default {
 };
 ```
 
+## A `modelHints` entry for a copy
+
+A copy is a model of the public-client SDK only: `<Name>PublicClient` or `<Name>PublicClientAllVariants`. With `--public-client`, a key of `modelHints` is valid when it names a model of the document or a copy that the run makes. The hint places the copy, as it places each other model:
+
+```ts
+export default {
+  publicClientOmitFields: ["client_secret"],
+  modelHints: {
+    GrantPublicClient: "Sessions",
+    GrantPublicClientAllVariants: "Sessions",
+  },
+};
+```
+
+Take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies), with one more service, `Sessions`. An emitter that places models with `assignModelsToServices` then puts the two copies of `Grant` with the models of `Sessions`. Without the two hints, the copies are with the models of the service of `POST /token`. The emitter gets the hint in `EmitterContext.modelHints`, and the copy in `EmitterContext.spec.models`.
+
+- A copy with no hint of its own is placed by the default assignment: the first service that refers to it gets it. A copy does not take the hint of the model that it copies. With `modelHints: { Grant: "Sessions" }`, `Grant` moves, and `GrantPublicClient` stays with the service of the request body that sends it. Give the copy its own key to move it.
+- The value of a hint is a service of the full document, as it is for each other model. Thus a hint can name a service that the surface drops.
+- A key that names no model of the document and no copy of the run stops the run: `ConfigError: modelHints: unknown model "GrantPublicClientAllVariants"`. The name of a copy that the run does not make is such a key. For example, the run makes `GrantPublicClientAllVariants` only with `publicClientOmitFields`.
+- Without `--public-client`, the run makes no copy, so the name of a copy is an unknown model there too.
+
+A full run and a public-client run thus cannot share a `modelHints` entry for a copy. Give each run its own config file (`--config`), or give the entry to the public-client run only:
+
+```ts
+const publicClient = process.argv.includes("--public-client");
+
+export default {
+  modelHints: {
+    User: "Users",
+    ...(publicClient ? { GrantPublicClient: "Sessions" } : {}),
+  },
+};
+```
+
+`oagen generate --public-client` and the retry of `oagen verify --public-client` read `modelHints` in this way. `oagen resolve` does not read `modelHints`.
+
 ## What the run does
 
 1. `toPublicClientSurface` narrows the spec: kept operations only, services with none dropped, webhooks dropped, union bodies and `split` hints narrowed, omitted fields stripped.

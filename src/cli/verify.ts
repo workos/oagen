@@ -30,10 +30,11 @@ const separator = '='.repeat(60);
 interface ParsedSpec {
   /**
    * The spec `generate` reads: `verify` parses it with the settings of the
-   * config and expands it with `docUrl`. `generate --public-client` checks
-   * `modelHints` against this spec and builds the compat overlay from it.
-   * Only then does it narrow the spec. The overlay and the retry read this
-   * spec, with the `operationHints` of the config.
+   * config and expands it with `docUrl`. `generate --public-client` builds
+   * the compat overlay from this spec, and then it narrows the spec. It
+   * checks `modelHints` against the services of this spec, and against its
+   * models and the copies of the surface (`hintableModels`). The overlay and
+   * the retry read this spec, with the `operationHints` of the config.
    */
   fullSpec: ApiSpec;
   /**
