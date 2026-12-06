@@ -354,7 +354,9 @@ describe('the compat scope of a public-client SDK (follow-up of #812)', () => {
 
   describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
     describe('compatScopeSpec', () => {
-      it('gives the spec itself without publicClient: each type of the spec stays in scope', async () => {
+      it('gives the spec itself without publicClient, when the full run writes each type of it', async () => {
+        // An operation reaches each type of this document, but for
+        // `AuditEvent`, and a full run writes each discriminated model.
         const spec = await parse(kindsDoc(openapi));
 
         expect(compatScopeSpec(spec, {})).toBe(spec);
@@ -544,10 +546,13 @@ describe('the compat scope of a public-client SDK (follow-up of #812)', () => {
         expect(readTree(sdk)).toEqual(generated);
       });
 
-      it('keeps each type of the spec in scope without publicClient', async () => {
+      it('does not hold a type that the full run does not write, without publicClient', async () => {
         // A full run does not write `Orphan` either: no operation reaches it.
-        // The scope of a full SDK does not change, so the baseline type is
-        // reported as before.
+        // Before, the scope of a full SDK held each type of the spec: the
+        // loop was `stalled` after one retry, with 5 symbols in scope and
+        // `Orphan` and `Orphan.id` removed. Now the scope of a full SDK
+        // holds the types that the full run writes, as the scope of a
+        // public-client SDK does.
         const doc = issueDoc(openapi);
         doc.components.schemas.Orphan = object({ id: str });
         const spec = await parse(doc);
@@ -563,9 +568,9 @@ describe('the compat scope of a public-client SDK (follow-up of #812)', () => {
           maxRetries: 3,
         });
 
-        expect(result.status).toBe('stalled');
-        expect(result.compatResult.scopedSymbolCount).toBe(5);
-        expect(result.compatResult.diff.changes.map((c) => c.symbol)).toEqual(['Orphan', 'Orphan.id']);
+        expect(result).toMatchObject({ status: 'passed', attempts: 0, patchedPerIteration: [] });
+        expect(result.compatResult.scopedSymbolCount).toBe(4);
+        expect(result.compatResult.diff.changes.map((c) => c.symbol)).toEqual([]);
       });
     });
 
