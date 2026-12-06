@@ -78,6 +78,9 @@ function narrow(input: ApiSpec, hints?: Hints, options: PublicClientOptions = {}
   return once;
 }
 
+/** `value` as a reader gets it that wrote it to JSON and read it again: no two places share an object. */
+const reread = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
+
 const schemaRef = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const oneOf = (...names: string[]) => ({ oneOf: names.map(schemaRef) });
 const object = (properties: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
@@ -807,14 +810,66 @@ describe.each(VERSIONS)('#g02: a group of x-mutually-exclusive-parameter-groups,
     expectOneShapeForEachName(spec);
   });
 
-  it('removes the member by its name from an IR that does not share the parameter objects', async () => {
-    // An IR that was written to JSON has a copy of the parameter in the group. The copy is in no
-    // list of the operation, and it leaves by its name.
+  it('removes the member from an IR that does not share the parameter objects', async () => {
+    // An IR that was written to JSON has a copy of the parameter in the group. The group says
+    // that its members are parameters (`ParameterGroup.kind`, #838), and the member leaves with
+    // the parameter of its name.
     const input = await parse(tokenDoc({ openapi, ...grouped({ key: ['client_id', SECRET], open: ['state'] }) }));
-    const reread = JSON.parse(JSON.stringify(input)) as ApiSpec;
-    const kept = opNamed(narrow(reread, undefined, OMIT).spec);
+    const kept = opNamed(toPublicClientSurface(reread(input), undefined, OMIT).spec);
     expect(groupLine(kept)).toBe('[auth (auth): key(client_id) | open(state)]');
     expect(names(kept.queryParams)).toBe('client_id,code,state');
+  });
+
+  // A path parameter and a query parameter can have one name. The parser gives a member of a
+  // group the last parameter of its name, in the order path, query, header, cookie.
+  const route = `/token/{${SECRET}}`;
+  const others = [parameter('client_id', 'query'), parameter('state', 'query')];
+  const variants = { key: ['client_id', SECRET], open: ['state'] };
+  it.each([
+    [
+      'a query parameter: the member leaves',
+      { operation: { parameters: [parameter(SECRET, 'query'), ...others], ...groupsOf(variants), ...MARK } },
+      '[auth (auth): key(client_id) | open(state)]',
+    ],
+    [
+      'a path parameter: the member stays',
+      { route, operation: { parameters: [parameter(SECRET, 'path'), ...others], ...groupsOf(variants), ...MARK } },
+      '[auth (auth): key(client_id,client_secret) | open(state)]',
+    ],
+    [
+      'a path parameter and a header of one name: the member is the header, and leaves',
+      {
+        route,
+        operation: {
+          parameters: [parameter(SECRET, 'header'), parameter(SECRET, 'path'), ...others],
+          ...groupsOf(variants),
+          ...MARK,
+        },
+      },
+      '[auth (auth): key(client_id) | open(state)]',
+    ],
+    [
+      'the same in an operation kept through its variants',
+      {
+        route,
+        operation: {
+          parameters: [parameter(SECRET, 'header'), parameter(SECRET, 'path'), ...others],
+          ...groupsOf(variants),
+          ...body({ [JSON_TYPE]: schemaRef('KeptGrant') }),
+        },
+      },
+      '[auth (auth): key(client_id) | open(state)]',
+    ],
+  ])('gives an IR from JSON the groups of the IR of the parser: %s', async (_name, doc, expected) => {
+    const input = await parse(tokenDoc({ openapi, ...doc }));
+    const shared = narrow(input, undefined, OMIT);
+    expect(groupLine(opNamed(shared.spec))).toBe(expected);
+    // The IR went through JSON: no member is the object of a parameter.
+    const fromJson = toPublicClientSurface(reread(input), undefined, OMIT);
+    expect(reread(fromJson)).toEqual(reread(shared));
+    // The surface went through JSON: a second run changes nothing.
+    const again = toPublicClientSurface(reread(shared).spec, undefined, OMIT);
+    expect(reread(again)).toEqual(reread(shared));
   });
 });
 
@@ -1219,6 +1274,9 @@ describe.each(VERSIONS)(
               // Two runs give the result of one run (#826): a run without the option, then the names.
               const first = narrow(input, hints);
               expect(narrow(first.spec, first.operationHints, { omitFields }), where).toEqual(surface);
+              // An IR that went through JSON gives the same surface (#838): no object is shared there.
+              const fromJson = toPublicClientSurface(reread(input), reread(hints), { omitFields });
+              expect(reread(fromJson), where).toEqual(reread(surface));
             }
             // The runs of #826 with one name in each run.
             const both = narrow(input, hints, { omitFields: [SECRET, CODE] });
@@ -1376,6 +1434,27 @@ describe.each(VERSIONS)('#g02: left as it is, OpenAPI %s', (openapi) => {
     expectOneShapeForEachName(one.spec);
     expectOneShapeForEachName(second.spec);
     expect(withoutWrapperNames(second)).toEqual(withoutWrapperNames(one));
+  });
+
+  it('reads each member as a field of the body in an IR from JSON without the kind of its groups', async () => {
+    // An IR of an older version of the parser has no `ParameterGroup.kind`. After a trip through
+    // JSON it shares no object, and the run reads each member as a field of the body (#822, #838).
+    // A member with an omitted name leaves by its name there, a path parameter too.
+    const route = `/token/{${SECRET}}`;
+    const parameters = [parameter(SECRET, 'path'), parameter('client_id', 'query'), parameter('state', 'query')];
+    const operation = { parameters, ...groupsOf({ key: ['client_id', SECRET], open: ['state'] }), ...MARK };
+    const input = await parse(tokenDoc({ openapi, route, operation }));
+    const older = structuredClone(input);
+    for (const group of allOps(older).flatMap((o) => o.parameterGroups ?? [])) delete group.kind;
+    const line = (spec: ApiSpec) => lists(opNamed(spec)).split(' groups=')[1];
+    // With shared objects the member is the path parameter, and stays, with and without the key.
+    expect(line(narrow(input, undefined, OMIT).spec)).toBe('[auth (auth): key(client_id,client_secret) | open(state)]');
+    expect(line(narrow(older, undefined, OMIT).spec)).toBe('[auth (auth): key(client_id,client_secret) | open(state)]');
+    // Without the key and without shared objects, the member leaves. The path parameter stays in `pathParams`.
+    const kept = opNamed(toPublicClientSurface(reread(older), undefined, OMIT).spec);
+    expect(lists(kept)).toBe(
+      'path=[client_secret] query=[client_id,state] bodyOwned=[] header=[] cookie=[] groups=[auth (auth): key(client_id) | open(state)]',
+    );
   });
 
   it('keeps injectIdempotencyKey: the Idempotency-Key header is not a parameter of the IR', async () => {

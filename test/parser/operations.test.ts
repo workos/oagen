@@ -1510,6 +1510,7 @@ describe('extractOperations', () => {
           { kind: 'model', name: 'Cat' },
           { kind: 'model', name: 'Dog' },
         ],
+        compositionKind: 'oneOf',
         discriminator: { property: 'kind', mapping: { cat: 'Cat', dog: 'Dog' } },
       });
     });
@@ -1860,12 +1861,13 @@ describe('body-owned query parameters: composition, groups, and body refs', () =
           { kind: 'model', name: 'SSOTokenRequest' },
           { kind: 'model', name: 'SSOTokenRequestWithSubjectToken' },
         ],
+        compositionKind: 'oneOf',
       },
     });
     expect(token.bodyOwnedQueryParams?.map((p) => p.name)).toEqual(['client_id']);
     expect(logout.requestBody).toEqual({
       kind: 'nullable',
-      inner: { kind: 'union', variants: [{ kind: 'model', name: 'SSOLogoutRequest' }] },
+      inner: { kind: 'union', variants: [{ kind: 'model', name: 'SSOLogoutRequest' }], compositionKind: 'oneOf' },
     });
     expect(logout.bodyOwnedQueryParams?.map((p) => p.name)).toEqual(['session_id']);
     for (const spelling of [{ const: null }, { enum: [null] }]) {

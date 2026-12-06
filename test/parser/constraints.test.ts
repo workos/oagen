@@ -1605,6 +1605,7 @@ describe('#545', () => {
         { kind: 'model', name: 'CreatePetRequest' },
         { kind: 'model', name: 'CreatePetRequestWithBark' },
       ],
+      compositionKind: 'oneOf',
       constraints: { minProperties: 1 },
     });
 
