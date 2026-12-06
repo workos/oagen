@@ -15,6 +15,7 @@ import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './t
 import { declaredBodyField, type DeclaredField } from './body-field.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
+import { isBodyGroupMember } from './parameter-group-kind.js';
 
 /**
  * The Operation Object and Schema Object extension that marks public-client
@@ -1156,31 +1157,9 @@ function bodyHasField(
 }
 
 /**
- * The parameters that an operation lists in a location, as objects. The
- * parser puts those same objects into the variants of a group of
- * `x-mutually-exclusive-parameter-groups`. A member of a group of
- * `x-mutually-exclusive-body-groups` is an object of its own: it is a field
- * of the body, and no list holds it. So a member that is not in this set is
- * a field of the body.
- *
- * The name does not tell the two apart: a query parameter and a field of a
- * variant can have one name. An IR that does not share the objects has no
- * parameter in a group, and the run then reads each member as a field of
- * the body. An IR that was written to JSON and read again is such an IR.
- */
-function listedParameters(op: Operation): Set<Parameter> {
-  return new Set([
-    ...op.pathParams,
-    ...op.queryParams,
-    ...(op.bodyOwnedQueryParams ?? []),
-    ...op.headerParams,
-    ...(op.cookieParams ?? []),
-  ]);
-}
-
-/**
  * The operation with each variant of each of its groups given to `narrow`.
- * `narrow` returns the members that stay, or `undefined` for a variant that
+ * `narrow` gets the variant and its group. It
+ * returns the members that stay, or `undefined` for a variant that
  * leaves. A variant without a member leaves too. A variant keeps the
  * `optionalParameters` that name a member that stays. A group without a
  * variant leaves, and an operation without a group has no `parameterGroups`.
@@ -1188,14 +1167,14 @@ function listedParameters(op: Operation): Set<Parameter> {
  */
 function narrowGroups(
   op: Operation,
-  narrow: (variant: ParameterGroupVariant) => Parameter[] | undefined,
+  narrow: (variant: ParameterGroupVariant, group: ParameterGroup) => Parameter[] | undefined,
   changes: GroupChanges,
 ): Operation {
   if (!op.parameterGroups) return op;
   let touched = false;
   const groups = op.parameterGroups.flatMap((group) => {
     const variants = group.variants.flatMap((variant): ParameterGroupVariant[] => {
-      const members = narrow(variant);
+      const members = narrow(variant, group);
       if (members === undefined || members.length === 0) return [];
       if (members.length === variant.parameters.length && members.every((m, i) => m === variant.parameters[i])) {
         return [variant];
@@ -1247,7 +1226,9 @@ function shapeChanges(written: ParameterGroup, next: ParameterGroup): unknown[] 
  * The operation with the groups of `x-mutually-exclusive-body-groups` that
  * its narrowed body can send. A group of
  * `x-mutually-exclusive-parameter-groups` stays as written: its members are
- * parameters of the operation (`listedParameters`).
+ * parameters of the operation. `ParameterGroup.kind` says which of the two
+ * a group is (`isBodyGroupMember`), so an IR that was written to JSON and
+ * read again gives the same groups.
  *
  * A member that is a field of the body stays only when the body that
  * `requestBody` is read from has a field of its name (`BodyFields.sends`).
@@ -1273,14 +1254,13 @@ function shapeChanges(written: ParameterGroup, next: ParameterGroup): unknown[] 
  * keeps `dog: [breed]` only.
  */
 function narrowBodyGroups(op: Operation, body: BodyFields, changes: GroupChanges): Operation {
-  const parameters = listedParameters(op);
   return narrowGroups(
     op,
-    (variant) => {
+    (variant, group) => {
       const optional = new Set(variant.optionalParameters ?? []);
       let complete = true;
       const members = variant.parameters.flatMap((member): Parameter[] => {
-        if (parameters.has(member)) return [member];
+        if (!isBodyGroupMember(op, group, member)) return [member];
         if (!body.sends(member.name)) {
           if (!optional.has(member.name)) complete = false;
           return [];
@@ -1366,13 +1346,13 @@ function separateChangedGroups(services: Service[], changes: GroupChanges): Serv
  * leaves by its name, as an omitted name leaves `exposedParams` of a hint.
  * The variant stays with its other members, as a variant model stays
  * without the field. A parameter of the operation with that name stays: it
- * is not a field of the body (`listedParameters`).
+ * is not a field of the body (`isBodyGroupMember`).
  */
 function omitGroupMembers(op: Operation, omit: Set<string>, changes: GroupChanges): Operation {
-  const parameters = listedParameters(op);
   return narrowGroups(
     op,
-    (variant) => variant.parameters.filter((member) => parameters.has(member) || !omit.has(member.name)),
+    (variant, group) =>
+      variant.parameters.filter((member) => !isBodyGroupMember(op, group, member) || !omit.has(member.name)),
     changes,
   );
 }

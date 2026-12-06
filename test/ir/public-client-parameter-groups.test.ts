@@ -1594,10 +1594,11 @@ describe('#f11: an IR built by hand', () => {
     expect(queryLists(opNamed(narrow(reread(input)).spec))).toEqual({ query: ['breed'], bodyOwned: [] });
   });
 
-  it('reads each member as a field of the body when the IR does not share the parameter objects', async () => {
-    // A group of parameters shares its members with `queryParams`. An IR that was written to JSON
-    // does not, so the run reads `indoor` and `q` as fields of the body. `Dog` has no such field,
-    // and the group leaves.
+  it('keeps a group of parameters when the IR does not share the parameter objects', async () => {
+    // A group of parameters shares its members with `queryParams`, and an IR that was written to
+    // JSON does not. `ParameterGroup.kind` says that `indoor` and `q` are parameters, so the group
+    // stays (G29). Before, the run read the objects only: it read each member as a field of the
+    // body, `Dog` has no such field, and the group left. An IR without the key is still read so.
     const operation = {
       parameters: [
         { name: 'indoor', in: 'query', schema: { type: 'boolean' } },
@@ -1611,7 +1612,12 @@ describe('#f11: an IR built by hand', () => {
     expect(showGroups(opNamed(narrow(input).spec))).toEqual([
       'lookup (lookup): by_indoor { indoor: boolean } | by_q { q: string }',
     ]);
-    expect(showGroups(opNamed(narrow(reread(input)).spec))).toEqual([]);
+    expect(showGroups(opNamed(narrow(reread(input)).spec))).toEqual([
+      'lookup (lookup): by_indoor { indoor: boolean } | by_q { q: string }',
+    ]);
+    const older = reread(input);
+    for (const group of opNamed(older).parameterGroups ?? []) delete group.kind;
+    expect(showGroups(opNamed(narrow(older).spec))).toEqual([]);
   });
 
   it('narrows a group that has no `wrapperName`, and does not give it one', () => {
