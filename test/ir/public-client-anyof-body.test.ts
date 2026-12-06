@@ -1032,6 +1032,15 @@ const NOT_A_UNION_ROWS: ShapeRow[] = [
     shown: 'Result',
   },
   { name: 'a $ref to a marked model', schema: () => schemaRef('Dog'), shown: 'Dog' },
+  {
+    // #g25: this row was in the table of the unions with no marked variant, with the name 'no
+    // variant'. A component with an empty `oneOf` or `anyOf` was a union of no variant. It is
+    // `unknown` now, so it is not a union: the run does not drop its media type.
+    name: 'a $ref to a component with no variant',
+    schema: () => schemaRef('Nothing'),
+    schemas: (k) => ({ Nothing: union(k) }),
+    shown: 'unknown',
+  },
   { name: 'an allOf of one marked model', schema: () => ({ allOf: [schemaRef('Dog')] }), shown: 'Dog' },
   { name: 'an inline object with the mark', schema: () => object({ a: STRING }, MARK) },
   {
@@ -1116,7 +1125,6 @@ const NOT_A_UNION_ROWS: ShapeRow[] = [
 /** A union in which no variant has a model with the mark: it keeps no operation, and is dropped beside a body that keeps one. */
 const UNMARKED_UNION_ROWS: ShapeRow[] = [
   { name: 'no marked variant', schema: (k) => union(k, 'Cat', 'Bird') },
-  { name: 'no variant', schema: () => schemaRef('Nothing'), schemas: (k) => ({ Nothing: union(k) }) },
   { name: 'an inline union of the same keyword as a variant', schema: (k) => union(k, union(k, 'Dog', 'Cat'), 'Bird') },
   {
     name: 'an inline union of the other keyword as a variant',

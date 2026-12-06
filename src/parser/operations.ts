@@ -81,6 +81,7 @@ import {
   isNullSchema,
   nonObjectVariantContexts,
   isDeclaredProperty,
+  isEmptyComposition,
   fieldSettings,
   pinnedDeclarationAdmitsNull,
   pinnedDeclarationValue,
@@ -5483,9 +5484,16 @@ function typeRequestBodySchema(
 
   // If the request body is a oneOf, extract each variant as an inline model
   // and build a union type pointing to them by name.
+  // A `oneOf` with no variant (`oneOf: []`) is no union to build
+  // (`isEmptyComposition`). Such a body goes to the end of the function,
+  // where `schemaToTypeRef` reads the other keywords of the schema, as at
+  // each other site. A body that no other keyword types is `unknown`, and
+  // the parser reports it. Before, such a body was a union of no variant,
+  // with no warning, where the same `anyOf` and `allOf` were `unknown`.
   if (
     !reference &&
     schema.oneOf &&
+    !isEmptyComposition(schema.oneOf) &&
     !constUnion &&
     (!nullableWrapper || (branch !== undefined && isInlineObjectSchema(branch)))
   ) {

@@ -82,7 +82,7 @@ An operation without the mark is kept when the `oneOf` body of at least one of i
 | The body of the media type                                                 | On the public-client surface         |
 | -------------------------------------------------------------------------- | ------------------------------------ |
 | a `oneOf` with a marked variant                                            | stays, with the marked variants only |
-| a `oneOf` with no marked variant (a `oneOf` component with no variant too) | dropped                              |
+| a `oneOf` with no marked variant (a `oneOf` of `null` variants alone, too) | dropped                              |
 | not a `oneOf`: an object, an array, a string, a binary body                | stays, with each variant             |
 
 ```yaml
@@ -105,6 +105,8 @@ An operation without the mark is kept when the `oneOf` body of at least one of i
 `POST /pets` is kept. Its only media type is `application/x-www-form-urlencoded`, and its body is `Dog`. With the two schemas exchanged, the operation is kept with the JSON body `Dog`, and the form body is dropped.
 
 A body that is not a `oneOf` has no variant to mark, so the run removes nothing from it. When it refers to a `oneOf` component that another media type of the same operation sends, that reference reads the component with the public variants only (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)).
+
+An empty `oneOf` or `anyOf` (`oneOf: []`) is not a union. The parser reads such a body as `unknown`, inline and as a component. So it has no variant to mark: it keeps no operation, and in an operation that another media type keeps, it stays as written. Before, an inline `oneOf: []` and a `$ref` to a component with an empty `oneOf` or `anyOf` were unions with no marked variant, and the run dropped the media type.
 
 The parser reads `Operation.requestBody` from one media type of the document: `application/json`, then a `+json` type, then `multipart/form-data`, then `application/x-www-form-urlencoded`, then `application/octet-stream`, then `text/plain`. When that media type stays, `requestBody` does not move. When the run drops it, `requestBody`, `requestBodyEncoding` and `requestBodyContentType` are read from the media types that stay, in the same order. In the example they become the form body, `form-urlencoded` and `application/x-www-form-urlencoded`. When the parser reads none of the media types that stay (only `application/xml`, for example), the operation has no `requestBody`, and its body is in `requestBodyContents` only.
 
