@@ -467,7 +467,7 @@ const documents: Document[] = [
   {
     name: 'a variant refers to the component again',
     options: { selfReference: true },
-    copies: GRANT_COPY,
+    copies: GRANT_AND_VARIANT,
     copiesWithOmit: GRANT_AND_VARIANT,
   },
   {
