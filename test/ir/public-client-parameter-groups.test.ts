@@ -1850,23 +1850,26 @@ describe.each(VERSIONS)('#f11: left as it is, OpenAPI %s', (openapi) => {
     expect(wrappers(byHand)).toEqual({ createPet: ['pet'], draftPet: ['pet'] });
   });
 
-  it('keeps `defaults` and `inferFromClient` of a hint for a field of a variant that leaves', async () => {
+  it('removes a field of a variant that leaves from `defaults` and `inferFromClient` of a hint, since follow-up G03', async () => {
+    // Only `Cat` declares `indoor`, and `Cat` leaves. Before G03 the hint stayed as written.
     const hints: Record<string, OperationHint> = {
       'POST /pets': { defaults: { indoor: true, breed: 'x' }, inferFromClient: ['indoor'] },
     };
     const input = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: oneOf('Dog', 'Cat') } }));
-    expect(narrow(input, hints).operationHints).toEqual(hints);
+    expect(narrow(input, hints).operationHints).toEqual({
+      'POST /pets': { defaults: { breed: 'x' }, inferFromClient: [] },
+    });
   });
 
-  it('keeps the own `fields` of a oneOf component with inline variants', async () => {
-    // The parser gives such a component the fields of each inline variant. The run narrows
-    // `variants`, and `fields` still has `indoor`.
+  it('narrows the own `fields` of a oneOf component with inline variants, since follow-up G03', async () => {
+    // The parser gives such a component the fields of each inline variant. Before G03 the run
+    // narrowed `variants`, and `fields` still had `indoor`.
     const schemas = {
       NewPet: { oneOf: [object({ breed: { type: 'string' } }, MARK), object({ indoor: { type: 'boolean' } })] },
     };
     const { spec } = narrow(await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('NewPet') }, schemas })));
     const newPet = spec.models.find((m) => m.name === 'NewPet');
     expect(newPet?.variants).toEqual([{ kind: 'model', name: 'NewPetWithBreed' }]);
-    expect(newPet?.fields.map((f) => f.name)).toEqual(['breed', 'indoor']);
+    expect(newPet?.fields.map((f) => f.name)).toEqual(['breed']);
   });
 });
