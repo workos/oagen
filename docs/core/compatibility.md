@@ -16,7 +16,7 @@ compat-extract → .oagen-compat-snapshot.json → compat-diff → report → co
 
 1. **Extract** — `oagen compat-extract` runs an extractor against the live SDK and writes a `CompatSnapshot` JSON file to disk (`.oagen-compat-snapshot.json`)
 2. **Diff** — `oagen compat-diff` compares a baseline snapshot (committed) against a candidate snapshot (freshly extracted from generated output), classifying each difference
-3. **Enforce** — `compat-diff` exits non-zero when unapproved changes meet or exceed the fail threshold (`--fail-on`)
+3. **Enforce** — `compat-diff` exits non-zero when changes meet or exceed the fail threshold (`--fail-on`). It reads no approval: `oagen verify` reads the approvals of `compat.allow` (see [Failure Thresholds](verify-compat.md#failure-thresholds))
 4. **Summary** — `oagen compat-summary` formats the JSON report as a markdown PR comment
 
 The baseline snapshot is committed to the repository and updated on each release. The candidate snapshot is extracted in CI from the freshly generated SDK.

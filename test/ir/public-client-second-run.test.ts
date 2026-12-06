@@ -604,7 +604,7 @@ describe('#f09: a later run strips each copy that an earlier run made', () => {
     expect(modelLines(second.spec).filter((text) => /^(Dog|Cat|NewPet)/.test(text))).toMatchInlineSnapshot(`
       [
         "Dog { kind, secret, note, friend: NewPet }",
-        "DogPublicClientAllVariants { kind, note, friend: NewPet }",
+        "DogPublicClientAllVariants { kind, note, friend: NewPetPublicClientAllVariants }",
         "DogPublicClient { kind, note, friend: NewPetPublicClient }",
         "Cat { kind, secret, note }",
         "CatPublicClient { kind, note }",
@@ -1038,14 +1038,20 @@ describe('#f09: left as it is', () => {
     }
   });
 
-  it('gives each copy a name of its own when a reference names a model that the document does not have', () => {
-    // A response refers to `NewPetPublicClient`, and the document has no such model. Such a
-    // reference reads no model. So pass 3 reads the copy that pass 2 made as the narrowed copy, and
-    // the copy without the omitted field gets the second name, as before.
+  it('stops when a reference names a model that the document does not have by the name of a copy, since follow-up G07', () => {
+    // A response refers to `NewPetPublicClient`, and the document has no such model. Before, the
+    // run made the copy of that name, and the response then read the copy. So the run made three
+    // models: `NewPetPublicClientAllVariants`, `NewPetPublicClient` and
+    // `NewPetPublicClientPublicClient`. A run without `omitFields` made `NewPetPublicClient`, and a
+    // second run with the same options added `NewPetPublicClientPublicClient`. Now a copy does not
+    // take a name that a reference of the document uses.
     const ghost = op('get', '/ghost', { ...PUBLIC, response: ref('NewPetPublicClient') });
     const input = api([svc('Pets', [importPet(), createPet({ response: ref('NewPet') }), ghost])], pets());
-    const copies = names(surfaceOf(input, [SECRET]).spec).filter((name) => name.startsWith('NewPetPublicClient'));
-    expect(copies).toEqual(['NewPetPublicClientAllVariants', 'NewPetPublicClient', 'NewPetPublicClientPublicClient']);
+    for (const options of [NONE, SECRET]) {
+      expect(() => toPublicClientSurface(input, undefined, options)).toThrow(
+        'public-client: NewPet is sent with its public variants only by one operation and read with every variant by another reader, and would be copied as NewPetPublicClient, but a response of GET /ghost refers to that name, and no model and no enum of the document has it',
+      );
+    }
   });
 
   it('changes nothing in a second run with the same options, as before', () => {
