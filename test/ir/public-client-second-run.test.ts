@@ -604,7 +604,7 @@ describe('#f09: a later run strips each copy that an earlier run made', () => {
     expect(modelLines(second.spec).filter((text) => /^(Dog|Cat|NewPet)/.test(text))).toMatchInlineSnapshot(`
       [
         "Dog { kind, secret, note, friend: NewPet }",
-        "DogPublicClientAllVariants { kind, note, friend: NewPet }",
+        "DogPublicClientAllVariants { kind, note, friend: NewPetPublicClientAllVariants }",
         "DogPublicClient { kind, note, friend: NewPetPublicClient }",
         "Cat { kind, secret, note }",
         "CatPublicClient { kind, note }",
