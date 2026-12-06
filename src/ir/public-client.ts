@@ -90,6 +90,10 @@ export interface PublicClientOptions {
    * A run over a narrowed surface can have more names than the run that
    * made the surface. The result is then the result of one run with the
    * names of the two runs.
+   *
+   * A union that a body writes inline does not keep a `discriminator` on a
+   * field of `omitFields`: the variants that the body sends do not have
+   * that field.
    */
   omitFields?: string[];
 }
@@ -361,6 +365,23 @@ export function toPublicClientSurface(
       operations: s.operations.map((op) => omitGroupMembers(op, omit, omitChanges)),
     }));
     services = separateChangedGroups(services, omitChanges);
+    // A discriminator names a field of each variant of a union. An omitted
+    // field leaves the variants of each body. So a union that a body writes
+    // inline does not keep a discriminator on an omitted field, in each
+    // media type. Each other key of the union stays.
+    const withoutOmittedDiscriminator = (ref: TypeRef): TypeRef => {
+      if (ref.kind === 'nullable') {
+        const inner = withoutOmittedDiscriminator(ref.inner);
+        return inner === ref.inner ? ref : { ...ref, inner };
+      }
+      if (ref.kind !== 'union' || !ref.discriminator || !omit.has(ref.discriminator.property)) return ref;
+      const { discriminator: _discriminator, ...bare } = ref;
+      return bare;
+    };
+    services = services.map((s) => ({
+      ...s,
+      operations: s.operations.map((op) => renameBodyRefs(op, withoutOmittedDiscriminator)),
+    }));
   }
 
   const { webhooks: _webhooks, ...rest } = spec;

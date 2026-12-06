@@ -523,6 +523,7 @@ describe('#667 a single-value `enum` is read as the same `const` is', () => {
       expect(operationOf(ofEnum, 'sendOneOf')?.requestBody).toEqual({
         kind: 'union',
         variants: [literal(true), literal(false)],
+        compositionKind: 'oneOf',
       });
       expect(operationOf(ofEnum, 'sendAnyOf')?.response).toEqual({
         kind: 'union',
@@ -533,6 +534,7 @@ describe('#667 a single-value `enum` is read as the same `const` is', () => {
       expect(operationOf(ofEnum, 'sendOneOfObject')?.requestBody).toEqual({
         kind: 'union',
         variants: [object, { kind: 'model', name: 'SendOneOfObjectRequest' }],
+        compositionKind: 'oneOf',
       });
       expect(fieldTypes(ofEnum, 'CreateNoteRequest')).toEqual({ archived: literal(true), meta: object });
       expect(fieldTypes(ofEnum, 'Note')).toMatchObject({
