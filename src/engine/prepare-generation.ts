@@ -1,6 +1,7 @@
 import type { ApiSpec, Model } from '../ir/types.js';
 import { validateModelHints } from '../ir/types.js';
 import type { OperationHint } from '../ir/operation-hints.js';
+import { validateSplitTargets } from '../ir/operation-hints.js';
 import { toPublicClientSurface } from '../ir/public-client.js';
 import { CommandError } from '../errors.js';
 import { resolveScopedServices } from './scoped-services.js';
@@ -21,7 +22,11 @@ export interface PrepareGenerationOptions {
 
 /** What `generate` knows after its checks, before it calls the emitter. */
 export interface PreparedGeneration {
-  /** The spec the emitter gets: the full spec, or its public-client surface. */
+  /**
+   * The spec of the run: the full spec, or its public-client surface. The
+   * emitter gets it with the types that the run writes, and no other
+   * (`reachableSpecOf`).
+   */
   spec: ApiSpec;
   /** The hints the emitter context resolves the operations with. */
   operationHints: Record<string, OperationHint> | undefined;
@@ -35,9 +40,9 @@ export interface PreparedGeneration {
 
 /**
  * Do each step of `generate` that comes before the emitter runs: narrow a
- * public-client spec, check `modelHints`, check `--services`, read the
- * manifests and compare their mode with the mode of this run. The function
- * writes nothing.
+ * public-client spec, check `modelHints`, check the `split` wrappers of
+ * `operationHints`, check `--services`, read the manifests and compare their
+ * mode with the mode of this run. The function writes nothing.
  *
  * `generate` calls it first. A caller that removes files before it calls
  * `generate` calls it before the removal (the overlay retry of `verify`).
@@ -62,6 +67,20 @@ export async function prepareGeneration(
   // Thus a document that the narrow step refuses stops the run first.
   if (options.modelHints) {
     validateModelHints(hintableModels(fullSpec, spec), fullSpec.services, options.modelHints);
+  }
+
+  // The same kind of check for the `split` wrappers of `operationHints`: a
+  // `targetVariant` that names no variant of the request body of its
+  // operation stops the run. The check reads the hints of the config, not
+  // the narrowed hints: the narrow step drops a wrapper of a narrowed
+  // operation by its `targetVariant`, so a typing error would leave no
+  // wrapper to check. The variants are those of the FULL spec. Thus a hint
+  // for an operation that the surface narrows or drops is checked as in a
+  // full run. The check reads the spec that the emitter gets too: a wrapper
+  // of an operation with the mark can name a copy that is a variant of the
+  // body in the surface. See `validateSplitTargets`.
+  if (options.operationHints) {
+    validateSplitTargets(options.operationHints, fullSpec, spec);
   }
 
   // Scoped generation: validate + expand the selection to POST-MOUNT names. The
@@ -116,6 +135,10 @@ export async function prepareGeneration(
  * spec of the emitter before `generate` runs calls it too, with the same
  * options: the compat overlay of `generate --api-surface`, and each check of
  * `verify`. Thus each of them reads the surface that the emitter gets.
+ *
+ * The spec holds each model and each enum of the document. The engine gives
+ * the emitter the ones that the run writes, and no other: the emitter
+ * context holds the result of `reachableSpecOf` for this spec.
  */
 export function emittedSpecOf(
   fullSpec: ApiSpec,

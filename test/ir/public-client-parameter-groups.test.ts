@@ -712,9 +712,9 @@ const ORACLE_CASES: OracleCase[] = [
     }),
   },
   {
-    // The parser reads the members of a group from `oneOf` branches only. In an `anyOf` body
-    // each member is a `string`, with a warning, and it stays one.
-    name: 'an anyOf body: a member of a variant that leaves leaves, and each other member stays as written',
+    // The parser reads the members of a group from the fields of each variant of an `anyOf` body,
+    // as for `oneOf` (#g28). `Cat` declares `size` last and leaves: `size` gets the type of `Dog`.
+    name: 'an anyOf body: a member of a variant that leaves leaves, and each other member has the type of the variant that stays',
     doc: fixed({
       content: { [JSON_TYPE]: { anyOf: [schemaRef('Dog'), schemaRef('Cat')] } },
       groups: { pet: { variants: { dog: ['breed', 'size'], cat: ['indoor'], named: ['name'] } } },
@@ -845,8 +845,8 @@ describe.each(VERSIONS)('#f11: the groups are those of the document changed by h
         "a variant that is a union component stays: the fields of each of its variants stay": [
           "pet (pet): dog { breed: string } | fish { fins: integer } | eel { volts: integer }",
         ],
-        "an anyOf body: a member of a variant that leaves leaves, and each other member stays as written": [
-          "pet (pet): dog { breed: string, size: string } | named { name: string }",
+        "an anyOf body: a member of a variant that leaves leaves, and each other member has the type of the variant that stays": [
+          "pet (pet): dog { breed: string, size: enum DogSize } | named { name: string }",
         ],
         "each variant of each group needs a field of a variant that leaves: no group": [],
         "optionalFields: an optional member leaves alone, and a needed member takes its variant": [
@@ -1594,10 +1594,11 @@ describe('#f11: an IR built by hand', () => {
     expect(queryLists(opNamed(narrow(reread(input)).spec))).toEqual({ query: ['breed'], bodyOwned: [] });
   });
 
-  it('reads each member as a field of the body when the IR does not share the parameter objects', async () => {
-    // A group of parameters shares its members with `queryParams`. An IR that was written to JSON
-    // does not, so the run reads `indoor` and `q` as fields of the body. `Dog` has no such field,
-    // and the group leaves.
+  it('keeps a group of parameters when the IR does not share the parameter objects', async () => {
+    // A group of parameters shares its members with `queryParams`, and an IR that was written to
+    // JSON does not. `ParameterGroup.kind` says that `indoor` and `q` are parameters, so the group
+    // stays (G29). Before, the run read the objects only: it read each member as a field of the
+    // body, `Dog` has no such field, and the group left. An IR without the key is still read so.
     const operation = {
       parameters: [
         { name: 'indoor', in: 'query', schema: { type: 'boolean' } },
@@ -1611,7 +1612,12 @@ describe('#f11: an IR built by hand', () => {
     expect(showGroups(opNamed(narrow(input).spec))).toEqual([
       'lookup (lookup): by_indoor { indoor: boolean } | by_q { q: string }',
     ]);
-    expect(showGroups(opNamed(narrow(reread(input)).spec))).toEqual([]);
+    expect(showGroups(opNamed(narrow(reread(input)).spec))).toEqual([
+      'lookup (lookup): by_indoor { indoor: boolean } | by_q { q: string }',
+    ]);
+    const older = reread(input);
+    for (const group of opNamed(older).parameterGroups ?? []) delete group.kind;
+    expect(showGroups(opNamed(narrow(older).spec))).toEqual([]);
   });
 
   it('narrows a group that has no `wrapperName`, and does not give it one', () => {
@@ -1673,9 +1679,10 @@ describe('#f11: an IR built by hand', () => {
 // ---------------------------------------------------------------------------
 
 describe.each(VERSIONS)('#f11: left as it is, OpenAPI %s', (openapi) => {
-  it('gives a member that it reads again the type of the field, where the parser gives `string` for a field through allOf', async () => {
-    // `Hound` has `legs` through `Animal`. The parser does not read the members of an `allOf` for
-    // a group: for the document by hand it gives `legs` the type `string`, with a warning.
+  it('gives a member that a variant has through allOf the type of the field, in the parser and in the run', async () => {
+    // `Hound` has `legs` through `Animal`. Before #g28 the parser did not read the members of an
+    // `allOf` for a group: for the document by hand it gave `legs` the type `string`, with a
+    // warning. Now it reads the field of the model, as the run does.
     const schemas = {
       Animal: object({ legs: { type: 'integer' } }),
       Hound: { ...MARK, allOf: [schemaRef('Animal'), object({ breed: { type: 'string' } })] },
@@ -1688,20 +1695,24 @@ describe.each(VERSIONS)('#f11: left as it is, OpenAPI %s', (openapi) => {
     expect(showGroups(opNamed(input))).toEqual(['pet (pet): any { legs: boolean }']);
     expect(showGroups(opNamed(narrow(input).spec))).toEqual(['pet (pet): any { legs: integer }']);
     const byHand = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: oneOf('Hound') }, groups, schemas }));
-    expect(showGroups(opNamed(byHand))).toEqual(['pet (pet): any { legs: string }']);
-    // The surface of the document by hand keeps that `string`: `Hound` is the model that the
+    expect(showGroups(opNamed(byHand))).toEqual(['pet (pet): any { legs: integer }']);
+    // The surface of the document by hand keeps that `integer`: `Hound` is the model that the
     // parser read there, so the run does not read the member again.
-    expect(showGroups(opNamed(narrow(byHand).spec))).toEqual(['pet (pet): any { legs: string }']);
+    expect(showGroups(opNamed(narrow(byHand).spec))).toEqual(['pet (pet): any { legs: integer }']);
   });
 
-  it('gives a member of an inline variant the type of the field: the parser names its inline enum from the property alone', async () => {
+  it('gives a member of an inline variant the type of the field, with the enum name of the variant model', async () => {
+    // Before #g28 the parser named the inline enum of such a member from the property alone
+    // (`Size`), and no enum of the spec had that name. `cat` declares `size` last.
     const dog = object({ breed: { type: 'string' }, size: { type: 'string', enum: ['s', 'l'] } }, MARK);
     const cat = object({ indoor: { type: 'boolean' }, size: { type: 'string', enum: ['xs', 'xl'] } });
     const groups: Groups = { pet: { variants: { dog: ['breed', 'size'], cat: ['indoor'] } } };
     const input = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: { oneOf: [dog, cat] } }, groups }));
     expect(showGroups(opNamed(input))).toEqual([
-      'pet (pet): dog { breed: string, size: enum Size } | cat { indoor: boolean }',
+      'pet (pet): dog { breed: string, size: enum CreatePetRequestWithIndoorSize } | cat { indoor: boolean }',
     ]);
+    expect(input.enums.map((e) => e.name)).toContain('CreatePetRequestWithIndoorSize');
+    expect(input.enums.map((e) => e.name)).not.toContain('Size');
     // The enum of the variant that stays: its values are `s` and `l`.
     const kept = opNamed(narrow(input).spec).parameterGroups![0].variants[0].parameters[1];
     expect(kept.type).toEqual({ kind: 'enum', name: 'CreatePetRequestSize', values: ['s', 'l'] });
@@ -1714,7 +1725,7 @@ describe.each(VERSIONS)('#f11: left as it is, OpenAPI %s', (openapi) => {
     );
     expect(opNamed(byHand).parameterGroups![0].variants[0].parameters[1].type).toEqual({
       kind: 'enum',
-      name: 'Size',
+      name: 'CreatePetRequestSize',
       values: ['s', 'l'],
     });
   });
