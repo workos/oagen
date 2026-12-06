@@ -1386,7 +1386,9 @@ export interface UnionType {
    * with and without the keyword, as the same union with a `mapping:`
    * naming the pointer does (#682); a pointer that settles to no model
    * leaves its variant unnamed.
-   * A request body's union carries only the spec's own mapping; a body
+   * A request body union has the same discriminator. A derived mapping
+   * names an inline variant by the model of the body
+   * (`DogCreatePetRequest`). A body
    * that is a `oneOf` of inline objects under the keyword, each pinning the
    * property by the same reading, is folded into one object instead.
    */

@@ -1,15 +1,21 @@
 import type { Operation, Parameter, ParameterGroup } from './types.js';
 
 /**
- * Whether a parameter array of the operation holds the object `member`. The
- * parser puts the objects of those arrays into the variants of a group of
- * `x-mutually-exclusive-parameter-groups`. A member of a group of
- * `x-mutually-exclusive-body-groups` is an object of its own: no array holds
- * it.
+ * The parameters that an operation lists in a location, as objects: the
+ * path, the query, the body-owned query, the header and the cookie
+ * parameters, in that order. The parser puts those same objects into the
+ * variants of a group of `x-mutually-exclusive-parameter-groups`. A member
+ * of a group of `x-mutually-exclusive-body-groups` is an object of its own:
+ * no list holds it.
  */
-function isListedParameter(op: Operation, member: Parameter): boolean {
-  const lists = [op.pathParams, op.queryParams, op.bodyOwnedQueryParams, op.headerParams, op.cookieParams];
-  return lists.some((list) => list?.includes(member));
+export function listedParameters(op: Operation): Parameter[] {
+  return [
+    ...op.pathParams,
+    ...op.queryParams,
+    ...(op.bodyOwnedQueryParams ?? []),
+    ...op.headerParams,
+    ...(op.cookieParams ?? []),
+  ];
 }
 
 /**
@@ -25,7 +31,7 @@ function isListedParameter(op: Operation, member: Parameter): boolean {
  *
  * A group without the key is a group of an IR that an older version of the
  * parser wrote, or of an IR built by hand. Only the objects tell the two
- * kinds apart then (`isListedParameter`): a member that is the same object as
+ * kinds apart then (`listedParameters`): a member that is the same object as
  * a parameter of `op` is a parameter, and each other member is a field of
  * the body. Such an IR that does not share the objects has no parameter in a
  * group. A group with a kind that is not one of the two is read in the same
@@ -40,5 +46,5 @@ function isListedParameter(op: Operation, member: Parameter): boolean {
 export function isBodyGroupMember(op: Operation, group: ParameterGroup, member: Parameter): boolean {
   if (group.kind === 'body') return true;
   if (group.kind === 'parameter') return false;
-  return !isListedParameter(op, member);
+  return !listedParameters(op).includes(member);
 }
