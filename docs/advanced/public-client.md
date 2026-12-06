@@ -113,6 +113,8 @@ A dropped media type leaves nothing on the surface: `requestBodyContentTypes` an
 - `description` is the doc text that the body has when the document declares that media type alone. The `description` of the Request Body Object comes first, so that text stays. Without it, the text is the `description` on the schema of the media type. In the example, give the JSON schema `description: A cat or a bird.` and the form schema `description: A dog or a bird.`. Then `requestBodyDescription` of `POST /pets` is `A dog or a bird.`.
 - `untypedSchema` says that an entry of type `unknown` declares a schema. The parser reads a JSON entry or a form entry only when it declares a schema. So an `application/vnd.pet+json` entry with `schema: {}` becomes `requestBody` before the form body, and the same entry without a schema does not.
 
+The run writes each operation that it changes with its keys in the order of the parser. So a key that the run adds has the place that it has in the IR of the same document without the dropped media type. For example, `requestBodyDescription` is before `requestBodyContentTypes`, also when the operation of the full document had no such key.
+
 Some properties of an operation come from the media type that the parser read. The first two follow the body that `requestBody` is read from now (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). The run does not read the third one again:
 
 - A query parameter that the dropped body owned goes back to `queryParams` when the body that stays has no field of its name.

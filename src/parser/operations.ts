@@ -47,6 +47,7 @@ import {
 } from '../utils/media-type.js';
 import { pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
 import type { RequestBodyEncoding } from '../ir/media-type.js';
+import { inOperationKeyOrder } from '../ir/operation-key-order.js';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
   TEXT_RESPONSE_MEDIA_TYPES,
@@ -4129,7 +4130,9 @@ function buildOperation(
   // gets no field and never hides the Path Item's.
   const { summary, description } = resolveOperationDocs(op, pathItemDocs);
 
-  const operation: Operation = {
+  // `OPERATION_KEY_ORDER` decides the order of the keys in the JSON text of
+  // the IR (`inOperationKeyOrder`). Keep the keys below in that order.
+  const operation: Operation = inOperationKeyOrder({
     name: operationName,
     // The document's operationId as written; the key is omitted when it
     // declares none, so `name` alone says the operation is path-named.
@@ -4192,7 +4195,7 @@ function buildOperation(
     // The Operation Object's own `x-*` keys, less the ones read into typed
     // fields above (`OPERATION_CONSUMED_EXTENSIONS`); absent when none remain.
     ...operationExtensionsEntry(op),
-  };
+  });
 
   // Where the models came from, so a merge pass that must rename one — a
   // deprecated response named like a live one, say — can qualify it by this

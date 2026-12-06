@@ -21,6 +21,7 @@ import {
 } from './types.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
+import { inOperationKeyOrder } from './operation-key-order.js';
 
 /**
  * The Operation Object and Schema Object extension that marks public-client
@@ -139,6 +140,11 @@ export interface PublicClientSurface {
  * carries the mark, becomes the form body `(Dog)`.
  * `requestBodyDescription` is then the doc text of that form body
  * (`RequestBodyContent.description`).
+ *
+ * The run writes each operation that it changes with its keys in the order
+ * of the parser (`inOperationKeyOrder`). So a key that the run adds has the
+ * place that the parser gives it: `requestBodyDescription` is before
+ * `requestBodyContentTypes`, for example.
  *
  * The parser reads two more properties of an operation from the body that
  * `requestBody` is read from. In an operation kept through its variants
@@ -373,6 +379,20 @@ export function toPublicClientSurface(
     }));
     services = separateChangedGroups(services, omitChanges);
   }
+
+  // The key order of each operation that the run made. A pass writes an
+  // operation as a copy of the one before, so a key that the pass adds is
+  // the last key of the copy: `requestBodyDescription`, when the run reads
+  // it again for an operation that had none. Each such operation gets the
+  // key order of the parser here, after the last pass
+  // (`inOperationKeyOrder`). So the JSON text of an operation is the text
+  // that the parser gives for the surface written by hand. An operation
+  // that the run did not change stays the object of the input.
+  const asWritten = new Set(keptByService.flatMap(({ kept }) => kept.map(({ op }) => op)));
+  services = services.map((service) => ({
+    ...service,
+    operations: service.operations.map((op) => (asWritten.has(op) ? op : inOperationKeyOrder(op))),
+  }));
 
   const { webhooks: _webhooks, ...rest } = spec;
   return { spec: { ...rest, services, models }, operationHints: nextHints };
