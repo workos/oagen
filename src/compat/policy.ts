@@ -4,9 +4,17 @@
  * Defines which aspects of the public API surface are breaking in each
  * language. Built-in defaults capture language semantics (e.g., PHP has
  * named arguments, Go does not). Config overrides allow per-SDK divergence.
+ *
+ * The fail policy is here too: it says which of the classified changes fail
+ * a command (`resolveCompatFailPolicy`, `applyCompatFailPolicy`).
  */
 
+import { CommandError, ConfigError } from '../errors.js';
 import type { LanguageId } from './ir.js';
+import type { ClassifiedChange } from './classify.js';
+import type { CompatApproval, CompatConfig, CompatFailLevel } from './config.js';
+import { severityMeetsThreshold } from './config.js';
+import { unapprovedChanges, validateApproval } from './approvals.js';
 
 /** Policy hints that determine what constitutes a breaking change. */
 export interface CompatPolicyHints {
@@ -147,3 +155,154 @@ export function mergePolicy(defaults: CompatPolicyHints, overrides: Partial<Comp
 
 /** All supported language IDs. */
 export const ALL_LANGUAGE_IDS: readonly LanguageId[] = Object.keys(LANGUAGE_DEFAULTS) as LanguageId[];
+
+// ---------------------------------------------------------------------------
+// Fail policy
+// ---------------------------------------------------------------------------
+
+/** Each fail level, from the level that fails for no change to the strictest level. */
+export const COMPAT_FAIL_LEVELS: readonly CompatFailLevel[] = ['none', 'breaking', 'soft-risk'];
+
+/**
+ * The policy that says which compat changes fail a command: the fail level
+ * and the approvals. `resolveCompatFailPolicy` makes it from the settings of
+ * a run. Each command that reports compat changes gives it to
+ * `applyCompatFailPolicy`, so the commands cannot decide in different ways.
+ */
+export interface CompatFailPolicy {
+  /** The fail level. A change is at the level when `severityMeetsThreshold` says so. */
+  failOn: CompatFailLevel;
+  /** The approvals (`compat.allow`). A change that an approval matches does not fail the command. */
+  allow: readonly CompatApproval[];
+}
+
+/** What a fail policy says about the changes of one run. */
+export interface CompatVerdict {
+  /** The changes that fail the command: each is at the fail level, and no approval matches it. */
+  failing: ClassifiedChange[];
+  /** The changes that an approval matches, of each severity. */
+  approved: ClassifiedChange[];
+}
+
+/**
+ * Make the fail policy of a run from its settings.
+ *
+ * The fail level is the value of the flag. Without a flag, it is
+ * `compat.failOn` of the config. Without the two, it is `breaking`: each
+ * breaking change fails the command. The approvals are `compat.allow`.
+ *
+ * A setting that is not valid stops the command, and no setting is read as
+ * another one: a level that is not in `COMPAT_FAIL_LEVELS`, and an approval
+ * that `validateApproval` rejects (a wildcard symbol, no reason). The level
+ * of the config is checked when the flag gives the level, too.
+ *
+ * @param settings.flag The flag of the command that gives the level, with
+ *   its name for the error message.
+ * @param settings.config The `compat` section of the config.
+ */
+export function resolveCompatFailPolicy(
+  settings: {
+    flag?: { name: string; value: string | undefined };
+    config?: Pick<CompatConfig, 'failOn' | 'allow'>;
+  } = {},
+): CompatFailPolicy {
+  const { flag, config } = settings;
+  const fromFlag = failLevelOf(flag?.value, (text) => new CommandError(`error: ${flag?.name}: ${text}`, '', 1));
+  const fromConfig = failLevelOf(config?.failOn, (text) => new ConfigError(`compat.failOn: ${text}`, ''));
+  return { failOn: fromFlag ?? fromConfig ?? 'breaking', allow: checkedApprovals(config?.allow) };
+}
+
+/** The fail level that one setting gives, or nothing when the setting is not there. */
+function failLevelOf(value: unknown, stop: (text: string) => Error): CompatFailLevel | undefined {
+  if (value === undefined || value === null) return undefined;
+  const level = COMPAT_FAIL_LEVELS.find((known) => known === value);
+  if (level === undefined) {
+    const shown = typeof value === 'string' ? JSON.stringify(value) : String(value);
+    const levels = COMPAT_FAIL_LEVELS.map((known) => `"${known}"`).join(', ');
+    throw stop(`unknown fail level ${shown}. The levels are ${levels}.`);
+  }
+  return level;
+}
+
+/** `compat.allow` as a list of approvals, or a `ConfigError` that names each entry that is not valid. */
+function checkedApprovals(allow: unknown): CompatApproval[] {
+  if (allow === undefined || allow === null) return [];
+  if (!Array.isArray(allow)) {
+    throw new ConfigError('compat.allow: not a list of approvals', 'Set compat.allow to an array of approvals.');
+  }
+  const problems = allow.flatMap((entry: unknown, index) =>
+    approvalProblems(entry).map((problem) => `compat.allow[${index}]: ${problem}`),
+  );
+  if (problems.length > 0) {
+    throw new ConfigError(
+      problems.join('\n'),
+      'An approval names one symbol (no wildcard) and one category, and gives a reason. See docs/core/compatibility-policy.md.',
+    );
+  }
+  return allow as CompatApproval[];
+}
+
+/**
+ * The reasons why one entry of `compat.allow` is not a valid approval.
+ *
+ * `validateApproval` gives the reasons of the docs: a wildcard symbol, no
+ * reason, no symbol, no category. It reads the three keys as strings, so
+ * their type is checked first. The keys that say where an approval applies
+ * are checked too. A wrong type there does not stop the match, and it can
+ * make an approval apply where the config says that it does not:
+ * `approved: 'false'` is not `false`.
+ */
+function approvalProblems(entry: unknown): string[] {
+  if (!isRecord(entry)) return ['Approval must be an object'];
+  const problems = ['symbol', 'category', 'reason']
+    .filter((key) => entry[key] !== undefined && typeof entry[key] !== 'string')
+    .map((key) => `Approval "${key}" must be a string`);
+  const { approved, appliesTo, match } = entry;
+  if (approved !== undefined && typeof approved !== 'boolean') {
+    problems.push('Approval "approved" must be true or false');
+  }
+  const isLanguageList = Array.isArray(appliesTo) && appliesTo.every((language) => typeof language === 'string');
+  if (appliesTo !== undefined && appliesTo !== 'all-impacted-languages' && !isLanguageList) {
+    problems.push('Approval "appliesTo" must be a list of languages or "all-impacted-languages"');
+  }
+  if (match !== undefined && !isRecord(match)) problems.push('Approval "match" must be an object');
+  if (problems.length > 0) return problems;
+  return validateApproval({
+    ...entry,
+    symbol: entry.symbol ?? '',
+    category: entry.category ?? '',
+    reason: entry.reason ?? '',
+  } as unknown as CompatApproval).errors;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Apply a fail policy to the classified changes of a run.
+ *
+ * A change fails the command when its severity is at the fail level of the
+ * policy and no approval matches it. With the level `none`, no change fails
+ * the command. An approval applies to the `language` of the run (see
+ * `CompatApproval.appliesTo`). An approval with a list of languages does not
+ * apply to a run without a known language.
+ *
+ * This is the one function that decides: `verify` and `compat-diff` set
+ * their exit code from `failing`, and the retry of `verify` stops when
+ * `failing` is empty.
+ */
+export function applyCompatFailPolicy(
+  changes: readonly ClassifiedChange[],
+  policy: CompatFailPolicy,
+  language: string | undefined,
+): CompatVerdict {
+  const approvals = [...policy.allow];
+  const unapproved = new Set(unapprovedChanges([...changes], approvals, language as LanguageId));
+  return {
+    failing: changes.filter(
+      (change) => unapproved.has(change) && severityMeetsThreshold(change.severity, policy.failOn),
+    ),
+    approved: changes.filter((change) => !unapproved.has(change)),
+  };
+}

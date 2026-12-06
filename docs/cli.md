@@ -253,7 +253,7 @@ oagen compat-diff \
 | `--fail-on <level>`  | No       | `breaking` | Fail threshold: `none`, `breaking`, or `soft-risk` |
 | `--explain`          | No       | `false`    | Include provenance explanations in terminal output |
 
-**Exit codes:** 0 = no changes exceed threshold, 1 = changes exceed threshold.
+**Exit codes:** 0 = no changes exceed threshold, 1 = changes exceed threshold. A `--fail-on` level that is not one of the three stops the command with exit code 1.
 
 ## `oagen compat-summary`
 
@@ -346,6 +346,8 @@ A write that stops comes after other writes, and the retry does not undo those. 
 | 0    | Clean — all checks passed                                               |                             |
 | 1    | Findings — CRITICAL smoke mismatches, compat violations, or missing ops | `smoke-diff-findings.json`  |
 | 2    | Compile error — SDK failed type check                                   | `smoke-compile-errors.json` |
+
+The compat step gives exit code 1 when a change fails the run by the fail policy of the config. A change fails the run when its severity is at the threshold and `compat.allow` does not approve it. The threshold comes from `--compat-fail-on`, then from `compat.failOn`, and it is `breaking` without the two. With the threshold `none`, no compat change fails the run, and `verify` makes no retry. A failure of the smoke step keeps its exit code. See [Failure Thresholds](core/verify-compat.md#failure-thresholds).
 
 ### The compat overlay of a public-client SDK
 
