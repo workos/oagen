@@ -59,6 +59,8 @@ interface ModelRecord {
   /** The variants and the bases, by their names in the SDK. */
   variants?: string[];
   bases?: string[];
+  /** The type of each field that refers to a model, with the names of the SDK. */
+  fieldTypes: string[];
 }
 interface MethodRecord {
   key: string;
@@ -123,6 +125,7 @@ const emitter: Emitter = {
         fields: m.fields.map((f) => f.name),
         variants: m.variants?.map((v) => typeText(v, ctx)),
         bases: m.bases?.map((b) => typeText(b, ctx)),
+        fieldTypes: m.fields.map((f) => typeText(f.type, ctx)).filter((text) => text !== 'string'),
       };
       return { path: `models/${name}.ts`, content: record(model) };
     });
@@ -291,6 +294,33 @@ const omittedFieldsInBodies = (sdk: Sdk, omitted: string[]): string[] => {
   return found;
 };
 
+/**
+ * Each field that a user of the SDK reaches from the type of a request body:
+ * the type of the `body` parameter by its name in the SDK, and then each
+ * variant, each base and each model in a field, by the names of the SDK. A
+ * field is `<method>: <IR model>.<field>`, so that two SDKs with other names
+ * for the same models give the same list.
+ */
+const fieldsOfBodies = (sdk: Sdk): string[] => {
+  const byName = new Map(sdk.models.map((m) => [m.name, m]));
+  const names = (text: string) => text.split(' | ').map((part) => (part.endsWith('[]') ? part.slice(0, -2) : part));
+  const found = new Set<string>();
+  for (const method of sdk.methods) {
+    const seen = new Set<string>();
+    const queue = method.params.flatMap((p) => names(p.type));
+    while (queue.length > 0) {
+      const name = queue.pop()!;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const model = byName.get(name);
+      if (!model) continue;
+      for (const field of model.fields) found.add(`${method.name}: ${model.irName}.${field}`);
+      queue.push(...[...(model.variants ?? []), ...(model.bases ?? []), ...model.fieldTypes].flatMap(names));
+    }
+  }
+  return [...found].sort();
+};
+
 /** The models of an SDK with no name of the SDK in them: what the emitter wrote, apart from the names. */
 const shapeOf = (sdk: Sdk): string[] => sdk.models.map((m) => `${m.irName} { ${m.fields.join(', ')} }`).sort();
 
@@ -337,6 +367,12 @@ interface DocOptions {
   secretOn?: 'the variant' | 'a base of the variant';
   /** `CodeGrant` has a field that refers to `Grant` again. */
   selfReference?: boolean;
+  /** The base of each grant has a field that refers to `Grant` again. Use it with `secretOn: 'a base of the variant'`. */
+  baseReference?: boolean;
+  /** `CodeGrant` has a field `home: Home`, and `Home` declares `client_secret` and refers to `Grant` again. */
+  fieldModel?: boolean;
+  /** `POST /homes` carries the mark and sends `Home`. Use it with `fieldModel`. */
+  homeBody?: boolean;
   /** `POST /apps` carries the mark, and sends and returns `App`. */
   plainBody?: boolean;
   /** No operation and no variant carries the mark, but `GET /health`. */
@@ -490,6 +526,19 @@ const doc =
             },
           }
         : {}),
+      ...(options.homeBody
+        ? {
+            '/homes': {
+              post: {
+                operationId: 'createHome',
+                tags: ['Homes'],
+                ...mark,
+                requestBody: json(ref('Home')),
+                responses: ok(ref('Token')),
+              },
+            },
+          }
+        : {}),
       // One public model that each document has, and that no baseline gives another name.
       '/health': {
         get: { operationId: 'getHealth', tags: ['Health'], 'x-public-client': true, responses: ok(ref('Health')) },
@@ -512,6 +561,7 @@ const doc =
         [value]: str,
         grant_type: grantType(value),
         ...(marked && options.selfReference ? { next: ref('Grant') } : {}),
+        ...(marked && options.fieldModel ? { home: ref('Home') } : {}),
       };
       const extensions = marked ? mark : {};
       return options.secretOn === 'a base of the variant'
@@ -532,7 +582,16 @@ const doc =
       CodeGrant: grant('code', true),
       PasswordGrant: grant('password', false),
       ...(options.secretOn === 'a base of the variant'
-        ? { BaseGrant: object({ client_secret: str, tenant: str }) }
+        ? {
+            BaseGrant: object({
+              client_secret: str,
+              tenant: str,
+              ...(options.baseReference ? { region: str, next: ref('Grant') } : {}),
+            }),
+          }
+        : {}),
+      ...(options.fieldModel
+        ? { Home: object({ client_secret: str, address: str, city: str, country: str, grant: ref('Grant') }) }
         : {}),
       Grant: union,
       ...(body === 'two media types, two components' ? { FormGrant: union } : {}),
@@ -613,6 +672,19 @@ const documents: Document[] = [
   { name: 'an anyOf component', options: { keyword: 'anyOf', markedOperation: true } },
   { name: 'the omitted field is on a base of the variant', options: { secretOn: 'a base of the variant' } },
   { name: 'a variant refers to the component again', options: { selfReference: true } },
+  {
+    name: 'a base of the variant refers to the component again',
+    options: { secretOn: 'a base of the variant', baseReference: true },
+  },
+  { name: 'a model in a field of the variant refers to the component again', options: { fieldModel: true } },
+  {
+    name: 'a variant, and a model in its field, refer to the component again, and a marked operation sends it',
+    options: { selfReference: true, fieldModel: true, markedOperation: true },
+  },
+  {
+    name: 'only request bodies read the model in a field of the variant',
+    options: { fieldModel: true, homeBody: true, reader: 'none' },
+  },
   { name: 'a body model that is not a union, and a response reads it', options: { plainBody: true } },
   { name: 'a variant that is a bare string', options: { grantVariants: 'a bare string' } },
   { name: 'a union with no variant', options: { grantVariants: 'empty', markedOperation: true } },
@@ -1090,6 +1162,10 @@ describe('generate and verify --public-client: the overlay maps the models of th
             expect(shapeOf(sdk), row).toEqual(shapeOf(setup.plain));
             // No omitted field comes back through a name of the baseline.
             expect(omittedFieldsInBodies(sdk, omitted), row).toEqual([]);
+            // The type of each request body reaches the fields that it
+            // reaches with no baseline: through each variant, each base and
+            // each model in a field, and thus through each copy of them.
+            expect(fieldsOfBodies(sdk), row).toEqual(fieldsOfBodies(setup.plain));
             // A type of the baseline without an omitted field does not get
             // the field in the SDK. In `hand`, such a type has the name of a
             // model that keeps the field: that model has its own name.
@@ -1515,7 +1591,103 @@ describe('generate and verify --public-client: the overlay maps the models of th
       });
     });
 
+    describe('each copy of a deeper reference', () => {
+      // A narrowed body reads a copy of a variant, of a base and of a model
+      // in a field. The existing public-client SDK has a type with its own
+      // name for each copy that has fields, and no type for the model that
+      // the copy is made from.
+      it.each([
+        {
+          label: 'a copy of a variant',
+          options: { selfReference: true } as DocOptions,
+          copy: 'CodeGrantPublicClient',
+          fields: ['client_id', 'code', 'grant_type', 'next'],
+        },
+        {
+          label: 'a copy of a base',
+          options: { secretOn: 'a base of the variant', baseReference: true } as DocOptions,
+          copy: 'BaseGrantPublicClient',
+          fields: ['tenant', 'region', 'next'],
+        },
+      ])('gives the SDK type to $label, and not to the model that keeps the omitted field', async (row) => {
+        const setup = await setUp(doc(row.options)(openapi), { publicClientOmitFields: SECRET });
+        const component = row.copy.replace('PublicClient', '');
+        const sdkName = row.copy.replace('PublicClient', 'Options');
+        const baseline = setup.baselines.shapes;
+        expect(Object.keys(baseline.interfaces[sdkName].fields)).toEqual(row.fields);
+        expect(baseline.interfaces).not.toHaveProperty(component);
+        expect(setup.plain.models.find((m) => m.irName === component)?.fields).toContain('client_secret');
+        const fullSpec = await parseSpec(setup.spec, {});
+        for (const manifest of [true, false]) {
+          // The full spec gives the type to the model that keeps `client_secret`.
+          const before = buildOverlayLookup(
+            baseline,
+            manifest ? readManifestSync(setup.dir) : undefined,
+            fullSpec,
+            nodeHints,
+          );
+          expect(before.modelNameByIR.get(component)).toBe(sdkName);
+
+          const sdk = await generateWith(setup, baseline, { manifest });
+          expect(entries(sdk)[row.copy]).toBe(sdkName);
+          expect(entries(sdk)).not.toHaveProperty(component);
+          expect(sdk.models.find((m) => m.name === sdkName)).toMatchObject({ irName: row.copy, fields: row.fields });
+          expect(fieldsOfBodies(sdk)).toEqual(fieldsOfBodies(setup.plain));
+        }
+      });
+
+      it('gives a copy of a model in a field the entry of its own name', async () => {
+        // Only request bodies read `Home`: `POST /homes` sends it, and a
+        // narrowed body reaches it through a field of `CodeGrant`. The model
+        // and its copy lose `client_secret` together.
+        const setup = await setUp(doc({ fieldModel: true, homeBody: true, reader: 'none' })(openapi), {
+          publicClientOmitFields: SECRET,
+        });
+        expect(setup.copies).toContain('HomePublicClient');
+        for (const name of ['Home', 'HomePublicClient']) {
+          expect(setup.plain.models.find((m) => m.irName === name)?.fields).toEqual([
+            'address',
+            'city',
+            'country',
+            'grant',
+          ]);
+        }
+        for (const manifest of [true, false]) {
+          const own = await generateWith(setup, setup.baselines.own, { manifest });
+          expect(entries(own)).toMatchObject({ Home: 'Home', HomePublicClient: 'HomePublicClient' });
+          expect(own.models).toEqual(setup.plain.models);
+          const renamed = await generateWith(setup, setup.baselines.renamed, { manifest });
+          expect(entries(renamed)).toMatchObject({ Home: 'Home', HomePublicClient: 'HomeOptions' });
+          expect(fieldsOfBodies(renamed)).toEqual(fieldsOfBodies(setup.plain));
+        }
+      });
+    });
+
     describe('left as it is', () => {
+      it('gives a baseline type that a model and its copy fit with the same fields to the model, as the full spec does', async () => {
+        // A response reads `Home`, so `Home` and its copy keep each field,
+        // and the two have the same field names. The existing SDK has one
+        // type, `HomeOptions`, and no `Home`. The match on the fields reads
+        // the names of the fields only, and the model is before its copy.
+        const setup = await setUp(doc({ fieldModel: true })(openapi), { publicClientOmitFields: SECRET });
+        const fieldsOf = (sdk: Sdk, irName: string) => sdk.models.find((m) => m.irName === irName)?.fields;
+        expect(fieldsOf(setup.plain, 'HomePublicClient')).toEqual(fieldsOf(setup.plain, 'Home'));
+        const baseline = setup.baselines.shapes;
+        expect(baseline.interfaces).toHaveProperty('HomeOptions');
+        expect(baseline.interfaces).not.toHaveProperty('Home');
+        const fullSpec = await parseSpec(setup.spec, {});
+        expect(buildOverlayLookup(baseline, undefined, fullSpec, nodeHints).modelNameByIR.get('Home')).toBe(
+          'HomeOptions',
+        );
+
+        const sdk = await generateWith(setup, baseline, { manifest: false });
+        expect(entries(sdk)).toMatchObject({ Home: 'HomeOptions' });
+        expect(entries(sdk)).not.toHaveProperty('HomePublicClient');
+        // The request body still reaches the copy, with the fields of before.
+        expect(modelsWithoutFile(sdk)).toEqual([]);
+        expect(fieldsOfBodies(sdk)).toEqual(fieldsOfBodies(setup.plain));
+      });
+
       it('gives a baseline type to the first model of the document that fits it, as the full spec does', async () => {
         // `AdminSession` is before `Session` in the document, and it has the
         // three fields of `Session` and one more. The existing SDK names the
