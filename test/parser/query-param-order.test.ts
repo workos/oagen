@@ -380,6 +380,13 @@ describe.each(VERSIONS)('#g30: the reader of the models beside the reader of the
         },
       ],
     },
+    KindD: { type: 'object', properties: { kind: pin('d'), d: STRING }, required: ['kind'] },
+    PartShape: {
+      allOf: [
+        ref('Base'),
+        { oneOf: [ref('KindA'), ref('KindB'), ref('KindD')], discriminator: { propertyName: 'kind', mapping: KINDS } },
+      ],
+    },
     Extra: { ...object(['a']), additionalProperties: { type: 'integer' } },
     Merged: { allOf: [ref('Base'), { oneOf: [object(['a', 'c']), object(['b', 'c'])] }] },
     MergedAny: { allOf: [ref('Base'), { anyOf: [object(['a', 'c']), object(['b', 'c'])] }] },
@@ -449,6 +456,13 @@ describe.each(VERSIONS)('#g30: the reader of the models beside the reader of the
     ],
     ['a component with properties beside a oneOf', ref('Beside'), ['c', 'd'], ['a', 'b', 'c', 'd']],
     ['an allOf over such a model', ref('OverMerged'), ['c', 'd', 'base'], ['a', 'b', 'c', 'd', 'base']],
+    // The model dispatches to the two variants of the `mapping`, and no key of the IR holds the third one.
+    [
+      'a model that dispatches with a mapping for a part of its variants',
+      ref('PartShape'),
+      ['kind', 'base'],
+      ['c', 'kind', 'base'],
+    ],
   ])('gives more names than the parser for %s', async (_name, body, bySchema, byModels) => {
     const { schema, models } = await readers(body);
     expect(schema).toEqual(bySchema);

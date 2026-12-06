@@ -825,6 +825,53 @@ describe.each(VERSIONS)('#g30: left as it is, OpenAPI %s', (openapi) => {
     expect(dropped.byHand).toEqual({ query: ['password', 'q', 'hash'], bodyOwned: ['name'], order: params });
   });
 
+  it('moves a parameter to the body for a model that dispatches with a mapping for a part of its variants', async () => {
+    // `Shape` dispatches on `kind`, and its `mapping` names two of its three variants. The IR
+    // holds the two only, and each of them has the field `tag`. So the models say that each
+    // value of `Shape` has `tag`, and the third variant does not have it. The parser reads the
+    // schema, and leaves `tag` in the query for the document by hand.
+    const pin = (value: string) => (openapi === '3.0.3' ? { type: 'string', enum: [value] } : { const: value });
+    const kind = (value: string, ...fields: string[]) => ({
+      type: 'object',
+      properties: { kind: pin(value), ...Object.fromEntries(fields.map((f) => [f, STRING])) },
+      required: ['kind'],
+    });
+    const schemas = {
+      KindA: kind('a', 'tag'),
+      KindB: kind('b', 'tag'),
+      KindC: kind('c'),
+      Shape: {
+        allOf: [
+          ref('Pet'),
+          {
+            oneOf: [ref('KindA'), ref('KindB'), ref('KindC')],
+            discriminator: {
+              propertyName: 'kind',
+              mapping: { a: '#/components/schemas/KindA', b: '#/components/schemas/KindB' },
+            },
+          },
+        ],
+      },
+    };
+    const params = ['tag', 'kind', 'q'];
+    const got = await both(
+      {
+        openapi,
+        content: {
+          [JSON_TYPE]: oneOf('Cat', 'Bird'),
+          [MULTIPART_TYPE]: ref('Shape'),
+          [FORM_TYPE]: oneOf('Dog', 'Cat'),
+        },
+        params,
+        schemas,
+      },
+      { openapi, content: { [MULTIPART_TYPE]: ref('Shape'), [FORM_TYPE]: oneOf('Dog') }, params, schemas },
+    );
+    expect(got.parser).toEqual({ query: ['tag', 'q'], bodyOwned: ['kind'], order: params });
+    expect(got.surface).toEqual({ query: ['q'], bodyOwned: ['tag', 'kind'], order: params });
+    expect(got.byHand).toEqual({ query: ['tag', 'q'], bodyOwned: ['kind'], order: params });
+  });
+
   it('does not read the pagination again for the narrowed body', async () => {
     // For the document by hand the body owns `after`, so the parser finds no iterator, and the
     // response stays the list envelope. The run keeps the pagination and the response of the

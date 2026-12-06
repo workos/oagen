@@ -139,6 +139,10 @@ export function isCatchAllField(field: Field): boolean {
  *   from `properties` beside a `oneOf`, holds the fields of each branch.
  *   The models do not tell a field of one branch from a field of each
  *   value, so this function gives the two.
+ * - A model that dispatches on a discriminator whose `mapping` names a part
+ *   of the variants holds only the variants of that `mapping`. This
+ *   function gives a name that each of those has, also when a variant
+ *   outside the `mapping` does not have it.
  * - A property that no model of the body holds is not in the result: a
  *   property beside a `oneOf` of `$ref`s in an inline body, and a property
  *   written `false`.
