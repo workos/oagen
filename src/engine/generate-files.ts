@@ -81,10 +81,19 @@ export function buildEmitterContext(
     scopedEnumNames = reachable.enums;
   }
 
+  // The emitter gets the types that the run writes, and no other
+  // (`reachableSpecOf`). An emitter reads `ctx.spec.models` and
+  // `ctx.spec.enums` to name a type and to write an index. A type with no
+  // file in those lists gives a file of the SDK a name that the SDK does not
+  // define. A `--services` run gets the spec of the run with no selection:
+  // an emitter places and names each type as that run does, so that a
+  // shared file keeps its bytes.
+  const emitterSpec = reachableSpecOf(spec, { publicClient: options.publicClient === true });
+
   return {
     namespace: toSnakeCase(options.namespace),
     namespacePascal: options.namespace,
-    spec,
+    spec: emitterSpec,
     outputDir: options.outputDir,
     apiSurface: options.apiSurface,
     overlayLookup: options.overlayLookup,
@@ -281,9 +290,21 @@ function isDiscriminatedModel(model: Model): boolean {
  * That surface leaves each model and each enum of the document in place,
  * and this function removes the ones that no kept operation reaches.
  *
- * The result of a second call with the same `mode` is the same spec. The
- * compat scope of `verify --public-client` reads this function too
- * (`compatScopeSpec`), so that the scope and the SDK hold the same types.
+ * This is the one function that tells which types a run writes. Three
+ * steps read it, so that they hold the same types:
+ *
+ * - The emitter context (`buildEmitterContext`): `ctx.spec` is the result
+ *   for the run with no `--services` selection.
+ * - The lists of `generateModels` and `generateEnums`, and the spec of each
+ *   other method of the emitter (`generateAllFiles`).
+ * - The compat scope of `verify --public-client` (`compatScopeSpec`).
+ *
+ * The result is `surfaceSpec` itself when it holds no other type. Give the
+ * function the spec of the run, and not a result of an earlier call. In a
+ * public-client run and in a `--services` run, a second call with the same
+ * `mode` changes nothing. In a full run, a second call can remove a type.
+ * The first call keeps the models that the mapping of a discriminator
+ * names, also for a model that it does not keep.
  */
 export function reachableSpecOf(
   surfaceSpec: ApiSpec,
@@ -293,11 +314,10 @@ export function reachableSpecOf(
     preserveAllDiscriminated: !mode.scoped && !mode.publicClient,
     webhooks: surfaceSpec.webhooks,
   });
-  return {
-    ...surfaceSpec,
-    models: surfaceSpec.models.filter((m) => referenced.models.has(m.name)),
-    enums: surfaceSpec.enums.filter((e) => referenced.enums.has(e.name)),
-  };
+  const models = surfaceSpec.models.filter((m) => referenced.models.has(m.name));
+  const enums = surfaceSpec.enums.filter((e) => referenced.enums.has(e.name));
+  if (models.length === surfaceSpec.models.length && enums.length === surfaceSpec.enums.length) return surfaceSpec;
+  return { ...surfaceSpec, models, enums };
 }
 
 /**
@@ -316,7 +336,19 @@ export function reachableSpecOf(
  * resource/test files.
  */
 export function generateAllFiles(spec: ApiSpec, emitter: Emitter, ctx: EmitterContext): GeneratedFile[] {
+  // The caller can make the context by hand, so this step does not read the
+  // types from `ctx.spec`. It asks the function that the context asks.
+  return emitAllFiles(spec, reachableSpecOf(spec, { publicClient: ctx.publicClient === true }), emitter, ctx);
+}
+
+/**
+ * `generateAllFiles`, with `runSpec` as the spec of the run with no
+ * `--services` selection: `reachableSpecOf` of `spec`. `generateFiles` gives
+ * the spec of the context that it built, so that one run makes one call.
+ */
+function emitAllFiles(spec: ApiSpec, runSpec: ApiSpec, emitter: Emitter, ctx: EmitterContext): GeneratedFile[] {
   const scoped = !!ctx.scopedServices && ctx.scopedServices.size > 0;
+  const publicClient = ctx.publicClient === true;
   const surfaceServices = aggregateSurfaceServices(spec, ctx);
   // In a scoped run, restrict the blanket discriminated/event preservation to
   // models reachable from the in-surface services; otherwise an out-of-scope,
@@ -327,8 +359,17 @@ export function generateAllFiles(spec: ApiSpec, emitter: Emitter, ctx: EmitterCo
   // A public-client run also skips the blanket: the surface is the handful of
   // operations a client without an API key may call, and every model with an
   // `object` or `event` field would otherwise ride along.
-  const surfaceSpec: ApiSpec = { ...spec, services: surfaceServices };
-  const reachableSpec = reachableSpecOf(surfaceSpec, { scoped, publicClient: ctx.publicClient === true });
+  //
+  // The client gets the types of the run with no selection, as the context
+  // does (`buildEmitterContext`), with the services of this run. Without a
+  // selection, those types are the types that this run writes.
+  const surfaceSpec: ApiSpec = { ...runSpec, services: surfaceServices };
+  const written = scoped
+    ? reachableSpecOf({ ...spec, services: surfaceServices }, { scoped, publicClient })
+    : surfaceSpec;
+  // The two lists are lists of their own, as before. An emitter that sorts
+  // a list in place then does not change the lists of the context.
+  const reachableSpec: ApiSpec = { ...written, models: [...written.models], enums: [...written.enums] };
 
   return [
     ...emitter.generateModels(reachableSpec.models, ctx),
@@ -375,13 +416,14 @@ export function generateFiles(
   },
 ): { files: GeneratedFile[]; ctx: EmitterContext; header: string; operations?: OperationsMap } {
   const ctx = buildEmitterContext(spec, options);
-  const files = generateAllFiles(spec, emitter, ctx);
+  const files = emitAllFiles(spec, ctx.spec, emitter, ctx);
   // Record operations for the SAME surface generateAllFiles emitted (scope ∪
   // already-on-disk in a scoped run; the full spec otherwise). Recording a
   // never-generated, out-of-scope service here would persist it into the merged
   // manifest and make the next scoped run treat it as present — re-opening the
   // orphan it was just kept out of.
-  const surfaceSpec: ApiSpec = { ...spec, services: aggregateSurfaceServices(spec, ctx) };
+  // The spec holds the types of the context, as the spec of the client does.
+  const surfaceSpec: ApiSpec = { ...ctx.spec, services: aggregateSurfaceServices(spec, ctx) };
   const operations = emitter.buildOperationsMap?.(surfaceSpec, ctx);
   const header = emitter.fileHeader();
   return { files: applyFileHeaders(files, header), ctx, header, operations };
