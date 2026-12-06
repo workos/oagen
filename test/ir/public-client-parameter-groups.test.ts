@@ -1026,7 +1026,7 @@ describe.each(VERSIONS)('#f11: a group of x-mutually-exclusive-parameter-groups,
     expect(queryLists(kept)).toEqual(queryLists(byHand));
   });
 
-  it('stays as written with `omitFields`, also when a parameter has an omitted name', async () => {
+  it('loses a member that is a parameter with an omitted name, since follow-up G02', async () => {
     const secret = {
       parameters: [
         { name: SECRET, in: 'query', schema: { type: 'string' } },
@@ -1042,13 +1042,15 @@ describe.each(VERSIONS)('#f11: a group of x-mutually-exclusive-parameter-groups,
         operation: secret,
       }),
     );
+    // Before follow-up G02 the group and the list kept `secret`: `key { secret: string }` and
+    // `[secret, q]`. The parameter leaves the operation now, so the variant `key` has no member
+    // and leaves. Without `omitFields` the group is the object of the document.
+    expect(opNamed(narrow(input).spec).parameterGroups![0]).toBe(opNamed(input).parameterGroups![0]);
     const kept = opNamed(narrow(input, undefined, OMIT).spec);
-    expect(showGroups(kept)).toEqual([
-      'auth (auth): key { secret: string } | open { q: string }',
-      'pet (pet): dog { breed: string }',
-    ]);
-    expect(kept.parameterGroups![0]).toBe(opNamed(input).parameterGroups![0]);
-    expect(names(kept.queryParams)).toEqual([SECRET, 'q']);
+    expect(showGroups(kept)).toEqual(['auth (auth): open { q: string }', 'pet (pet): dog { breed: string }']);
+    expect(names(kept.queryParams)).toEqual(['q']);
+    // The member that stays is the parameter of the operation.
+    expect(kept.parameterGroups![0].variants[0].parameters[0]).toBe(kept.queryParams[0]);
   });
 });
 
@@ -1207,9 +1209,10 @@ describe.each(VERSIONS)('#f11: the wrapper name of a group that the run changes,
     },
   });
 
-  it('gets a name of its own when `omitFields` removes a member that a group of parameters keeps', async () => {
+  it('keeps the name since follow-up G02, when `omitFields` removes the member from a group of parameters too', async () => {
     // Two operations marked as a whole. One declares `pet` as a body group, and one as a group of
-    // parameters with the same members, so the parser gives the two one wrapper name.
+    // parameters with the same members, so the parser gives the two one wrapper name. Before
+    // follow-up G02 the group of parameters kept `secret`, and the body group got `createPet_pet`.
     const groups: Groups = { pet: { variants: { dog: ['breed', SECRET] } } };
     const input = await parse(
       petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Dog') }, groups, operation: MARK, paths: searchPets() }),
@@ -1222,17 +1225,17 @@ describe.each(VERSIONS)('#f11: the wrapper name of a group that the run changes,
     expect(opNamed(narrow(input).spec).parameterGroups).toBe(opNamed(input).parameterGroups);
     const { spec } = narrow(input, undefined, OMIT);
     expect(groupLines(spec)).toEqual({
-      createPet: ['pet (createPet_pet): dog { breed: string }'],
-      searchPets: ['pet (pet): dog { breed: string, secret: string }'],
+      createPet: ['pet (pet): dog { breed: string }'],
+      searchPets: ['pet (pet): dog { breed: string }'],
     });
-    expect(opNamed(spec, 'searchPets').parameterGroups).toBe(opNamed(input, 'searchPets').parameterGroups);
+    expect(names(opNamed(spec, 'searchPets').queryParams)).toEqual(['breed']);
     expectOneShapeForEachName(spec);
   });
 
-  it('gives each body group a name of its own when two of them lose a member that a group of parameters keeps', async () => {
-    // Two body groups and one group of parameters have the wrapper name `pet`. The two body
-    // groups lose `secret`, and each of them gets the name of its operation: the run does not
-    // make a new wrapper name for two operations.
+  it('keeps one name for three groups since follow-up G02, when each of them loses the member', async () => {
+    // Two body groups and one group of parameters have the wrapper name `pet`. Each of the three
+    // loses `secret`, so the three still have the same members. Before follow-up G02 the group of
+    // parameters kept `secret`, and each body group got the name of its operation.
     const groups: Groups = { pet: { variants: { dog: ['breed', SECRET] } } };
     const paths = { ...searchPets(), ...sender('/pets/import', 'importPet', schemaRef('Dog'), groups, true) };
     const input = await parse(
@@ -1241,9 +1244,9 @@ describe.each(VERSIONS)('#f11: the wrapper name of a group that the run changes,
     expect(allOps(input).map((o) => o.parameterGroups![0].wrapperName)).toEqual(['pet', 'pet', 'pet']);
     const { spec } = narrow(input, undefined, OMIT);
     expect(groupLines(spec)).toEqual({
-      createPet: ['pet (createPet_pet): dog { breed: string }'],
-      searchPets: ['pet (pet): dog { breed: string, secret: string }'],
-      importPet: ['pet (importPet_pet): dog { breed: string }'],
+      createPet: ['pet (pet): dog { breed: string }'],
+      searchPets: ['pet (pet): dog { breed: string }'],
+      importPet: ['pet (pet): dog { breed: string }'],
     });
     expectOneShapeForEachName(spec);
   });
@@ -1528,16 +1531,17 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
     expect(queryLists(opNamed(input))).toEqual({ query: ['q'], bodyOwned: [SECRET, 'indoor'] });
     // Without `omitFields` the two parameters go back: no body that stays has such a field.
     expect(queryLists(opNamed(narrow(input).spec))).toEqual({ query: ['q', SECRET, 'indoor'], bodyOwned: [] });
-    // With it, `secret` stays where the parser put it, and an emitter does not send it in the
-    // URL. Before the fix it went back to `queryParams` with `indoor`.
+    // With it, `secret` does not go back, and no emitter sends it in the URL. Before the fix of
+    // #822 it went back to `queryParams` with `indoor`. Since follow-up G02 it leaves the
+    // operation: before that, it stayed in `bodyOwnedQueryParams`.
     const kept = opNamed(narrow(input, undefined, OMIT).spec);
-    expect(queryLists(kept)).toEqual({ query: ['q', 'indoor'], bodyOwned: [SECRET] });
-    expect(kept.bodyOwnedQueryParams![0]).toBe(opNamed(input).bodyOwnedQueryParams![0]);
-    // Each name of `omitFields` stays, and the list is the list of the parser then.
+    expect(queryLists(kept)).toEqual({ query: ['q', 'indoor'], bodyOwned: [] });
+    expect(kept.bodyOwnedQueryParams).toBeUndefined();
+    // Each name of `omitFields` leaves, and `queryParams` is the list of the parser then.
     const both = opNamed(narrow(input, undefined, { omitFields: [SECRET, 'indoor'] }).spec);
-    expect(queryLists(both)).toEqual({ query: ['q'], bodyOwned: [SECRET, 'indoor'] });
+    expect(queryLists(both)).toEqual({ query: ['q'], bodyOwned: [] });
     expect(both.queryParams).toBe(opNamed(input).queryParams);
-    expect(both.bodyOwnedQueryParams).toBe(opNamed(input).bodyOwnedQueryParams);
+    expect(both.bodyOwnedQueryParams).toBeUndefined();
   });
 
   it('puts no name of `omitFields` into `queryParams` that the parser did not put there', async () => {
@@ -1558,21 +1562,29 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
           undefined,
           { 'POST /pets': { inferFromClient: [omitted], defaults: { [omitted]: 'x' } } },
         ]) {
+          // Since follow-up G02 no list has the name. Before that, the name stayed in
+          // `queryParams` when the parser put it there: `toBe(before.includes(omitted))`.
           const kept = opNamed(narrow(input, hints, { omitFields: [omitted] }).spec);
-          expect(names(kept.queryParams).includes(omitted)).toBe(before.includes(omitted));
+          expect(names(kept.queryParams).includes(omitted)).toBe(false);
+          expect(names(kept.bodyOwnedQueryParams).includes(omitted)).toBe(false);
+          // Each other parameter that the parser put in `queryParams` stays there.
+          expect(names(kept.queryParams)).toEqual(expect.arrayContaining(before.filter((name) => name !== omitted)));
         }
       }
     }
   });
 
-  it('stays in `bodyOwnedQueryParams` for an omitted field: the public client never sends it', async () => {
+  it('leaves `bodyOwnedQueryParams` for an omitted field since follow-up G02: the public client never sends it', async () => {
     const params = [SECRET, 'breed'];
     const input = await parse(petsDoc(doc({ [JSON_TYPE]: oneOf('Dog', 'Cat') }, params)));
     expect(queryLists(opNamed(input))).toEqual({ query: ['breed'], bodyOwned: [SECRET] });
+    // Without `omitFields` the list is the object of the document.
+    expect(opNamed(narrow(input).spec).bodyOwnedQueryParams).toBe(opNamed(input).bodyOwnedQueryParams);
     const { spec } = narrow(input, undefined, OMIT);
     expect(spec.models.find((m) => m.name === 'Dog')?.fields.map((f) => f.name)).not.toContain(SECRET);
-    expect(queryLists(opNamed(spec))).toEqual({ query: ['breed'], bodyOwned: [SECRET] });
-    expect(opNamed(spec).bodyOwnedQueryParams).toBe(opNamed(input).bodyOwnedQueryParams);
+    // Before follow-up G02 the parameter stayed in `bodyOwnedQueryParams`.
+    expect(queryLists(opNamed(spec))).toEqual({ query: ['breed'], bodyOwned: [] });
+    expect(opNamed(spec).bodyOwnedQueryParams).toBeUndefined();
   });
 });
 
@@ -1750,17 +1762,18 @@ describe.each(VERSIONS)('#f11: left as it is, OpenAPI %s', (openapi) => {
     expect(queryLists(opNamed(byHand))).toEqual({ query: ['q', 'indoor'], bodyOwned: ['breed', 'name'] });
   });
 
-  it('keeps a query parameter with an omitted name in `queryParams` when no body owns it', async () => {
-    // `omitFields` names fields of a request body. `Stray` does not declare `secret`, so the body
-    // does not own the query parameter `secret`, and the run does not remove it: an emitter sends
-    // it in the URL. The base does the same.
+  it('removes a query parameter with an omitted name from `queryParams` since follow-up G02, also when no body owns it', async () => {
+    // `Stray` does not declare `secret`, so the body does not own the query parameter `secret`.
+    // Before follow-up G02 the run did not remove it, and an emitter sent it in the URL: each
+    // list of this test had `secret`.
     const parameters = [SECRET, 'q'].map((name) => ({ name, in: 'query', schema: { type: 'string' } }));
     const schemas = { Stray: object({ breed: { type: 'string' } }, MARK) };
     const kept = await parse(
       petsDoc({ openapi, content: { [JSON_TYPE]: oneOf('Stray', 'Cat') }, operation: { parameters }, schemas }),
     );
     expect(queryLists(opNamed(kept))).toEqual({ query: [SECRET, 'q'], bodyOwned: [] });
-    expect(queryLists(opNamed(narrow(kept, undefined, OMIT).spec))).toEqual({ query: [SECRET, 'q'], bodyOwned: [] });
+    expect(queryLists(opNamed(narrow(kept).spec))).toEqual({ query: [SECRET, 'q'], bodyOwned: [] });
+    expect(queryLists(opNamed(narrow(kept, undefined, OMIT).spec))).toEqual({ query: ['q'], bodyOwned: [] });
     // The same for an operation marked as a whole.
     const marked = await parse(
       petsDoc({
@@ -1770,17 +1783,18 @@ describe.each(VERSIONS)('#f11: left as it is, OpenAPI %s', (openapi) => {
         schemas,
       }),
     );
-    expect(queryLists(opNamed(narrow(marked, undefined, OMIT).spec))).toEqual({ query: [SECRET, 'q'], bodyOwned: [] });
-    // So an omitted name is one of two things on the surface, by the document. When a dropped
-    // JSON body owned the parameter, it stays in `bodyOwnedQueryParams`. In the same document
-    // without the JSON media type the parser gives it to the query, and it stays there.
+    expect(queryLists(opNamed(narrow(marked, undefined, OMIT).spec))).toEqual({ query: ['q'], bodyOwned: [] });
+    // So an omitted name is in no list of the surface, in each document. Before follow-up G02
+    // it was one of two things. When a dropped JSON body owned the parameter, it stayed in
+    // `bodyOwnedQueryParams`. In the same document without the JSON media type the parser gives
+    // it to the query, and it stayed there.
     const content = { [JSON_TYPE]: oneOf('Cat', 'Bird'), [FORM_TYPE]: oneOf('Stray', 'Bird') };
     const dropped = await parse(petsDoc({ openapi, content, operation: { parameters }, schemas }));
-    expect(queryLists(opNamed(narrow(dropped, undefined, OMIT).spec))).toEqual({ query: ['q'], bodyOwned: [SECRET] });
+    expect(queryLists(opNamed(narrow(dropped, undefined, OMIT).spec))).toEqual({ query: ['q'], bodyOwned: [] });
     const byHand = await parse(
       petsDoc({ openapi, content: { [FORM_TYPE]: oneOf('Stray') }, operation: { parameters }, schemas }),
     );
-    expect(queryLists(opNamed(narrow(byHand, undefined, OMIT).spec))).toEqual({ query: [SECRET, 'q'], bodyOwned: [] });
+    expect(queryLists(opNamed(narrow(byHand, undefined, OMIT).spec))).toEqual({ query: ['q'], bodyOwned: [] });
   });
 
   it('keeps the wrapper name of a group that it does not change, and of a group whose other declarers leave', async () => {
