@@ -242,6 +242,81 @@ function omittedInBodies(spec: ApiSpec, omit: string[]): string[] {
   );
 }
 
+/** The parameters that an operation lists in a location. A member of a body group is not one of them. */
+function listedParameters(o: Operation): Set<unknown> {
+  return new Set([
+    ...o.pathParams,
+    ...o.queryParams,
+    ...(o.bodyOwnedQueryParams ?? []),
+    ...o.headerParams,
+    ...(o.cookieParams ?? []),
+  ]);
+}
+
+/**
+ * The same oracle for the members of the body groups: a member is a field
+ * of the body. The list has `<operation>: <group>.<variant>.<member>` for
+ * each member with an omitted name, and one more entry for each omitted
+ * field that the type of a member reaches. The list must be empty.
+ */
+function omittedInGroups(spec: ApiSpec, omit: string[]): string[] {
+  const models = byName(spec);
+  return allOps(spec).flatMap((o) => {
+    const parameters = listedParameters(o);
+    return (o.parameterGroups ?? []).flatMap((group) =>
+      group.variants.flatMap((variant) =>
+        variant.parameters
+          .filter((member) => !parameters.has(member))
+          .flatMap((member) => {
+            const where = `${keyOf(o)}: ${group.name}.${variant.name}.${member.name}`;
+            const reached = [...reach([member.type], spec.models)].flatMap((name) =>
+              (models.get(name)?.fields ?? [])
+                .filter((f) => omit.includes(f.name))
+                .map((f) => `${where}: ${name}.${f.name}`),
+            );
+            return omit.includes(member.name) ? [where, ...reached] : reached;
+          }),
+      ),
+    );
+  });
+}
+
+/**
+ * The members of the body groups that do not have the type of a field of
+ * the body. A member names a field of the body: a field of the model of the
+ * body, or of a variant of the union that the body is. The list must be
+ * empty.
+ */
+function membersNotOfTheBody(spec: ApiSpec): string[] {
+  const models = byName(spec);
+  const direct = (type: TypeRef | undefined): Model[] => {
+    if (!type) return [];
+    if (type.kind === 'nullable') return direct(type.inner);
+    if (type.kind === 'union') return type.variants.flatMap(direct);
+    if (type.kind !== 'model') return [];
+    const found = models.get(type.name);
+    if (!found) return [];
+    return found.variants ? found.variants.flatMap(direct) : [found];
+  };
+  return allOps(spec).flatMap((o) => {
+    const parameters = listedParameters(o);
+    const bodyModels = direct(o.requestBody);
+    return (o.parameterGroups ?? []).flatMap((group) =>
+      group.variants.flatMap((variant) =>
+        variant.parameters
+          .filter((member) => !parameters.has(member))
+          .flatMap((member) => {
+            const types = bodyModels.flatMap((m) => m.fields.filter((f) => f.name === member.name).map((f) => f.type));
+            const same = types.some((type) => JSON.stringify(type) === JSON.stringify(member.type));
+            return types.length > 0 && !same
+              ? [`${keyOf(o)}: ${group.name}.${variant.name}.${member.name}: ${show(member.type)}`]
+              : [];
+          }),
+      ),
+    );
+  });
+}
+
 /**
  * Whether two lists of body entries are the same, names aside and the
  * fields of `omit` aside: each reference leads to the same thing in the
@@ -613,6 +688,128 @@ describe.each(['3.0.3', '3.1.0'])('#g01: the documents of the follow-up, OpenAPI
     ]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The members of a body group
+// ---------------------------------------------------------------------------
+
+describe.each(['3.0.3', '3.1.0'])(
+  '#g01: a member of a body group is a field of the stripped body, OpenAPI %s',
+  (openapi) => {
+    // A member has the type of the field that it names. `Dog.owner` and `Cat.owner` are inline objects, so
+    // the parser gives each a model (`DogOwner`, `CatOwner`), and each of those declares `secret`.
+    const owner = object({ id: text, secret: text });
+    const schemas = {
+      Dog: object({ breed: text, secret: text, owner }, MARK),
+      Cat: object({ indoor: { type: 'boolean' }, secret: text, owner }),
+      NewPet: { oneOf: [schemaRef('Dog'), schemaRef('Cat')] },
+      AnyPet: { anyOf: [schemaRef('Dog'), schemaRef('Cat')] },
+    };
+    const groups = {
+      'x-mutually-exclusive-body-groups': {
+        pet: {
+          optional: false,
+          variants: { dog: ['breed', 'owner'], cat: ['indoor', 'owner'], both: ['owner', 'secret'] },
+        },
+      },
+    };
+    const BODIES: [string, unknown][] = [
+      ['a oneOf of two components', { oneOf: [schemaRef('Dog'), schemaRef('Cat')] }],
+      ['a oneOf component', schemaRef('NewPet')],
+      ['an anyOf of two components', { anyOf: [schemaRef('Dog'), schemaRef('Cat')] }],
+      ['an anyOf component', schemaRef('AnyPet')],
+      ['a oneOf of two inline objects', { oneOf: [schemas.Dog, schemas.Cat] }],
+      ['one model', schemaRef('Dog')],
+    ];
+    const READERS: [string, unknown][] = [
+      ['no response reads a model', undefined],
+      ['createPet returns Dog', schemaRef('Dog')],
+      ['createPet returns the union component', schemaRef('NewPet')],
+    ];
+    const cases = BODIES.flatMap(([body, schema]) =>
+      READERS.flatMap(([reader, response]) =>
+        [false, true].map(
+          (marked) =>
+            [
+              `the body is ${body}; ${reader}; ${marked ? 'with' : 'without'} importPet`,
+              schema,
+              response,
+              marked,
+            ] as const,
+        ),
+      ),
+    );
+
+    const members = (spec: ApiSpec, key: string): string[] =>
+      (opAt(spec, key).parameterGroups ?? []).map(
+        (g) =>
+          `${g.name} (${g.wrapperName}): ${g.variants
+            .map((v) => `${v.name} { ${v.parameters.map((p) => `${p.name}: ${show(p.type)}`).join(', ')} }`)
+            .join(' | ')}`,
+      );
+
+    it.each(cases)('%s', async (_label, schema, response, marked) => {
+      const input = await parse(
+        document(
+          openapi,
+          {
+            '/pets': createPetPath(content(schema), response, groups),
+            ...(marked ? { '/pets/import': importPetPath(content(schema), undefined, groups) } : {}),
+          },
+          schemas,
+        ),
+      );
+      // Without the option, each member has the type of the field that it names.
+      const plain = narrow(input, undefined, {});
+      expect(membersNotOfTheBody(plain.spec)).toEqual([]);
+      for (const omit of [[SECRET], [SECRET, 'id']]) {
+        const once = narrow(input, undefined, { omitFields: omit });
+        // No body and no member of a body group reaches an omitted field, and no member has an omitted name.
+        expect(omittedInBodies(once.spec, omit)).toEqual([]);
+        expect(omittedInGroups(once.spec, omit)).toEqual([]);
+        // Each member has the type of the field of the stripped body: the copy, when the run made one.
+        expect(membersNotOfTheBody(once.spec)).toEqual([]);
+        // The run of #826: no option, then the option, gives the result of one run.
+        expect(toPublicClientSurface(plain.spec, plain.operationHints, { omitFields: omit })).toEqual(once);
+      }
+    });
+
+    it('gives a member the copy of the inline object of its field, when a response reads the variant', async () => {
+      const body = content({ oneOf: [schemaRef('Dog'), schemaRef('Cat')] });
+      const input = await parse(
+        document(
+          openapi,
+          {
+            '/pets': createPetPath(body, schemaRef('Dog'), groups),
+            '/pets/import': importPetPath(body, undefined, groups),
+          },
+          schemas,
+        ),
+      );
+      // Without the option: `owner: DogOwner`, and `DogOwner` has `secret`.
+      expect(members(narrow(input, undefined, {}).spec, 'POST /pets')).toEqual([
+        'pet (createPet_pet): dog { breed: string, owner: DogOwner } | both { owner: DogOwner, secret: string }',
+      ]);
+      const { spec } = narrow(input);
+      // The response reads `Dog` and `DogOwner`, so the bodies read the copies.
+      expect(modelLines(spec).filter((text) => /^(Dog|Cat)/.test(text))).toEqual([
+        'Dog { breed, secret, owner: DogOwner }',
+        'DogPublicClient { breed, owner: DogOwnerPublicClient }',
+        'Cat { indoor, owner: CatOwner }',
+        'CatOwner { id }',
+        'DogOwner { id, secret }',
+        'DogOwnerPublicClient { id }',
+      ]);
+      expect(members(spec, 'POST /pets')).toEqual([
+        'pet (createPet_pet): dog { breed: string, owner: DogOwnerPublicClient } | both { owner: DogOwnerPublicClient }',
+      ]);
+      // `importPet` reads the member from the last variant that declares it: `Cat.owner`, in place.
+      expect(members(spec, 'POST /pets/import')).toEqual([
+        'pet (pet): dog { breed: string, owner: CatOwner } | cat { indoor: boolean, owner: CatOwner } | both { owner: CatOwner }',
+      ]);
+    });
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Each way to reach a model
