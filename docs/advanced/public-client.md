@@ -109,7 +109,7 @@ The parser reads the mark, not the `--public-client` option. So the body of the 
 Three rules do not change:
 
 - A body with no `oneOf` and no `anyOf` is not a union. A `$ref` to a marked model, an `allOf` of one marked model, and a marked object that admits `null` keep no operation. Put `x-public-client: true` on the operation.
-- A variant without the mark beside `null` is not a union. It keeps no operation, and it stays as written in an operation that another media type keeps. The same body without `null` is a union with no marked variant, and the run drops that media type. To make the run drop the body with `null` too, write the `null` in a `type` list (`type: [object, "null"]` beside the keyword), or write `type: object` with `nullable: true` in OAS 3.0.
+- Without the mark on the variant, the parser types the body as before. For a `$ref` variant, and for an inline object under `anyOf`, that type is the model under a wrapper, which is not a union. It keeps no operation, and it stays as written in an operation that another media type keeps. The same body without `null` is a union with no marked variant, and the run drops that media type. To make the run drop the body with `null` too, write the `null` in a `type` list (`type: [object, "null"]` beside the keyword), or write `type: object` with `nullable: true` in OAS 3.0.
 - One variant that refers to a union component, or to an alias of one, is that component under a wrapper when the component carries no mark. The run keeps the marked variants of the component, as it does for a body that refers to the component. With the mark on the component itself, the body is a union with that component as its one variant, and the component stays as written.
 
 ### An alias of a union component
