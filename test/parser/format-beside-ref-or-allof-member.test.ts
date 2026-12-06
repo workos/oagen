@@ -700,7 +700,9 @@ describe('#745 formats that disagree', () => {
     `);
   });
 
-  it('takes a format through a chain of aliases alike, whatever the component is', async () => {
+  // This one test parses some thousand documents. It takes about 15 s on an
+  // idle machine, so the 20 s of the config leave no margin under load.
+  it('takes a format through a chain of aliases alike, whatever the component is', { timeout: 90_000 }, async () => {
     // A string, a type list and a model that admits a string, nullable or
     // not, each named through `Base` -> `Alias` -> `AliasAlias` -> the field,
     // with a format or none at each of the four places: the string takes the

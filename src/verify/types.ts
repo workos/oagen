@@ -1,5 +1,6 @@
 import type { Violation } from '../compat/types.js';
 import type { CompatDiffResult } from '../compat/differ.js';
+import type { CompatVerdict } from '../compat/policy.js';
 
 export interface VerifyDiagnostics {
   compatCheck?: {
@@ -29,7 +30,13 @@ export interface VerifyDiagnostics {
   };
 }
 
-export interface CompatCheckResult {
+/**
+ * The result of one compat check. `failing` and `approved` are what the fail
+ * policy of the check says about the changes of `diff`
+ * (`applyCompatFailPolicy`).
+ */
+export interface CompatCheckResult extends CompatVerdict {
+  /** No change fails the check: `failing` is empty. */
   passed: boolean;
   diff: CompatDiffResult;
   scopedToSpec: boolean;
