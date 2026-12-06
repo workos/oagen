@@ -691,7 +691,13 @@ export function validateSplitTargets(
   }
 }
 
-function configError(message: string): Error {
+/**
+ * The error of a check of the config: an `Error` with the name
+ * `ConfigError`, as `validateModelHints` throws. Each check of a hint that
+ * stops a run before the emitter runs throws this error
+ * (`validateSplitTargets`, `validateFieldHints`).
+ */
+export function configError(message: string): Error {
   const err = new Error(message);
   err.name = 'ConfigError';
   return err;

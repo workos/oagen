@@ -433,6 +433,45 @@ export default {
 
 `oagen generate --public-client` and the retry of `oagen verify --public-client` read `modelHints` in this way. `oagen resolve` does not read `modelHints`.
 
+## A `fieldHints` entry for a copy
+
+The parser applies `fieldHints` before the narrow step makes a copy. Thus a copy has the domain names of the model that it copies. With `--public-client`, a key of `fieldHints` can also name a copy that the run makes, and the copy then gets the domain names of its own key:
+
+```ts
+export default {
+  publicClientOmitFields: ["client_secret"],
+  fieldHints: {
+    CodeGrant: { grant_type: "grantType" },
+    CodeGrantPublicClient: { grant_type: "kind" },
+  },
+};
+```
+
+Take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies). A response reads `CodeGrant`, so the request bodies send the copy `CodeGrantPublicClient`, which has no `client_secret`. The emitter gets `grant_type` with `domainName: "grantType"` on `CodeGrant`, and with `domainName: "kind"` on `CodeGrantPublicClient`.
+
+- A copy with no key of its own has the names of the model that it copies. With only the entry for `CodeGrant`, the two models have `grantType`.
+- An entry gives a name to one model. The key of a copy does not change the model that it copies, and it does not change a second copy of that model.
+- A key that names no model of the document and no copy of the run stops the run: `ConfigError: fieldHints: unknown model "CodeGrantPublicClient"`. The name of a copy that the run does not make is such a key. For example, the run makes `CodeGrantPublicClient` only with `publicClientOmitFields`, and a full run makes no copy.
+- A name below a key must be the wire name of a field of that model. A copy does not have the fields of `publicClientOmitFields`. Thus `CodeGrantPublicClient: { client_secret: "secret" }` stops the run, and the message gives the fields of the copy. The same entry for `CodeGrant` is valid.
+- A key for a model that the surface drops is valid, as in a full run. So is an entry for a field that the run removes from a model in place.
+
+A full run and a public-client run thus cannot share a `fieldHints` entry for a copy. Give each run its own config file, or give the entry to the public-client run only, as for [a `modelHints` entry](#a-modelhints-entry-for-a-copy). See [The check of `fieldHints`](../cli.md#the-check-of-fieldhints) for the rule of a full run.
+
+A new domain name can end a base relation, for a copy as for a model of the document. A field that the SDK shows with another name than the base does is another field (`Model.bases`). For example, each variant of `Grant` is an `allOf` of `BaseGrant` and its own fields, and `BaseGrant` has `client_secret` and `grant_type`. The run then makes `BaseGrantPublicClient`. `CodeGrantPublicClient` extends it, and takes `grant_type` from it.
+
+| The entries                                                          | `CodeGrantPublicClient`                                                   |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `CodeGrantPublicClient: { code: "authCode" }`: a field of its own    | Keeps the base. `code` has the name `authCode`.                           |
+| `CodeGrantPublicClient: { grant_type: "kind" }`: a field of the base | Drops the base. `grant_type` is a field of its own, with the name `kind`. |
+| `BaseGrantPublicClient: { grant_type: "kind" }`: the base only       | Drops the base. `grant_type` is a field of its own, with no domain name.  |
+| The two entries for `grant_type`, with one name                      | Keeps the base. The two fields have the name `kind`.                      |
+
+The parser gives a model of the document the same result for the same entries. In the third row, no model extends `BaseGrantPublicClient` after the run, so the SDK does not hold it when each copy that extended it dropped it.
+
+One case differs from the parser: a base that is a union (a `oneOf` component). The run drops such a base when a field of one of its variants has another domain name than the field of the model. The parser can keep the base when a second variant has the same name. A base that the run drops costs an emitter nothing: the model has each field itself.
+
+`oagen generate --public-client` and the retry of `oagen verify --public-client` read `fieldHints` in this way. `oagen resolve` shows no domain name: it does not read the key of a copy, and it does not check the entries.
+
 ## The `targetVariant` of a `split` wrapper
 
 `oagen generate`, `oagen resolve` and the retry of `oagen verify` stop on a `split` wrapper whose `targetVariant` names no variant of the request body of its operation. See [The `targetVariant` of a `split` wrapper](../cli.md#the-targetvariant-of-a-split-wrapper) for the rule of a full run. With `--public-client`, the check reads the variants of the full document for each operation. It also reads the variants of the surface, for an operation where the run keeps each wrapper as written.

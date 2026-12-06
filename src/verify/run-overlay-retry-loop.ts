@@ -16,6 +16,7 @@ import { getExtractor } from '../compat/extractor-registry.js';
 import type { ApiSurface } from '../compat/types.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
+import type { FieldHints, FieldHintTargets } from '../ir/field-hints.js';
 import { getEmitter } from '../engine/registry.js';
 import { generate } from '../engine/orchestrator.js';
 import { prepareGeneration } from '../engine/prepare-generation.js';
@@ -173,6 +174,15 @@ export async function runOverlayRetryLoop(opts: {
   mountRules?: Record<string, string>;
   operationNaming?: OperationNaming;
   modelHints?: Record<string, string>;
+  /**
+   * The `fieldHints` of the config and the record that the parser gave for
+   * them (`ParseOptions.onFieldHintTargets`). The retry gives `generate` the
+   * two, as `oagen generate` does. Thus the retry stops on an entry that
+   * names no field before it deletes a file, and a copy of a public-client
+   * SDK gets the domain names of its own key again.
+   */
+  fieldHints?: FieldHints;
+  fieldHintTargets?: FieldHintTargets;
   emitterOptions?: Record<string, unknown>;
   /** Regenerate the public-client surface, as `generate --public-client` wrote it. */
   publicClient?: boolean;
@@ -293,6 +303,8 @@ export async function runOverlayRetryLoop(opts: {
       mountRules: opts.mountRules,
       operationNaming: opts.operationNaming,
       modelHints: opts.modelHints,
+      fieldHints: opts.fieldHints,
+      fieldHintTargets: opts.fieldHintTargets,
       emitterOptions: opts.emitterOptions,
       publicClient: opts.publicClient,
       publicClientOmitFields: opts.publicClientOmitFields,
@@ -300,7 +312,8 @@ export async function runOverlayRetryLoop(opts: {
 
     // Check before the delete. `prepareGeneration` holds each step of
     // `generate` that comes before the emitter: it narrows a public-client
-    // spec, checks `modelHints` and compares the mode with the manifest.
+    // spec, checks `modelHints`, `fieldHints` and the `split` wrappers of
+    // `operationHints`, and compares the mode with the manifest.
     // `generate` calls the same function, so a check it gets later applies
     // here with no second edit. If a check stops, no file is deleted. Before,
     // the SDK was gone when `generate` read the config.

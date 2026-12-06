@@ -1,5 +1,6 @@
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming } from '../ir/operation-hints.js';
+import type { FieldHints, FieldHintTargets } from '../ir/field-hints.js';
 import type { Emitter, GeneratedFile } from './types.js';
 import type { ApiSurface, OverlayLookup } from '../compat/types.js';
 import { writeFiles } from './writer.js';
@@ -42,6 +43,16 @@ export async function generate(
     mountRules?: Record<string, string>;
     operationNaming?: OperationNaming;
     modelHints?: Record<string, string>;
+    /**
+     * The `fieldHints` that `parseSpec` got for `fullSpec`. `generate` stops
+     * on an entry that names no model, or no field of its model
+     * (`validateFieldHints`). In a public-client run, a key with the name of
+     * a copy gives the copy domain names of its own
+     * (`applyFieldHintsToCopies`).
+     */
+    fieldHints?: FieldHints;
+    /** The record of `ParseOptions.onFieldHintTargets` for `fieldHints`. See `validateFieldHints`. */
+    fieldHintTargets?: FieldHintTargets;
     emitterOptions?: Record<string, unknown>;
     /** When true, skip deletion of files recorded in the previous manifest but not in the current emission. */
     noPrune?: boolean;

@@ -5,6 +5,7 @@ import { emittedSpecOf } from '../engine/prepare-generation.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
+import type { FieldHintTargets } from '../ir/field-hints.js';
 import type { ApiSurface } from '../compat/types.js';
 import type { CompatConfig, CompatFailLevel } from '../compat/config.js';
 import { severityMeetsThreshold } from '../compat/config.js';
@@ -60,6 +61,13 @@ interface ParsedSpec {
    * `--public-client`, the same call narrows them together with `emittedSpec`.
    */
   emittedHints: Record<string, OperationHint> | undefined;
+  /**
+   * The models that the parser read `fieldHints` for
+   * (`ParseOptions.onFieldHintTargets`). The retry gives `generate` this
+   * record with the `fieldHints` of the config, so that `generate` checks
+   * the entries as `oagen generate` does.
+   */
+  fieldHintTargets: FieldHintTargets | undefined;
 }
 
 function printCompatResult(result: ReturnType<typeof summarizeCompatCheck>, baseline: ApiSurface): void {
@@ -164,17 +172,24 @@ export async function verifyCommand(opts: {
   // holds only the ones that the engine gives the emitter. The compat scope
   // and the staleness check read those types only (`compatScopeSpec`).
   const parseAsGenerate = async (path: string): Promise<ParsedSpec> => {
+    let fieldHintTargets: FieldHintTargets | undefined;
     const ir = await parseSpec(path, {
       operationIdTransform,
       schemaNameTransform,
       transformSpec,
       fieldHints,
+      onFieldHintTargets: (targets) => {
+        fieldHintTargets = targets;
+      },
       operationHints,
       collapseErrorBodies,
     });
     const fullSpec = docUrl ? expandDocUrls(ir, docUrl) : ir;
+    // A copy of the surface has the domain names of its own `fieldHints`
+    // key, as in the SDK that `generate --public-client` wrote.
     const emitted = emittedSpecOf(fullSpec, {
       operationHints,
+      fieldHints,
       publicClient: opts.publicClient,
       publicClientOmitFields: opts.publicClientOmitFields,
     });
@@ -183,6 +198,7 @@ export async function verifyCommand(opts: {
       emittedSpec: emitted.spec,
       emittedHints: emitted.operationHints,
       scopeSpec: compatScopeSpec(emitted.spec, { publicClient: opts.publicClient }),
+      fieldHintTargets,
     };
   };
   // `--spec`, parsed once for every step that reads it.
@@ -247,6 +263,8 @@ export async function verifyCommand(opts: {
             mountRules,
             operationNaming,
             modelHints,
+            fieldHints,
+            fieldHintTargets: scoped.fieldHintTargets,
             emitterOptions,
             publicClient: opts.publicClient,
             publicClientOmitFields: opts.publicClientOmitFields,
