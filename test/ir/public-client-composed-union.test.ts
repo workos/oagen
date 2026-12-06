@@ -592,6 +592,21 @@ describe.each(VERSIONS)('#g33: the body of the surface is the body of the docume
     expect(isPublicClient(find(spec, target))).toBe(true);
   });
 
+  it('an alias of a union of inline variants that pin a property is a union through its own mapping', async () => {
+    // The parser gives this alias no base. It gives the alias a mapping, and a model for each variant.
+    const docOf = (u: Doc) =>
+      petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('W') }, schemas: { U: u, W: schemaRef('U') } });
+    const input = await parse(docOf(oneOf(pinned('pw', { password: STRING }), pinned('code', { code: STRING }, MARK))));
+    const byHand = await parse(docOf(oneOf(pinned('code', { code: STRING }, MARK))));
+    const alias = find(input, 'W');
+    expect(alias.bases).toBeUndefined();
+    expect(Object.keys(alias.discriminator?.mapping ?? {})).toEqual(['pw', 'code']);
+    const { spec } = narrow(input);
+    expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: W`]);
+    expect(Object.keys(find(spec, 'W').discriminator?.mapping ?? {})).toEqual(['code']);
+    expect(find(spec, 'W')).toEqual(find(byHand, 'W'));
+  });
+
   it('a component that extends the model keeps a property with the name of a property of the variant that left', async () => {
     // `Cat` declares `indoor`, and `W` declares it too. `Composed` has the mapping, so no model has a field of a variant.
     const docOf = (u: Doc) =>
@@ -808,6 +823,15 @@ describe.each(VERSIONS)('#g33: a model that the IR does not link to its variants
         "now: W {password, client_id, code} mapping {dog: Dog}",
       ]
     `);
+    // The marks of the other union do not count: the IR does not name its variants.
+    const unmarked = {
+      NoMark: object({ token: STRING }),
+      W: { allOf: [oneOf('Password', 'NoMark'), oneOf('Dog', 'Cat')] },
+    };
+    const other = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('W') }, schemas: unmarked }));
+    const { spec } = narrow(other);
+    expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: W`]);
+    expect(modelLine(find(spec, 'W'))).toBe('W {password, client_id, token} mapping {dog: Dog}');
   });
 });
 
