@@ -47,6 +47,7 @@ import {
 } from '../utils/media-type.js';
 import { pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
 import type { RequestBodyEncoding } from '../ir/media-type.js';
+import { isPublicClient } from '../ir/public-client.js';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
   TEXT_RESPONSE_MEDIA_TYPES,
@@ -79,6 +80,7 @@ import {
   isInlineObjectSchema,
   isNullSchema,
   nonObjectVariantContexts,
+  nullableUnionBranch,
   isDeclaredProperty,
   fieldSettings,
   pinnedDeclarationAdmitsNull,
@@ -915,6 +917,12 @@ export function extractOperations(
   /** How a name two operations' bodies both mint is numbered (`BodyNameSettling`). */
   bodyNames?: BodyNameSettling,
 ): OperationExtractionResult {
+  // The component models that carry `x-public-client: true`, for the type of
+  // a request body that is one variant beside `null` (`markedVariantWithoutNull`).
+  if (componentSchemas) {
+    const marked = (componentModels ?? []).filter((model) => isPublicClient(model)).map((model) => model.name);
+    markedComponentModels.set(componentSchemas, new Set(marked));
+  }
   if (!paths) {
     return { services: [], inlineModels: [], inlineModelBundles: [], componentSites: new Set(), declaredCallbacks: [] };
   }
@@ -5331,6 +5339,14 @@ function typePickedRequestBody(
  * A `oneOf` that mixes consts with any other variant — a `$ref`, an
  * object, a bare `type: 'string'`, a number const — is a union, here as
  * everywhere.
+ *
+ * One nullable wrapper is not typed as a field of the same schema is: a
+ * `oneOf` or an `anyOf` of one variant beside `null`, when the model of
+ * that variant carries `x-public-client: true`. Such a body is the union of
+ * that one variant under a nullable wrapper (`markedVariantWithoutNull`):
+ * `oneOf: [{ $ref: Dog }, { type: 'null' }]` is `nullable<union[Dog]>`, as
+ * `oneOf: [{ $ref: Dog }]` is `union[Dog]`. Without the mark on `Dog`, the
+ * body is `nullable<Dog>`, as before.
  */
 function typeRequestBodySchema(
   declared: SchemaObject,
@@ -5471,6 +5487,27 @@ function typeRequestBodySchema(
   // enum and no member text, while `anyOf` and the webhook payload were
   // the enum).
   const constUnion = inlineEnumSpelling(unwrapNullableSchema(schema))?.spelling === 'const-union';
+
+  // One variant beside `null` stops the collapse of the wrapper when its
+  // model carries `x-public-client: true` (`markedVariantWithoutNull`). The
+  // body is then the body of the same schema without the `null`, under a
+  // nullable wrapper: a union of one variant, and the model of the variant
+  // has its mark. So `null` is not a variant, for `oneOf` and for `anyOf`.
+  // A wrapper around a variant without the mark is typed as before.
+  const withoutNull = reference
+    ? undefined
+    : markedVariantWithoutNull(schema, contextName, fromOperationId, componentSchemas, reserved);
+  if (withoutNull) {
+    const body = typeRequestBodySchema(
+      withoutNull,
+      contextName,
+      fromOperationId,
+      inlineModels,
+      componentSchemas,
+      reserved,
+    );
+    return body.kind === 'nullable' ? body : { kind: 'nullable', inner: body };
+  }
 
   // If the request body is a oneOf, extract each variant as an inline model
   // and build a union type pointing to them by name.
@@ -5621,6 +5658,94 @@ function typeRequestBodySchema(
   );
   return schemaToTypeRef(schema, contextName, undefined, undefined, reserved);
 }
+
+/**
+ * The schema of a request body without its `null`, when the body is a
+ * `oneOf` or an `anyOf` of one variant beside `null`, and the model of that
+ * variant carries `x-public-client: true`. The result is `undefined` for
+ * each other schema.
+ *
+ * The parser reads a nullable wrapper around one variant as that variant
+ * under a nullable wrapper: `oneOf: [{ $ref: Dog }, { type: 'null' }]` is
+ * `nullable<Dog>`, which is no union. The public-client surface
+ * (`toPublicClientSurface`) reads the IR only. It keeps an operation
+ * through the variant models of a union body that carry the mark, and
+ * `nullable<Dog>` has no variant. So a variant with the mark stops the
+ * collapse. `typeRequestBodySchema` types the result of this function and
+ * adds the wrapper, and the body is `nullable<union[Dog]>`: the body of the
+ * same document without the `null` (`union[Dog]`), under a wrapper. A
+ * wrapper around a variant without the mark collapses as before. Thus a
+ * document with no mark gives the IR that it gave before.
+ *
+ * `null` is a `null` variant (`isNullSchema`), or OAS 3.0 `nullable: true`
+ * with no `type` beside the union (`unionFlaggedNullable`). The result has
+ * neither. A `type` list with `null`, or `nullable: true` beside a `type`,
+ * stays in the result: the type builder reads that `null` first, and gives
+ * a union of one variant under a wrapper already.
+ *
+ * The function reads the mark from a rehearsal of the body without `null`
+ * (`rehearse`): from the model that is the one variant of that body. So
+ * the function and the union that `typeRequestBodySchema` builds cannot
+ * disagree. The model of an inline variant is the model that the rehearsal
+ * builds. The model of a `$ref` variant is the component model that
+ * `extractOperations` gets (`markedComponentModels`). The result is
+ * `undefined` when the body without `null` is not a union of one model:
+ * the variant is an array, a primitive, an enum, or a union.
+ *
+ * Two bodies are not a subject of this function, because
+ * `typeRequestBodySchema` builds their union already, with a mark or
+ * without one: a `oneOf` around one inline object, of which the model has
+ * the `deprecated` flag and the limits of the wrapper
+ * (`collapsedNullableBranch`), and a `oneOf` with an `allOf` beside it. A
+ * body with the two keywords, or with an `allOf` that types it, is no
+ * wrapper (`nullableUnionBranch`).
+ */
+function markedVariantWithoutNull(
+  schema: SchemaObject,
+  contextName: string,
+  fromOperationId: boolean,
+  componentSchemas: Record<string, SchemaObject> | undefined,
+  reserved: ReadonlySet<string> | undefined,
+): SchemaObject | undefined {
+  if ((schema.oneOf === undefined) === (schema.anyOf === undefined)) return undefined;
+  if (nullableUnionBranch(schema) === undefined) return undefined;
+  if (
+    schema.oneOf !== undefined &&
+    (schema.allOf !== undefined || isInlineObjectSchema(collapsedNullableBranch(schema)))
+  )
+    return undefined;
+  const keyword = schema.oneOf !== undefined ? 'oneOf' : 'anyOf';
+  const { nullable: _flag, ...unflagged } = schema;
+  const withoutNull: SchemaObject = {
+    ...(unionFlaggedNullable(schema) ? unflagged : schema),
+    [keyword]: (schema[keyword] ?? []).filter((variant: SchemaObject) => !isNullSchema(variant)),
+  };
+  const models: Model[] = [];
+  const body = rehearse(() =>
+    typeRequestBodySchema(withoutNull, contextName, fromOperationId, models, componentSchemas, reserved),
+  );
+  const union = body.kind === 'nullable' ? body.inner : body;
+  const variant = union.kind === 'union' && union.variants.length === 1 ? union.variants[0] : undefined;
+  const model = variant?.kind === 'nullable' ? variant.inner : variant;
+  if (model?.kind !== 'model') return undefined;
+  const marked = isComponentModelRef(model)
+    ? componentSchemas !== undefined && markedComponentModels.get(componentSchemas)?.has(model.name) === true
+    : isPublicClient(models.find((built) => built.name === model.name));
+  return marked ? withoutNull : undefined;
+}
+
+/**
+ * The names of the component models that carry `x-public-client: true`,
+ * for each `components/schemas` map that `extractOperations` reads. The
+ * component models are not at hand where a request body is typed, and the
+ * schemas of the components are. So `extractOperations` records the names
+ * under that map, and `markedVariantWithoutNull` reads them. The mark is
+ * the mark of the model that the IR has under the name, as the
+ * public-client surface reads it (`isPublicClient`). Thus two keys that
+ * resolve to one name have the mark of the one model that the parser keeps,
+ * and another value of the key (`false`, a string) is not the mark.
+ */
+const markedComponentModels = new WeakMap<Record<string, SchemaObject>, ReadonlySet<string>>();
 
 /**
  * Fold a discriminated-union request body into the equivalent single object so
