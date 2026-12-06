@@ -358,8 +358,10 @@ components:
 With `publicClientOmitFields: ["client_secret"]`, the run needs a copy of `App` named `AppPublicClient`, and it stops:
 
 ```
-public-client: App is both request and response surface and would be copied as AppPublicClient, but an enum of that name already exists
+public-client: App is both request and response surface and would be copied as AppPublicClient, but an enum of that name already exists: the field public_client of App refers to it
 ```
+
+`AppPublicClient` is not a key of the document: the parser derived it from the model `App` and the property `public_client`. So the error also gives the first place of the document that refers to the type, and you find the schema there. The places of the models come first, then those of the operations, then those of the webhooks. For an inline enum of a parameter, the error gives the parameter and its operation. When no place refers to the type, the error ends with `already exists`.
 
 To continue, give another name to the type that has the name. `schemaNameTransform` in the config does that:
 
@@ -370,6 +372,37 @@ export default {
     name === "AppPublicClient" ? "AppClientKind" : name,
 };
 ```
+
+### A reference to a name that the document does not have
+
+The run also stops when a reference of the document uses the name that a copy needs, and the document has no model and no enum of that name. A discriminator mapping can be such a reference: it can name a schema that the document does not have.
+
+```yaml
+components:
+  schemas:
+    NewPet: # one operation sends it narrowed, and a response reads it
+      oneOf:
+        - $ref: "#/components/schemas/Dog" # x-public-client: true
+        - $ref: "#/components/schemas/Cat"
+      discriminator:
+        propertyName: kind
+        mapping:
+          dog: Dog
+          cat: Cat
+          ghost: NewPetPublicClient # the document has no such schema
+```
+
+The run needs the copy `NewPetPublicClient`, and it stops:
+
+```
+public-client: NewPet is sent with its public variants only by one operation and read with every variant by another reader, and would be copied as NewPetPublicClient, but the discriminator mapping of NewPet refers to that name, and no model and no enum of the document has it
+```
+
+Without the stop, the mapping reads the copy, and a second run over the result makes a copy of that copy (`NewPetPublicClientPublicClient`). To continue, correct the reference: give it the name of a schema that the document has, or remove it.
+
+The run reads each reference of the document: those of each model, of each operation and of each webhook. A reference of an operation that the surface drops stops the run too, as a type that only such an operation reads does. A reference with a name that no copy needs does not stop the run.
+
+A later run over a surface reads the references that the surface has (see [A run over a narrowed surface](#a-run-over-a-narrowed-surface)). An earlier run removes the references of each operation that it drops. Such a reference does not stop the later run.
 
 ## A run over a narrowed surface
 
