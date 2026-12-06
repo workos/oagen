@@ -2551,6 +2551,7 @@ describe('undiscriminated inline variants are named from their content', () => {
         model('KeyedCreateThingRequest'),
         model('CreateThingRequest4'),
       ],
+      compositionKind: 'oneOf',
     });
     const types = fieldTypesByModel(ir.models);
     expect(types['CreateThingRequest']).toEqual({ a: str });

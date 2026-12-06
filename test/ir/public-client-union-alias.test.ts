@@ -1272,6 +1272,30 @@ describe.each(VERSIONS)('#g04: the body groups and the query parameters of an al
     expectAsDirect(surface, narrow(await parse(direct(doc, { Alias: 'G' }))));
   });
 
+  it('the parser types the members of a body group of an alias body as it does for the component (#827)', async () => {
+    // `declaredBodyField` reads the alias by the variants of its component (`unionComponentOf`).
+    // Without that, each member of an alias body has the type `string`, with a warning.
+    const typed = { ...schemas, Hound: pet('hound', { breed: { type: 'integer' } }, MARK) };
+    const doc = petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Alias') }, operation: GROUPS, schemas: typed });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const input = await parseSpec(await writeDoc(doc));
+      const plainInput = await parseSpec(await writeDoc(direct(doc, { Alias: 'G' })));
+      expect(groupsOf(opAt(input))).toEqual(['pet.dog: breed: integer', 'pet.cat: indoor: boolean']);
+      expect(opAt(input).parameterGroups).toEqual(opAt(plainInput).parameterGroups);
+      const aboutGroups = warn.mock.calls
+        .flat()
+        .filter((line) => String(line).includes('x-mutually-exclusive-body-groups'));
+      expect(aboutGroups).toEqual([]);
+      // The surface keeps the member with the type of the variant that stays, as for the component.
+      const surface = narrow(input);
+      expect(groupsOf(opAt(surface.spec))).toEqual(['pet.dog: breed: integer']);
+      expectAsDirect(surface, narrow(plainInput));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('a variant that is an alias with the mark has the fields of each variant of its component', async () => {
     // Before: the run read the alias by its own fields, and it has none. The group then left.
     const asAlias = petsDoc({

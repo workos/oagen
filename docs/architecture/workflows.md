@@ -46,6 +46,7 @@ language-appropriate.
 3. If violations found, `patchOverlay()` adjusts the overlay
 4. Regenerate with the patched overlay, with the config settings `generate` reads
    (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `emitterOptions`,
+   `publicClientOmitFields` in a `--public-client` run,
    and the IR `docUrl` expanded), so the retry rewrites the SDK `generate` wrote
    rather than another one
 5. Repeat

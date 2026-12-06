@@ -943,9 +943,10 @@ describe('#808: every way the two senders can send the component', () => {
     `);
   });
 
-  it('strips the narrowed copy only, when the marked body reaches the component through a field', () => {
-    // `omitFields` reads the models that a body names, not the ones that a field reaches. So the
-    // marked operation needs no stripped copy of `Grant`, and the narrowed copy is the only copy.
+  it('gives the two copies since follow-up G01, when the marked body reaches the component through a field', () => {
+    // `omitFields` reads each model that a body reaches, a model behind a field included. So the
+    // marked operation needs the copy of `Grant` with every variant and without the field, and
+    // `Holder.grant` refers to it. Before G01, `Holder.grant` read `Grant` with `client_secret`.
     const models = withModels([model('Holder', [SECRET, field('grant', ref('Grant'))])]);
     const input = api([svc('Tokens', [createToken({ requestBody: ref('Holder') }), exchangeToken()])], models);
     const { spec } = narrow(input, undefined, OMIT);
@@ -957,10 +958,15 @@ describe('#808: every way the two senders can send the component', () => {
       'CodeGrant { client_secret, grant_type }',
       'CodeGrantPublicClient { grant_type }',
       'PasswordGrant { client_secret, grant_type }',
+      'PasswordGrantPublicClient { grant_type }',
       'Grant = PasswordGrant | CodeGrant [password: PasswordGrant, code: CodeGrant]',
+      'GrantPublicClientAllVariants = PasswordGrantPublicClient | CodeGrantPublicClient [password: PasswordGrantPublicClient, code: CodeGrantPublicClient]',
       'GrantPublicClient = CodeGrantPublicClient [code: CodeGrantPublicClient]',
       'Token { access_token }',
       'Holder { grant }',
+    ]);
+    expect(spec.models.find((m) => m.name === 'Holder')?.fields).toEqual([
+      field('grant', ref('GrantPublicClientAllVariants')),
     ]);
   });
 });

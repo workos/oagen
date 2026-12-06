@@ -101,7 +101,7 @@ Every generator method receives:
 
 - `namespace` — snake_case version of the SDK namespace
 - `namespacePascal` — PascalCase version
-- `spec` — the full IR (for cross-references)
+- `spec` — the IR of the run, with the models and the enums that the run writes and no other (for cross-references)
 - `outputDir` — target directory
 
 ## Stage 3: Write (`src/engine/writer.ts`)
