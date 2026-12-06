@@ -46,6 +46,18 @@ Both mechanisms cross-reference findings against the live SDK surface (`--api-su
 
 With `--public-client`, `verify` narrows each of the two specs to its public-client surface. Then it keeps only the models and the enums that a kept operation reaches: the types that `generate --public-client` gives the emitter. The two name sets come from those specs. Thus a type is stale when the public-client SDK of the old spec held it and the SDK of the new spec does not. An example is a model whose last public operation lost `x-public-client: true`. A type that only confidential operations reach in the two specs is not stale. See [`oagen verify`](../cli.md#oagen-verify).
 
+### The message of a stale symbol
+
+The two name sets can come from specs that hold less than the document, as for a public-client SDK. A stale symbol is then a symbol that the SDK lost, and the new document can still have it. `detectStaleSymbols` and `runStalenessCheck` take the new document as their last argument (`StalenessDocument`), and each message says which case it is:
+
+| The new document         | The run                                         | Message                                                                                |
+| ------------------------ | ----------------------------------------------- | -------------------------------------------------------------------------------------- |
+| does not have the symbol | each run                                        | `Interface "Owner" is no longer defined in the OpenAPI spec`                           |
+| has the symbol           | a public-client run (`publicClient: true`)      | `Interface "Owner" is in the OpenAPI spec, but it is not on the public-client surface` |
+| has the type             | a run that keeps each operation of the document | `Interface "Orphan" is in the OpenAPI spec, but no operation reads it`                 |
+
+The document is read as `generate` reads it without `--public-client`: the full spec, with the `operationHints`, the `mountRules` and the `operationNaming` of the config. In the second row, the symbol is a class, a method, a type or a field. In the third row, the new spec holds each operation of the document, so only a model or an enum can be absent. `oagen verify` gives the document in each run. Without `--public-client` its two specs are the documents themselves, so it prints the message of the first row only. A caller that gives no document gets the message of the first row for each stale symbol, as before. The document changes the `message` and the `candidate` of a violation. It does not change which symbols are stale.
+
 ## CLI Usage
 
 ```bash

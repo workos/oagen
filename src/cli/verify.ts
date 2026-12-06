@@ -15,6 +15,7 @@ import { runOverlayRetryLoop } from '../verify/run-overlay-retry-loop.js';
 import { runStalenessCheck } from '../verify/run-staleness-check.js';
 import { runSmokeCheck } from '../verify/run-smoke-check.js';
 import { summarizeCompatCheck, setRetryDiagnostics, writeDiagnostics } from '../verify/write-diagnostics.js';
+import { symbolCount } from '../verify/preserved-symbols.js';
 import type { CompatCheckResult, VerifyDiagnostics } from '../verify/types.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 
@@ -33,7 +34,8 @@ interface ParsedSpec {
    * this spec. It checks `modelHints` against the services of this spec, and
    * against its models and the copies of the surface (`hintableModels`). The
    * retry gives `generate` this spec, with the `operationHints` of the
-   * config.
+   * config. The staleness check gets it as the document, to tell a symbol
+   * that left the spec from a symbol that left only the SDK.
    */
   fullSpec: ApiSpec;
   /**
@@ -61,18 +63,23 @@ interface ParsedSpec {
   emittedHints: Record<string, OperationHint> | undefined;
 }
 
+/**
+ * The two lines that count the baseline symbols. One function counts each
+ * set (`symbolCount`): the whole baseline, the symbols in scope, and the
+ * symbols that the SDK preserves. Thus the count of the `compat:` line is
+ * the count in scope of the line before it. Without a scope, each baseline
+ * symbol is in scope.
+ */
 function printCompatResult(result: ReturnType<typeof summarizeCompatCheck>, baseline: ApiSurface): void {
   if (result.scopedToSpec) {
-    const totalBefore =
-      Object.keys(baseline.interfaces).length +
-      Object.keys(baseline.classes).length +
-      Object.keys(baseline.typeAliases).length +
-      Object.keys(baseline.enums).length;
-    console.log(`(scoped to spec: ${result.scopedSymbolCount}/${totalBefore} baseline symbols in scope)`);
+    console.log(`(scoped to spec: ${result.scopedSymbolCount}/${symbolCount(baseline)} baseline symbols in scope)`);
   }
 
+  // A percentage of no symbol says nothing, so the line has none.
   console.log(
-    `compat: ${result.preservationScore}% (${result.preservedSymbols}/${result.totalBaselineSymbols} symbols preserved)`,
+    result.totalBaselineSymbols === 0
+      ? 'compat: no baseline symbol in scope'
+      : `compat: ${result.preservationScore}% (${result.preservedSymbols}/${result.totalBaselineSymbols} symbols preserved)`,
   );
 }
 
@@ -388,8 +395,16 @@ export async function verifyCommand(opts: {
     // The two specs are read as the compat scope reads `--spec`. Under
     // `--public-client`, a type is stale when the SDK of the old surface held
     // it and the SDK of the new surface does not hold it.
+    // The scope can hold less than the document. The check thus gets the
+    // document too, read as `generate` reads it without `--public-client`:
+    // the full spec and the hints of the config. The message of a stale
+    // symbol then says if the symbol left the spec, or only the SDK.
     const oldScopeSpec = (await parseAsGenerate(oldSpec)).scopeSpec;
-    const stalenessResult = runStalenessCheck(baseline, oldScopeSpec, parsed.scopeSpec, lang, resolution, overlay);
+    const stalenessResult = runStalenessCheck(baseline, oldScopeSpec, parsed.scopeSpec, lang, resolution, overlay, {
+      spec: parsed.fullSpec,
+      resolution: { operationHints, mountRules, operationNaming },
+      publicClient: opts.publicClient,
+    });
 
     if (stalenessResult.violations.length > 0) {
       console.log(`Found ${stalenessResult.violations.length} stale symbol(s):`);
