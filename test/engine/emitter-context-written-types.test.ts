@@ -784,10 +784,13 @@ describe('the emitter context holds the types that the run writes (follow-up of 
         expect([...placed.keys()].sort()).toEqual([...models].sort());
       });
 
-      it('does not hold the target of a split wrapper that is no variant of the body', async () => {
+      it('gets no split wrapper whose target is no variant of the body: the run stops before the emitter', async () => {
         // No operation reads `LooseGrant`. The wrapper names it, but the body
         // of the operation is `TokenRequest`. The engine writes no file for
-        // `LooseGrant`, as before, and the context does not hold it now.
+        // `LooseGrant`, so the context does not hold it. Before #835, the run
+        // passed, and a reader of the context found no model for the wrapper,
+        // as for a target with a typing error. The check of the `split`
+        // wrappers now stops the run before the emitter (`validateSplitTargets`).
         const doc = {
           ...head(openapi),
           paths: {
@@ -817,19 +820,13 @@ describe('the emitter context holds the types that the run writes (follow-up of 
         const spec = await parse(doc, operationHints);
 
         for (const options of [{ publicClient: true, publicClientOmitFields: ['client_secret'] }, {}]) {
-          const got = await run(spec, { ...options, operationHints });
-          expect(got.models).toEqual(['TokenRequest', 'Token']);
-          expect(specsOf(got)).toEqual(
-            eachSpec({ models: ['TokenRequest', 'Token'], enums: [], services: ['Tokens'] }),
+          await expect(run(spec, { ...options, operationHints })).rejects.toThrow(
+            'operationHints: unknown targetVariant "LooseGrant" for the split wrapper "create_with_code" of "POST /token". ' +
+              'A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ' +
+              'The request body of "POST /token" has the variants: TokenRequest.',
           );
-          const [wrapper] = got.ctx.resolvedOperations![0].wrappers!;
-          expect(wrapper.targetVariant).toBe('LooseGrant');
-          // A reader of the context finds no model for the wrapper, as for a
-          // target with a typing error. Before, the snippet helper read the
-          // fields of `LooseGrant`, with `client_secret` in a public-client run.
-          expect(() => collectWrapperArgs(wrapper, got.ctx, createExampleBuilder(got.ctx.spec))).toThrow(
-            'Snippet wrapper "create_with_code" targets unknown model "LooseGrant".',
-          );
+          // No method of the emitter got a context.
+          expect(given.contexts).toEqual([]);
         }
         // A wrapper whose target is a variant of the body finds its model.
         const variants = await parse(copiesDoc(openapi), copiesHints);
