@@ -144,7 +144,8 @@ One approval covers one change. For a removed type, `verify` reports one `symbol
 A setting that is not valid stops `verify` with exit code 1, before the first compat check:
 
 - a threshold that is not one of the three: `error: --compat-fail-on: unknown fail level "bogus". The levels are "none", "breaking", "soft-risk".` `verify` checks `compat.failOn` too when the flag gives the threshold;
-- an approval that the validation rejects: `ConfigError: compat.allow[0]: Approval must include a reason`. See [Matching Rules](compatibility-policy.md#matching-rules).
+- a key that the `compat` section does not have: `ConfigError: compat: unknown key "failon". The keys are "failOn", "reportPath", "explain", "baselinePath", "languagePolicy", "allow".` Without the check, the key is not read, and the threshold is `breaking`;
+- an approval that the validation rejects, or that the matcher cannot read as it is written: `ConfigError: compat.allow[0]: Approval must include a reason`. See [Matching Rules](compatibility-policy.md#matching-rules).
 
 `verify` writes the report of `--compat-report` and prints the explanation of `--compat-explain` for a step that passes and for a step that fails.
 

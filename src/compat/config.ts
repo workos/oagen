@@ -130,7 +130,9 @@ export interface CompatConfig {
   /**
    * Intentional break approvals. A change that an approval matches does not
    * fail `oagen verify`, and its retry does not patch that change. An
-   * approval that is not valid stops `verify` (`resolveCompatFailPolicy`).
+   * approval that is not valid stops `verify`, and so does a key or a value
+   * that the matcher cannot read as it is written
+   * (`resolveCompatFailPolicy`).
    */
   allow?: CompatApproval[];
 }

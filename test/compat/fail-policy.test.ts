@@ -208,6 +208,36 @@ describe('#G12 resolveCompatFailPolicy', () => {
         'compat.allow[4]: Approval "match" must be an object',
     },
     {
+      // The matcher reads these values as absent: the approval then matches
+      // each change of the symbol and the category.
+      name: 'a match value that is not a string with text',
+      allow: [
+        { ...approval('Pet'), match: { parameter: false } },
+        { ...approval('Pet'), match: { oldName: null } },
+        { ...approval('Pet'), match: { parameter: '', member: 0, newName: ['id'] } },
+      ],
+      message:
+        'compat.allow[0]: Approval "match.parameter" must be a string that is not empty\n' +
+        'compat.allow[1]: Approval "match.oldName" must be a string that is not empty\n' +
+        'compat.allow[2]: Approval "match.parameter" must be a string that is not empty\n' +
+        'compat.allow[2]: Approval "match.member" must be a string that is not empty\n' +
+        'compat.allow[2]: Approval "match.newName" must be a string that is not empty',
+    },
+    {
+      // The matcher does not read these keys: the approval is not narrow.
+      name: 'a key with another spelling',
+      allow: [
+        { ...approval('Pet'), appliesto: ['go'] },
+        { ...approval('Pet'), aproved: false, matches: { parameter: 'id' } },
+        { ...approval('Pet'), match: { paramter: 'id', parameter: 'id' } },
+      ],
+      message:
+        'compat.allow[0]: Approval has the unknown key "appliesto"\n' +
+        'compat.allow[1]: Approval has the unknown key "aproved"\n' +
+        'compat.allow[1]: Approval has the unknown key "matches"\n' +
+        'compat.allow[2]: Approval "match" has the unknown key "paramter"',
+    },
+    {
       name: 'entries that are not objects',
       allow: ['Pet', null, [approval('Pet')]],
       message:
@@ -233,10 +263,40 @@ describe('#G12 resolveCompatFailPolicy', () => {
     });
   });
 
-  it('checks the flag, then the level of the config, then the approvals', () => {
+  // Before: the key was not read, and the level was `breaking`.
+  it('stops on a key that the compat section does not have', () => {
+    const config = { failon: 'soft-risk', alow: [] } as unknown as CompatConfig;
+    expect(stopOf(() => resolveCompatFailPolicy({ config }))).toEqual({
+      name: 'ConfigError',
+      message:
+        'compat: unknown key "failon", "alow". The keys are "failOn", "reportPath", "explain", "baselinePath", "languagePolicy", "allow".',
+    });
+    // Each key of the section is known, also the keys that this function does not read.
+    const all: CompatConfig = {
+      failOn: 'none',
+      reportPath: 'report.json',
+      explain: true,
+      baselinePath: 'baseline.json',
+      languagePolicy: { node: { arityIsPublicApi: true } },
+      allow: [],
+    };
+    expect(resolveCompatFailPolicy({ config: all })).toEqual({ failOn: 'none', allow: [] });
+  });
+
+  it.each<unknown>(['none', ['none'], 1, true])('stops on a compat section that is no object: %j', (config) => {
+    expect(stopOf(() => resolveCompatFailPolicy({ config: config as CompatConfig }))).toEqual({
+      name: 'ConfigError',
+      message: 'compat: not an object\nHint: Set compat to an object with the keys of CompatConfig.',
+    });
+  });
+
+  it('checks the flag, then the keys and the level of the config, then the approvals', () => {
     const config = { failOn: 'bogus', allow: [approval('*')] } as unknown as CompatConfig;
     const flag = { name: '--compat-fail-on', value: 'nope' };
     expect(stopOf(() => resolveCompatFailPolicy({ flag, config }))?.message).toContain('--compat-fail-on');
+    expect(
+      stopOf(() => resolveCompatFailPolicy({ config: { ...config, failon: 'none' } as CompatConfig }))?.message,
+    ).toContain('unknown key "failon"');
     expect(stopOf(() => resolveCompatFailPolicy({ config }))?.message).toContain('compat.failOn');
     expect(stopOf(() => resolveCompatFailPolicy({ config: { allow: config.allow } }))?.message).toContain(
       'compat.allow[0]',

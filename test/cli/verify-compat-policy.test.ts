@@ -633,6 +633,20 @@ describe('#G12 verify: the fail policy decides the exit code of the compat step'
           stop: 'ConfigError: compat.allow[0]: Approval must include a reason (exit 1)',
         },
         {
+          // Before: the key was not read, and the level was `breaking`.
+          name: 'a key of compat with another spelling',
+          settings: { config: { failon: 'none' } as CompatConfig },
+          stop: 'ConfigError: compat: unknown key "failon". The keys are "failOn", "reportPath", "explain", "baselinePath", "languagePolicy", "allow". (exit 1)',
+        },
+        {
+          // The matcher does not read this `match`, so the approval is not narrow.
+          name: 'an approval with a match that the matcher does not read',
+          settings: {
+            config: { allow: [approve('Pet', 'symbol_removed', { match: { parameter: '' } }), ...APPROVE_PET] },
+          },
+          stop: 'ConfigError: compat.allow[0]: Approval "match.parameter" must be a string that is not empty (exit 1)',
+        },
+        {
           name: 'an approval with a wildcard',
           settings: { config: { failOn: 'none', allow: [approve('*', 'symbol_removed')] } },
           stop: 'ConfigError: compat.allow[0]: Approval symbol "*" is too broad — must target a specific symbol (exit 1)',

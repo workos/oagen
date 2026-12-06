@@ -148,7 +148,15 @@ Approvals must be narrow:
 - Empty reason
 - Missing symbol or category
 
-`oagen verify` validates each approval before its first compat check. An approval of the second list stops the run with exit code 1, and the error names the entry: `ConfigError: compat.allow[0]: Approval must include a reason`. A key with a wrong type stops the run too, for example `approved: 'false'` or `appliesTo: 'node'`.
+`oagen verify` validates each approval before its first compat check. An approval of the second list stops the run with exit code 1, and the error names the entry: `ConfigError: compat.allow[0]: Approval must include a reason`.
+
+An approval that the matcher cannot read as it is written stops the run too. The matcher reads a key only with its name and its type, so each of these approvals matches more changes than the config says:
+
+- a key with a wrong type: `approved: 'false'`, `appliesTo: 'node'`;
+- a key that the schema does not have: `appliesto: ['php']`, `match: { paramter: 'id' }`;
+- a `match` value that is not a string with text: `match: { parameter: false }`, `match: { oldName: '' }`.
+
+`verify` does not read `allowedReleaseLevel` and `expiresAfterVersion`. An approval applies until the config removes it or sets `approved: false`.
 
 One approval covers one change. The removal of a type gives one `symbol_removed` change for the type and one for each of its members (`Pet`, `Pet.id`), and each of them needs an approval.
 
