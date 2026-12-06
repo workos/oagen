@@ -212,7 +212,13 @@ describe.each(VERSIONS)('#f10: the documents of the follow-up, OpenAPI %s', (ope
     expect(opOf(surface.spec).requestBodyContents).toEqual([
       {
         contentType: FORM_TYPE,
-        type: { kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] },
+        // The union has the two keys of a `oneOf` body (follow-up G22).
+        type: {
+          kind: 'union',
+          variants: [{ kind: 'model', name: 'Dog' }],
+          compositionKind: 'oneOf',
+          discriminator: { property: 'kind', mapping: { dog: 'Dog' } },
+        },
         description: 'A dog or a bird.',
       },
     ]);

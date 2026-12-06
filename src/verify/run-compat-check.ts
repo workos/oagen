@@ -9,8 +9,8 @@ import {
 } from '../compat/differ.js';
 import { apiSurfaceToSnapshot } from '../compat/ir.js';
 import type { LanguageId } from '../compat/ir.js';
-import { getDefaultPolicy, mergePolicy } from '../compat/policy.js';
-import type { CompatPolicyHints } from '../compat/policy.js';
+import { applyCompatFailPolicy, getDefaultPolicy, mergePolicy, resolveCompatFailPolicy } from '../compat/policy.js';
+import type { CompatFailPolicy, CompatPolicyHints } from '../compat/policy.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationResolution } from '../ir/operation-hints.js';
 import type { ApiSurface, LanguageHints, OverlayLookup } from '../compat/types.js';
@@ -82,14 +82,14 @@ export function overlaySpec(emittedSpec: ApiSpec, mode: SdkMode): ApiSpec {
  * name to the models of `overlaySpec` only. Three rules keep a name of the
  * baseline with the model that it belongs to.
  *
- * Each model gets a name of its own (`distinctModelNames`). A copy and the
- * model that it copies have almost the same fields, and a baseline can hold
- * one type for the two: the surface of the full SDK holds `Grant` only.
- * Without the rule, the copy `GrantPublicClient` and the model `Grant` can
- * get the name `Grant`. An emitter then writes the two below one name, and
- * the request body of the public-client SDK gets the variants and the
- * fields that the narrow step removed. With the rule, `Grant` keeps its
- * name and the copy keeps `GrantPublicClient`.
+ * Each model gets a name of its own, as in each run (`buildOverlayLookup`).
+ * A copy and the model that it copies have almost the same fields, and a
+ * baseline can hold one type for the two: the surface of the full SDK holds
+ * `Grant` only. Without the rule, the copy `GrantPublicClient` and the
+ * model `Grant` can get the name `Grant`. An emitter then writes the two
+ * below one name, and the request body of the public-client SDK gets the
+ * variants and the fields that the narrow step removed. With the rule,
+ * `Grant` keeps its name and the copy keeps `GrantPublicClient`.
  *
  * A model that the SDK does not hold gets no entry, and it keeps its
  * baseline type from the other models (`written`). The surface holds each
@@ -99,18 +99,20 @@ export function overlaySpec(emittedSpec: ApiSpec, mode: SdkMode): ApiSpec {
  * If only the models of the SDK took part, a model of the SDK with the same
  * fields took that type: `User` got the name `AdminUserResponse`. With the
  * rule, a model that the two specs hold unchanged has the entry that the
- * full spec gives it.
+ * full spec gives it. One case is different: the model gets a type with
+ * the name of a model that the SDK does not hold. A full run writes that
+ * second model, so the first model keeps its own name there.
  *
  * A model that keeps a field of `publicClientOmitFields` does not get, by
  * its fields, a baseline type without that field (`omittedFields`). Such a
  * type is the type of a request body of the existing public-client SDK:
  * `CodeGrantOptions { client_id, code }`. `CodeGrant`, which a response
- * reads, keeps `client_secret` and is before its copy in the spec. Without
- * the rule it takes `CodeGrantOptions`, and the type of the existing SDK
- * gets `client_secret` back. With the rule, the copy takes it.
+ * reads, keeps `client_secret`. Without the rule it takes
+ * `CodeGrantOptions` when its copy has another type, and the type of the
+ * existing SDK gets `client_secret` back. With the rule, only a model
+ * without the field takes it.
  *
- * Without `publicClient`, the call is the call of before: the overlay reads
- * `emittedSpec`, with no option.
+ * Without `publicClient`, the overlay reads `emittedSpec`, with no option.
  */
 export function buildSdkOverlay(
   baseline: ApiSurface,
@@ -121,7 +123,6 @@ export function buildSdkOverlay(
 ): OverlayLookup {
   if (!mode.publicClient || !emittedSpec) return buildOverlayLookup(baseline, manifest, emittedSpec, hints);
   return buildOverlayLookup(baseline, manifest, emittedSpec, hints, {
-    distinctModelNames: true,
     written: overlaySpec(emittedSpec, mode),
     omittedFields: mode.publicClientOmitFields ?? [],
   });
@@ -170,6 +171,11 @@ export function compatScopeSpec(emittedSpec: ApiSpec, mode: { publicClient?: boo
  * Each model and each enum of `spec` is in scope. Thus `spec` must hold the
  * types of the SDK and no other. For a public-client SDK, give the spec
  * that `compatScopeSpec` makes from the surface.
+ *
+ * `failPolicy` says which changes fail the check (`applyCompatFailPolicy`):
+ * the result is `passed` when no change is at the fail level without an
+ * approval. Without `failPolicy`, each breaking change fails the check, as
+ * before.
  */
 export async function runCompatCheck(
   baseline: ApiSurface,
@@ -179,6 +185,7 @@ export async function runCompatCheck(
   policyOverrides?: Partial<CompatPolicyHints>,
   resolution?: OperationResolution,
   overlay?: Pick<OverlayLookup, 'methodByOperation'>,
+  failPolicy: CompatFailPolicy = resolveCompatFailPolicy(),
 ): Promise<CompatCheckResult> {
   const extractor = getExtractor(lang);
   const candidate = await extractor.extract(outputDir);
@@ -216,7 +223,7 @@ export async function runCompatCheck(
     policy,
     scopedToSpec ? { unscopedBaseline: apiSurfaceToSnapshot(baseline) } : undefined,
   );
-  const passed = diff.changes.every((c) => c.severity !== 'breaking');
+  const verdict = applyCompatFailPolicy(diff.changes, failPolicy, lang);
 
-  return { passed, diff, scopedToSpec, scopedSymbolCount };
+  return { passed: verdict.failing.length === 0, ...verdict, diff, scopedToSpec, scopedSymbolCount };
 }

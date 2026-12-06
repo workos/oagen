@@ -146,7 +146,9 @@ const createHolder = (): Operation =>
  * - `a deeper reference`: `Dog` has a field of type `NewPet`, so the run
  *   also needs `DogPublicClient` without `omitFields`, and
  *   `DogPublicClientAllVariants` with it.
- * - `a marked sender only`: no copy. With `omitFields`: `HolderPublicClient`.
+ * - `a marked sender only`: no copy. With `omitFields`: `HolderPublicClient`,
+ *   and a copy of each model that `Holder` reaches through its field `pet`
+ *   (#831): `NewPetPublicClient`, `DogPublicClient` and `CatPublicClient`.
  * - `a narrowed sender only`: no copy at all.
  */
 const SHAPES: [string, () => ApiSpec][] = [
@@ -652,8 +654,8 @@ describe('#g07: a reference uses the name of a copy, and no type of the document
           "surfaces": 480,
         },
         "a marked sender only": {
-          "stops": 33,
-          "surfaces": 671,
+          "stops": 128,
+          "surfaces": 576,
         },
         "a narrowed sender only": {
           "stops": 4,
@@ -711,6 +713,22 @@ describe('#g07: a reference uses the name of a copy, and no type of the document
     const end = `would be copied as DogPublicClient, ${onReference('a response of GET /ghost')}`;
     expect(stopOf(input)).toContain(end);
     expect(stopOf(reversed)).toContain(end);
+  });
+
+  it('stops on the document of #831, in which a field of one variant refers to the copy of the other variant', () => {
+    // `Cat` has a field of type `DogPublicClient`, and the document has no such model. `Dog` has
+    // a field of type `NewPet`, so the run needs the copy `DogPublicClient`. Before, the run made
+    // that copy, and the field of `Cat` then read it. With `omitFields` a second run made one more
+    // copy (#831, `Left as is`). Now the first run stops, so no later run gets such a surface.
+    const input = addField(SHAPES[1][1](), 'Cat', ref('DogPublicClient'));
+    const text =
+      'public-client: Dog reaches a component that one operation sends with its public variants only, and another reader reads Dog as written, and would be copied as DogPublicClient, but the field ghost of Cat refers to that name, and no model and no enum of the document has it';
+    for (const [, options] of OPTIONS) expect(stopOf(input, options)).toBe(text);
+    // The same field on a name that no copy has gives a surface, and a second run changes nothing.
+    for (const [, options] of OPTIONS) {
+      const surface = narrow(addField(SHAPES[1][1](), 'Cat', ref('Ghost')), options);
+      expect(names(surface.spec)).toContain('DogPublicClient');
+    }
   });
 
   it('does not change the input', () => {

@@ -44,6 +44,10 @@ export { COMPAT_SCHEMA_VERSION, isCompatibleSchemaVersion, validateSnapshot } fr
 export type { CompatPolicyHints } from './policy.js';
 export { getDefaultPolicy, mergePolicy, ALL_LANGUAGE_IDS } from './policy.js';
 
+// Fail policy
+export type { CompatFailPolicy, CompatVerdict } from './policy.js';
+export { COMPAT_FAIL_LEVELS, resolveCompatFailPolicy, applyCompatFailPolicy } from './policy.js';
+
 // Compat config types
 export type {
   CompatConfig,

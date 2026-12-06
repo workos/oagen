@@ -87,6 +87,70 @@ The verify command fails when unapproved changes meet or exceed the fail thresho
 
 Approved changes (matched by `compat.allow` in config) are excluded from the failure threshold.
 
+The threshold and the approvals are the fail policy of a run. The compat step of `verify` sets its exit code from this policy:
+
+- The threshold comes from `--compat-fail-on`. Without the flag, it comes from `compat.failOn` in `oagen.config.ts`. Without the two, it is `breaking`.
+- A change fails the run when its severity is at the threshold and no approval of `compat.allow` matches it.
+- When a change fails the run, the compat step stops `verify` with exit code 1. The smoke step does not run.
+- When no change fails the run, `verify` goes to the next step. A failure of the smoke step keeps its exit code (1 or 2).
+- `verify` reads the policy when the compat step runs (`--api-surface`). A run without that step does not read it.
+
+For example, the baseline types `Toy.id` as a `number`, and the SDK types it as a `string`. The examples show the lines of the compat step about the changes and the result. Without a compat setting, the run fails:
+
+```
+$ oagen verify --lang node --output ./sdk --spec openapi.yml --api-surface baseline.json
+  [field_type_changed] breaking: Toy.id — Type changed for "Toy.id" from "number" to "string"
+
+Compat violations found — fix the emitter and re-run `oagen verify`.
+$ echo $?
+1
+```
+
+With `--compat-fail-on none`, or with `compat: { failOn: 'none' }`, the same run passes the compat step:
+
+```
+  [field_type_changed] breaking: Toy.id — Type changed for "Toy.id" from "number" to "string"
+Fail threshold 'none': compat changes do not fail the run
+Compat: passed
+```
+
+With an approval, the run passes at each threshold:
+
+```ts
+compat: {
+  allow: [{ symbol: 'Toy.id', category: 'field_type_changed', reason: 'The id is a string in v2.' }],
+}
+```
+
+```
+  [field_type_changed] breaking: Toy.id — Type changed for "Toy.id" from "number" to "string" (approved)
+0 unapproved change(s) at or above 'breaking' threshold, 1 approved
+Compat: passed
+```
+
+With `--compat-fail-on soft-risk`, a soft-risk change fails the run:
+
+```
+  [parameter_renamed] soft-risk: Pets.list_pets — Parameter "max" renamed to "limit" on "Pets.list_pets"
+1 unapproved change(s) at or above 'soft-risk' threshold
+
+Compat violations found — fix the emitter and re-run `oagen verify`.
+```
+
+`verify` marks each approved change with `(approved)`. It prints the line about the threshold when the policy gives a result that the default policy does not give: a breaking change that does not fail the run, or a soft-risk change that fails it. Thus a run without a compat setting has no such line.
+
+One approval covers one change. For a removed type, `verify` reports one `symbol_removed` change for the type and one for each of its members (`Pet`, `Pet.id`). Each of them needs an approval.
+
+A setting that is not valid stops `verify` with exit code 1, before the first compat check:
+
+- a threshold that is not one of the three: `error: --compat-fail-on: unknown fail level "bogus". The levels are "none", "breaking", "soft-risk".` `verify` checks `compat.failOn` too when the flag gives the threshold;
+- a key that the `compat` section does not have: `ConfigError: compat: unknown key "failon". The keys are "failOn", "reportPath", "explain", "baselinePath", "languagePolicy", "allow".` Without the check, the key is not read, and the threshold is `breaking`;
+- an approval that the validation rejects, or that the matcher cannot read as it is written: `ConfigError: compat.allow[0]: Approval must include a reason`. See [Matching Rules](compatibility-policy.md#matching-rules).
+
+`verify` writes the report of `--compat-report` and prints the explanation of `--compat-explain` for a step that passes and for a step that fails.
+
+`oagen compat-diff` asks the same function for its exit code (`applyCompatFailPolicy` in `src/compat/policy.ts`). It gets the threshold from `--fail-on`, and it reads no approval.
+
 ## CI Integration
 
 There are two CI models: **integrated** (via `oagen verify`) and **file-based** (via standalone `compat-extract` / `compat-diff` / `compat-summary` commands). The file-based model is recommended for new setups.
@@ -211,6 +275,8 @@ The `oagen verify` command runs compat checks as part of its verification pipeli
 | 1    | Compat violations or smoke test findings |
 | 2    | SDK compile errors                       |
 
+A compat violation is a change that fails the run by the fail policy. See [Failure Thresholds](#failure-thresholds).
+
 ## How to Read and Act on Findings
 
 ### Breaking Changes
@@ -232,6 +298,8 @@ Safe to ship. No action needed.
 
 ## Overlay Retry Loop
 
-The existing overlay retry loop (`--max-retries`) continues to work with the legacy compat system. It patches `public-api` and `export-structure` violations by correcting overlay mappings and regenerating with the settings `generate` reads from the config (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `emitterOptions`), so each retry rewrites the SDK `generate` wrote. The classified compat report runs after the overlay loop has converged.
+The existing overlay retry loop (`--max-retries`) continues to work with the legacy compat system. It patches `public-api` and `export-structure` violations by correcting overlay mappings and regenerating with the settings `generate` reads from the config (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `emitterOptions`, and `publicClientOmitFields` with `--public-client`), so each retry rewrites the SDK `generate` wrote. The classified compat report runs after the overlay loop has converged.
 
 A retry that stops removes no file from `--output`. The retry does the checks of `generate` before it deletes the generated files, and it writes those files back with their bytes if the regeneration stops after the delete. `verify` then stops with the error of `generate`. See [`oagen verify`](../cli.md#oagen-verify) for what a write that stops can leave.
+
+The fail policy decides when the retry starts and when it stops (see [Failure Thresholds](#failure-thresholds)). The retry starts only when a change fails the run. Thus a run with `--compat-fail-on none` makes no retry, and it does not regenerate the SDK. The same holds when each change at the threshold has an approval. A retry gives no patch to an approved change, but it writes each generated file again, as each retry does. The retry stops when no change fails the run. If a change still fails the run and the retry has no patch for it, `verify` exits with code 1.

@@ -370,10 +370,17 @@ describe.each(VERSIONS)('#810: the documents of the issue, OpenAPI %s', (openapi
     const expected = narrow(await parse(byHand));
     // The parser gives an inline `oneOf` one type, as `requestBody` and outside it (follow-up F04
     // of this issue). Before, the form body had a composition kind and a discriminator that the
-    // parser found, and the same schema had neither as `requestBody`.
+    // parser found, and the same schema had neither as `requestBody`. Now the two have the
+    // two keys (follow-up G22), and the mapping of the narrowed union has the variant that stays.
+    const narrowed = {
+      kind: 'union',
+      variants: [{ kind: 'model', name: 'Dog' }],
+      compositionKind: 'oneOf',
+      discriminator: { property: 'kind', mapping: { dog: 'Dog' } },
+    };
     const formBody = opAt(surface.spec).requestBody;
-    expect(formBody).toEqual({ kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] });
-    expect(opAt(expected.spec).requestBody).toEqual({ kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] });
+    expect(formBody).toEqual(narrowed);
+    expect(opAt(expected.spec).requestBody).toEqual(narrowed);
     // Nothing else differs.
     const plain = (s: PublicClientSurface): unknown =>
       JSON.parse(
