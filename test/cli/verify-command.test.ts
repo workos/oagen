@@ -1479,9 +1479,23 @@ describe('#809', () => {
       expect(options.modelHints).toBe(modelHints);
       expect(options).toMatchObject({ publicClient: true, publicClientOmitFields: ['client_secret'] });
       // `verify` builds the overlay of the compat scope and the overlay of the
-      // retry from that spec, as `generate --api-surface` builds its overlay.
+      // retry from the spec that the emitter gets, as `generate --api-surface`
+      // builds its overlay: the surface. Only the models that the SDK holds
+      // get an entry (`written`), each of them gets a name of its own, and a
+      // model that keeps `client_secret` gets no type that does not have it.
       expect(mockBuildOverlayLookup).toHaveBeenCalledTimes(2);
-      for (const call of mockBuildOverlayLookup.mock.calls) expect(call[2]).toBe(ir);
+      for (const call of mockBuildOverlayLookup.mock.calls) {
+        const surface = call[2] as ApiSpec;
+        expect(surface.services.map((s) => s.name)).toEqual(['Pets']);
+        expect(surface.models.map((m) => m.name)).toEqual(['Owner', 'Pet']);
+        const options = call[4] as { written: ApiSpec };
+        expect(options).toEqual({
+          distinctModelNames: true,
+          written: expect.objectContaining({ services: surface.services }),
+          omittedFields: ['client_secret'],
+        });
+        expect(options.written.models.map((m) => m.name)).toEqual(['Pet']);
+      }
 
       // `generate` accepts those arguments and narrows them itself.
       const ctx = await emitterContextOf(mockGenerate.mock.calls[0]);

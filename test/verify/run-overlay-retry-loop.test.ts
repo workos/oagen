@@ -262,7 +262,7 @@ describe('#809 runOverlayRetryLoop', () => {
       expect(seen?.publicClient).toBeUndefined();
     });
 
-    it('builds the overlay from the spec the regeneration reads', async () => {
+    it('builds the overlay of a public-client SDK from the surface, with and without generateFrom', async () => {
       // `POST /token` sends `TokenRequest`, which loses `client_secret` in
       // the surface. The baseline holds it as `TokenOptions { alpha, beta,
       // gamma }`: 3 of the 6 fields the full spec declares (no match), and 3
@@ -305,12 +305,14 @@ describe('#809 runOverlayRetryLoop', () => {
         publicClientOmitFields: ['client_secret'],
       };
 
-      // As `generate --public-client --api-surface` names the model.
+      // As `generate --public-client --api-surface` names the model: the
+      // overlay reads `parsedSpec`, the spec that the emitter gets, and the
+      // regeneration reads the full spec.
       extract.mockResolvedValueOnce(withoutToken).mockResolvedValue(baseline);
       const fromFullSpec = join(tmp, 'from-full-spec');
       await runOverlayRetryLoop({ ...opts, outputDir: fromFullSpec, generateFrom: { spec: fullSpec } });
-      expect(seen?.overlayLookup?.modelNameByIR.get('TokenRequest')).toBeUndefined();
-      expect(sourceFiles(fromFullSpec)).toEqual(['Tokens.ts', 'models/Token.ts', 'models/TokenRequest.ts']);
+      expect(seen?.overlayLookup?.modelNameByIR.get('TokenRequest')).toBe('TokenOptions');
+      expect(sourceFiles(fromFullSpec)).toEqual(['Tokens.ts', 'models/Token.ts', 'models/TokenOptions.ts']);
 
       // Without `generateFrom`, the overlay reads `parsedSpec`, as before.
       extract.mockReset();

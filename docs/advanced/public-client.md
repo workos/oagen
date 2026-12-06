@@ -433,6 +433,55 @@ export default {
 
 `oagen generate --public-client` and the retry of `oagen verify --public-client` read `modelHints` in this way. `oagen resolve` does not read `modelHints`.
 
+## The names of an existing SDK
+
+`oagen generate --public-client --api-surface <surface>` keeps the names of an existing SDK. The compat overlay maps each model of the run to a type of that SDK, and an emitter writes the model below the name of that type. The overlay reads the surface, and it holds a name for the models that the public-client SDK holds: the models of step 2 in [What the run does](#what-the-run-does).
+
+Take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies), with `publicClientOmitFields: ["client_secret"]`. The existing public-client SDK has its own names for three types:
+
+| Model of the run               | Type of the existing SDK | How the overlay finds it                       |
+| ------------------------------ | ------------------------ | ---------------------------------------------- |
+| `GrantPublicClientAllVariants` | `AllGrantOptions`        | the type of the body of `POST /token`          |
+| `GrantPublicClient`            | `ExchangeOptions`        | the type of the body of `POST /token/exchange` |
+| `CodeGrantPublicClient`        | `CodeGrantOptions`       | the fields of the model                        |
+| `Grant`                        | `Grant`                  | the type that `POST /token/exchange` returns   |
+
+The run writes each of the four models below the name of its type. The overlay finds a type in two ways, as in a full run:
+
+- the type of the body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run;
+- the name or the fields of a model with two fields or more. A type with another name must have three fields or more in common with the model, and 60 % or more of the fields of the two.
+
+Three rules follow from the spec that the overlay reads:
+
+- A copy is a model of the run, so the overlay can give it a name. The model that a copy replaces in a body keeps its own name: `Grant` is `Grant`, and not the type of the body of `POST /token`.
+- A request body that lost a field of `publicClientOmitFields` is matched by the fields that it keeps.
+- A model that only a confidential operation reaches is not a model of the run, and it gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its own type of the baseline stays with it: the surface of the full SDK holds `AdminSession`, and a model of the run with the same fields (`Session`) does not get the name `AdminSession`. A model that the document and the surface hold unchanged gets the name that the full document gives it.
+
+### One name for one model
+
+In a public-client run, the overlay gives one name to one model. The baseline can be the surface of the full SDK: a user starts a public-client SDK beside the SDK that they ship. That SDK has one type, `Grant`, for the response and for the two bodies, and each grant in it has `client_secret`. The overlay then finds `Grant` for three models of the run: `Grant` and its two copies.
+
+- A model that has the name of the baseline type as its own name keeps that name. `Grant` stays `Grant`, and each copy keeps its own name (`GrantPublicClient`, `GrantPublicClientAllVariants`).
+- When two models get one type of the baseline, and none of them has that name in the document, none of the two gets it. The order of the document does not select one.
+
+Thus the overlay changes names only, and no two models share a name. The type of a request body is the narrowed model, and it does not get a variant or a field that the run removed through a name of the baseline.
+
+### A type without an omitted field
+
+With `publicClientOmitFields`, a model of the run can keep an omitted field: a response reads `CodeGrant`, with `client_secret`. Such a model does not get, by its fields, a type of the baseline that does not have the field. That type is the type of a request body of the existing SDK, for example `CodeGrantOptions` with `client_id`, `code` and `grant_type`. The copy `CodeGrantPublicClient` gets it. Thus a type of the existing SDK does not get `client_secret` back. The overlay compares the names as it compares the fields: `client_secret` is `clientSecret`.
+
+A match on a name does not read the fields. A baseline type with the name of a model is the type of that model, and so is the type of the body or of the response of an operation.
+
+`oagen verify --public-client` builds its overlays in the same way, with the same function. The SDK that its retry writes is the SDK that `oagen generate --public-client --api-surface` writes.
+
+The overlay does not find a type for each model:
+
+- A model with fewer than two fields has no match on its name or on its fields, and a union copy has no field. The overlay finds its type only as the body or the response of an operation. Without a manifest, the overlay has no operation to read, so such a copy keeps its own name.
+- The overlay reads the body that `Operation.requestBody` holds. The copy of a second media type (`FormGrantPublicClient`) is not that body.
+- The match on the fields gives a type to the first model of the document that fits it. A model that the SDK does not hold can thus take a type that a model of the SDK also fits.
+
+A full run has the same three limits.
+
 ## What the run does
 
 1. `toPublicClientSurface` narrows the spec: kept operations only, services with none dropped, webhooks dropped, union bodies and `split` hints narrowed, omitted fields stripped.
@@ -440,7 +489,7 @@ export default {
 3. Emitters run as usual over the narrowed spec. `EmitterContext.publicClient` is `true`, for an emitter that wants to adjust what it says about credentials.
 4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory. The guard reads the manifest on its own, so `--no-prune` does not skip it; a directory that holds generated files but no manifest is not checked, so start a public SDK from an empty directory or one with a manifest.
 
-`oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks. Its retry gives `generate` the full spec and the hints of the config with `--public-client` set, as `oagen generate --public-client` gets them. A patched SDK thus stays public, and a `modelHints` entry can place a model on a service the surface drops.
+`oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks, and for the compat overlay (see [The names of an existing SDK](#the-names-of-an-existing-sdk)). Its retry gives `generate` the full spec and the hints of the config with `--public-client` set, as `oagen generate --public-client` gets them. A patched SDK thus stays public, and a `modelHints` entry can place a model on a service the surface drops.
 
 The two checks hold the models and the enums of step 2, and no other. A baseline can hold more: the surface of the full SDK holds each type of a confidential operation. Such a type is out of scope, so `oagen verify --public-client` does not report it as removed. With `--old-spec`, a type is stale only when the public-client SDK of the old spec held it. See [`oagen verify`](../cli.md#oagen-verify).
 

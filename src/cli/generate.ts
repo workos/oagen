@@ -1,5 +1,6 @@
 import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
 import { generate } from '../engine/orchestrator.js';
+import { emittedSpecOf } from '../engine/prepare-generation.js';
 import { getEmitter } from '../engine/registry.js';
 import { loadOverlayContext } from './overlay-loader.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
@@ -59,7 +60,13 @@ export async function generateCommand(opts: {
   const rawServices = Array.isArray(opts.services) ? opts.services : opts.services?.split(',');
   const services = rawServices?.map((s) => s.trim()).filter(Boolean);
 
-  // Build overlay from API surface if provided and not disabled
+  // Build overlay from API surface if provided and not disabled. The overlay
+  // maps the models that the emitter writes, so it reads the spec that the
+  // emitter gets: under `--public-client`, the surface that `generate`
+  // narrows `ir` to. `verify --public-client` builds its overlays from the
+  // same spec with the same function (`buildSdkOverlay`). Thus the SDK that
+  // its retry writes is the SDK that this command writes.
+  const mode = { publicClient: opts.publicClient === true, publicClientOmitFields: opts.publicClientOmitFields };
   let apiSurface;
   let overlayLookup;
   if (opts.apiSurface && opts.compatCheck !== false) {
@@ -67,7 +74,8 @@ export async function generateCommand(opts: {
       apiSurfacePath: opts.apiSurface,
       outputDir: opts.output,
       lang: opts.lang,
-      spec: ir,
+      spec: () => emittedSpecOf(ir, { operationHints: opts.operationHints, ...mode }).spec,
+      mode,
     });
     apiSurface = ctx.apiSurface;
     overlayLookup = ctx.overlayLookup;
@@ -87,8 +95,7 @@ export async function generateCommand(opts: {
     emitterOptions: opts.emitterOptions,
     noPrune: opts.prune === false,
     services: services && services.length > 0 ? services : undefined,
-    publicClient: opts.publicClient === true,
-    publicClientOmitFields: opts.publicClientOmitFields,
+    ...mode,
   });
 
   if (opts.dryRun) {
