@@ -519,7 +519,7 @@ describe('response content types', () => {
             "type": {
               "items": {
                 "kind": "model",
-                "name": "ListThingsApplicationVndListJsonResponse",
+                "name": "ListThingsApplicationVndListJsonItem",
               },
               "kind": "array",
             },
@@ -546,7 +546,7 @@ describe('response content types', () => {
       expect(inlineModels.map((m) => [m.name, m.fields.map((f) => f.name)])).toMatchInlineSnapshot(`
         [
           [
-            "ListThingsApplicationVndListJsonResponse",
+            "ListThingsApplicationVndListJsonItem",
             [
               "id",
             ],
@@ -1125,7 +1125,7 @@ describe('response content types', () => {
             {
               "items": {
                 "kind": "model",
-                "name": "ListThingsApplicationVndItemsNoTypeJsonResponse",
+                "name": "ListThingsApplicationVndItemsNoTypeJsonItem",
               },
               "kind": "array",
             },
@@ -1136,7 +1136,7 @@ describe('response content types', () => {
               "inner": {
                 "items": {
                   "kind": "model",
-                  "name": "ListThingsApplicationVndNullableArrayJsonResponse",
+                  "name": "ListThingsApplicationVndNullableArrayJsonItem",
                 },
                 "kind": "array",
               },
@@ -1149,7 +1149,7 @@ describe('response content types', () => {
               "inner": {
                 "items": {
                   "kind": "model",
-                  "name": "ListThingsApplicationVndNullableFlagArrayJsonResponse",
+                  "name": "ListThingsApplicationVndNullableFlagArrayJsonItem",
                 },
                 "kind": "array",
               },
@@ -1251,19 +1251,19 @@ describe('response content types', () => {
       ).toMatchInlineSnapshot(`
         [
           [
-            "ListThingsApplicationVndItemsNoTypeJsonResponse",
+            "ListThingsApplicationVndItemsNoTypeJsonItem",
             [
               "id",
             ],
           ],
           [
-            "ListThingsApplicationVndNullableArrayJsonResponse",
+            "ListThingsApplicationVndNullableArrayJsonItem",
             [
               "id",
             ],
           ],
           [
-            "ListThingsApplicationVndNullableFlagArrayJsonResponse",
+            "ListThingsApplicationVndNullableFlagArrayJsonItem",
             [
               "id",
             ],
