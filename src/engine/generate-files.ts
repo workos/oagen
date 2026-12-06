@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import type { ApiSpec, Model, TypeRef, Service, Operation, Webhook } from '../ir/types.js';
 import {
   walkTypeRef,
@@ -13,6 +14,8 @@ import type { Emitter, EmitterContext, GeneratedFile, OperationsMap } from './ty
 import type { ApiSurface, OverlayLookup } from '../compat/types.js';
 import { toSnakeCase } from '../utils/naming.js';
 import { canonicalServiceKey } from './scoped-services.js';
+import { mapFilesForTargetIntegration } from './integrate.js';
+import { oneFileForEachPath, samePathWarning } from './one-file-per-path.js';
 
 export function buildEmitterContext(
   spec: ApiSpec,
@@ -335,19 +338,30 @@ export function reachableSpecOf(
  * never import a resource this run does not emit. The emitters additionally
  * consult `ctx.scopedServices` to emit only the selected services' per-service
  * resource/test files.
+ *
+ * The result holds each entry that the emitter returned. `generateFiles`
+ * makes one entry of the entries that are one file (`filesOfRun`).
  */
 export function generateAllFiles(spec: ApiSpec, emitter: Emitter, ctx: EmitterContext): GeneratedFile[] {
   // The caller can make the context by hand, so this step does not read the
   // types from `ctx.spec`. It asks the function that the context asks.
-  return emitAllFiles(spec, reachableSpecOf(spec, { publicClient: ctx.publicClient === true }), emitter, ctx);
+  return emitAllFiles(spec, reachableSpecOf(spec, { publicClient: ctx.publicClient === true }), emitter, ctx).files;
 }
 
 /**
  * `generateAllFiles`, with `runSpec` as the spec of the run with no
  * `--services` selection: `reachableSpecOf` of `spec`. `generateFiles` gives
  * the spec of the context that it built, so that one run makes one call.
+ *
+ * `sources[i]` names the method of the emitter that returned `files[i]`, and
+ * the place of the entry in the result of that method: `generateModels[3]`.
  */
-function emitAllFiles(spec: ApiSpec, runSpec: ApiSpec, emitter: Emitter, ctx: EmitterContext): GeneratedFile[] {
+function emitAllFiles(
+  spec: ApiSpec,
+  runSpec: ApiSpec,
+  emitter: Emitter,
+  ctx: EmitterContext,
+): { files: GeneratedFile[]; sources: string[] } {
   const scoped = !!ctx.scopedServices && ctx.scopedServices.size > 0;
   const publicClient = ctx.publicClient === true;
   const surfaceServices = aggregateSurfaceServices(spec, ctx);
@@ -372,15 +386,75 @@ function emitAllFiles(spec: ApiSpec, runSpec: ApiSpec, emitter: Emitter, ctx: Em
   // a list in place then does not change the lists of the context.
   const reachableSpec: ApiSpec = { ...written, models: [...written.models], enums: [...written.enums] };
 
-  return [
-    ...emitter.generateModels(reachableSpec.models, ctx),
-    ...emitter.generateEnums(reachableSpec.enums, ctx),
-    ...emitter.generateResources(surfaceServices, ctx),
-    ...emitter.generateClient(surfaceSpec, ctx),
-    ...emitter.generateErrors(ctx),
-    ...(emitter.generateTypeSignatures?.(reachableSpec, ctx) ?? []),
-    ...emitter.generateTests(reachableSpec, ctx),
-  ];
+  const files: GeneratedFile[] = [];
+  const sources: string[] = [];
+  const collect = (method: keyof Emitter, returned: GeneratedFile[]): void => {
+    let place = 0;
+    for (const file of returned) {
+      files.push(file);
+      sources.push(`${method}[${place++}]`);
+    }
+  };
+  collect('generateModels', emitter.generateModels(reachableSpec.models, ctx));
+  collect('generateEnums', emitter.generateEnums(reachableSpec.enums, ctx));
+  collect('generateResources', emitter.generateResources(surfaceServices, ctx));
+  collect('generateClient', emitter.generateClient(surfaceSpec, ctx));
+  collect('generateErrors', emitter.generateErrors(ctx));
+  collect('generateTypeSignatures', emitter.generateTypeSignatures?.(reachableSpec, ctx) ?? []);
+  collect('generateTests', emitter.generateTests(reachableSpec, ctx));
+  return { files, sources };
+}
+
+/**
+ * The files that a run gives the writer: `files` with one entry for each
+ * file. This is the one check of the paths of a run. `generateFiles` calls
+ * it before a write, so `generate`, `generate --dry-run` and the retry of
+ * `verify` get the same result and the same warnings.
+ *
+ * `files` holds the entries with their headers, and `sources` tells where
+ * each comes from (`emitAllFiles`).
+ *
+ * Entries that the writer resolves to one path, with the same content and
+ * the same write options, are one file: the result holds one entry for
+ * them, and the run gives no message (`oneFileForEachPath`). Entries of one
+ * path that are not one file get one warning, which names the path and two
+ * of the entries. The writer gets each of them, as before: an emitter of an
+ * SDK that exists can return such entries, and a stop would end a run that
+ * writes that SDK today.
+ *
+ * With `target`, the same check reads the list of the target pass. That pass
+ * removes the `<language>/` prefix of a path
+ * (`mapFilesForTargetIntegration`), so two paths of the output directory
+ * can be one path of the target. A path that the two directories share has
+ * its warning from the first check.
+ */
+function filesOfRun(
+  files: GeneratedFile[],
+  sources: string[],
+  dirs: { outputDir: string; target?: string; language: string },
+): GeneratedFile[] {
+  const run = oneFileForEachPath(files, sources, dirs.outputDir);
+  for (const conflict of run.conflicts) console.warn(samePathWarning(conflict));
+  // `generate` runs the target pass for a target that is not empty.
+  if (!dirs.target) return run.files;
+  const target = dirs.target;
+
+  const targetFiles: GeneratedFile[] = [];
+  const targetSources: string[] = [];
+  const outputPaths: string[] = [];
+  run.files.forEach((file, index) => {
+    for (const mapped of mapFilesForTargetIntegration([file], dirs.language)) {
+      targetFiles.push(mapped);
+      targetSources.push(mapped.path === file.path ? run.sources[index] : `${run.sources[index]} ("${file.path}")`);
+      outputPaths.push(path.join(dirs.outputDir, file.path));
+    }
+  });
+  for (const conflict of oneFileForEachPath(targetFiles, targetSources, target).conflicts) {
+    const outputPath = outputPaths[conflict.entries[0].index];
+    if (conflict.entries.every((entry) => outputPaths[entry.index] === outputPath)) continue;
+    console.warn(samePathWarning(conflict, 'target'));
+  }
+  return run.files;
 }
 
 /** Apply file header to generated files, respecting headerPlacement and JSON files. */
@@ -417,7 +491,7 @@ export function generateFiles(
   },
 ): { files: GeneratedFile[]; ctx: EmitterContext; header: string; operations?: OperationsMap } {
   const ctx = buildEmitterContext(spec, options);
-  const files = emitAllFiles(spec, ctx.spec, emitter, ctx);
+  const emitted = emitAllFiles(spec, ctx.spec, emitter, ctx);
   // Record operations for the SAME surface generateAllFiles emitted (scope ∪
   // already-on-disk in a scoped run; the full spec otherwise). Recording a
   // never-generated, out-of-scope service here would persist it into the merged
@@ -427,5 +501,10 @@ export function generateFiles(
   const surfaceSpec: ApiSpec = { ...ctx.spec, services: aggregateSurfaceServices(spec, ctx) };
   const operations = emitter.buildOperationsMap?.(surfaceSpec, ctx);
   const header = emitter.fileHeader();
-  return { files: applyFileHeaders(files, header), ctx, header, operations };
+  const files = filesOfRun(applyFileHeaders(emitted.files, header), emitted.sources, {
+    outputDir: options.outputDir,
+    target: options.target,
+    language: emitter.language,
+  });
+  return { files, ctx, header, operations };
 }

@@ -33,8 +33,24 @@ interface GeneratedFile {
   skipIfExists?: boolean; // Don't overwrite if file already exists on disk (defaults to false)
   headerPlacement?: "prepend" | "skip"; // How to handle the file header (default: 'prepend')
   integrateTarget?: boolean; // When false, exclude from --target integration (default: true)
+  overwriteExisting?: boolean; // When true, write over an existing file and do not merge (default: false)
 }
 ```
+
+### One file for each path
+
+Return one entry for each path. The writer applies each entry to the file that the entry before it made. Thus two entries with one path and two contents give a file that is the first entry, the last entry or a merge of the two. The write options, the file type and the language decide which.
+
+The engine checks the list of a run before a write. `oagen generate`, `oagen generate --dry-run` and the retry of `oagen verify` get the same check. It compares the paths as the writer resolves them, so `types/Pet.ts`, `./types/Pet.ts` and `types/x/../Pet.ts` are one path. With `--target`, it also checks the list of the target pass, which removes the `<language>/` prefix of a path.
+
+- **Entries that are the same file.** They have one path, the same content with its header, and the same write options (`skipIfExists`, `overwriteExisting`, `integrateTarget`). The engine keeps the first entry, and it gives no message. An emitter can thus return a shared fixture one time for each test that reads it. When such entries spell the path differently (`a.json` and `./a.json`), the engine keeps the first entry of each spelling, because the manifest records the spelling.
+- **Entries that are not the same file.** The engine prints one warning for the path. The warning names the path, the first entry and the first entry that differs from it. Each entry has the name of the method that returned it and its place in the result of that method. The run does not stop, and the writer gets each entry, as before.
+
+```
+[oagen] Warning: generateModels[0] and generateClient[0] return one path, "types/Pet.ts", with different content. 2 files of the run have this path. The writer applies each one in turn, thus the file on the disk can be the first, the last or a merge of them. Return one file for each path.
+```
+
+The check does not ask the disk. Two names that differ only in the case of a letter are two paths for the check, also on a disk that makes one file of them.
 
 ## EmitterContext
 
