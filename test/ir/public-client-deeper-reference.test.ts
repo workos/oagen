@@ -1327,7 +1327,7 @@ describe('#f08: omitFields beside the copies of a narrowed body', () => {
     expect(modelLines(spec)).toMatchInlineSnapshot(`
       [
         "Dog { kind, secret, friend: NewPet }",
-        "DogPublicClientAllVariants { kind, friend: NewPet }",
+        "DogPublicClientAllVariants { kind, friend: NewPetPublicClientAllVariants }",
         "DogPublicClient { kind, friend: NewPetPublicClient }",
         "Cat { kind, secret }",
         "CatPublicClient { kind }",
@@ -1343,6 +1343,15 @@ describe('#f08: omitFields beside the copies of a narrowed body', () => {
     // The narrowed body reaches no variant without the mark, and no model with the field.
     expect(bodyReach(spec, 'POST /pets')).toEqual(['DogPublicClient', 'NewPetPublicClient']);
     for (const name of bodyReach(spec, 'POST /pets'))
+      expect(find(spec, name).fields.map((f) => f.name)).not.toContain('secret');
+    // Since follow-up G01, the body that sends every variant reaches no model with the field either:
+    // `DogPublicClientAllVariants.friend` refers to the copy with every variant, not to `NewPet`.
+    expect(bodyReach(spec, 'POST /pets/import')).toEqual([
+      'CatPublicClient',
+      'DogPublicClientAllVariants',
+      'NewPetPublicClientAllVariants',
+    ]);
+    for (const name of bodyReach(spec, 'POST /pets/import'))
       expect(find(spec, name).fields.map((f) => f.name)).not.toContain('secret');
   });
 
@@ -1379,8 +1388,8 @@ describe('#f08: omitFields beside the copies of a narrowed body', () => {
     expect(line(find(spec, 'Home'))).toBe('Home { pets: NewPet[] }');
     expect(line(find(spec, 'HomePublicClient'))).toBe('HomePublicClient { pets: NewPetPublicClient[] }');
     // `Dog` is a variant of the narrowed body through its copy, so the two forms of `Dog` lose the field too.
-    // `Cat` is a variant of no body: it keeps the field, as it does without the copies.
-    expect(withSecret(spec)).toEqual(['Cat', 'Ball', 'Bone']);
+    // Since follow-up G01, `Cat` loses it too: `importPet` reaches `Cat` through `Home.pets`.
+    expect(withSecret(spec)).toEqual(['Ball', 'Bone']);
     for (const name of bodyReach(spec, 'POST /pets')) expect(withSecret(spec)).not.toContain(name);
   });
 
@@ -1393,16 +1402,17 @@ describe('#f08: omitFields beside the copies of a narrowed body', () => {
     expect(bodies(spec)).toEqual(['POST /pets: NewPetPublicClient (DogPublicClient)', 'POST /pets/import: Holder']);
     expect(line(find(spec, 'Dog'))).toBe('Dog { kind, home: Home }');
     expect(line(find(spec, 'DogPublicClient'))).toBe('DogPublicClient { kind, home: HomePublicClient }');
-    // No body names `Home` or its copy: the two keep the field, as `Home` does without the copies.
-    expect(withSecret(spec)).toEqual(['Cat', 'Ball', 'Bone', 'Home', 'HomePublicClient']);
+    // Since follow-up G01, each model that a body reaches loses the field. `importPet` reaches each
+    // model of the document through the fields of `Holder`, and the narrowed body reaches `HomePublicClient`.
+    expect(withSecret(spec)).toEqual([]);
   });
 
   it('keeps the field in the model for a response, and strips the copy that a body names', () => {
     const input = api([svc('Pets', [createPet(RETURNS)])], homes());
     const { spec } = narrow(input, undefined, OMIT);
     // The response reads `Dog` and `Home` with the field. The body names `DogPublicClient`, and reaches
-    // `HomePublicClient` through a field, as it reached `Home` before.
-    expect(withSecret(spec)).toEqual(['Dog', 'Cat', 'Ball', 'Bone', 'Home', 'HomePublicClient']);
+    // `HomePublicClient` through a field. Since follow-up G01, that copy loses the field too.
+    expect(withSecret(spec)).toEqual(['Dog', 'Cat', 'Ball', 'Bone', 'Home']);
     expect(line(find(spec, 'DogPublicClient'))).toBe('DogPublicClient { kind, home: HomePublicClient }');
   });
 
@@ -1431,15 +1441,17 @@ describe('#f08: omitFields beside the copies of a narrowed body', () => {
       `POST /adoptions: ${JSON_TYPE}: NewPetPublicClient (Dog | ToyPublicClient); ${FORM_TYPE}: ToyPublicClient (Ball)`,
       'POST /pets/import: Holder',
     ]);
-    expect(withSecret(spec)).toEqual(['Cat']);
-    // Without that variant, no body model names `Toy` with every variant, and `Bone` keeps the field.
+    // Since follow-up G01, `Cat` loses the field too: `importPet` reaches it through `Holder.pet`.
+    expect(withSecret(spec)).toEqual([]);
+    // Without that variant, `importPet` still reaches `Toy` with every variant through `Holder.toys`.
+    // Before G01, no body model named `Toy` with every variant there, and `Bone` kept the field.
     const plain = pets([model('Holder', [field('pet', ref('NewPet')), field('toys', array(ref('Toy')))])]);
     const apart = narrow(
       api([svc('Pets', [adoptPet(), importPet({ requestBody: ref('Holder') })])], plain),
       undefined,
       OMIT,
     );
-    expect(withSecret(apart.spec)).toEqual(['Cat', 'Bone']);
+    expect(withSecret(apart.spec)).toEqual([]);
   });
 
   it('follows each copy with the targets of a split hint', () => {
@@ -1669,11 +1681,11 @@ describe('#f08: what does not change', () => {
     expect([...withCopies.models].sort()).toEqual(['Cat', 'Dog', 'DogPublicClient', 'NewPet', 'NewPetPublicClient']);
   });
 
-  it('does not follow a field in pass 3: a model behind a field of a variant keeps the omitted field', () => {
+  it('follows a field in pass 3 since follow-up G01: a model behind a field of a variant loses the omitted field', () => {
     // `POST /inline` sends no component, so it reads `Dog.toy` as `Toy` with every variant, as it does
     // alone (`sendToy` narrows `Toy` for its own body only). It thus reaches `Bone`, and `Cat` through
-    // `Bone.owner`. Pass 3 strips `Bone` with the body models. It does not follow the field `owner`,
-    // so `Cat` keeps `secret`, as each model behind a field does.
+    // `Bone.owner`. Pass 3 strips each model that a body reaches, so `Cat` loses `secret` too. Before
+    // G01, pass 3 did not follow the field `owner`, and `Cat` kept `secret`.
     const models = pets([
       dogWith(field('toy', ref('Toy'))),
       model('Bone', ['kind', 'secret', field('owner', ref('NewPet'))]),
@@ -1683,15 +1695,11 @@ describe('#f08: what does not change', () => {
     const { spec } = narrow(input, undefined, OMIT);
     expect(bodies(spec)).toEqual(['POST /inline: inline (Dog)', 'POST /toys: ToyPublicClient (Ball)']);
     expect(bodyReach(spec, 'POST /inline')).toEqual(['Ball', 'Bone', 'Cat', 'Dog', 'NewPet', 'Toy']);
-    expect(spec.models.filter((m) => m.fields.some((f) => f.name === 'secret')).map((m) => m.name)).toEqual(['Cat']);
-    // The operation alone reaches the same models, and `Bone` and `Cat` keep the field there.
+    expect(spec.models.filter((m) => m.fields.some((f) => f.name === 'secret')).map((m) => m.name)).toEqual([]);
+    // The operation alone reaches the same models, and each of them loses the field there too.
     const single = narrow(alone(input, 'POST /inline'), undefined, OMIT);
     expect(bodyReach(single.spec, 'POST /inline')).toEqual(['Ball', 'Bone', 'Cat', 'Dog', 'NewPet', 'Toy']);
-    expect(single.spec.models.filter((m) => m.fields.some((f) => f.name === 'secret')).map((m) => m.name)).toEqual([
-      'Cat',
-      'Ball',
-      'Bone',
-    ]);
+    expect(single.spec.models.filter((m) => m.fields.some((f) => f.name === 'secret')).map((m) => m.name)).toEqual([]);
   });
 
   it('leaves the own fields of a union component with inline variants, and the defaults of a hint, as they are', async () => {

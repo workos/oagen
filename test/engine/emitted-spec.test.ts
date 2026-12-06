@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join } from 'node:path';
+import { reachableSpecOf } from '../../src/engine/generate-files.js';
 import { generate } from '../../src/engine/orchestrator.js';
 import { emittedSpecOf, prepareGeneration } from '../../src/engine/prepare-generation.js';
 import type { Emitter } from '../../src/engine/types.js';
@@ -129,13 +130,20 @@ describe('emittedSpecOf: the spec and the hints that the emitter gets (follow-up
       expect(emitted.spec.services.map((s) => s.name)).toEqual(['Tokens']);
       expect(emitted.spec.models.map((m) => m.name)).toContain('GrantPublicClient');
 
-      // `prepareGeneration` gives the same spec and the same hints, and the emitter gets them.
+      // `prepareGeneration` gives the same spec and the same hints. The
+      // emitter gets that spec with the types that the run writes, and no
+      // other: only a confidential operation reads `Owner`.
       const outputDir = join(tmp, 'sdk');
       const prepared = await prepareGeneration(fullSpec, { outputDir, ...options });
       expect(prepared.spec).toEqual(emitted.spec);
       expect(prepared.operationHints).toEqual(emitted.operationHints);
       await generate(fullSpec, emitter, { namespace: 'Repro', outputDir, dryRun: true, ...options });
-      expect(lastSeen()?.spec).toEqual(emitted.spec);
+      expect(emitted.spec.models.map((m) => m.name)).toContain('Owner');
+      expect(lastSeen()?.spec).toEqual({
+        ...emitted.spec,
+        models: emitted.spec.models.filter((m) => m.name !== 'Owner'),
+      });
+      expect(lastSeen()?.spec).toEqual(reachableSpecOf(emitted.spec, { publicClient: true }));
       const hinted = structuredClone(lastSeen()?.hints);
       seen = undefined;
       // A run that gets the surface and its hints, with no flag, gives the emitter the same operations.
