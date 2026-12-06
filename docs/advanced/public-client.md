@@ -449,20 +449,21 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 The run writes each of the four models below the name of its type. The overlay finds a type in two ways, as in a full run:
 
 - the type of the body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run;
-- the name or the fields of a model with two fields or more. A type with another name must have three fields or more in common with the model, and 60 % or more of the fields of the two.
+- the name or the fields of a model with two fields or more. A type with another name must have three fields or more in common with the model, and 60 % or more of the fields of the two. When two models fit one such type, the model with the better score gets it. The score is the number of fields that the model and the type have in common, divided by the number of fields of the two.
 
 Three rules follow from the spec that the overlay reads:
 
 - A copy is a model of the run, so the overlay can give it a name. The model that a copy replaces in a body keeps its own name: `Grant` is `Grant`, and not the type of the body of `POST /token`.
 - A request body that lost a field of `publicClientOmitFields` is matched by the fields that it keeps.
-- A model that only a confidential operation reaches is not a model of the run, and it gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its own type of the baseline stays with it: the surface of the full SDK holds `AdminSession`, and a model of the run with the same fields (`Session`) does not get the name `AdminSession`. A model that the document and the surface hold unchanged gets the name that the full document gives it.
+- A model that only a confidential operation reaches is not a model of the run, and it gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its own type of the baseline stays with it: the surface of the full SDK holds `AdminSession`, and a model of the run with the same fields (`Session`) does not get the name `AdminSession`. A model that the document and the surface hold unchanged gets the name that the full document gives it. One case is different: the model gets a type that has the name of a model that the run does not write. A full run writes that second model, so the first model keeps its own name there.
 
 ### One name for one model
 
-In a public-client run, the overlay gives one name to one model. The baseline can be the surface of the full SDK: a user starts a public-client SDK beside the SDK that they ship. That SDK has one type, `Grant`, for the response and for the two bodies, and each grant in it has `client_secret`. The overlay then finds `Grant` for three models of the run: `Grant` and its two copies.
+The overlay gives one name to one model, in a public-client run and in a full run (see [One SDK type for one model](../cli.md#one-sdk-type-for-one-model)). The baseline can be the surface of the full SDK: a user starts a public-client SDK beside the SDK that they ship. That SDK has one type, `Grant`, for the response and for the two bodies, and each grant in it has `client_secret`. The overlay then finds `Grant` for three models of the run: `Grant` and its two copies.
 
 - A model that has the name of the baseline type as its own name keeps that name. `Grant` stays `Grant`, and each copy keeps its own name (`GrantPublicClient`, `GrantPublicClientAllVariants`).
-- When two models get one type of the baseline, and none of them has that name in the document, none of the two gets it. The order of the document does not select one.
+- When two models get one type of the baseline, and none of them has that name in the document, the model that fits the type best keeps it: the model with the better score for the fields. Each other model keeps its own name. When the two fit the type equally, the first model of the document keeps it. A model is before its copies in the document. Thus, when a model and its copy fit a type equally, the model keeps the type.
+- With `publicClientOmitFields`, a model that keeps an omitted field does not keep such a type when the type does not have the field (see [A type without an omitted field](#a-type-without-an-omitted-field)).
 
 Thus the overlay changes names only, and no two models share a name. The type of a request body is the narrowed model, and it does not get a variant or a field that the run removed through a name of the baseline.
 
@@ -470,7 +471,7 @@ Thus the overlay changes names only, and no two models share a name. The type of
 
 With `publicClientOmitFields`, a model of the run can keep an omitted field: a response reads `CodeGrant`, with `client_secret`. Such a model does not get, by its fields, a type of the baseline that does not have the field. That type is the type of a request body of the existing SDK, for example `CodeGrantOptions` with `client_id`, `code` and `grant_type`. The copy `CodeGrantPublicClient` gets it. Thus a type of the existing SDK does not get `client_secret` back. The overlay compares the names as it compares the fields: `client_secret` is `clientSecret`.
 
-A match on a name does not read the fields. A baseline type with the name of a model is the type of that model, and so is the type of the body or of the response of an operation.
+A match on a name does not read the fields. A baseline type with the name of a model is the type of that model, and so is the type of the body or of the response of an operation that one model has. When two models have one such type from two operations, the fields select the model (see [One name for one model](#one-name-for-one-model)).
 
 `oagen verify --public-client` builds its overlays in the same way, with the same function. The SDK that its retry writes is the SDK that `oagen generate --public-client --api-surface` writes.
 
@@ -478,9 +479,9 @@ The overlay does not find a type for each model:
 
 - A model with fewer than two fields has no match on its name or on its fields, and a union copy has no field. The overlay finds its type only as the body or the response of an operation. Without a manifest, the overlay has no operation to read, so such a copy keeps its own name.
 - The overlay reads the body that `Operation.requestBody` holds. The copy of a second media type (`FormGrantPublicClient`) is not that body.
-- The match on the fields gives a type to the first model of the document that fits it. A model that the SDK does not hold can thus take a type that a model of the SDK also fits.
+- The match on the fields gives a type to the model that fits it best, and to the first model of the document when two models fit it equally. A model that the SDK does not hold takes part in the match. Thus it can take a type that a model of the SDK fits equally or less.
 
-A full run has the same three limits.
+A full run has the first two limits, and its match on the fields works in the same way.
 
 ## What the run does
 
