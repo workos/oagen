@@ -41,7 +41,7 @@ An operation that carries `x-public-client: true` itself is public as a whole. I
 
 ### A body with `anyOf`, and the other union bodies
 
-This page writes `oneOf`. The run does not read the keyword, so each rule for a `oneOf` body or a `oneOf` component is the rule for `anyOf` too. One rule is the exception: the type of a member of a body group, which the parser reads from `oneOf` branches only (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). An `anyOf` body with a marked variant keeps the operation, and each of its media types keeps the marked variants only.
+This page writes `oneOf`. The run does not read the keyword, so each rule for a `oneOf` body or a `oneOf` component is the rule for `anyOf` too. An `anyOf` body with a marked variant keeps the operation, and each of its media types keeps the marked variants only.
 
 A value of an `anyOf` body can match more than one variant at a time. The narrowed body is still an `anyOf`, with the marked variants only. Thus a value can match the marked variants only, and each value that the narrowed body permits is a value that the full body permits.
 
@@ -245,7 +245,7 @@ The parser reads two properties of an operation from the body that `requestBody`
 - Each other member leaves: a field of a variant that left, and a member that no variant declares. The parser gives the second one the type `string`, with a warning.
 - The variant of the group leaves with a member that leaves, because the members of one variant go together. When `optionalFields` names the member, only the member leaves.
 - A variant of the group without a member leaves. A group without a variant leaves.
-- A member that stays has the type and the doc text of the last variant of the body that declares it, as in the parser. When that variant left, the member gets the type and the doc text of the last variant that stays. This rule is for a body written with the keyword `oneOf` only. The parser does not read the branches of an `anyOf` for a group: each member of such a body has the type `string`, and keeps it. A member of a body that is not a union stays as the parser wrote it too.
+- A member that stays has the type and the doc text of the field of the body that it names, as in the parser. In a union body, that is the field of the last variant that declares it. When that variant left, the member gets the type and the doc text of the last variant that stays. In a body that is one model, that is the field of that model. A union component with inline variants is such a model: it has the properties of its variants as its own fields. The run does not change those fields, so a member of such a body keeps its type. This rule is the same for `oneOf` and for `anyOf`.
 - When the parser reads none of the media types that stay, the operation has no `requestBody`, and no body group stays.
 
 Thus each group has the variants and the members that it has on the surface of the same document when you delete the unmarked variants from the body by hand. The parser alone gives one more thing for that document: it keeps a member that it finds in no variant, as a `string`.
@@ -489,6 +489,8 @@ A full run has the first two limits, and its match on the fields works in the sa
 2. Models and enums are pruned to the ones the kept operations reach. The blanket that keeps every discriminated model in a full run is off.
 3. Emitters run as usual over the narrowed spec. `EmitterContext.publicClient` is `true`, for an emitter that wants to adjust what it says about credentials.
 4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory. The guard reads the manifest on its own, so `--no-prune` does not skip it; a directory that holds generated files but no manifest is not checked, so start a public SDK from an empty directory or one with a manifest.
+
+The emitter gets the models and the enums of step 2, and no other. The emitter context (`ctx.spec`) and the spec of each emitter method hold those types only. For example, `GET /pets` carries the mark and reads the enum `ProfileConnectionType`. `GET /admin/owners` carries no mark and reads the enum `ConnectionType`, which has the same values. An emitter that writes one enum for each set of values finds `ProfileConnectionType` only, so the SDK does not get the name `ConnectionType`. A full run follows the same rule: its emitter gets the types that the full run writes, and no other.
 
 `oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks, and for the compat overlay (see [The names of an existing SDK](#the-names-of-an-existing-sdk)). Its retry gives `generate` the full spec and the hints of the config with `--public-client` set, as `oagen generate --public-client` gets them. A patched SDK thus stays public, and a `modelHints` entry can place a model on a service the surface drops.
 
