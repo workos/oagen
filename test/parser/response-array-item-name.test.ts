@@ -1264,6 +1264,29 @@ describe('#g26: left as it is', () => {
     });
   });
 
+  it('cleans `ListItem` out of the names below the items of the pick only', async () => {
+    const list = arr({ type: 'object', properties: { owner: obj('id') } });
+    const { spec } = await parse(
+      document('3.1.0', {
+        '/pets': get('getList', {
+          200: body({ [JSON_TYPE]: list, [NDJSON_TYPE]: list }),
+          default: body({ [JSON_TYPE]: list }),
+        }),
+      }),
+    );
+    // The stem of the operation ends in `List`, so the items of the pick are `GetListItem`. The parser cleans
+    // `ListItem` out of a parent name (`stripListItemMarkers`), on the base too. The items of the other bodies
+    // have no such word in their name.
+    expect(modelsOf(spec)).toEqual([
+      'GetListItem { owner: GetOwner }',
+      'GetOwner { id: string }',
+      'GetListApplicationXNdjsonItem { owner: GetListApplicationXNdjsonItemOwner }',
+      'GetListApplicationXNdjsonItemOwner { id: string }',
+      'GetListDefaultItem { owner: GetListDefaultItemOwner }',
+      'GetListDefaultItemOwner { id: string }',
+    ]);
+  });
+
   it('lets the enum of an array keep a name that the items of another operation have', async () => {
     const { spec, warnings } = await parse(
       document('3.1.0', {
