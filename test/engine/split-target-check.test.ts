@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { generate } from '../../src/engine/orchestrator.js';
 import { prepareGeneration } from '../../src/engine/prepare-generation.js';
 import type { Emitter } from '../../src/engine/types.js';
-import { matchSplitTarget, type OperationHint } from '../../src/ir/operation-hints.js';
+import type { OperationHint } from '../../src/ir/operation-hints.js';
+import { matchSplitTarget } from '../../src/ir/split-target.js';
 import { splitTargetNamesOf, toPublicClientSurface } from '../../src/ir/public-client.js';
 import type { ApiSpec } from '../../src/ir/types.js';
 import { parseSpec } from '../../src/parser/parse.js';
@@ -388,39 +389,47 @@ describe('#g21 generate checks the split targets before the emitter runs', () =>
       expect(
         await run(full, { operationHints: { [EXCHANGE]: split(['exchange_code', 'CodeGrantPublicClient']) }, ...mode }),
       ).toMatchInlineSnapshot(
-        `"ConfigError: operationHints: the split wrapper "exchange_code" of "POST /token/exchange" names "CodeGrantPublicClient", a variant of the request body in this run only. This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant: CodeGrant."`,
+        `"ConfigError: operationHints: the split wrapper "exchange_code" of "POST /token/exchange" names "CodeGrantPublicClient", a variant of the request body in this run only. This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: CodeGrant."`,
       );
       expect(given).toBeUndefined();
     });
 
-    it('reads a name in another case as the snippets do, where the run keeps the wrapper as written', async () => {
+    it('reads a name in another case in one way in each run: a full run, an operation with the mark, a narrowed operation', async () => {
       const inCapitals = (key: string) => ({ [key]: split(['wrapped', 'CODEGrant']) });
+      const stripped = { publicClient: true, publicClientOmitFields: SECRET };
 
+      // A full run gives the emitter the name as written, as the snippets read it.
       expect(await run(full, { operationHints: inCapitals(TOKEN) })).toMatchObject({
         [TOKEN]: ['wrapped -> CODEGrant'],
       });
       expect(await run(full, { operationHints: inCapitals(EXCHANGE) })).toMatchObject({
         [EXCHANGE]: ['wrapped -> CODEGrant'],
       });
+      // A public-client run keeps the wrapper too: on the operation with the
+      // mark, and on the operation that it keeps through `CodeGrant`. Before,
+      // the narrowed operation dropped that wrapper with no message.
       expect(await run(full, { operationHints: inCapitals(TOKEN), publicClient: true })).toMatchObject({
         [TOKEN]: ['wrapped -> CODEGrant'],
       });
-      // With `publicClientOmitFields`, the body of `POST /token` sends the
-      // copy of each variant. The run points a wrapper at a copy only when
-      // its target is the name of the document.
-      expect(
-        await run(full, { operationHints: inCapitals(TOKEN), publicClient: true, publicClientOmitFields: SECRET }),
-      ).toMatchInlineSnapshot(
-        `"ConfigError: operationHints: the split wrapper "wrapped" of "POST /token" names the variant "CodeGrant" as "CODEGrant". This run sends a copy of that variant, and it points a wrapper at the copy only by the name that the document gives the variant. Write "CodeGrant"."`,
-      );
-      // The narrow step compares the name of a marked variant as the document writes it.
-      expect(await run(full, { operationHints: inCapitals(EXCHANGE), publicClient: true })).toMatchInlineSnapshot(
-        `"ConfigError: operationHints: the split wrapper "wrapped" of "POST /token/exchange" names the variant "CodeGrant" as "CODEGrant". This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant. Write "CodeGrant"."`,
-      );
-      // A variant without the mark leaves the narrowed operation in each case.
-      expect(
-        await run(full, { operationHints: { [EXCHANGE]: split(['wrapped', 'PASSWORDGrant']) }, publicClient: true }),
-      ).toMatchObject({ [EXCHANGE]: [] });
+      expect(await run(full, { operationHints: inCapitals(EXCHANGE), publicClient: true })).toMatchObject({
+        [EXCHANGE]: ['wrapped -> CODEGrant'],
+      });
+      // With `publicClientOmitFields`, each body sends the copy of the
+      // variant, and the run points the wrapper at that copy. Before, the
+      // operation with the mark kept `CODEGrant`, which names no variant of
+      // its body in the surface.
+      expect(await run(full, { operationHints: inCapitals(TOKEN), ...stripped })).toMatchObject({
+        [TOKEN]: ['wrapped -> CodeGrantPublicClient'],
+      });
+      expect(await run(full, { operationHints: inCapitals(EXCHANGE), ...stripped })).toMatchObject({
+        [EXCHANGE]: ['wrapped -> CodeGrantPublicClient'],
+      });
+      // A variant without the mark leaves the narrowed operation in each case of the name.
+      for (const target of ['PasswordGrant', 'PASSWORDGrant']) {
+        expect(
+          await run(full, { operationHints: { [EXCHANGE]: split(['wrapped', target]) }, publicClient: true }),
+        ).toMatchObject({ [EXCHANGE]: [] });
+      }
     });
 
     it('stops on the first of the checks that fails: the narrow step, then modelHints, then the split targets', async () => {
@@ -629,6 +638,35 @@ describe('#g21 generate checks the split targets before the emitter runs', () =>
           }
         }
       });
+      it.each(MODES.slice(1))(
+        '%s: a name in another case gives the surface of the name of the document',
+        async (_mode, mode) => {
+          const omitFields = mode.publicClientOmitFields;
+          for (const key of [TOKEN, EXCHANGE]) {
+            for (const name of variants) {
+              const written = name.toUpperCase();
+              const wrap = (targetVariant: string): Record<string, OperationHint> => ({
+                [key]: {
+                  inferFromClient: ['client_secret', 'client_id'],
+                  split: [{ name: 'wrapped', targetVariant, exposedParams: ['code', 'client_secret'] }],
+                },
+              });
+              const exact = toPublicClientSurface(spec, wrap(name), { omitFields });
+              const inCase = toPublicClientSurface(spec, wrap(written), { omitFields });
+              // The wrapper keeps the name as written where the run does not give it the name of a copy.
+              const expected = structuredClone(exact.operationHints!);
+              for (const s of expected[key].split ?? []) if (s.targetVariant === name) s.targetVariant = written;
+
+              expect(inCase.spec).toEqual(exact.spec);
+              expect(inCase.operationHints).toEqual(expected);
+              // A second run over the surface changes nothing.
+              expect(toPublicClientSurface(inCase.spec, inCase.operationHints, { omitFields })).toEqual(inCase);
+              // The two names pass the check, and the emitter gets what the narrow step gives.
+              expect(await check(spec, { operationHints: wrap(written), ...mode })).toBe('no error');
+            }
+          }
+        },
+      );
     });
 
     describe('left as is: what the narrow step keeps of a narrowed operation', () => {

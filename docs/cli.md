@@ -456,11 +456,11 @@ The variants of a request body are these IR model names, from each media type of
 - A body that is one model, and not a union, gives that model.
 - A body that is an array or a primitive gives no name, and an operation with no request body gives none. A `split` wrapper of such an operation stops the command.
 
-A `targetVariant` that differs from exactly one of those names only in case names that variant: `MFATotpRequest` names `MfaTotpRequest`. The snippets read a `targetVariant` in the same way. When two variants differ from it only in case, it names none.
+A `targetVariant` that differs from exactly one of those names only in case names that variant: `MFATotpRequest` names `MfaTotpRequest`. The check, the narrow step of a public-client run and the snippets read a `targetVariant` in that one way. The emitter gets the name as written. When two variants differ from it only in case, it names none.
 
 A hint whose key names no operation of the document is not checked: no command reads such a hint.
 
-With `--public-client`, the check reads the variants of the full document. A wrapper for a variant without the mark thus passes in the two modes, and the public-client run drops it from a narrowed operation with no message. The run has more rules for the name of a copy, and for a name in another case. See [The `targetVariant` of a `split` wrapper](advanced/public-client.md#the-targetvariant-of-a-split-wrapper).
+With `--public-client`, the check reads the variants of the full document. A wrapper for a variant without the mark thus passes in the two modes, and the public-client run drops it from a narrowed operation with no message. The run has one more rule, for the name of a copy. See [The `targetVariant` of a `split` wrapper](advanced/public-client.md#the-targetvariant-of-a-split-wrapper).
 
 ## `--config <path>`
 

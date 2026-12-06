@@ -2,7 +2,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join } from 'node:path';
-import { matchSplitTarget, validateSplitTargets, type OperationHint } from '../../src/ir/operation-hints.js';
+import { validateSplitTargets, type OperationHint } from '../../src/ir/operation-hints.js';
+import { matchSplitTarget } from '../../src/ir/split-target.js';
 import { splitTargetNamesOf, toPublicClientSurface } from '../../src/ir/public-client.js';
 import type { ApiSpec, Operation } from '../../src/ir/types.js';
 import { parseSpec } from '../../src/parser/parse.js';
@@ -536,9 +537,30 @@ describe('#g21 the check of the split targets', () => {
         );
       });
 
-      describe('a name that the narrow step reads as the document writes it', () => {
+      describe('a name in another case, and the name of a copy, in a run that narrows the spec', () => {
         const check = (surface: ApiSpec, target: string): string =>
           errorOf(() => validateSplitTargets({ [EXCHANGE]: split(['exchange', target]) }, full, surface));
+        /** One wrapper with each kind of field that the narrow step strips, and what the run makes of it. */
+        const wrap = (key: string, targetVariant: string): Record<string, OperationHint> => ({
+          [key]: {
+            defaults: { client_secret: 'none', audience: 'api' },
+            inferFromClient: ['client_secret', 'client_id'],
+            split: [
+              {
+                name: 'wrapped',
+                targetVariant,
+                defaults: { client_secret: 'none' },
+                inferFromClient: ['client_secret'],
+                exposedParams: ['code', 'client_secret'],
+                optionalParams: ['client_secret'],
+              },
+            ],
+          },
+        });
+        const targetsOfSurface = (key: string, target: string, options?: { omitFields: string[] }): string[] =>
+          (toPublicClientSurface(full, wrap(key, target), options).operationHints?.[key].split ?? []).map(
+            (s) => s.targetVariant,
+          );
 
         it('passes, on a narrowed operation, the name that the document gives a variant, with the mark or without it', () => {
           for (const options of [undefined, SECRET]) {
@@ -554,54 +576,34 @@ describe('#g21 the check of the split targets', () => {
           const surface = toPublicClientSurface(full, undefined, SECRET).spec;
 
           expect(check(surface, 'CodeGrantPublicClient')).toMatchInlineSnapshot(
-            `"ConfigError: operationHints: the split wrapper "exchange" of "POST /token/exchange" names "CodeGrantPublicClient", a variant of the request body in this run only. This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant: CodeGrant."`,
+            `"ConfigError: operationHints: the split wrapper "exchange" of "POST /token/exchange" names "CodeGrantPublicClient", a variant of the request body in this run only. This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: CodeGrant."`,
           );
           expect(check(surface, 'codegrantpublicclient')).toContain(
             'names "codegrantpublicclient", a variant of the request body in this run only.',
           );
+          // The narrow step drops that wrapper, so the check must stop it.
+          expect(targetsOfSurface(EXCHANGE, 'CodeGrantPublicClient', SECRET)).toEqual([]);
         });
 
-        it('stops, on a narrowed operation, on a marked variant in another case: the narrow step cannot keep that wrapper', () => {
+        it('gives one answer for a marked variant in another case: a full run, an operation with the mark, a narrowed operation', () => {
           for (const options of [undefined, SECRET]) {
             const surface = toPublicClientSurface(full, undefined, options).spec;
+            for (const key of [TOKEN, EXCHANGE]) {
+              const hints = { [key]: split(['wrapped', 'CODEGrant']) };
 
-            expect(check(surface, 'CODEGrant')).toBe(
-              'ConfigError: operationHints: the split wrapper "exchange" of "POST /token/exchange" names the variant "CodeGrant" as "CODEGrant". ' +
-                'This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant. ' +
-                'Write "CodeGrant".',
-            );
+              // The check passes the name in each run.
+              expect(errorOf(() => validateSplitTargets(hints, full))).toBe('no error');
+              expect(errorOf(() => validateSplitTargets(hints, full, surface))).toBe('no error');
+            }
           }
-          // A full run, and an operation with the mark, keep the wrapper as written.
-          expect(errorOf(() => validateSplitTargets({ [EXCHANGE]: split(['exchange', 'CODEGrant']) }, full))).toBe(
-            'no error',
-          );
-          const surface = toPublicClientSurface(full, undefined).spec;
-          expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['create', 'CODEGrant']) }, full, surface))).toBe(
-            'no error',
-          );
-        });
-
-        it('stops, on an operation with the mark, on a variant in another case when the surface sends a copy of it', () => {
-          const stripped = toPublicClientSurface(full, undefined, SECRET).spec;
-          const inCapitals = (target: string, surface: ApiSpec): string =>
-            errorOf(() => validateSplitTargets({ [TOKEN]: split(['create', target]) }, full, surface));
-
-          // The run points a wrapper at the copy of its variant only by the name of the document.
-          expect(inCapitals('CODEGrant', stripped)).toBe(
-            'ConfigError: operationHints: the split wrapper "create" of "POST /token" names the variant "CodeGrant" as "CODEGrant". ' +
-              'This run sends a copy of that variant, and it points a wrapper at the copy only by the name that the document gives the variant. ' +
-              'Write "CodeGrant".',
-          );
-          expect(inCapitals('PASSWORDGrant', stripped)).toContain(
-            'names the variant "PasswordGrant" as "PASSWORDGrant".',
-          );
-          expect(inCapitals('CodeGrant', stripped)).toBe('no error');
-          // The copy in another case is a variant of the body in the surface, and the run keeps it as written.
-          expect(inCapitals('CODEGRANTPUBLICCLIENT', stripped)).toBe('no error');
-          // Without an omitted field, each variant keeps its name, and the run keeps the wrapper as written.
-          const plain = toPublicClientSurface(full, undefined).spec;
-          expect(inCapitals('CODEGrant', plain)).toBe('no error');
-          expect(inCapitals('PASSWORDGrant', plain)).toBe('no error');
+          // The wrapper stays in each run. It keeps the name as written where
+          // its variant keeps its name, as in a full run.
+          expect(targetsOfSurface(TOKEN, 'CODEGrant')).toEqual(['CODEGrant']);
+          expect(targetsOfSurface(EXCHANGE, 'CODEGrant')).toEqual(['CODEGrant']);
+          // With an omitted field, each body sends the copy of the variant,
+          // and the run points the wrapper at that copy.
+          expect(targetsOfSurface(TOKEN, 'CODEGrant', SECRET)).toEqual(['CodeGrantPublicClient']);
+          expect(targetsOfSurface(EXCHANGE, 'CODEGrant', SECRET)).toEqual(['CodeGrantPublicClient']);
         });
 
         it('passes, on a narrowed operation, a variant without the mark in another case: the narrow step drops it as it drops the name itself', () => {
@@ -609,23 +611,101 @@ describe('#g21 the check of the split targets', () => {
             const surface = toPublicClientSurface(full, undefined, options).spec;
 
             expect(check(surface, 'PASSWORDGrant')).toBe('no error');
+            expect(targetsOfSurface(EXCHANGE, 'PASSWORDGrant', options)).toEqual([]);
+            expect(targetsOfSurface(EXCHANGE, 'PasswordGrant', options)).toEqual([]);
+          }
+          // The operation with the mark keeps each variant, in each case of the name.
+          expect(targetsOfSurface(TOKEN, 'PASSWORDGrant')).toEqual(['PASSWORDGrant']);
+          expect(targetsOfSurface(TOKEN, 'PASSWORDGrant', SECRET)).toEqual(['PasswordGrantPublicClient']);
+        });
+
+        it('gives, for a name in another case, the surface of the name of the document', () => {
+          // Each name is a variant of the body of its operation. The surface drops `POST /admin/token`.
+          const rows = [
+            [TOKEN, 'CODEGrant', 'CodeGrant'],
+            [TOKEN, 'codegrant', 'CodeGrant'],
+            [TOKEN, 'PASSWORDGrant', 'PasswordGrant'],
+            [EXCHANGE, 'CODEGrant', 'CodeGrant'],
+            [EXCHANGE, 'codegrant', 'CodeGrant'],
+            [EXCHANGE, 'PASSWORDGrant', 'PasswordGrant'],
+            [ADMIN, 'PASSWORDGrant', 'PasswordGrant'],
+            [ADMIN, 'owner', 'Owner'],
+          ];
+          for (const options of [undefined, SECRET]) {
+            for (const [key, written, name] of rows) {
+              const exact = toPublicClientSurface(full, wrap(key, name), options);
+              const inCase = toPublicClientSurface(full, wrap(key, written), options);
+              // The wrapper keeps the name as written where the run does not give it the name of a copy.
+              const expected = structuredClone(exact.operationHints!);
+              for (const s of expected[key].split ?? []) if (s.targetVariant === name) s.targetVariant = written;
+
+              expect(inCase.spec).toEqual(exact.spec);
+              expect(inCase.operationHints).toEqual(expected);
+            }
+          }
+        });
+
+        it('gives a surface that a second run does not change, for a name in another case', () => {
+          for (const options of [undefined, SECRET]) {
+            for (const key of [TOKEN, EXCHANGE]) {
+              const first = toPublicClientSurface(full, wrap(key, 'CODEGrant'), options);
+              const second = toPublicClientSurface(first.spec, first.operationHints, options);
+
+              expect(first.operationHints?.[key].split).toHaveLength(1);
+              expect(second).toEqual(first);
+              // The hints of the surface pass the check on that surface.
+              expect(errorOf(() => validateSplitTargets(first.operationHints!, first.spec, second.spec))).toBe(
+                'no error',
+              );
+            }
           }
         });
 
         it('keeps a wrapper of a narrowed operation, in the narrow step, exactly when the check reads its name as a marked variant', () => {
           const targets = ['CodeGrant', 'PasswordGrant', 'CODEGrant', 'PASSWORDGrant', 'CodeGrantPublicClient'];
           for (const options of [undefined, SECRET]) {
-            const kept = targets.filter((target) => {
-              const hints = { [EXCHANGE]: split(['exchange', target]) };
-              return (toPublicClientSurface(full, hints, options).operationHints?.[EXCHANGE].split ?? []).length > 0;
-            });
+            const kept = targets.filter((target) => targetsOfSurface(EXCHANGE, target, options).length > 0);
             const surface = toPublicClientSurface(full, undefined, options).spec;
             const stopped = targets.filter((target) => check(surface, target) !== 'no error');
 
-            // The run keeps one wrapper, drops the two that name the variant without the mark, and stops on the rest.
-            expect(kept).toEqual(['CodeGrant']);
-            expect(stopped).toEqual(['CODEGrant', 'CodeGrantPublicClient']);
+            // The run keeps the two wrappers that name the marked variant, and
+            // drops the two that name the variant without the mark. The check
+            // stops on the name of a copy: the run makes it with an omitted
+            // field only, and cannot keep a wrapper with that name.
+            expect(kept).toEqual(['CodeGrant', 'CODEGrant']);
+            expect(stopped).toEqual(['CodeGrantPublicClient']);
           }
+        });
+
+        it('does not read a name that two variants differ from only in case', async () => {
+          const twoCases = await parse(
+            doc({
+              schemas: {
+                Grant: { oneOf: [ref('PasswordGrant'), ref('CodeGrant'), ref('Codegrant')] },
+                Codegrant: grant('code2', PUBLIC),
+              },
+            }),
+            openapi,
+          );
+          const kept = (target: string): number =>
+            (
+              toPublicClientSurface(twoCases, { [EXCHANGE]: split(['exchange', target]) }).operationHints?.[EXCHANGE]
+                .split ?? []
+            ).length;
+
+          // The narrow step does not guess, as the check does not.
+          expect(kept('CodeGrant')).toBe(1);
+          expect(kept('Codegrant')).toBe(1);
+          expect(kept('codegrant')).toBe(0);
+          expect(
+            errorOf(() =>
+              validateSplitTargets(
+                { [EXCHANGE]: split(['exchange', 'codegrant']) },
+                twoCases,
+                toPublicClientSurface(twoCases, undefined).spec,
+              ),
+            ),
+          ).toContain('unknown targetVariant "codegrant"');
         });
       });
 

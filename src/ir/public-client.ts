@@ -15,6 +15,7 @@ import type {
 import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
+import { matchSplitTarget } from './split-target.js';
 
 /**
  * The Operation Object and Schema Object extension that marks public-client
@@ -255,7 +256,10 @@ export function toPublicClientSurface(
         if (variantNames.size === 0) continue;
       }
       const hint = hints?.[key];
-      if (nextHints && hint) nextHints[key] = narrowHint(hint, variantNames, omit);
+      if (nextHints && hint) {
+        const targets = variantNames && hint.split ? splitTargetNamesOf(op, modelsByName) : [];
+        nextHints[key] = narrowHint(hint, variantNames, targets, omit);
+      }
       kept.push({ op, variantNames });
     }
     if (kept.length > 0) keptByService.push({ service, kept });
@@ -304,7 +308,9 @@ export function toPublicClientSurface(
       if (!view) return op;
       const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
       const hint = nextHints?.[key];
-      if (nextHints && hint) nextHints[key] = renameSplitTargets(hint, view.renames);
+      if (nextHints && hint?.split) {
+        nextHints[key] = renameSplitTargets(hint, view.renames, splitTargetNamesOf(kept.op, modelsByName));
+      }
       const body = renameBodyRefs(op, (ref) => renameEntryRef(renameRef(ref, view.renames, true), view.sentAsWritten));
       narrowedEntries.push(...bodyTypeRefsOf(body));
       return narrowBodyReaders(kept.op, body, modelsByName, narrowedModels, view.renames, groupChanges, omit);
@@ -340,11 +346,20 @@ export function toPublicClientSurface(
       );
       models = stripped.models;
       if (stripped.renames.size > 0) {
+        // A wrapper names a variant of the body as it is before this rename.
+        // The hint of an operation that the surface drops is read against
+        // the body of the document.
+        if (nextHints) {
+          const targetsByKey = new Map([
+            ...splitTargetNamesByKey(spec.services, modelsByName),
+            ...splitTargetNamesByKey(services, current),
+          ]);
+          nextHints = renameHintTargets(nextHints, stripped.renames, targetsByKey);
+        }
         services = services.map((s) => ({
           ...s,
           operations: s.operations.map((op) => renameBodyRefs(op, (ref) => renameRef(ref, stripped.renames))),
         }));
-        if (nextHints) nextHints = renameHintTargets(nextHints, stripped.renames);
       }
     }
     // A member of a body group is a field of the body, so an omitted field
@@ -1531,7 +1546,7 @@ function releaseBodyOwnedQueryParams(
  *
  * A public-client run keeps an operation with no mark of its own when this
  * list is not empty (pass 1). In such an operation, `narrowHint` keeps the
- * `split` wrappers whose `targetVariant` is one of these names, and no
+ * `split` wrappers whose `targetVariant` names one of these names, and no
  * other. `validateSplitTargets` asks the same function, so the check and the
  * narrow step read one list.
  */
@@ -1591,12 +1606,29 @@ export function splitTargetNamesOf(op: Operation, modelsByName: ReadonlyMap<stri
   return [...names];
 }
 
-function narrowHint(hint: OperationHint, keptVariantNames: Set<string> | undefined, omit: Set<string>): OperationHint {
+/**
+ * The hint of a kept operation. `keptVariantNames` is absent for an
+ * operation that carries the mark: it keeps each wrapper as written. Each
+ * other operation keeps the wrappers whose `targetVariant` names one of
+ * `keptVariantNames`. `targets` holds the names that a wrapper of the
+ * operation can name (`splitTargetNamesOf`), and `matchSplitTarget` reads
+ * the `targetVariant` against them. Thus a marked variant in another case
+ * stays, as in a full run, and the wrapper keeps the name as written.
+ */
+function narrowHint(
+  hint: OperationHint,
+  keptVariantNames: Set<string> | undefined,
+  targets: readonly string[],
+  omit: Set<string>,
+): OperationHint {
   const next: OperationHint = { ...hint };
   if (hint.split) {
-    next.split = hint.split
-      .filter((s) => keptVariantNames === undefined || keptVariantNames.has(s.targetVariant))
-      .map((s) => narrowSplit(s, omit));
+    const stays = (s: SplitHint): boolean => {
+      if (keptVariantNames === undefined) return true;
+      const variant = matchSplitTarget(s.targetVariant, targets);
+      return variant !== undefined && keptVariantNames.has(variant);
+    };
+    next.split = hint.split.filter(stays).map((s) => narrowSplit(s, omit));
   }
   if (hint.inferFromClient) next.inferFromClient = hint.inferFromClient.filter((f) => !omit.has(f));
   if (hint.defaults) next.defaults = withoutKeys(hint.defaults, omit);
@@ -1616,20 +1648,58 @@ function withoutKeys<T>(record: Record<string, T>, omit: Set<string>): Record<st
   return Object.fromEntries(Object.entries(record).filter(([key]) => !omit.has(key)));
 }
 
+/**
+ * Each hint with its `split` wrappers on the copies of `renames`.
+ * `targetsByKey` gives, for the key of an operation, the names that a
+ * wrapper of that operation can name. A hint whose key names no operation
+ * has no such list, and its wrappers are compared with `renames` as
+ * written.
+ */
 function renameHintTargets(
   hints: Record<string, OperationHint>,
   renames: ReadonlyMap<string, string>,
+  targetsByKey: ReadonlyMap<string, readonly string[]>,
 ): Record<string, OperationHint> {
-  return Object.fromEntries(Object.entries(hints).map(([key, hint]) => [key, renameSplitTargets(hint, renames)]));
+  return Object.fromEntries(
+    Object.entries(hints).map(([key, hint]) => [key, renameSplitTargets(hint, renames, targetsByKey.get(key) ?? [])]),
+  );
 }
 
-/** The hint with each `split` wrapper on the copy of its target variant, when `renames` has one. */
-function renameSplitTargets(hint: OperationHint, renames: ReadonlyMap<string, string>): OperationHint {
+/**
+ * The hint with each `split` wrapper on the copy of its target variant, when
+ * `renames` has one. `targets` holds the names that a wrapper of the
+ * operation can name, before the rename. `matchSplitTarget` reads the
+ * `targetVariant` against them, so a wrapper that names its variant in
+ * another case moves to the copy as the name of the document does. A
+ * wrapper whose variant has no copy keeps its `targetVariant` as written.
+ */
+function renameSplitTargets(
+  hint: OperationHint,
+  renames: ReadonlyMap<string, string>,
+  targets: readonly string[],
+): OperationHint {
   if (!hint.split) return hint;
   return {
     ...hint,
-    split: hint.split.map((s) => ({ ...s, targetVariant: renames.get(s.targetVariant) ?? s.targetVariant })),
+    split: hint.split.map((s) => {
+      const copy = renames.get(matchSplitTarget(s.targetVariant, targets) ?? s.targetVariant);
+      return copy === undefined ? s : { ...s, targetVariant: copy };
+    }),
   };
+}
+
+/** For the key of each operation of `services`: the names that a `split` wrapper of the operation can name. */
+function splitTargetNamesByKey(
+  services: readonly Service[],
+  modelsByName: ReadonlyMap<string, Model>,
+): Map<string, string[]> {
+  const byKey = new Map<string, string[]>();
+  for (const service of services) {
+    for (const op of service.operations) {
+      byKey.set(`${op.httpMethod.toUpperCase()} ${op.path}`, splitTargetNamesOf(op, modelsByName));
+    }
+  }
+  return byKey;
 }
 
 // ---------------------------------------------------------------------------
