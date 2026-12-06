@@ -13,6 +13,7 @@ import type {
 } from './types.js';
 import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
 import { declaredBodyField, type DeclaredField } from './body-field.js';
+import { bodyOwnedQueryParamNames, splitQueryParams } from './body-owned-query-params.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
 import { isBodyGroupMember } from './parameter-group-kind.js';
@@ -150,11 +151,15 @@ export interface PublicClientSurface {
  *   `pet: { dog: [breed] }`. A changed group gets a wrapper name of its own
  *   when a group of the surface with the same wrapper name has other
  *   members (`separateChangedGroups`).
- * - `bodyOwnedQueryParams`. A query parameter that the body owned goes
- *   back to `queryParams` when the narrowed body has no field of its name
- *   (`releaseBodyOwnedQueryParams`). That occurs when the run drops the
- *   media type that `requestBody` was read from. A parameter with a name of
- *   `omitFields` never goes back.
+ * - `queryParams` and `bodyOwnedQueryParams`. A query parameter that the
+ *   narrowed body gets or loses moves to the other list
+ *   (`followBodyOwnedQueryParams`). A parameter that the full body owned
+ *   goes back to `queryParams` when the narrowed body has no field of its
+ *   name. A parameter of `queryParams` goes to `bodyOwnedQueryParams` when
+ *   each value of the narrowed body has a field of its name, and the full
+ *   body had a value without that field. A parameter that moves gets its
+ *   place in the document (`queryParamOrder`). A parameter with a name of
+ *   `omitFields` never goes back to `queryParams`.
  *
  * So each group has the variants and the members that it has on the surface
  * of the same document with the unmarked variants deleted by hand from the
@@ -224,7 +229,7 @@ export interface PublicClientSurface {
  *
  * One property does not follow that rule. A run without a name in
  * `omitFields` can move a query parameter of that name back to
- * `queryParams` (`releaseBodyOwnedQueryParams`). A later run cannot tell
+ * `queryParams` (`followBodyOwnedQueryParams`). A later run cannot tell
  * that parameter from a query parameter that no body owns, so the
  * parameter stays in `queryParams`. To keep such a parameter out of the
  * URL, give each name of `omitFields` to the run that narrows the full
@@ -1091,7 +1096,7 @@ type GroupChanges = Map<ParameterGroup, { operation: string; edits: string }>;
  * - the members of the groups of `x-mutually-exclusive-body-groups`
  *   (`narrowBodyGroups`);
  * - the query parameters that the body owns
- *   (`releaseBodyOwnedQueryParams`).
+ *   (`followBodyOwnedQueryParams`).
  *
  * `written` is the operation of the document, and `op` is the same
  * operation after `narrowBodies`, with its body references on the copies
@@ -1123,10 +1128,10 @@ function narrowBodyReaders(
     },
     changes,
   );
-  return releaseBodyOwnedQueryParams(
+  return followBodyOwnedQueryParams(
     groups,
-    sharedFieldNames(written.requestBody, documentModels),
-    sharedFieldNames(op.requestBody, narrowedModels),
+    bodyOwnedQueryParamNames(written, documentModels),
+    bodyOwnedQueryParamNames(groups, narrowedModels),
     omit,
   );
 }
@@ -1358,94 +1363,78 @@ function omitGroupMembers(op: Operation, omit: Set<string>, changes: GroupChange
 }
 
 /**
- * The names of the fields of a request body that each of its values can
- * have: the fields of a model, and for a union the fields that each of its
- * variants has. A union component is read by its variants: its own `fields`
- * hold the fields of some variants only. A model on the path is not read
- * again.
+ * The operation with each query parameter that its narrowed body gets or
+ * loses in the other list. On a `POST`, `PUT` or `PATCH`, the parser moves
+ * a query parameter to `bodyOwnedQueryParams` when each value of the body
+ * has a property of its name: the value then goes in the body only. The
+ * parser reads the schema for that. The run has the models, and it asks
+ * them the same question two times (`bodyOwnedQueryParamNames`): `wasOwned`
+ * holds the names for the body of the document, and `nowOwned` those for
+ * the narrowed body. When the models do not hold a model of one of the two
+ * bodies, the operation keeps its lists.
  *
- * The parser reads such names from the schema of the body, to find the
- * query parameters that the body owns (`Operation.bodyOwnedQueryParams`).
- * This set can hold more names than the parser reads. A model that is an
- * `allOf` with a `oneOf` member, for example, has the fields of each branch
- * of that `oneOf`, and the IR does not tell such a field from a property of
- * the model. The parser does not read a field of one branch as a field of
- * the body. So a name that is not in this set is not a name of the parser,
- * and a name that is in this set can be one or not.
- */
-function sharedFieldNames(
-  ref: TypeRef | undefined,
-  models: ModelLookup,
-  path: ReadonlySet<string> = new Set(),
-): Set<string> {
-  if (!ref) return new Set();
-  const inner = unwrapNullable(ref);
-  const inEach = (variants: readonly TypeRef[], on: ReadonlySet<string>): Set<string> => {
-    let shared: Set<string> | undefined;
-    for (const variant of variants) {
-      const names = sharedFieldNames(variant, models, on);
-      shared = shared ? new Set([...shared].filter((name) => names.has(name))) : names;
-    }
-    return shared ?? new Set();
-  };
-  if (inner.kind === 'union') return inEach(inner.variants, path);
-  if (inner.kind !== 'model' || path.has(inner.name)) return new Set();
-  const model = models.get(inner.name);
-  if (!model) return new Set();
-  if (model.variants) return inEach(model.variants, new Set([...path, model.name]));
-  return new Set(model.fields.map((f) => f.name));
-}
-
-/**
- * The operation with the query parameters that its body does not own now
- * back in `queryParams`. On a `POST`, `PUT` or `PATCH`, the parser moves a
- * query parameter to `bodyOwnedQueryParams` when each value of the body has
- * a place for a property of its name: the value then goes in the body only.
- * `wasOwned` holds the field names of the body that the parser read, and
- * `nowOwned` those of the narrowed body (`sharedFieldNames`).
+ * Only a parameter whose answer changes moves:
  *
- * A parameter of `bodyOwnedQueryParams` whose name is in `wasOwned` and not
- * in `nowOwned` goes back to `queryParams`: the narrowed body has no field
- * for its value. That occurs when the run drops the media type that
- * `requestBody` was read from. Example: the JSON body `oneOf: [Cat, Bird]`
- * owns the query parameter `indoor`, and the run drops that body. The form
- * body `Dog` has no field `indoor`, so `indoor` is a query parameter again.
- * The two lists do not hold the place of a parameter in the document, so
- * the parameter goes to the end of `queryParams`.
+ * - A name in `wasOwned` and not in `nowOwned`: the parameter of
+ *   `bodyOwnedQueryParams` goes back to `queryParams`. The narrowed body
+ *   has no field for its value. Example: the run drops the JSON body
+ *   `oneOf: [Cat, Bird]`, which owns the query parameter `indoor`. The form
+ *   body `Dog` has no field `indoor`, so `indoor` is a query parameter
+ *   again.
+ * - A name in `nowOwned` and not in `wasOwned`: the parameter of
+ *   `queryParams` goes to `bodyOwnedQueryParams`. Example: the body is
+ *   `oneOf: [Dog, Cat]`, only `Dog` declares `breed`, and only `Dog`
+ *   stays. Each value of the narrowed body has the field `breed`, so the
+ *   value of `breed` goes in the body only.
  *
- * The run does not move a parameter in the other direction. A narrowed body
- * can own a query parameter that the full body did not own: `breed`, when
- * only `Dog` declares it and only `Dog` stays. But `nowOwned` can hold a
- * name that the parser does not read as a field of each value of the body
- * (`sharedFieldNames`), and a parameter that moves by error is not sent
- * in the URL. So such a parameter stays in `queryParams`, as the parser
- * wrote it.
+ * A parameter that moves gets its place in the document in the other list
+ * (`splitQueryParams`, which reads `Operation.queryParamOrder`).
  *
- * A parameter whose name is in `omit` (`omitFields`) never goes back. A
- * public client must not send that value, and an emitter does not write a
- * parameter of `bodyOwnedQueryParams` into the URL. Pass 3 removes an
- * omitted name from the body models and from the groups, not from
- * `queryParams`. So the parameter stays where the parser put it. Example:
- * the dropped JSON body owns the query parameter `client_secret`, and the
- * form body that stays has no such field. With
- * `omitFields: ['client_secret']`, `client_secret` stays in
+ * A parameter whose answer does not change stays where the parser put it.
+ * That holds where the models do not give the answer of the schema
+ * (`sharedBodyFieldNames`): a body model that holds the fields of each
+ * branch of a `oneOf` keeps its lists while it is the body before and after
+ * the narrow step. It holds for a run over a surface of an earlier run too:
+ * pass 3 of that run removed an omitted field from the body, and that is
+ * not a change of this run.
+ *
+ * The limit: the models do not tell a field of one branch of such a model
+ * from a field of each value. When the narrow step leaves such a model as
+ * the body, and the body of the document was another body, the run moves a
+ * parameter with the name of a field of one branch to
+ * `bodyOwnedQueryParams`. The parser leaves that parameter in `queryParams`
+ * for the same document with the unmarked variants deleted by hand.
+ *
+ * A parameter that the iterator of the operation sends stays in
+ * `queryParams`: `param` and `limitParam` of `Operation.pagination`. The
+ * parser reads the pagination from the query parameters of the document,
+ * and the run does not read it again. An emitter sends those two in the
+ * URL of each page, so the run does not move them to the body.
+ *
+ * A parameter whose name is in `omit` (`omitFields`) never goes back to
+ * `queryParams`. A public client must not send that value, and an emitter
+ * does not write a parameter of `bodyOwnedQueryParams` into the URL. This
+ * pass runs before pass 3, which removes an omitted name from the body
+ * models and from the groups, not from `queryParams`. So the parameter
+ * stays where the parser put it. Example: the dropped JSON body owns the
+ * query parameter `client_secret`, and the form body that stays has no such
+ * field. With `omitFields: ['client_secret']`, `client_secret` stays in
  * `bodyOwnedQueryParams`.
  */
-function releaseBodyOwnedQueryParams(
+function followBodyOwnedQueryParams(
   op: Operation,
-  wasOwned: Set<string>,
-  nowOwned: Set<string>,
+  wasOwned: ReadonlySet<string> | undefined,
+  nowOwned: ReadonlySet<string> | undefined,
   omit: ReadonlySet<string>,
 ): Operation {
-  const owned = op.bodyOwnedQueryParams ?? [];
-  const released = owned.filter((p) => wasOwned.has(p.name) && !nowOwned.has(p.name) && !omit.has(p.name));
-  if (released.length === 0) return op;
-  const stillOwned = owned.filter((p) => !released.includes(p));
-  return {
-    ...op,
-    queryParams: [...op.queryParams, ...released],
-    bodyOwnedQueryParams: stillOwned.length > 0 ? stillOwned : undefined,
-  };
+  if (!wasOwned || !nowOwned) return op;
+  const iterator = new Set([op.pagination?.param, op.pagination?.limitParam]);
+  return splitQueryParams(op, (param, owned) => {
+    const { name } = param;
+    if (wasOwned.has(name) === nowOwned.has(name)) return owned;
+    if (nowOwned.has(name)) return owned || !iterator.has(name);
+    return owned && omit.has(name);
+  });
 }
 
 // ---------------------------------------------------------------------------

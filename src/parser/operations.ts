@@ -26,6 +26,7 @@ import type {
 import { isParameterSegment, pathSegments, readPath, type OperationHint } from '../ir/operation-hints.js';
 import { isDefaultServerList, serverListsEqual } from '../ir/server-url.js';
 import { foldHeaderName, foldParameterName, parameterKey } from '../ir/parameter-key.js';
+import { BODY_CARRYING_METHODS, documentQueryParams, queryParamLists } from '../ir/body-owned-query-params.js';
 import { createHash } from 'node:crypto';
 import {
   toPascalCase,
@@ -3915,6 +3916,19 @@ function buildOperation(
         )
       : [];
 
+  // The two lists do not hold the place of a parameter among the query
+  // parameters of the document. `queryParamOrder` holds it, so a reader that
+  // moves a parameter between the lists can give it that place again (the
+  // public-client surface, for a narrowed body: `splitQueryParams`).
+  const { queryParamOrder } = queryParamLists(
+    documentQueryParams({
+      queryParams,
+      bodyOwnedQueryParams,
+      queryParamOrder: allParams.filter((p) => p.in === 'query').map((p) => p.name),
+    }),
+    (param) => bodyOwnedQueryParams.includes(param),
+  );
+
   const reqBodyModels: Model[] = [];
   const {
     body: requestBody,
@@ -4133,6 +4147,9 @@ function buildOperation(
     pathParams,
     queryParams,
     bodyOwnedQueryParams: bodyOwnedQueryParams.length > 0 ? bodyOwnedQueryParams : undefined,
+    // The order of the query parameters of the document, only when each of
+    // the two lists has a parameter: one list alone holds that order.
+    ...(queryParamOrder && { queryParamOrder }),
     headerParams,
     cookieParams: cookieParams.length > 0 ? cookieParams : undefined,
     requestBody,
@@ -4752,9 +4769,6 @@ function resolveExampleRef(
 }
 
 export type { RequestBodyEncoding };
-
-/** HTTP methods whose request body is the primary parameter carrier. */
-const BODY_CARRYING_METHODS: ReadonlySet<HttpMethod> = new Set<HttpMethod>(['post', 'put', 'patch']);
 
 /**
  * The type of a request content entry that declares no schema, by media type

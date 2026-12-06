@@ -572,6 +572,7 @@ interface Operation {
   // Query declarations the body owns (see above). Emitters never serialize
   // these to the URL; enum collection and the compat surface still walk them.
   bodyOwnedQueryParams?: Parameter[];
+  queryParamOrder?: string[]; // The names of the query parameters in document order; only when each of the two lists above has a parameter (see Query Parameters That the Body Owns below)
   headerParams: Parameter[]; // Every declared header parameter but Idempotency-Key (see Idempotency Key below) and an Accept, Content-Type or Authorization header, which OpenAPI says to ignore
   cookieParams?: Parameter[]; // Present only when cookie params exist
   requestBody?: TypeRef;
@@ -747,6 +748,16 @@ One rule changes the type of a member afterward. When two groups share a `wrappe
 For example, `createPet` declares the query parameter `breed`, the group `lookup: { by_breed: [breed] }` in `x-mutually-exclusive-parameter-groups`, and the group `pet: { dog: [breed] }` in `x-mutually-exclusive-body-groups`. Its `parameterGroups` is `[{ name: "lookup", kind: "parameter", … }, { name: "pet", kind: "body", … }]`. The member `breed` of `lookup` is the query parameter, and the member `breed` of `pet` is the field of the body.
 
 An IR that an older version of the parser wrote has no `kind`. For a group without the key, a member that is the same object as a parameter of the operation is a parameter, and each other member is a field of the body (`isBodyGroupMember` in `src/ir/parameter-group-kind.ts`).
+
+### Query Parameters That the Body Owns
+
+A document can declare one name as a query parameter and as a property of the request body. On a `POST`, `PUT` or `PATCH`, the value then goes in the body only. The parser puts such a parameter in `bodyOwnedQueryParams`, and not in `queryParams`. An emitter does not write a parameter of `bodyOwnedQueryParams` into the URL. The parser reads the schema of the body that `requestBody` is read from. The body owns a name when each value of the body can have a property of that name: a property of the schema, a property of an `allOf` member, and a property that each alternative of a `oneOf` or an `anyOf` declares. A parameter that a group of `x-mutually-exclusive-parameter-groups` names stays in `queryParams`.
+
+`queryParamOrder` holds the names of the query parameters of the operation in the order of the document: each name of the two lists, one time. The key is present only when each of the two lists has a parameter. One list alone holds its parameters in the order of the document, so the key is not necessary then. For example, `createPet` declares the query parameters `q`, `name` and `z` in that order, and its body `Dog` declares `name`. Then `queryParams` is `[q, z]`, `bodyOwnedQueryParams` is `[name]`, and `queryParamOrder` is `["q", "name", "z"]`. The key is after `bodyOwnedQueryParams` in the operation.
+
+An emitter does not need the key: it sends the parameters of `queryParams` in the order of that list. The key is for a reader that moves a parameter between the two lists. The public-client surface does that when a narrowed body gets or loses a query parameter, and the parameter then gets its place in the document (see [Parameter groups and query parameters of a narrowed body](../advanced/public-client.md#parameter-groups-and-query-parameters-of-a-narrowed-body)). `documentQueryParams` and `splitQueryParams` in `src/ir/body-owned-query-params.ts` read and write the two lists and the key.
+
+An IR that an older version of the parser wrote has no `queryParamOrder`. The order is then `queryParams`, and after it `bodyOwnedQueryParams`.
 
 ### Request Body Required
 

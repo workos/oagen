@@ -427,6 +427,30 @@ export interface Operation {
    * Emitters never serialize these to the URL.
    */
   bodyOwnedQueryParams?: Parameter[];
+  /**
+   * The names of the query parameters of the operation in the order of the
+   * document: each parameter of `queryParams` and each parameter of
+   * `bodyOwnedQueryParams`, one time. Present only when the operation has
+   * parameters in the two lists. One list alone holds its parameters in the
+   * order of the document, so the key is not necessary then.
+   *
+   * The key is a trace for a reader that moves a parameter between the two
+   * lists (`splitQueryParams` in `ir/body-owned-query-params.ts`): the
+   * public-client surface gives a parameter its place in the document when
+   * a narrowed body gets or loses that parameter. An emitter does not need
+   * the key. It sends the parameters of `queryParams` in the order of that
+   * list.
+   *
+   * An IR of an older version of the parser has no such key. The order is
+   * then `queryParams`, and after it `bodyOwnedQueryParams`
+   * (`documentQueryParams`).
+   *
+   * Example: the document declares the query parameters `q`, `name` and `z`
+   * in that order, and the body owns `name`. Then `queryParams` is `[q, z]`,
+   * `bodyOwnedQueryParams` is `[name]`, and `queryParamOrder` is
+   * `['q', 'name', 'z']`.
+   */
+  queryParamOrder?: string[];
   headerParams: Parameter[];
   cookieParams?: Parameter[];
   /**

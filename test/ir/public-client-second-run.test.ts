@@ -1006,10 +1006,11 @@ describe('#f09: left as it is', () => {
       };
       // One run with the name: the parameter stays with the body, and no emitter sends it in the URL.
       expect(lists(surfaceOf(input, [SECRET]))).toBe('queryParams=[q] bodyOwnedQueryParams=[secret]');
-      // A run without the name moves it back: the body that stays has no such field.
-      expect(lists(surfaceOf(input, [NONE]))).toBe('queryParams=[q,secret] bodyOwnedQueryParams=[]');
+      // A run without the name moves it back: the body that stays has no such field. The
+      // parameter goes to its place in the document, before `q` (#g30). Before, it went to the end.
+      expect(lists(surfaceOf(input, [NONE]))).toBe('queryParams=[secret,q] bodyOwnedQueryParams=[]');
       // A later run with the name reads a query parameter that no body owns, and leaves it there.
-      expect(lists(surfaceOf(input, [NONE, SECRET]))).toBe('queryParams=[q,secret] bodyOwnedQueryParams=[]');
+      expect(lists(surfaceOf(input, [NONE, SECRET]))).toBe('queryParams=[secret,q] bodyOwnedQueryParams=[]');
       // Nothing else differs between the two results.
       const withoutLists = (surface: PublicClientSurface): unknown => ({
         ...surface,
@@ -1017,7 +1018,10 @@ describe('#f09: left as it is', () => {
           ...surface.spec,
           services: surface.spec.services.map((s) => ({
             ...s,
-            operations: s.operations.map(({ queryParams: _query, bodyOwnedQueryParams: _owned, ...rest }) => rest),
+            // `queryParamOrder` is the trace of the two lists (#g30): it is there only when each list has a parameter.
+            operations: s.operations.map(
+              ({ queryParams: _query, bodyOwnedQueryParams: _owned, queryParamOrder: _order, ...rest }) => rest,
+            ),
           })),
         },
       });
