@@ -277,7 +277,7 @@ describe('verify: a retry that stops leaves the SDK as it was (follow-up of #812
         {
           name: 'modelHints with an unknown service',
           config: { modelHints: { Pet: 'Nope' } },
-          stop: 'ConfigError: modelHints: unknown service "Nope" for model "Pet". Hint values must match an IR service name (PascalCase, derived from the operation\'s first tag). (exit 1)',
+          stop: 'ConfigError: modelHints: unknown service "Nope" for model "Pet". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. `oagen resolve` prints the service of each operation. (exit 1)',
         },
         {
           name: 'modelHints with an unknown model',
@@ -474,7 +474,7 @@ export default {
 
         // The same line and the same exit code as before.
         expect(verified.stderr).toBe(
-          'ConfigError: modelHints: unknown service "Nope" for model "Owner". Hint values must match an IR service name (PascalCase, derived from the operation\'s first tag).\n',
+          'ConfigError: modelHints: unknown service "Nope" for model "Owner". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. `oagen resolve` prints the service of each operation.\n',
         );
         expect(verified.code).toBe(1);
         expect(verified.stdout).toContain('Retry 1/3: patching 1 violation(s)...');
