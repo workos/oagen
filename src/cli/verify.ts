@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { CommandError } from '../errors.js';
 import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
-import { toPublicClientSurface } from '../ir/public-client.js';
+import { emittedSpecOf } from '../engine/prepare-generation.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
@@ -30,19 +30,20 @@ const separator = '='.repeat(60);
 interface ParsedSpec {
   /**
    * The spec `generate` reads: `verify` parses it with the settings of the
-   * config and expands it with `docUrl`. `generate --public-client` builds
-   * the compat overlay from this spec, and then it narrows the spec. It
-   * checks `modelHints` against the services of this spec, and against its
-   * models and the copies of the surface (`hintableModels`). The overlay and
-   * the retry read this spec, with the `operationHints` of the config.
+   * config and expands it with `docUrl`. `generate --public-client` narrows
+   * this spec. It checks `modelHints` against the services of this spec, and
+   * against its models and the copies of the surface (`hintableModels`). The
+   * retry gives `generate` this spec, with the `operationHints` of the
+   * config.
    */
   fullSpec: ApiSpec;
   /**
-   * The spec the emitter wrote the SDK in `--output` from. Under
-   * `--public-client` it is the surface that `toPublicClientSurface` makes
-   * from `fullSpec`. The smoke step reads this spec. The retry loop gets it
-   * as `parsedSpec`, with `emittedHints`, and makes its compat scope from it
-   * as `scopeSpec` is made.
+   * The spec the emitter wrote the SDK in `--output` from (`emittedSpecOf`).
+   * Under `--public-client` it is the surface that `toPublicClientSurface`
+   * makes from `fullSpec`. The smoke step reads this spec. The retry loop
+   * gets it as `parsedSpec`, with `emittedHints`, and makes its compat scope
+   * from it as `scopeSpec` is made. The compat overlay reads this spec too,
+   * as the overlay of `generate --api-surface` does (`buildSdkOverlay`).
    */
   emittedSpec: ApiSpec;
   /**
@@ -158,7 +159,7 @@ export async function verifyCommand(opts: {
   // `toPublicClientSurface` gives both: only the hints from the same call
   // name the copy that replaced a `split` target. `generate` itself read the
   // full spec and the hints of the config, and narrowed them. Thus the
-  // overlay and the retry read those (#809). See `ParsedSpec`.
+  // retry gives `generate` those (#809). See `ParsedSpec`.
   // The surface holds each model and each enum of the document, and the SDK
   // holds only the ones that the engine gives the emitter. The compat scope
   // and the staleness check read those types only (`compatScopeSpec`).
@@ -172,9 +173,11 @@ export async function verifyCommand(opts: {
       collapseErrorBodies,
     });
     const fullSpec = docUrl ? expandDocUrls(ir, docUrl) : ir;
-    const emitted = opts.publicClient
-      ? toPublicClientSurface(fullSpec, operationHints, { omitFields: opts.publicClientOmitFields })
-      : { spec: fullSpec, operationHints };
+    const emitted = emittedSpecOf(fullSpec, {
+      operationHints,
+      publicClient: opts.publicClient,
+      publicClientOmitFields: opts.publicClientOmitFields,
+    });
     return {
       fullSpec,
       emittedSpec: emitted.spec,
@@ -184,7 +187,6 @@ export async function verifyCommand(opts: {
   };
   // `--spec`, parsed once for every step that reads it.
   const parsed = spec ? await parseAsGenerate(spec) : undefined;
-  const fullSpec = parsed?.fullSpec;
   const emittedSpec = parsed?.emittedSpec;
   const emittedHints = parsed ? parsed.emittedHints : operationHints;
   // Resolve as `generate` resolves, so the compat scope and the staleness
@@ -210,8 +212,15 @@ export async function verifyCommand(opts: {
   // the baseline's own names for the operations its `.oagen-manifest.json`
   // maps. The compat scope and the staleness check keep those methods in
   // scope under those names, since that is what `generate` wrote (#600).
-  // `generate` builds its overlay from the full spec, so `verify` does the same.
-  const overlay = baseline && fullSpec ? manifestOverlay(baseline, output, fullSpec, lang) : undefined;
+  // `generate` builds its overlay from the spec that the emitter gets, so
+  // `verify` does the same: one function builds the two (`buildSdkOverlay`).
+  const overlay =
+    baseline && emittedSpec
+      ? manifestOverlay(baseline, output, emittedSpec, lang, {
+          publicClient: opts.publicClient,
+          publicClientOmitFields: opts.publicClientOmitFields,
+        })
+      : undefined;
 
   if (apiSurface && baseline) {
     console.log(`\n${separator}`);

@@ -13,8 +13,8 @@ import { getDefaultPolicy, mergePolicy } from '../compat/policy.js';
 import type { CompatPolicyHints } from '../compat/policy.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationResolution } from '../ir/operation-hints.js';
-import type { ApiSurface, OverlayLookup } from '../compat/types.js';
-import { buildOverlayLookup } from '../compat/overlay.js';
+import type { ApiSurface, LanguageHints, OverlayLookup } from '../compat/types.js';
+import { buildOverlayLookup, type ManifestEntry } from '../compat/overlay.js';
 import { readManifestSync } from '../engine/manifest-reader.js';
 import { reachableSpecOf } from '../engine/generate-files.js';
 import type { CompatCheckResult } from './types.js';
@@ -25,11 +25,105 @@ import type { CompatCheckResult } from './types.js';
  * there maps (`buildOverlayLookup`), and nothing without a manifest. The
  * compat scope and the staleness check read it, so a baseline method the
  * overlay keeps (`Animals.fetchAll` for `GET /pets`) stays in scope under
- * the name `generate` wrote. `spec` is the spec `generate` builds its overlay
- * from: the spec as parsed, before `--public-client` narrows it.
+ * the name `generate` wrote. `emittedSpec` is the spec that the emitter
+ * wrote the SDK from, and `mode` is the mode of that run (see
+ * `buildSdkOverlay`).
  */
-export function manifestOverlay(baseline: ApiSurface, outputDir: string, spec: ApiSpec, lang: string): OverlayLookup {
-  return buildOverlayLookup(baseline, readManifestSync(outputDir), spec, getExtractor(lang).hints);
+export function manifestOverlay(
+  baseline: ApiSurface,
+  outputDir: string,
+  emittedSpec: ApiSpec,
+  lang: string,
+  mode: SdkMode,
+): OverlayLookup {
+  return buildSdkOverlay(baseline, readManifestSync(outputDir), emittedSpec, getExtractor(lang).hints, mode);
+}
+
+/** The mode of the run that writes an SDK: the two settings that make a public-client SDK. */
+export interface SdkMode {
+  /** The run writes a public-client SDK (`--public-client`). */
+  publicClient?: boolean;
+  /** Config `publicClientOmitFields`. A run without `publicClient` does not read it. */
+  publicClientOmitFields?: string[];
+}
+
+/**
+ * The spec that the compat overlay of a run reads: `emittedSpec` with the
+ * models and the enums that the run gives the emitter, and no other.
+ * `emittedSpec` is the spec that the emitter gets (`emittedSpecOf`).
+ *
+ * The overlay maps each model of the spec that it reads to a name of the
+ * existing SDK (`OverlayLookup.modelNameByIR`). Thus that spec must hold the
+ * models that the emitter writes.
+ *
+ * For a public-client run, the result is the spec of the compat scope
+ * (`compatScopeSpec`): one function gives the two, so the scope and the
+ * overlay read one set of names. It holds each copy that the narrow step
+ * made (`<Name>PublicClient`), a request body without the fields of
+ * `publicClientOmitFields`, and no model that only a confidential operation
+ * reaches. The full spec is wrong in each of the three cases. It has no
+ * copy. It gives the name of the SDK type of a narrowed body to the model
+ * as the document writes it. And a model that the SDK does not hold can
+ * take the name that a model of the SDK needs.
+ *
+ * Without `publicClient`, the result is `emittedSpec` itself, as before.
+ */
+export function overlaySpec(emittedSpec: ApiSpec, mode: SdkMode): ApiSpec {
+  return compatScopeSpec(emittedSpec, mode);
+}
+
+/**
+ * Build the compat overlay of a run, from the spec that the emitter gets.
+ * `generate --api-surface`, the overlay of `verify` and the retry of
+ * `verify` call this one function, so the three cannot read different
+ * specs.
+ *
+ * For a public-client run, the overlay reads `overlaySpec`, with three
+ * rules that keep a name of the baseline with the model that it belongs to.
+ *
+ * Each model gets a name of its own (`distinctModelNames`). A copy and the
+ * model that it copies have almost the same fields, and a baseline can hold
+ * one type for the two: the surface of the full SDK holds `Grant` only.
+ * Without the rule, the copy `GrantPublicClient` and the model `Grant` can
+ * get the name `Grant`. An emitter then writes the two below one name, and
+ * the request body of the public-client SDK gets the variants and the
+ * fields that the narrow step removed. With the rule, `Grant` keeps its
+ * name and the copy keeps `GrantPublicClient`.
+ *
+ * A model that the SDK does not hold keeps its baseline type from the other
+ * models (`reservedNames`). `overlaySpec` leaves out each model that only a
+ * confidential operation reaches. The surface of the full SDK holds the
+ * types of those models. Without the rule, a model of the SDK with the same
+ * fields takes such a type: `User` gets the name `AdminUser`. With the rule
+ * it gets no entry there, as it gets none from the full spec.
+ *
+ * A model that keeps a field of `publicClientOmitFields` does not get, by
+ * its fields, a baseline type without that field (`omittedFields`). Such a
+ * type is the type of a request body of the existing public-client SDK:
+ * `CodeGrantOptions { client_id, code }`. `CodeGrant`, which a response
+ * reads, keeps `client_secret` and is before its copy in the spec. Without
+ * the rule it takes `CodeGrantOptions`, and the type of the existing SDK
+ * gets `client_secret` back. With the rule, the copy takes it.
+ *
+ * Without `publicClient`, the call is the call of before: the overlay reads
+ * `emittedSpec`, with no option.
+ */
+export function buildSdkOverlay(
+  baseline: ApiSurface,
+  manifest: ManifestEntry[] | undefined,
+  emittedSpec: ApiSpec | undefined,
+  hints: LanguageHints,
+  mode: SdkMode,
+): OverlayLookup {
+  if (!mode.publicClient || !emittedSpec) return buildOverlayLookup(baseline, manifest, emittedSpec, hints);
+  const spec = overlaySpec(emittedSpec, mode);
+  const held = new Set(spec.models.map((m) => m.name));
+  const reservedNames = new Set(emittedSpec.models.filter((m) => !held.has(m.name)).map((m) => m.name));
+  return buildOverlayLookup(baseline, manifest, spec, hints, {
+    distinctModelNames: true,
+    reservedNames,
+    omittedFields: mode.publicClientOmitFields ?? [],
+  });
 }
 
 /**

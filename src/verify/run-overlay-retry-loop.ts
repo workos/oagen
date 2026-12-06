@@ -11,7 +11,7 @@ import {
   chmodSync,
 } from 'node:fs';
 import * as path from 'node:path';
-import { buildOverlayLookup, patchOverlay, isPatchableChange } from '../compat/overlay.js';
+import { patchOverlay, isPatchableChange } from '../compat/overlay.js';
 import { getExtractor } from '../compat/extractor-registry.js';
 import type { ApiSurface } from '../compat/types.js';
 import type { ApiSpec } from '../ir/types.js';
@@ -19,7 +19,7 @@ import type { OperationHint, OperationNaming, OperationResolution } from '../ir/
 import { getEmitter } from '../engine/registry.js';
 import { generate } from '../engine/orchestrator.js';
 import { prepareGeneration } from '../engine/prepare-generation.js';
-import { runCompatCheck, compatScopeSpec } from './run-compat-check.js';
+import { runCompatCheck, compatScopeSpec, buildSdkOverlay } from './run-compat-check.js';
 import type { OverlayRetryResult } from './types.js';
 import { readManifestSync } from '../engine/manifest-reader.js';
 
@@ -149,7 +149,9 @@ export async function runOverlayRetryLoop(opts: {
    * spec that the engine gives the emitter, and no other
    * (`compatScopeSpec`). The surface leaves each type of the document in
    * place, and a public-client SDK holds only the ones that a kept
-   * operation reaches.
+   * operation reaches. The overlay of the retry reads the same types
+   * (`overlaySpec`): it maps the models that the emitter writes, and a copy
+   * of the surface (`<Name>PublicClient`) is one of them.
    */
   parsedSpec: ApiSpec;
   outputDir: string;
@@ -179,13 +181,18 @@ export async function runOverlayRetryLoop(opts: {
    * The spec and the hints `generate` read when it wrote the SDK, if they
    * are not `parsedSpec` and `operationHints`. `generate --public-client`
    * reads the full spec and the hints of the config, and narrows them
-   * itself. Set both here for a public-client SDK. The retry then builds the
-   * overlay from this spec and regenerates from it, as `generate
-   * --api-surface` does. `generate` checks `modelHints` against the full
-   * spec, so a hint for a model of a dropped service passes (#809). A hint
-   * for a copy of the surface (`<Name>PublicClient`) passes too
-   * (`hintableModels`). If `generateFrom` is absent, the retry regenerates
-   * from `parsedSpec` and `operationHints`.
+   * itself. Set both here for a public-client SDK. The retry then
+   * regenerates from this spec, as `generate --api-surface` does.
+   * `generate` checks `modelHints` against the full spec, so a hint for a
+   * model of a dropped service passes (#809). A hint for a copy of the
+   * surface (`<Name>PublicClient`) passes too (`hintableModels`). If
+   * `generateFrom` is absent, the retry regenerates from `parsedSpec` and
+   * `operationHints`.
+   *
+   * The overlay of the retry reads the spec that the emitter gets, as the
+   * overlay of `generate --api-surface` does. For a public-client SDK that
+   * is `parsedSpec`, and not this spec. Without `publicClient` it is this
+   * spec.
    */
   generateFrom?: { spec: ApiSpec; operationHints?: Record<string, OperationHint> };
   onRetry?: (attemptNumber: number, maxRetries: number, patchableCount: number) => void;
@@ -216,10 +223,17 @@ export async function runOverlayRetryLoop(opts: {
   // Pass language-specific hints so property-to-class matching works correctly
   // (e.g., Ruby snake_case "api_keys" → PascalCase "ApiKeys").
   const extractor = getExtractor(lang);
-  // The overlay maps the models of the spec `generate` read, as `generate
-  // --api-surface` builds it. The compat check reads only its
-  // `methodByOperation`, which comes from the manifest and the baseline.
-  let overlay = buildOverlayLookup(baseline, manifest, generateFrom.spec, extractor.hints);
+  // The overlay maps the models of the spec that the emitter gets, as
+  // `generate --api-surface` builds it (`buildSdkOverlay`). For a
+  // public-client SDK that spec is `parsedSpec`, the surface. If not, it is
+  // the spec that `generate` reads. The compat check reads only the
+  // `methodByOperation` of the overlay, which comes from the manifest and
+  // the baseline.
+  const emittedSpec = opts.publicClient ? parsedSpec : generateFrom.spec;
+  let overlay = buildSdkOverlay(baseline, manifest, emittedSpec, extractor.hints, {
+    publicClient: opts.publicClient,
+    publicClientOmitFields: opts.publicClientOmitFields,
+  });
   let prevPreserved = -1;
   const patchedPerIteration: number[] = [];
 
