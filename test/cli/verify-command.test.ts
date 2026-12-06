@@ -1496,7 +1496,6 @@ describe('#809', () => {
         expect(surface.models.map((m) => m.name)).toEqual(['Owner', 'Pet']);
         const options = call[4] as { written: ApiSpec };
         expect(options).toEqual({
-          distinctModelNames: true,
           written: expect.objectContaining({ services: surface.services }),
           omittedFields: ['client_secret'],
         });

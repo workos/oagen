@@ -2,8 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { validateSnapshot } from '../compat/schema.js';
 import { diffSnapshots } from '../compat/differ.js';
 import { generateReport, formatHumanSummary } from '../compat/report.js';
-import { severityMeetsThreshold } from '../compat/config.js';
-import type { CompatFailLevel } from '../compat/config.js';
+import { applyCompatFailPolicy, resolveCompatFailPolicy } from '../compat/policy.js';
 import type { CompatSnapshot } from '../compat/ir.js';
 
 export async function compatDiffCommand(opts: {
@@ -13,6 +12,10 @@ export async function compatDiffCommand(opts: {
   failOn?: string;
   explain?: boolean;
 }): Promise<void> {
+  // `--fail-on` gives the fail level, and the command reads no approval. A
+  // level that is not known stops the command before it reads a file.
+  const failPolicy = resolveCompatFailPolicy({ flag: { name: '--fail-on', value: opts.failOn } });
+
   const baselineData = JSON.parse(readFileSync(opts.baseline, 'utf-8'));
   const candidateData = JSON.parse(readFileSync(opts.candidate, 'utf-8'));
 
@@ -38,10 +41,9 @@ export async function compatDiffCommand(opts: {
     console.log(`Report written to ${opts.output}`);
   }
 
-  // Fail if threshold exceeded
-  const failOn = (opts.failOn ?? 'breaking') as CompatFailLevel;
-  const hasFailure = diff.changes.some((c) => severityMeetsThreshold(c.severity, failOn));
-  if (hasFailure) {
+  // Fail if threshold exceeded. `verify` asks the same function.
+  const { failing } = applyCompatFailPolicy(diff.changes, failPolicy, baseline.source.language);
+  if (failing.length > 0) {
     process.exitCode = 1;
   }
 }
