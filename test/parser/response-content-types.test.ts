@@ -495,6 +495,8 @@ describe('response content types', () => {
       ]);
     });
 
+    // The items of the array have the name of the body with `Item` in the place of `Response`, as the
+    // items of `response` have. The union has the names that `schemaToTypeRef` gives.
     it('types an inline array and union under a secondary media type as schemaToTypeRef names them', () => {
       const { operation, inlineModels } = singleOperation(
         getWithContent({
@@ -1076,6 +1078,7 @@ describe('response content types', () => {
       },
     );
 
+    // The items of an array body are `…Item`. Each other form has the name of the body.
     it('types every array, map, nullable and composition form schemaToTypeRef accepts, materializing each inline object', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const item = obj({ id: str });
