@@ -326,6 +326,73 @@ describe.each(VERSIONS)('#g05: one variant with the mark beside null, OpenAPI %s
 });
 
 // ---------------------------------------------------------------------------
+// A variant that is a pointer deeper into a component
+// ---------------------------------------------------------------------------
+
+describe.each(VERSIONS)('#g05: one variant that is a pointer deeper into a component, OpenAPI %s', (openapi) => {
+  /** `Holder` has a field for each kind of schema that a pointer can name. */
+  const holder = {
+    Holder: obj({
+      pet: obj({ a: str }, MARK),
+      plain: obj({ b: str }),
+      dog: ref('Dog'),
+      cat: ref('Cat'),
+      maybe:
+        openapi === '3.0.3'
+          ? { ...obj({ c: str }, MARK), nullable: true }
+          : { ...obj({ c: str }, MARK), type: ['object', 'null'] },
+      pets: { type: 'array', items: obj({ d: str }, MARK) },
+      name: str,
+    }),
+  };
+  const pointer = (path: string): Schema => ({ $ref: `#/components/schemas/Holder/properties/${path}` });
+
+  describe.each(POSITIONS)('as %s', (_position, at) => {
+    describe.each(KEYWORDS)('with %s', (keyword) => {
+      // The parser knows the model of such a pointer only when each model is built
+      // (`resolveSchemaPointers`), so it reads the mark then (`keepMarkedPointerVariants`).
+      it.each([
+        ['an inline object with the mark', 'pet', '(HolderPet)'],
+        ['a $ref to a marked component', 'dog', '(Dog)'],
+        ['an inline object with the mark that admits null', 'maybe', '(HolderMaybe | null)'],
+        ['the items of an array, with the mark', 'pets/items', '(HolderPets)'],
+      ])('a pointer to %s: the IR is the IR without null, with a nullable wrapper', async (_name, path, shown) => {
+        for (const [, nullable] of NULLS) {
+          const withNull = await parse(petsDoc(openapi, at, nullable(keyword, pointer(path)), holder));
+          const without = await parse(petsDoc(openapi, at, union(keyword, pointer(path)), holder));
+          const plain = entryOf(without.spec, at);
+          expect(show(plain)).toBe(shown);
+          expect(withNull.spec).toEqual(withNullableBody(without.spec, at));
+          expect(withNull.warnings).toEqual(without.warnings);
+          // The one variant is a model of the IR, and that model carries the mark.
+          const variant = plain?.kind === 'union' ? plain.variants[0] : undefined;
+          const model = variant?.kind === 'nullable' ? variant.inner : variant;
+          expect(model?.kind === 'model' && isPublicClient(findModel(withNull.spec, model.name))).toBe(true);
+        }
+      });
+
+      it.each([
+        ['an inline object without the mark', 'plain', 'HolderPlain | null'],
+        ['a $ref to a component without the mark', 'cat', 'Cat | null'],
+        ['a string', 'name', 'string | null'],
+      ])('a pointer to %s: the wrapper is typed as before', async (_name, path, shown) => {
+        for (const [, nullable] of NULLS) {
+          const { spec } = await parse(petsDoc(openapi, at, nullable(keyword, pointer(path)), holder));
+          expect(show(entryOf(spec, at))).toBe(shown);
+        }
+      });
+
+      it('a pointer beside a discriminator keyword: the wrapper is typed as before', async () => {
+        // A mapping entry of such a union is settled with the union, which the parser does not build here.
+        const schema = { ...union(keyword, pointer('pet'), NULL), discriminator: { propertyName: 'a' } };
+        const { spec } = await parse(petsDoc(openapi, at, schema, holder));
+        expect(show(entryOf(spec, at))).toBe('HolderPet | null');
+      });
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // A variant without the mark, and a variant that is no model
 // ---------------------------------------------------------------------------
 

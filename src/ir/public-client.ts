@@ -22,11 +22,11 @@ import type { OperationHint, SplitHint } from './operation-hints.js';
  * no API key may call it. On a request-body `oneOf` or `anyOf` variant it means the
  * operation may be called that way with that variant only; the operation's
  * other variants stay confidential. The parser keeps the key in the node's
- * `extensions`. The parser reads the key in one place: a request body that
- * is one variant beside `null` stays a union of that variant when the
- * model of the variant carries the key (`markedVariantWithoutNull`), so
- * that the body has a variant for the mark. Outside this module, nothing
- * else in oagen reads it.
+ * `extensions`. The parser reads the key for one decision: a request body
+ * that is one variant beside `null` stays a union of that variant when the
+ * model of the variant carries the key (`loneVariantBesideNull`,
+ * `keepMarkedPointerVariants`), so that the body has a variant for the
+ * mark. Outside this module, nothing else in oagen reads it.
  */
 export const PUBLIC_CLIENT_EXTENSION = 'x-public-client';
 
