@@ -705,6 +705,11 @@ export interface Operation {
    * several subsets of query/path/header parameters. The grouped parameters remain
    * in their original arrays (queryParams, pathParams, etc.) for wire-format purposes;
    * this field adds the grouping metadata so emitters can render sum types.
+   *
+   * The groups of `x-mutually-exclusive-body-groups` are in this list too,
+   * after the groups of parameters. Such a group names fields of the request
+   * body, and its members are in no parameter array (see
+   * `ParameterGroupVariant.parameters`).
    */
   parameterGroups?: ParameterGroup[];
   /**
@@ -775,6 +780,35 @@ export interface ParameterGroupVariant {
    * References to the actual parameter IR nodes. These are the same
    * objects that live in operation.queryParams / .pathParams / .headerParams --
    * shared by identity, not duplicated.
+   *
+   * A group of `x-mutually-exclusive-body-groups` is different: each member
+   * names a field of the request body, and is an object of its own. `name`
+   * is the name of the field, and `required` is `false`. `type` and
+   * `description` are those of the field of the model that declares it
+   * (`declaredBodyField` in `ir/body-field.ts`): the same `TypeRef`, so the
+   * same model name or enum name, and one that the spec holds. The body is
+   * the body that `requestBody` is read from.
+   *
+   * - A body that is a model gives the field of that model: one object, an
+   *   `allOf`, and a union component with inline variants, which has the
+   *   fields of its variants as its own.
+   * - A union body gives the field of the last variant that declares the
+   *   name: a `oneOf` or an `anyOf`, written inline or as a component of
+   *   `$ref`s. A field that a variant has through `allOf` is a field of that
+   *   variant.
+   * - A member that names no field of the body has the type `string`, and
+   *   the parser prints a warning.
+   *
+   * Example: the body is `oneOf` of two inline objects, and each declares
+   * `size` with an inline enum. The models are `CreatePetRequest` and
+   * `CreatePetRequestWithIndoor`. A member `size` has the type
+   * `CreatePetRequestWithIndoorSize`, the enum of the field of the last
+   * variant.
+   *
+   * One rule changes that type afterward. When two groups that share a
+   * `wrapperName` disagree on the nullability of a member, the member has
+   * the type of its field without the `nullable` wrapper in the two
+   * (`assignParameterGroupWrapperNames`).
    */
   parameters: Parameter[];
   /**

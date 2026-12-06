@@ -188,7 +188,7 @@ import {
 } from './contested-body-names.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { resolvePathItemRef } from './path-item-refs.js';
-import { componentKeyOf } from './schema-refs.js';
+import { bodyGroupMember, recordBodyGroup, settleBodyGroupMembers } from './body-group-members.js';
 import {
   endsOnNonObject,
   followReference,
@@ -1504,6 +1504,12 @@ export function extractOperations(
       operations,
     };
   });
+
+  // Each member of a body group gets the type of the field of the request
+  // body that it names (`settleBodyGroupMembers`). Each operation has its
+  // models now. `parseSpec` asks again after the merge passes, which can
+  // rename a model or an enum, and prints the warnings then.
+  settleBodyGroupMembers(services, [...registeredModels, ...inlineModels], { report: false });
 
   // What the passes read after the operations ask of a name they would
   // take (`ownBodyNamesOf`): the operations that mint it from their stem —
@@ -3640,28 +3646,20 @@ function extractParameterGroups(
 /**
  * Extract mutually-exclusive body parameter groups from the
  * `x-mutually-exclusive-body-groups` operation extension. Unlike query
- * parameter groups (whose parameters live in operation.queryParams), body
- * group parameters are synthetic — built from the oneOf variant schemas in
- * the request body. Emitters use the group's presence to generate sum-type
+ * parameter groups (whose parameters live in operation.queryParams), a
+ * member of a body group is an object of its own: it names a field of the
+ * request body. Emitters use the group's presence to generate sum-type
  * interfaces and custom JSON marshalling instead of flat optional fields.
+ *
+ * This function reads the names only. Each member gets the type and the doc
+ * text of the field that it names from `settleBodyGroupMembers`, which reads
+ * `Operation.requestBody` and the models. So a member has the `TypeRef` of
+ * the field of the model that declares it, and the body that `requestBody`
+ * is read from (`selectRequestBodyContent`) is the body of the members too.
  */
-function extractBodyParameterGroups(
-  op: OperationObject,
-  requestBody: RequestBodyObject | undefined,
-  operationContext: string,
-  componentSchemas?: Record<string, SchemaObject>,
-): ParameterGroup[] | undefined {
+function extractBodyParameterGroups(op: OperationObject, operationContext: string): ParameterGroup[] | undefined {
   const raw = op['x-mutually-exclusive-body-groups'];
   if (!raw || typeof raw !== 'object') return undefined;
-
-  // Collect the body schema's oneOf variant fields so we can resolve types.
-  // The body schema has been structurally rewritten to allOf: [base, { oneOf: [...] }]
-  // by the spec generator; the variant properties live inside oneOf branches.
-  // Read from the same pick `requestBody` is typed from, so a body under
-  // `application/json; charset=utf-8` or a `+json` media type resolves its
-  // members like one under plain `application/json`.
-  const bodySchema = selectRequestBodyContent(requestBody)?.schema;
-  const variantFieldSchemas = collectVariantFieldSchemas(bodySchema, componentSchemas);
 
   const groups: ParameterGroup[] = [];
 
@@ -3677,30 +3675,7 @@ function extractBodyParameterGroups(
           `Malformed x-mutually-exclusive-body-groups.${groupName}.variants.${variantName} in ${operationContext}: expected a non-empty array of parameter names.`,
         );
       }
-      const parameters: Parameter[] = paramNames.map((pName) => {
-        const entry = variantFieldSchemas.get(pName);
-        const fieldSchema = entry?.schema;
-        // No schema found means the body's oneOf branches don't declare this
-        // member. Falling back to `string` silently produces an SDK that
-        // type-checks against itself but misrepresents the wire contract
-        // (object-valued members become plain strings), so say so loudly.
-        if (!fieldSchema) {
-          console.warn(
-            `[oagen] Warning: x-mutually-exclusive-body-groups.${groupName}.variants.${variantName} ` +
-              `references "${pName}" in ${operationContext}, but no oneOf branch of the request body ` +
-              `declares that property. Falling back to type: string.`,
-          );
-        }
-        const fieldType: TypeRef = fieldSchema
-          ? schemaToTypeRef(fieldSchema, toPascalCase(pName), entry?.owner)
-          : { kind: 'primitive', type: 'string' };
-        return {
-          name: pName,
-          type: fieldType,
-          required: false, // group variant fields are always optional at the struct level
-          description: fieldSchema?.description,
-        };
-      });
+      const parameters: Parameter[] = paramNames.map((pName) => bodyGroupMember(pName));
 
       // Optional variant membership: fields the caller may omit when using
       // this variant. Only names that actually belong to the variant count —
@@ -3720,11 +3695,13 @@ function extractBodyParameterGroups(
       };
     });
 
-    groups.push({
+    const group: ParameterGroup = {
       name: groupName,
       optional: groupDef.optional,
       variants,
-    });
+    };
+    recordBodyGroup(group, operationContext);
+    groups.push(group);
   }
 
   return groups.length > 0 ? groups : undefined;
@@ -4117,7 +4094,7 @@ function buildOperation(
   const queryParamGroups = extractParameterGroups(op, allIRParams, opLabel, ignoredHeaders);
 
   // Extract mutually-exclusive body parameter groups
-  const bodyParamGroups = extractBodyParameterGroups(op, requestBodyObject, opLabel, componentSchemas);
+  const bodyParamGroups = extractBodyParameterGroups(op, opLabel);
 
   // Merge both sources into a single parameterGroups array
   const parameterGroups =
@@ -4765,71 +4742,6 @@ function resolveExampleRef(
     return undefined;
   }
   return followed.value;
-}
-
-/**
- * Collect the property schemas of every `oneOf` branch reachable from a request
- * body schema, keyed by property name. These are the candidate members of a
- * mutually-exclusive body group.
- *
- * The bundler runs with `dereference: false`, so the body schema is very often
- * a bare `{ $ref: '#/components/schemas/XDto' }` and the `allOf`/`oneOf`
- * composition that actually declares the variant properties lives on the
- * component. Walking without resolving refs finds nothing, and every group
- * member then falls back to `string` — an SDK that compiles but types
- * object-valued members (e.g. a connection's `saml_options`) as plain strings.
- *
- * Composition keywords nest and may themselves be refs, so resolve and recurse
- * at each level. `seen` guards against a schema that (directly or transitively)
- * refs itself.
- */
-function collectVariantFieldSchemas(
-  schema: SchemaObject | undefined,
-  componentSchemas: Record<string, SchemaObject> | undefined,
-  owner: string | undefined = undefined,
-  out: Map<string, VariantFieldSchema> = new Map(),
-  seen: Set<string> = new Set(),
-): Map<string, VariantFieldSchema> {
-  if (!schema) return out;
-
-  const ref = (schema as { $ref?: string }).$ref;
-  if (ref) {
-    if (seen.has(ref)) return out;
-    seen.add(ref);
-    const target = resolveComponentSchemaRef(schema, componentSchemas);
-    // Descending into a component makes it the owner of everything below, so
-    // inline members get the same synthesized names the model emitter gives
-    // them (`CreateUser` + `password_hash_type` -> CreateUserPasswordHashType).
-    // A pointer deeper into a component names a schema and no model (#539),
-    // so what it lands on stays under the owner at hand.
-    const key = componentKeyOf(ref);
-    const nextOwner = key !== undefined ? resolveSchemaName(key) : owner;
-    return collectVariantFieldSchemas(target, componentSchemas, nextOwner, out, seen);
-  }
-
-  // A `oneOf` branch is the group-variant carrier: its properties are the
-  // members. Record them, then keep descending — branches nest in real specs.
-  for (const variant of schema.oneOf ?? []) {
-    const variantKey = componentKeyOf((variant as { $ref?: string }).$ref);
-    const resolved = resolveComponentSchemaRef(variant, componentSchemas) ?? variant;
-    const variantOwner = variantKey !== undefined ? resolveSchemaName(variantKey) : owner;
-    for (const [name, fieldSchema] of Object.entries(resolved.properties ?? {})) {
-      if (isDeclaredProperty(fieldSchema, componentSchemas))
-        out.set(name, { schema: fieldSchema, owner: variantOwner });
-    }
-    collectVariantFieldSchemas(variant, componentSchemas, owner, out, seen);
-  }
-
-  for (const sub of schema.allOf ?? []) collectVariantFieldSchemas(sub, componentSchemas, owner, out, seen);
-  for (const sub of schema.anyOf ?? []) collectVariantFieldSchemas(sub, componentSchemas, owner, out, seen);
-
-  return out;
-}
-
-/** A group member's schema plus the component that owns it, for inline naming. */
-interface VariantFieldSchema {
-  schema: SchemaObject;
-  owner: string | undefined;
 }
 
 export type { RequestBodyEncoding };
