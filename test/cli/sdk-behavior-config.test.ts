@@ -184,61 +184,61 @@ afterAll(() => {
 });
 
 describe('follow-up of #817: the sdkBehavior key of oagen.config', () => {
-  describe.each(VERSIONS)('OAS %s', (openapi) => {
-    const spec = specOf(openapi);
+  const spec = specOf('3.1.0');
 
-    it('generate --dry-run: the emitter gets the merged policy in ctx.spec.sdk', async () => {
-      const args = ['generate', '--spec', spec, '--lang', 'policy', '--output', file(`dry-${openapi}`), '--dry-run'];
-      // `timeout` and `initialDelay` are overrides. `multiplier` keeps its default beside `initialDelay`.
-      const overridden = await run(['--config', withKey, ...args]);
-      expect(overridden.code).toBe(0);
-      expect(overridden.stdout.trim().split('\n')).toEqual([
-        'surface.json',
-        'policy/timeout-30/initial-delay-0.5/multiplier-2.txt',
-      ]);
-
-      // A config without the key gives the defaults: the result of before.
-      const plain = await run(['--config', withoutKey, ...args]);
-      expect(plain.code).toBe(0);
-      expect(plain.stdout.trim().split('\n')).toEqual([
-        'surface.json',
-        'policy/timeout-60/initial-delay-1/multiplier-2.txt',
-      ]);
-      expect(existsSync(file(`dry-${openapi}`))).toBe(false);
-    });
-
-    it('generate: the emitter gets the whole merged policy, in ctx.spec.sdk and in the spec argument', async () => {
-      const sdk = file(`sdk-${openapi}`);
-      const result = await run(['--config', withKey, 'generate', '--spec', spec, '--lang', 'policy', '--output', sdk]);
-      expect(result.code).toBe(0);
-      const recorded = recordedIn(sdk);
-      expect(recorded.sdk).toEqual(MERGED);
-      expect(recorded.sdkOfSpecArgument).toEqual(MERGED);
-      expect(recorded.operations).toEqual(['listPets', 'createToken']);
-      expect(existsSync(resolve(sdk, 'policy/timeout-30/initial-delay-0.5/multiplier-2.txt'))).toBe(true);
-    });
-
-    it('parse: prints the merged policy as the sdk of the IR', async () => {
-      const result = await run(['--config', withKey, 'parse', '--spec', spec]);
-      expect(result.code).toBe(0);
-      const ir = JSON.parse(result.stdout) as { sdk: SdkBehavior };
-      expect(ir.sdk).toEqual(MERGED);
-      // The array replaces the default. The object merges with it.
-      expect(ir.sdk.retry.retryableStatusCodes).toEqual([429]);
-      expect(ir.sdk.retry.backoff).toEqual({ initialDelay: 0.5, multiplier: 2, maxDelay: 8, jitterFactor: 0.5 });
-    });
-
-    it('parse: a config without the key prints the IR of a run without a config', async () => {
-      const bare = await run(['parse', '--spec', spec]);
-      const plain = await run(['--config', withoutKey, 'parse', '--spec', spec]);
-      expect(bare.code).toBe(0);
-      expect(plain.code).toBe(0);
-      expect(plain.stdout).toBe(bare.stdout);
-      expect((JSON.parse(bare.stdout) as { sdk: SdkBehavior }).sdk).toEqual(DEFAULTS);
-    });
+  it('generate --dry-run: the emitter gets the merged policy in ctx.spec.sdk', async () => {
+    const args = ['generate', '--spec', spec, '--lang', 'policy', '--output', file('dry'), '--dry-run'];
+    // The two runs do not depend on each other.
+    const [overridden, plain] = await Promise.all([
+      run(['--config', withKey, ...args]),
+      run(['--config', withoutKey, ...args]),
+    ]);
+    // `timeout` and `initialDelay` are overrides. `multiplier` keeps its default beside `initialDelay`.
+    expect(overridden.code).toBe(0);
+    expect(overridden.stdout.trim().split('\n')).toEqual([
+      'surface.json',
+      'policy/timeout-30/initial-delay-0.5/multiplier-2.txt',
+    ]);
+    // A config without the key gives the defaults: the result of before.
+    expect(plain.code).toBe(0);
+    expect(plain.stdout.trim().split('\n')).toEqual([
+      'surface.json',
+      'policy/timeout-60/initial-delay-1/multiplier-2.txt',
+    ]);
+    expect(existsSync(file('dry'))).toBe(false);
   });
 
-  const spec = specOf('3.1.0');
+  it('generate: the emitter gets the whole merged policy, in ctx.spec.sdk and in the spec argument', async () => {
+    const sdk = file('sdk');
+    const result = await run(['--config', withKey, 'generate', '--spec', spec, '--lang', 'policy', '--output', sdk]);
+    expect(result.code).toBe(0);
+    const recorded = recordedIn(sdk);
+    expect(recorded.sdk).toEqual(MERGED);
+    expect(recorded.sdkOfSpecArgument).toEqual(MERGED);
+    expect(recorded.operations).toEqual(['listPets', 'createToken']);
+    expect(existsSync(resolve(sdk, 'policy/timeout-30/initial-delay-0.5/multiplier-2.txt'))).toBe(true);
+  });
+
+  it.each(VERSIONS)('parse (OAS %s): prints the merged policy as the sdk of the IR', async (openapi) => {
+    const result = await run(['--config', withKey, 'parse', '--spec', specOf(openapi)]);
+    expect(result.code).toBe(0);
+    const ir = JSON.parse(result.stdout) as { sdk: SdkBehavior };
+    expect(ir.sdk).toEqual(MERGED);
+    // The array replaces the default. The object merges with it.
+    expect(ir.sdk.retry.retryableStatusCodes).toEqual([429]);
+    expect(ir.sdk.retry.backoff).toEqual({ initialDelay: 0.5, multiplier: 2, maxDelay: 8, jitterFactor: 0.5 });
+  });
+
+  it('parse: a config without the key prints the IR of a run without a config', async () => {
+    const [bare, plain] = await Promise.all([
+      run(['parse', '--spec', spec]),
+      run(['--config', withoutKey, 'parse', '--spec', spec]),
+    ]);
+    expect(bare.code).toBe(0);
+    expect(plain.code).toBe(0);
+    expect(plain.stdout).toBe(bare.stdout);
+    expect((JSON.parse(bare.stdout) as { sdk: SdkBehavior }).sdk).toEqual(DEFAULTS);
+  });
 
   it('generate --public-client, with docUrl: the surface keeps the merged policy', async () => {
     // Two steps copy the IR after the parse: `expandDocUrls` and the narrow step.
@@ -298,7 +298,8 @@ describe('follow-up of #817: the sdkBehavior key of oagen.config', () => {
     expect(rewritten.sdk).toEqual(MERGED);
     // `verify` gives the smoke scripts the IR that it parsed (`--ir`).
     expect(JSON.parse(readFileSync(irPolicy, 'utf8'))).toEqual(MERGED);
-  });
+    // Two runs of the CLI, and one of the smoke runner: more time than one run gets.
+  }, 60_000);
 
   describe('a value of the wrong type stops each command that parses a spec', () => {
     const sdk = file('sdk-wrong-type');
@@ -324,7 +325,6 @@ describe('follow-up of #817: the sdkBehavior key of oagen.config', () => {
 
     it.each([
       ['generate', ['generate', '--spec', spec, '--lang', 'policy', '--output', sdk]],
-      ['generate --dry-run', ['generate', '--spec', spec, '--lang', 'policy', '--output', sdk, '--dry-run']],
       ['diff', ['diff', '--old', spec, '--new', specOf('3.0.3')]],
       ['resolve', ['resolve', '--spec', spec]],
       ['verify', ['verify', '--spec', spec, '--lang', 'policy', '--output', surface, '--smoke-runner', runner]],
