@@ -350,7 +350,45 @@ function classifyBody(
   warnOnUncarriedProperties(schema, contextName, undefined);
   warnOnUnreadUnion(schema, contextName);
   schema = foldSiblingProperties(schema);
+  return withBodyNull(schema, readInlineBody(schema, contextName, componentSchemas, options));
+}
 
+/**
+ * `body`, with a `response` that admits `null` when the schema of the body
+ * does (`declaresNull`, the test by which `schemaToTypeRef` wraps a type).
+ * This is the one place that gives a reading the `null` of its body, for
+ * each reading of an inline body (`readInlineBody`). A reading that makes
+ * its own type does not ask the type builder. Thus these readings kept no
+ * `null`: the model of `{ type: 'object', nullable: true, properties }`,
+ * the member of an `allOf` beside a `type` that admits `null`, the
+ * resource of a single-resource wrapper, and the list of a list envelope.
+ * The same schema in another media type, in a `default` body or on a
+ * field was nullable. A `response` that is `nullable` stays as it is: the
+ * type builder, the array and the merge wrap their own type
+ * (`nullableIf`).
+ *
+ * An unwrapped list envelope gives its `response` as its `itemType` when
+ * `data` is a pending pointer (`extractListResponse`; #609). The settle
+ * reads the item type again only when the two are one object. Thus the
+ * wrapper goes to the two.
+ */
+function withBodyNull(schema: SchemaObject, body: ResponseExtractionResult): ResponseExtractionResult {
+  if (body.response.kind === 'nullable' || !declaresNull(schema)) return body;
+  const response: TypeRef = { kind: 'nullable', inner: body.response };
+  return { ...body, response, ...(body.itemType === body.response && { itemType: response }) };
+}
+
+/**
+ * Read an inline body, folded (`foldSiblingProperties`), as a list
+ * envelope, a single-resource wrapper or a direct resource. The `null` of
+ * the body is not read here (`withBodyNull`).
+ */
+function readInlineBody(
+  schema: SchemaObject,
+  contextName: string,
+  componentSchemas: Record<string, SchemaObject> | undefined,
+  options: ResponseClassificationOptions,
+): ResponseExtractionResult {
   // 2. Check for list envelope (structural detection: array prop + non-array companion)
   const envelope = detectListEnvelope(schema, componentSchemas);
   if (envelope.isEnvelope) {
@@ -1035,7 +1073,13 @@ function extractWrappedResource(
 
       const modelRef: TypeRef = { kind: 'model', name: modelName };
       return {
-        response: hasNullVariant ? { kind: 'nullable', inner: modelRef } : modelRef,
+        // Or by the `null` that the property or the variant declares for
+        // its own type (`declaresNull`): OAS 3.0 `nullable: true` beside
+        // `type: 'object'`, on the property or on the variant.
+        response:
+          hasNullVariant || declaresNull(propSchema) || declaresNull(objectVariant)
+            ? { kind: 'nullable', inner: modelRef }
+            : modelRef,
         inlineModels,
         isPaginated: false,
       };
@@ -1047,7 +1091,10 @@ function extractWrappedResource(
   inlineModels.push(...extractInlineModel(modelName, propSchema, componentSchemas));
 
   return {
-    response: { kind: 'model', name: modelName },
+    // The resource is the response, so the `null` that the property admits
+    // is the `null` of the response (`nullableIf`), as for the `oneOf`
+    // above. The `null` of the wrapper itself comes from `withBodyNull`.
+    response: nullableIf(propSchema, { kind: 'model', name: modelName }),
     inlineModels,
     isPaginated: false,
   };
@@ -1370,7 +1417,9 @@ export function composedWithoutFields(schema: SchemaObject): boolean {
  * Wrap `ref` in `nullable` when `schemaToTypeRef` would wrap the schema's
  * own type (`declaresNull`). For the places the response path builds a
  * TypeRef itself instead of delegating: an array, and the model an `allOf`
- * merges into (#676).
+ * merges into (#676), and the resource of a single-resource wrapper. Each
+ * reading of an inline body gets the `null` of the body itself from
+ * `withBodyNull`.
  */
 function nullableIf(schema: SchemaObject, ref: TypeRef): TypeRef {
   return declaresNull(schema) ? { kind: 'nullable', inner: ref } : ref;

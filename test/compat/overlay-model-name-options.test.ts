@@ -5,14 +5,15 @@ import type { ApiSurface } from '../../src/compat/types.js';
 import type { ApiSpec, Operation, TypeRef } from '../../src/ir/types.js';
 import { defaultSdkBehavior } from '../../src/ir/sdk-behavior.js';
 
-// Follow-up of #812. Two options of `buildOverlayLookup`, which a
-// public-client run sets (`buildSdkOverlay`).
+// Follow-up of #812. One rule and two options of `buildOverlayLookup`. A
+// public-client run sets the two options (`buildSdkOverlay`).
 //
-// `distinctModelNames`: the overlay can give one SDK name to two models of
-// the spec, because an operation match does not look at the names that other
-// models have. The option keeps `modelNameByIR` one to one. A copy of the
+// One SDK name for one model: an operation match does not look at the names
+// that other models have, so two models of the spec can get one SDK name.
+// The overlay keeps `modelNameByIR` one to one, in each run. A copy of the
 // surface (`GrantPublicClient`) and the model that it copies (`Grant`) match
-// the same SDK type.
+// the same SDK type. (Before, this rule was the option `distinctModelNames`
+// of a public-client run, and a full run did not have it.)
 //
 // `written`: a public-client run does not write a model of a confidential
 // operation. Such a model gets no entry. It still takes part in the match,
@@ -123,7 +124,7 @@ const entries = (map: Map<string, string>) => Object.fromEntries([...map].sort((
 /** The name that an emitter writes each model below: its entry, or its IR name. */
 const writtenNames = (spec: ApiSpec, map: Map<string, string>) => spec.models.map((m) => map.get(m.name) ?? m.name);
 
-describe('buildOverlayLookup — distinctModelNames', () => {
+describe('buildOverlayLookup — one SDK name for one model', () => {
   // The SDK has one type, `Grant`, for the body of the two operations. In the
   // spec, the first operation sends `Grant` and the second one sends a copy.
   const grantOps: Op[] = [
@@ -143,20 +144,18 @@ describe('buildOverlayLookup — distinctModelNames', () => {
     { Grant: ['client_id', 'client_secret', 'code'], Token: ['access_token', 'token_type'] },
   );
 
-  it('without the option, gives two models one SDK name, as before', () => {
+  it('gives one SDK name to one model with no option', () => {
     const spec = specOf(grantOps, grantModels);
     const lookup = buildOverlayLookup(grantSdk.surface, grantSdk.manifest(grantOps), spec);
-    expect(entries(lookup.modelNameByIR)).toEqual({ Grant: 'Grant', GrantCopy: 'Grant', Token: 'Token' });
-    // An emitter thus writes `Grant` and `GrantCopy` below the name `Grant`.
-    expect(writtenNames(spec, lookup.modelNameByIR)).toEqual(['Grant', 'Grant', 'Token']);
-    expect(lookup.fileBySymbol.get('GrantCopy')).toBe('src/Grant.ts');
+    expect(entries(lookup.modelNameByIR)).toEqual({ Grant: 'Grant', Token: 'Token' });
+    // An emitter does not write `Grant` and `GrantCopy` below the name `Grant`.
+    expect(writtenNames(spec, lookup.modelNameByIR)).toEqual(['Grant', 'GrantCopy', 'Token']);
+    expect(lookup.fileBySymbol.has('GrantCopy')).toBe(false);
   });
 
   it('keeps the name with the model that has it as its IR name', () => {
     const spec = specOf(grantOps, grantModels);
-    const lookup = buildOverlayLookup(grantSdk.surface, grantSdk.manifest(grantOps), spec, undefined, {
-      distinctModelNames: true,
-    });
+    const lookup = buildOverlayLookup(grantSdk.surface, grantSdk.manifest(grantOps), spec);
     expect(entries(lookup.modelNameByIR)).toEqual({ Grant: 'Grant', Token: 'Token' });
     expect(writtenNames(spec, lookup.modelNameByIR)).toEqual(['Grant', 'GrantCopy', 'Token']);
     // The dropped entry leaves no file for the copy, and the owner keeps its file.
@@ -167,9 +166,7 @@ describe('buildOverlayLookup — distinctModelNames', () => {
   it('gives the same result with the operations and the models in the other order', () => {
     const ops = [...grantOps].reverse();
     const spec = specOf(ops, Object.fromEntries(Object.entries(grantModels).reverse()));
-    const lookup = buildOverlayLookup(grantSdk.surface, grantSdk.manifest(ops), spec, undefined, {
-      distinctModelNames: true,
-    });
+    const lookup = buildOverlayLookup(grantSdk.surface, grantSdk.manifest(ops), spec);
     expect(entries(lookup.modelNameByIR)).toEqual({ Grant: 'Grant', Token: 'Token' });
   });
 
@@ -181,18 +178,18 @@ describe('buildOverlayLookup — distinctModelNames', () => {
     const { surface, manifest } = surfaceOf([{ param: 'Grant', returns: 'Token' }], interfaces);
     const spec = specOf(ops, grantModels);
 
-    const before = buildOverlayLookup(surface, manifest(ops), spec);
-    expect(entries(before.modelNameByIR)).toEqual({ GrantCopy: 'Grant', Token: 'Token' });
-    expect(writtenNames(spec, before.modelNameByIR)).toEqual(['Grant', 'Grant', 'Token']);
-
-    const lookup = buildOverlayLookup(surface, manifest(ops), spec, undefined, { distinctModelNames: true });
+    // Before, the entry was `GrantCopy -> Grant`, and an emitter wrote the two
+    // models below `Grant`.
+    const lookup = buildOverlayLookup(surface, manifest(ops), spec);
     expect(entries(lookup.modelNameByIR)).toEqual({ Grant: 'Grant', Token: 'Token' });
+    expect(writtenNames(spec, lookup.modelNameByIR)).toEqual(['Grant', 'GrantCopy', 'Token']);
     expect(lookup.fileBySymbol.get('Grant')).toBe('src/Grant.ts');
     expect(lookup.fileBySymbol.has('GrantCopy')).toBe(false);
   });
 
-  it('drops the two entries when two models get one SDK name and none of them has that name', () => {
-    // The SDK has one type, `GrantOptions`, for two bodies of the spec.
+  it('keeps the SDK name with the model that fits it best when none of the two models has that name', () => {
+    // The SDK has one type, `GrantOptions`, for two bodies of the spec. Its
+    // one field is the field of `GrantAll`.
     const ops: Op[] = [
       { method: 'post', path: '/token', body: model('GrantAll'), response: model('Token') },
       { method: 'post', path: '/token/exchange', body: model('GrantPublic'), response: model('Token') },
@@ -208,17 +205,11 @@ describe('buildOverlayLookup — distinctModelNames', () => {
 
     for (const order of [ops, [...ops].reverse()]) {
       const spec = specOf(order, models);
-      const before = buildOverlayLookup(surface, manifest(order), spec);
-      expect(entries(before.modelNameByIR)).toEqual({
-        GrantAll: 'GrantOptions',
-        GrantPublic: 'GrantOptions',
-        Token: 'Token',
-      });
-
-      const lookup = buildOverlayLookup(surface, manifest(order), spec, undefined, { distinctModelNames: true });
-      // The order of the operations does not select one of the two.
-      expect(entries(lookup.modelNameByIR)).toEqual({ Token: 'Token' });
-      expect(lookup.fileBySymbol.has('GrantAll')).toBe(false);
+      const lookup = buildOverlayLookup(surface, manifest(order), spec);
+      // The order of the operations does not select one of the two: the fields do.
+      expect(entries(lookup.modelNameByIR)).toEqual({ GrantAll: 'GrantOptions', Token: 'Token' });
+      expect(writtenNames(spec, lookup.modelNameByIR)).toEqual(['GrantOptions', 'GrantPublic', 'Token']);
+      expect(lookup.fileBySymbol.get('GrantAll')).toBe('src/GrantOptions.ts');
       expect(lookup.fileBySymbol.has('GrantPublic')).toBe(false);
     }
   });
@@ -233,12 +224,9 @@ describe('buildOverlayLookup — distinctModelNames', () => {
       GrantResult: ['client_id', 'client_secret', 'code'],
     });
     const spec = specOf(ops, models);
-    const lookup = buildOverlayLookup(surface, manifest(ops), spec, undefined, { distinctModelNames: true });
+    const lookup = buildOverlayLookup(surface, manifest(ops), spec);
     expect(entries(lookup.modelNameByIR)).toEqual({ Grant: 'GrantResult', GrantCopy: 'Grant' });
     expect(writtenNames(spec, lookup.modelNameByIR)).toEqual(['GrantResult', 'Grant']);
-    expect(entries(lookup.modelNameByIR)).toEqual(
-      entries(buildOverlayLookup(surface, manifest(ops), spec).modelNameByIR),
-    );
   });
 
   it('checks again after a dropped entry frees a name that a third entry points at', () => {
@@ -257,11 +245,8 @@ describe('buildOverlayLookup — distinctModelNames', () => {
       { A: ['one'], B: ['two'] },
     );
     const spec = specOf(ops, models);
-    const before = buildOverlayLookup(surface, manifest(ops), spec);
-    expect(entries(before.modelNameByIR)).toEqual({ A: 'B', C: 'A' });
-    expect(writtenNames(spec, before.modelNameByIR)).toEqual(['B', 'B', 'A']);
-
-    const lookup = buildOverlayLookup(surface, manifest(ops), spec, undefined, { distinctModelNames: true });
+    // Before, the entries were `A -> B` and `C -> A`: two models below `B`.
+    const lookup = buildOverlayLookup(surface, manifest(ops), spec);
     expect(entries(lookup.modelNameByIR)).toEqual({ A: 'A', B: 'B' });
     expect(writtenNames(spec, lookup.modelNameByIR)).toEqual(['A', 'B', 'C']);
   });
@@ -270,9 +255,8 @@ describe('buildOverlayLookup — distinctModelNames', () => {
     const ops: Op[] = [{ method: 'post', path: '/status', body: model('StatusInfo'), response: str }];
     const { surface, manifest } = surfaceOf([{ param: 'Status', returns: 'string' }], { Status: ['state', 'since'] });
     const spec = specOf(ops, { StatusInfo: ['state', 'since'] }, ['Status']);
-    expect(entries(buildOverlayLookup(surface, manifest(ops), spec).modelNameByIR)).toEqual({ StatusInfo: 'Status' });
-
-    const lookup = buildOverlayLookup(surface, manifest(ops), spec, undefined, { distinctModelNames: true });
+    // Before, the entry was `StatusInfo -> Status`: a model below the name of the enum.
+    const lookup = buildOverlayLookup(surface, manifest(ops), spec);
     // The enum keeps the name, and it gets no entry: the map holds models only.
     expect(entries(lookup.modelNameByIR)).toEqual({});
   });
@@ -280,7 +264,7 @@ describe('buildOverlayLookup — distinctModelNames', () => {
   it('stops when a model and an enum of the spec have one IR name', () => {
     const spec = specOf([], { Status: ['state', 'since'] }, ['Status']);
     const { surface } = surfaceOf([], { Status: ['state', 'since'] });
-    const lookup = buildOverlayLookup(surface, undefined, spec, undefined, { distinctModelNames: true });
+    const lookup = buildOverlayLookup(surface, undefined, spec);
     expect(entries(lookup.modelNameByIR)).toEqual({ Status: 'Status' });
   });
 
@@ -302,8 +286,7 @@ describe('buildOverlayLookup — distinctModelNames', () => {
       AuthSession: ['one', 'two', 'three'],
     });
     const spec = specOf(ops, models);
-    const before = buildOverlayLookup(surface, manifest(ops), spec);
-    const lookup = buildOverlayLookup(surface, manifest(ops), spec, undefined, { distinctModelNames: true });
+    const lookup = buildOverlayLookup(surface, manifest(ops), spec);
     expect(entries(lookup.modelNameByIR)).toEqual({
       Owner: 'OwnerResponse',
       Pet: 'Pet',
@@ -311,9 +294,25 @@ describe('buildOverlayLookup — distinctModelNames', () => {
       Token: 'Token',
       TokenRequest: 'TokenOptions',
     });
-    expect([...lookup.modelNameByIR]).toEqual([...before.modelNameByIR]);
-    expect([...lookup.fileBySymbol]).toEqual([...before.fileBySymbol]);
-    expect([...lookup.methodByOperation]).toEqual([...before.methodByOperation]);
+    // The maps of before, entry for entry: the check of the names changes nothing here.
+    expect([...lookup.modelNameByIR]).toEqual([
+      ['Token', 'Token'],
+      ['TokenRequest', 'TokenOptions'],
+      ['Pet', 'Pet'],
+      ['Owner', 'OwnerResponse'],
+      ['Session', 'AuthSession'],
+    ]);
+    expect([...lookup.fileBySymbol]).toEqual([
+      ['TokenOptions', 'src/TokenOptions.ts'],
+      ['Token', 'src/Token.ts'],
+      ['Pet', 'src/Pet.ts'],
+      ['OwnerResponse', 'src/OwnerResponse.ts'],
+      ['AuthSession', 'src/AuthSession.ts'],
+      ['TokenRequest', 'src/TokenOptions.ts'],
+      ['Owner', 'src/OwnerResponse.ts'],
+      ['Session', 'src/AuthSession.ts'],
+    ]);
+    expect([...lookup.methodByOperation.keys()]).toEqual(['POST /token']);
   });
 
   it('gives each model a name of its own for each of these maps', () => {
@@ -340,17 +339,17 @@ describe('buildOverlayLookup — distinctModelNames', () => {
     ];
     for (const { ops, models, sdk } of rows) {
       const spec = specOf(ops, models);
-      const lookup = buildOverlayLookup(sdk.surface, sdk.manifest(ops), spec, undefined, { distinctModelNames: true });
+      const lookup = buildOverlayLookup(sdk.surface, sdk.manifest(ops), spec);
       const names = writtenNames(spec, lookup.modelNameByIR);
       expect(new Set(names).size).toBe(names.length);
       // A second build gives the same map.
-      const again = buildOverlayLookup(sdk.surface, sdk.manifest(ops), spec, undefined, { distinctModelNames: true });
+      const again = buildOverlayLookup(sdk.surface, sdk.manifest(ops), spec);
       expect([...again.modelNameByIR]).toEqual([...lookup.modelNameByIR]);
     }
   });
 
   it('reads no spec when the caller gives none', () => {
-    const lookup = buildOverlayLookup(grantSdk.surface, undefined, undefined, undefined, { distinctModelNames: true });
+    const lookup = buildOverlayLookup(grantSdk.surface, undefined, undefined);
     expect(lookup.modelNameByIR.size).toBe(0);
     expect(lookup.fileBySymbol.get('Grant')).toBe('src/Grant.ts');
   });
@@ -429,8 +428,6 @@ describe('buildOverlayLookup — written', () => {
         sdk: surfaceOf([], { AdminUserInfo: models.AdminUser }),
         ops: [],
       },
-      // The method of the SDK returns `AdminUser` for the operation that returns `User`.
-      { spec: specOf(ops, models), sdk: surfaceOf([{ returns: 'AdminUser' }], { AdminUser: models.AdminUser }), ops },
     ];
     for (const { spec, sdk, ops: rowOps } of rows) {
       const names = ['User', 'Token'];
@@ -438,19 +435,31 @@ describe('buildOverlayLookup — written', () => {
       const lookup = buildOverlayLookup(sdk.surface, manifest, spec, undefined, { written: writtenOf(spec, names) });
       expect(entries(lookup.modelNameByIR)).toEqual(plain(sdk.surface, spec, names, manifest));
     }
+    // The method of the SDK returns `AdminUser` for the operation that returns
+    // `User`. A build with no option writes the model `AdminUser`, so `User`
+    // does not get that name in it. A run that does not write `AdminUser`
+    // has no second model below the name, and `User` gets it, as before.
+    const spec = specOf(ops, models);
+    const sdk = surfaceOf([{ returns: 'AdminUser' }], { AdminUser: models.AdminUser });
+    expect(entries(buildOverlayLookup(sdk.surface, sdk.manifest(ops), spec).modelNameByIR)).toEqual({
+      AdminUser: 'AdminUser',
+    });
+    const lookup = buildOverlayLookup(sdk.surface, sdk.manifest(ops), spec, undefined, {
+      written: writtenOf(spec, ['User', 'Token']),
+    });
+    expect(entries(lookup.modelNameByIR)).toEqual({ User: 'AdminUser' });
   });
 
-  it('reads the types that the run writes for distinctModelNames', () => {
+  it('reads the types that the run writes for the check of the names', () => {
     // An operation gives `User` the SDK type `AdminUser`. `AdminUser` is a
     // model of the spec. When the run writes it, the name is taken. When the
     // run does not write it, no type of the run has that name.
     const ops: Op[] = [{ method: 'get', path: '/me', response: model('User') }];
     const spec = specOf(ops, { AdminUser: ['id'], User: ['id', 'email', 'name'] });
     const { surface, manifest } = surfaceOf([{ returns: 'AdminUser' }], { AdminUser: ['id'] });
-    const whole = buildOverlayLookup(surface, manifest(ops), spec, undefined, { distinctModelNames: true });
+    const whole = buildOverlayLookup(surface, manifest(ops), spec);
     expect(entries(whole.modelNameByIR)).toEqual({ AdminUser: 'AdminUser' });
     const lookup = buildOverlayLookup(surface, manifest(ops), spec, undefined, {
-      distinctModelNames: true,
       written: writtenOf(spec, ['User']),
     });
     expect(entries(lookup.modelNameByIR)).toEqual({ User: 'AdminUser' });
@@ -476,11 +485,16 @@ describe('buildOverlayLookup — omittedFields', () => {
   const withoutSecret = { CodeGrantOptions: ['clientId', 'code', 'grantType'] };
   const omittedFields = ['client_secret'];
 
-  it('without the option, gives the SDK type to the first model that fits it', () => {
+  it('without the option, gives the SDK type to the model that fits it best', () => {
+    // Before, the first model of the document that fits the type took it:
+    // `CodeGrant`, with three of its four fields. The copy has each field of
+    // the type, so the copy is the better fit, in each order of the spec.
     const { surface } = surfaceOf([], withoutSecret);
-    expect(entries(buildOverlayLookup(surface, undefined, specOf([], grants)).modelNameByIR)).toEqual({
-      CodeGrant: 'CodeGrantOptions',
-    });
+    for (const models of [grants, Object.fromEntries(Object.entries(grants).reverse())]) {
+      expect(entries(buildOverlayLookup(surface, undefined, specOf([], models)).modelNameByIR)).toEqual({
+        CodeGrantCopy: 'CodeGrantOptions',
+      });
+    }
   });
 
   it('gives an SDK type without the field to the model without the field, in each order of the spec', () => {
