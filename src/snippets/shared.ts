@@ -1,5 +1,6 @@
 import type { EmitterContext } from '../engine/types.js';
 import { ConfigError } from '../errors.js';
+import { matchSplitTarget } from '../ir/operation-hints.js';
 import type { ResolvedOperation, ResolvedWrapper } from '../ir/operation-hints.js';
 import type { Field, Model, Parameter } from '../ir/types.js';
 import { toSnakeCase } from '../utils/naming.js';
@@ -127,15 +128,15 @@ export function collectWrapperArgs(
   ctx: EmitterContext,
   examples: ExampleBuilder,
 ): SnippetArg[] {
-  const exactVariantModel = ctx.spec.models.find((m) => m.name === wrapper.targetVariant);
   // Policies may preserve an SDK acronym such as `MFA` while the parser's
   // canonical IR name uses `Mfa`. Accept a unique case-only difference, but
-  // never guess when multiple models collide under case folding.
-  const caseInsensitiveMatches = exactVariantModel
-    ? []
-    : ctx.spec.models.filter((m) => m.name.toLowerCase() === wrapper.targetVariant.toLowerCase());
-  const variantModel =
-    exactVariantModel ?? (caseInsensitiveMatches.length === 1 ? caseInsensitiveMatches[0] : undefined);
+  // never guess when multiple models collide under case folding. The check
+  // of the `split` wrappers reads a name in the same way (`matchSplitTarget`).
+  const variantName = matchSplitTarget(
+    wrapper.targetVariant,
+    ctx.spec.models.map((m) => m.name),
+  );
+  const variantModel = variantName === undefined ? undefined : ctx.spec.models.find((m) => m.name === variantName);
   if (!variantModel) {
     throw new ConfigError(
       `Snippet wrapper "${wrapper.name}" targets unknown model "${wrapper.targetVariant}".`,

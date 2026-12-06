@@ -1,0 +1,675 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import * as os from 'node:os';
+import { join } from 'node:path';
+import { matchSplitTarget, validateSplitTargets, type OperationHint } from '../../src/ir/operation-hints.js';
+import { splitTargetNamesOf, toPublicClientSurface } from '../../src/ir/public-client.js';
+import type { ApiSpec, Operation } from '../../src/ir/types.js';
+import { parseSpec } from '../../src/parser/parse.js';
+
+// Follow-up of #823. No step checked the `targetVariant` of a `split` wrapper
+// against the variants of the request body of its operation. A wrapper that
+// names no variant (a typing error) was kept in a full run and dropped from a
+// narrowed operation of a public-client run, with no message in either.
+// `validateSplitTargets` now stops the run on such a wrapper, and the message
+// names the operation, the wrapper and the variants of the body.
+
+const JSON_TYPE = 'application/json';
+const FORM_TYPE = 'application/x-www-form-urlencoded';
+const VERSIONS = ['3.0.3', '3.1.0'];
+
+const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+const json = (schema: unknown) => ({ content: { [JSON_TYPE]: { schema } } });
+const form = (schema: unknown) => ({ content: { [FORM_TYPE]: { schema } } });
+const ok = (schema: unknown) => ({ '200': { description: 'ok', ...json(schema) } });
+const str = { type: 'string' };
+const object = (properties: Record<string, unknown>, more: Record<string, unknown> = {}) => ({
+  type: 'object',
+  properties,
+  ...more,
+});
+const grant = (value: string, more: Record<string, unknown> = {}) =>
+  object(
+    { client_secret: str, grant_type: { type: 'string', enum: [value] } },
+    { required: ['client_secret', 'grant_type'], ...more },
+  );
+const PUBLIC = { 'x-public-client': true };
+const oas31 = (openapi: string): boolean => openapi.startsWith('3.1');
+
+interface DocOptions {
+  /** How the two token operations write the request body. The default is a `$ref` to `Grant`. */
+  body?: (openapi: string) => unknown;
+  /** More components, and components that replace one of the document. */
+  schemas?: Record<string, unknown>;
+  /** The response of `POST /token/exchange`. The default is `Grant`. */
+  exchangeResponse?: unknown;
+}
+
+/**
+ * The document of #808, with one more public service and one confidential
+ * service. `POST /token` carries the mark and sends each variant of `Grant`.
+ * `POST /token/exchange` is kept through `CodeGrant`, and returns `Grant`.
+ * `POST /admin/token` and `GET /admin/owners` carry no mark.
+ */
+const doc =
+  (opts: DocOptions = {}) =>
+  (openapi: string) => {
+    const body = opts.body ? opts.body(openapi) : json(ref('Grant'));
+    return {
+      openapi,
+      info: { title: 'Repro', version: '1.0.0' },
+      paths: {
+        '/token': {
+          post: {
+            operationId: 'createToken',
+            tags: ['Tokens'],
+            ...PUBLIC,
+            requestBody: body,
+            responses: ok(ref('Token')),
+          },
+        },
+        '/token/exchange': {
+          post: {
+            operationId: 'exchangeToken',
+            tags: ['Tokens'],
+            requestBody: body,
+            responses: ok(opts.exchangeResponse ?? ref('Grant')),
+          },
+        },
+        '/admin/token': {
+          post: {
+            operationId: 'adminToken',
+            tags: ['Admin'],
+            requestBody: json(ref('AdminGrant')),
+            responses: ok(ref('Token')),
+          },
+        },
+        '/sessions': {
+          get: {
+            operationId: 'listSessions',
+            tags: ['Sessions'],
+            ...PUBLIC,
+            responses: ok({ type: 'array', items: ref('Session') }),
+          },
+        },
+      },
+      components: {
+        schemas: {
+          CodeGrant: grant('code', PUBLIC),
+          PasswordGrant: grant('password'),
+          Grant: { oneOf: [ref('PasswordGrant'), ref('CodeGrant')] },
+          AdminGrant: { oneOf: [ref('PasswordGrant'), ref('Owner')] },
+          Token: object({ access_token: str }),
+          Session: object({ id: str }),
+          Owner: object({ id: str, client_secret: str }),
+          ...opts.schemas,
+        },
+      },
+    };
+  };
+
+const TOKEN = 'POST /token';
+const EXCHANGE = 'POST /token/exchange';
+const ADMIN = 'POST /admin/token';
+const SESSIONS = 'GET /sessions';
+
+const split = (...targets: [string, unknown][]): OperationHint => ({
+  split: targets.map(([name, targetVariant]) => ({ name, targetVariant: targetVariant as string })),
+});
+const errorOf = (run: () => void): string => {
+  try {
+    run();
+  } catch (err) {
+    return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  }
+  return 'no error';
+};
+const operationOf = (spec: ApiSpec, key: string): Operation => {
+  const found = spec.services
+    .flatMap((service) => service.operations)
+    .find((op) => `${op.httpMethod.toUpperCase()} ${op.path}` === key);
+  if (!found) throw new Error(`no operation ${key}`);
+  return found;
+};
+const targetsOf = (spec: ApiSpec, key: string): string[] =>
+  splitTargetNamesOf(operationOf(spec, key), new Map(spec.models.map((m) => [m.name, m])));
+
+describe('#g21 the check of the split targets', () => {
+  let tmp: string;
+  let files = 0;
+
+  beforeAll(() => {
+    tmp = mkdtempSync(join(os.tmpdir(), 'oagen-split-target-check-ir-'));
+  });
+
+  afterAll(() => {
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const parse = async (build: (openapi: string) => unknown, openapi: string): Promise<ApiSpec> => {
+    const file = join(tmp, `spec-${(files += 1)}.json`);
+    writeFileSync(file, JSON.stringify(build(openapi)));
+    return parseSpec(file);
+  };
+
+  describe('matchSplitTarget: the name that a targetVariant names', () => {
+    const names = ['PasswordGrant', 'MfaTotpRequest', 'CodeGrant', 'Codegrant'];
+
+    it('gives a name that is written as the target', () => {
+      expect(matchSplitTarget('PasswordGrant', names)).toBe('PasswordGrant');
+      expect(matchSplitTarget('CodeGrant', names)).toBe('CodeGrant');
+      expect(matchSplitTarget('Codegrant', names)).toBe('Codegrant');
+    });
+
+    it('gives the one name that differs from the target only in case', () => {
+      // A naming policy keeps the acronym, and the IR name does not (#131).
+      expect(matchSplitTarget('MFATotpRequest', names)).toBe('MfaTotpRequest');
+      expect(matchSplitTarget('passwordgrant', names)).toBe('PasswordGrant');
+    });
+
+    it('gives no name when two names differ from the target only in case', () => {
+      expect(matchSplitTarget('codegrant', names)).toBeUndefined();
+      expect(matchSplitTarget('CODEGRANT', names)).toBeUndefined();
+    });
+
+    it('gives no name for a target that names none, and for a target that is not a string', () => {
+      expect(matchSplitTarget('Nope', names)).toBeUndefined();
+      expect(matchSplitTarget('PasswordGran', names)).toBeUndefined();
+      expect(matchSplitTarget('', names)).toBeUndefined();
+      expect(matchSplitTarget(undefined, names)).toBeUndefined();
+      expect(matchSplitTarget(null, names)).toBeUndefined();
+      expect(matchSplitTarget(7, names)).toBeUndefined();
+      expect(matchSplitTarget('PasswordGrant', [])).toBeUndefined();
+    });
+  });
+
+  describe.each(VERSIONS)('splitTargetNamesOf: the variants of a request body, OpenAPI %s', (openapi) => {
+    const grants = [ref('PasswordGrant'), ref('CodeGrant')];
+    const formGrants = {
+      FormGrant: { oneOf: [ref('DeviceGrant'), ref('CodeGrant')] },
+      DeviceGrant: grant('device', PUBLIC),
+    };
+
+    it.each<[string, DocOptions, string[]]>([
+      ['a $ref to a oneOf component', {}, ['PasswordGrant', 'CodeGrant']],
+      ['an inline oneOf', { body: () => json({ oneOf: grants }) }, ['PasswordGrant', 'CodeGrant']],
+      ['an inline anyOf', { body: () => json({ anyOf: grants }) }, ['PasswordGrant', 'CodeGrant']],
+      ['an anyOf component', { schemas: { Grant: { anyOf: grants } } }, ['PasswordGrant', 'CodeGrant']],
+      [
+        'a nullable inline union',
+        {
+          body: (version) =>
+            json(oas31(version) ? { oneOf: [...grants, { type: 'null' }] } : { nullable: true, oneOf: grants }),
+        },
+        ['PasswordGrant', 'CodeGrant'],
+      ],
+      [
+        'a nullable $ref to the component',
+        {
+          body: (version) =>
+            json(
+              oas31(version) ? { oneOf: [ref('Grant'), { type: 'null' }] } : { nullable: true, allOf: [ref('Grant')] },
+            ),
+        },
+        ['PasswordGrant', 'CodeGrant'],
+      ],
+      [
+        'a discriminator with a mapping',
+        {
+          schemas: {
+            Grant: {
+              oneOf: grants,
+              discriminator: {
+                propertyName: 'grant_type',
+                mapping: { password: '#/components/schemas/PasswordGrant', code: '#/components/schemas/CodeGrant' },
+              },
+            },
+          },
+        },
+        ['PasswordGrant', 'CodeGrant'],
+      ],
+      [
+        'a discriminator without a mapping',
+        { schemas: { Grant: { oneOf: grants, discriminator: { propertyName: 'grant_type' } } } },
+        ['PasswordGrant', 'CodeGrant'],
+      ],
+      [
+        'two media types that send one component',
+        { body: () => ({ content: { ...json(ref('Grant')).content, ...form(ref('Grant')).content } }) },
+        ['PasswordGrant', 'CodeGrant'],
+      ],
+      [
+        'two media types that send two components',
+        {
+          body: () => ({ content: { ...json(ref('Grant')).content, ...form(ref('FormGrant')).content } }),
+          schemas: formGrants,
+        },
+        ['PasswordGrant', 'CodeGrant', 'DeviceGrant'],
+      ],
+      [
+        'the two media types in the other order',
+        {
+          body: () => ({ content: { ...form(ref('FormGrant')).content, ...json(ref('Grant')).content } }),
+          schemas: formGrants,
+        },
+        ['PasswordGrant', 'CodeGrant', 'DeviceGrant'],
+      ],
+      [
+        'a union in JSON and one model in the form',
+        { body: () => ({ content: { ...json(ref('Grant')).content, ...form(ref('Owner')).content } }) },
+        ['PasswordGrant', 'CodeGrant', 'Owner'],
+      ],
+      [
+        'a variant that is a union component: its name and its variants',
+        {
+          schemas: {
+            Grant: { oneOf: [ref('PasswordGrant'), ref('SocialGrant')] },
+            SocialGrant: { oneOf: [ref('GithubGrant'), ref('CodeGrant')], ...PUBLIC },
+            GithubGrant: grant('github'),
+          },
+        },
+        ['PasswordGrant', 'SocialGrant', 'GithubGrant', 'CodeGrant'],
+      ],
+      [
+        'a union component that names itself',
+        { schemas: { Grant: { oneOf: [...grants, ref('Grant')] } } },
+        ['PasswordGrant', 'CodeGrant', 'Grant'],
+      ],
+      [
+        'two union components that name each other',
+        {
+          schemas: {
+            Grant: { oneOf: [ref('CodeGrant'), ref('OtherGrant')] },
+            OtherGrant: { oneOf: [ref('PasswordGrant'), ref('Grant')] },
+          },
+        },
+        ['CodeGrant', 'OtherGrant', 'PasswordGrant', 'Grant'],
+      ],
+      ['a union of a model and a string', { body: () => json({ oneOf: [ref('CodeGrant'), str] }) }, ['CodeGrant']],
+      ['one model that is not a union', { body: () => json(ref('Owner')) }, ['Owner']],
+      ['an array of the component', { body: () => json({ type: 'array', items: ref('Grant') }) }, []],
+      ['a string', { body: () => json(str) }, []],
+      ['a union of two primitives', { body: () => json({ oneOf: [str, { type: 'integer' }] }) }, []],
+      ['a oneOf component with no variant', { schemas: { Grant: { oneOf: [] } } }, []],
+    ])('reads %s', async (_name, options, names) => {
+      const spec = await parse(doc(options), openapi);
+
+      expect(targetsOf(spec, TOKEN).sort()).toEqual([...names].sort());
+      expect(targetsOf(spec, EXCHANGE).sort()).toEqual([...names].sort());
+      // The other operations of the document do not change.
+      expect(targetsOf(spec, ADMIN)).toEqual(['PasswordGrant', 'Owner']);
+      expect(targetsOf(spec, SESSIONS)).toEqual([]);
+    });
+
+    it('reads the model that the parser makes for each inline object variant', async () => {
+      const spec = await parse(
+        doc({ body: () => json({ oneOf: [grant('password'), grant('code', PUBLIC)] }) }),
+        openapi,
+      );
+
+      // The parser names the models. Each name is a model of the spec, and the two operations have two each.
+      const names = new Set(spec.models.map((m) => m.name));
+      for (const key of [TOKEN, EXCHANGE]) {
+        const targets = targetsOf(spec, key);
+        expect(targets).toHaveLength(2);
+        expect(targets.every((name) => names.has(name))).toBe(true);
+      }
+    });
+
+    it('reads the copies as the variants of the bodies of a public-client surface', async () => {
+      const full = await parse(doc(), openapi);
+      const plain = toPublicClientSurface(full, undefined).spec;
+      const stripped = toPublicClientSurface(full, undefined, { omitFields: ['client_secret'] }).spec;
+
+      // No field is omitted: only the narrowed operation sends a copy, and that copy has the variant as written.
+      expect(targetsOf(plain, TOKEN)).toEqual(['PasswordGrant', 'CodeGrant']);
+      expect(targetsOf(plain, EXCHANGE)).toEqual(['CodeGrant']);
+      // `client_secret` is omitted: each body sends the copies of its variants.
+      expect(targetsOf(stripped, TOKEN)).toEqual(['PasswordGrantPublicClient', 'CodeGrantPublicClient']);
+      expect(targetsOf(stripped, EXCHANGE)).toEqual(['CodeGrantPublicClient']);
+    });
+  });
+
+  describe.each(VERSIONS)('validateSplitTargets, OpenAPI %s', (openapi) => {
+    let full: ApiSpec;
+
+    beforeAll(async () => {
+      full = await parse(doc(), openapi);
+    });
+
+    it('stops on a wrapper that names no variant, and names the operation, the wrapper and the variants', () => {
+      const hints = { [TOKEN]: split(['create_code', 'CodeGrant'], ['create_nope', 'Nope']) };
+
+      expect(errorOf(() => validateSplitTargets(hints, full))).toMatchInlineSnapshot(
+        `"ConfigError: operationHints: unknown targetVariant "Nope" for the split wrapper "create_nope" of "POST /token". A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). The request body of "POST /token" has the variants: PasswordGrant, CodeGrant."`,
+      );
+    });
+
+    it('throws an Error with the name ConfigError, as validateModelHints does', () => {
+      let thrown: unknown;
+      try {
+        validateSplitTargets({ [TOKEN]: split(['create_nope', 'Nope']) }, full);
+      } catch (err) {
+        thrown = err;
+      }
+
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).name).toBe('ConfigError');
+    });
+
+    it.each<[string, string, unknown]>([
+      ['a model that is a variant of another operation', ADMIN, 'CodeGrant'],
+      ['the union component of the body', TOKEN, 'Grant'],
+      ['the response model', TOKEN, 'Token'],
+      ['a model that no operation reads', EXCHANGE, 'Session'],
+      ['a name with one more letter', EXCHANGE, 'CodeGrants'],
+      ['an empty name', EXCHANGE, ''],
+      ['the name of a copy, in a run that makes none', EXCHANGE, 'CodeGrantPublicClient'],
+    ])('stops on %s', (_name, key, target) => {
+      const error = errorOf(() => validateSplitTargets({ [key]: split(['wrapped', target]) }, full));
+
+      expect(error).toContain(`unknown targetVariant "${target}" for the split wrapper "wrapped" of "${key}".`);
+      expect(error).toContain(
+        key === ADMIN
+          ? 'The request body of "POST /admin/token" has the variants: PasswordGrant, Owner.'
+          : `The request body of "${key}" has the variants: PasswordGrant, CodeGrant.`,
+      );
+    });
+
+    it('stops on a wrapper with no targetVariant, and on one that is not a string', () => {
+      expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', undefined]) }, full))).toContain(
+        'unknown targetVariant undefined for the split wrapper "wrapped" of "POST /token".',
+      );
+      expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', 7]) }, full))).toContain(
+        'unknown targetVariant 7 for the split wrapper "wrapped" of "POST /token".',
+      );
+    });
+
+    it('stops on a wrapper of an operation with no request body', () => {
+      expect(
+        errorOf(() => validateSplitTargets({ [SESSIONS]: split(['wrapped', 'Session']) }, full)),
+      ).toMatchInlineSnapshot(
+        `"ConfigError: operationHints: unknown targetVariant "Session" for the split wrapper "wrapped" of "GET /sessions". A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). "GET /sessions" has no request body, so a split wrapper has no variant to name."`,
+      );
+    });
+
+    it.each<[string, DocOptions]>([
+      ['an array of the component', { body: () => json({ type: 'array', items: ref('Grant') }) }],
+      ['a string', { body: () => json(str) }],
+      ['a union of two primitives', { body: () => json({ oneOf: [str, { type: 'integer' }] }) }],
+      ['a oneOf component with no variant', { schemas: { Grant: { oneOf: [] } } }],
+    ])('stops on a wrapper of an operation whose body is %s', async (_name, options) => {
+      const spec = await parse(doc(options), openapi);
+
+      expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', 'CodeGrant']) }, spec))).toBe(
+        'ConfigError: operationHints: unknown targetVariant "CodeGrant" for the split wrapper "wrapped" of "POST /token". ' +
+          'A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ' +
+          'The request body of "POST /token" has no variant that is a model, so a split wrapper has no variant to name.',
+      );
+    });
+
+    it('stops on the first wrapper that names no variant, in the order of the config', () => {
+      const first = { [EXCHANGE]: split(['a', 'Nope1'], ['b', 'Nope2']), [TOKEN]: split(['c', 'Nope3']) };
+      const second = { [TOKEN]: split(['c', 'Nope3']), [EXCHANGE]: split(['a', 'Nope1'], ['b', 'Nope2']) };
+
+      expect(errorOf(() => validateSplitTargets(first, full))).toContain('unknown targetVariant "Nope1"');
+      expect(errorOf(() => validateSplitTargets(second, full))).toContain('unknown targetVariant "Nope3"');
+    });
+
+    it('passes each wrapper that names a variant of the body of its operation', () => {
+      const hints: Record<string, OperationHint> = {
+        [TOKEN]: {
+          ...split(['create_password', 'PasswordGrant'], ['create_code', 'CodeGrant']),
+          name: 'create',
+          defaults: { client_secret: 'none' },
+          inferFromClient: ['client_secret'],
+        },
+        [EXCHANGE]: split(['exchange_password', 'PasswordGrant'], ['exchange_code', 'CodeGrant']),
+        [ADMIN]: split(['admin_password', 'PasswordGrant'], ['admin_owner', 'Owner']),
+        [SESSIONS]: { name: 'list_all' },
+      };
+
+      expect(errorOf(() => validateSplitTargets(hints, full))).toBe('no error');
+    });
+
+    it('passes a name that differs from one variant only in case, and stops when two variants differ only in case', async () => {
+      expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', 'CODEGrant']) }, full))).toBe('no error');
+      expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', 'passwordgrant']) }, full))).toBe(
+        'no error',
+      );
+
+      const twoCases = await parse(
+        doc({
+          schemas: {
+            Grant: { oneOf: [ref('PasswordGrant'), ref('CodeGrant'), ref('Codegrant')] },
+            Codegrant: grant('code2'),
+          },
+        }),
+        openapi,
+      );
+      const check = (target: string) =>
+        errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', target]) }, twoCases));
+      expect(check('CodeGrant')).toBe('no error');
+      expect(check('Codegrant')).toBe('no error');
+      expect(check('codegrant')).toContain(
+        'unknown targetVariant "codegrant" for the split wrapper "wrapped" of "POST /token".',
+      );
+      expect(check('codegrant')).toContain('has the variants: PasswordGrant, CodeGrant, Codegrant.');
+    });
+
+    it('passes a wrapper that names the one model of a body that is not a union', async () => {
+      const spec = await parse(doc({ body: () => json(ref('Owner')), exchangeResponse: ref('Owner') }), openapi);
+
+      expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', 'Owner']) }, spec))).toBe('no error');
+      expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', 'Token']) }, spec))).toContain(
+        'The request body of "POST /token" has the variants: Owner.',
+      );
+    });
+
+    it('passes a wrapper that names a variant of a variant, and one that names the inner union', async () => {
+      const spec = await parse(
+        doc({
+          schemas: {
+            Grant: { oneOf: [ref('PasswordGrant'), ref('SocialGrant')] },
+            SocialGrant: { oneOf: [ref('GithubGrant'), ref('CodeGrant')], ...PUBLIC },
+            GithubGrant: grant('github'),
+          },
+        }),
+        openapi,
+      );
+      const check = (target: string) =>
+        errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', target]) }, spec));
+
+      expect(check('SocialGrant')).toBe('no error');
+      expect(check('GithubGrant')).toBe('no error');
+      expect(check('CodeGrant')).toBe('no error');
+      expect(check('Grant')).toContain('has the variants: PasswordGrant, SocialGrant, GithubGrant, CodeGrant.');
+    });
+
+    it('does not read a hint with no wrapper, or a hint for an operation that the spec does not have', () => {
+      const hints: Record<string, OperationHint> = {
+        [TOKEN]: { name: 'create', split: [] },
+        [EXCHANGE]: { name: 'exchange' },
+        // No step reads a hint whose key names no operation. `resolveOperations` writes the method in capitals.
+        'POST /no/such/operation': split(['wrapped', 'Nope']),
+        'post /token': split(['wrapped', 'Nope']),
+      };
+
+      expect(errorOf(() => validateSplitTargets(hints, full))).toBe('no error');
+      expect(errorOf(() => validateSplitTargets({}, full))).toBe('no error');
+    });
+
+    describe('with the spec that the emitter gets', () => {
+      const SECRET = { omitFields: ['client_secret'] };
+
+      it('passes a wrapper of an operation with the mark that names a variant of the body in the surface: a copy', () => {
+        const surface = toPublicClientSurface(full, undefined, SECRET).spec;
+        const hints = {
+          [TOKEN]: split(
+            ['create_code', 'CodeGrant'],
+            ['create_code_copy', 'CodeGrantPublicClient'],
+            ['create_password_copy', 'PasswordGrantPublicClient'],
+            ['create_code_copy_in_capitals', 'CODEGRANTPUBLICCLIENT'],
+          ),
+        };
+
+        expect(errorOf(() => validateSplitTargets(hints, full, surface))).toBe('no error');
+        // A full run makes no copy.
+        expect(errorOf(() => validateSplitTargets(hints, full))).toContain(
+          'unknown targetVariant "CodeGrantPublicClient" for the split wrapper "create_code_copy" of "POST /token".',
+        );
+      });
+
+      it('names the variants of the document and the variants that the run adds', () => {
+        const surface = toPublicClientSurface(full, undefined, SECRET).spec;
+
+        expect(
+          errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', 'Nope']) }, full, surface)),
+        ).toMatchInlineSnapshot(
+          `"ConfigError: operationHints: unknown targetVariant "Nope" for the split wrapper "wrapped" of "POST /token". A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). The request body of "POST /token" has the variants: PasswordGrant, CodeGrant. In this run it also has: PasswordGrantPublicClient, CodeGrantPublicClient."`,
+        );
+        // The run keeps `POST /token/exchange` through `CodeGrant`: only a name of the document is valid there.
+        expect(
+          errorOf(() => validateSplitTargets({ [EXCHANGE]: split(['wrapped', 'Nope']) }, full, surface)),
+        ).toMatchInlineSnapshot(
+          `"ConfigError: operationHints: unknown targetVariant "Nope" for the split wrapper "wrapped" of "POST /token/exchange". A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). The request body of "POST /token/exchange" has the variants: PasswordGrant, CodeGrant."`,
+        );
+      });
+
+      describe('a name that the narrow step reads as the document writes it', () => {
+        const check = (surface: ApiSpec, target: string): string =>
+          errorOf(() => validateSplitTargets({ [EXCHANGE]: split(['exchange', target]) }, full, surface));
+
+        it('passes, on a narrowed operation, the name that the document gives a variant, with the mark or without it', () => {
+          for (const options of [undefined, SECRET]) {
+            const surface = toPublicClientSurface(full, undefined, options).spec;
+
+            // The narrow step keeps the first wrapper, and drops the second with no message.
+            expect(check(surface, 'CodeGrant')).toBe('no error');
+            expect(check(surface, 'PasswordGrant')).toBe('no error');
+          }
+        });
+
+        it('stops, on a narrowed operation, on the name of the copy of a marked variant: the narrow step cannot keep that wrapper', () => {
+          const surface = toPublicClientSurface(full, undefined, SECRET).spec;
+
+          expect(check(surface, 'CodeGrantPublicClient')).toMatchInlineSnapshot(
+            `"ConfigError: operationHints: the split wrapper "exchange" of "POST /token/exchange" names "CodeGrantPublicClient", a variant of the request body in this run only. This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant: CodeGrant."`,
+          );
+          expect(check(surface, 'codegrantpublicclient')).toContain(
+            'names "codegrantpublicclient", a variant of the request body in this run only.',
+          );
+        });
+
+        it('stops, on a narrowed operation, on a marked variant in another case: the narrow step cannot keep that wrapper', () => {
+          for (const options of [undefined, SECRET]) {
+            const surface = toPublicClientSurface(full, undefined, options).spec;
+
+            expect(check(surface, 'CODEGrant')).toBe(
+              'ConfigError: operationHints: the split wrapper "exchange" of "POST /token/exchange" names the variant "CodeGrant" as "CODEGrant". ' +
+                'This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant. ' +
+                'Write "CodeGrant".',
+            );
+          }
+          // A full run, and an operation with the mark, keep the wrapper as written.
+          expect(errorOf(() => validateSplitTargets({ [EXCHANGE]: split(['exchange', 'CODEGrant']) }, full))).toBe(
+            'no error',
+          );
+          const surface = toPublicClientSurface(full, undefined).spec;
+          expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['create', 'CODEGrant']) }, full, surface))).toBe(
+            'no error',
+          );
+        });
+
+        it('stops, on an operation with the mark, on a variant in another case when the surface sends a copy of it', () => {
+          const stripped = toPublicClientSurface(full, undefined, SECRET).spec;
+          const inCapitals = (target: string, surface: ApiSpec): string =>
+            errorOf(() => validateSplitTargets({ [TOKEN]: split(['create', target]) }, full, surface));
+
+          // The run points a wrapper at the copy of its variant only by the name of the document.
+          expect(inCapitals('CODEGrant', stripped)).toBe(
+            'ConfigError: operationHints: the split wrapper "create" of "POST /token" names the variant "CodeGrant" as "CODEGrant". ' +
+              'This run sends a copy of that variant, and it points a wrapper at the copy only by the name that the document gives the variant. ' +
+              'Write "CodeGrant".',
+          );
+          expect(inCapitals('PASSWORDGrant', stripped)).toContain(
+            'names the variant "PasswordGrant" as "PASSWORDGrant".',
+          );
+          expect(inCapitals('CodeGrant', stripped)).toBe('no error');
+          // The copy in another case is a variant of the body in the surface, and the run keeps it as written.
+          expect(inCapitals('CODEGRANTPUBLICCLIENT', stripped)).toBe('no error');
+          // Without an omitted field, each variant keeps its name, and the run keeps the wrapper as written.
+          const plain = toPublicClientSurface(full, undefined).spec;
+          expect(inCapitals('CODEGrant', plain)).toBe('no error');
+          expect(inCapitals('PASSWORDGrant', plain)).toBe('no error');
+        });
+
+        it('passes, on a narrowed operation, a variant without the mark in another case: the narrow step drops it as it drops the name itself', () => {
+          for (const options of [undefined, SECRET]) {
+            const surface = toPublicClientSurface(full, undefined, options).spec;
+
+            expect(check(surface, 'PASSWORDGrant')).toBe('no error');
+          }
+        });
+
+        it('keeps a wrapper of a narrowed operation, in the narrow step, exactly when the check reads its name as a marked variant', () => {
+          const targets = ['CodeGrant', 'PasswordGrant', 'CODEGrant', 'PASSWORDGrant', 'CodeGrantPublicClient'];
+          for (const options of [undefined, SECRET]) {
+            const kept = targets.filter((target) => {
+              const hints = { [EXCHANGE]: split(['exchange', target]) };
+              return (toPublicClientSurface(full, hints, options).operationHints?.[EXCHANGE].split ?? []).length > 0;
+            });
+            const surface = toPublicClientSurface(full, undefined, options).spec;
+            const stopped = targets.filter((target) => check(surface, target) !== 'no error');
+
+            // The run keeps one wrapper, drops the two that name the variant without the mark, and stops on the rest.
+            expect(kept).toEqual(['CodeGrant']);
+            expect(stopped).toEqual(['CODEGrant', 'CodeGrantPublicClient']);
+          }
+        });
+      });
+
+      it.each<[string, string, string]>([
+        // The narrowed body has no copy of the variant without the mark.
+        ['a copy that is a variant of another operation', EXCHANGE, 'PasswordGrantPublicClient'],
+        ['the copy of the union component', TOKEN, 'GrantPublicClientAllVariants'],
+        ['the narrowed copy of the union component', EXCHANGE, 'GrantPublicClient'],
+        ['a name with the form of a copy name that the run does not make', TOKEN, 'TokenPublicClient'],
+        ['the copy of a variant, on an operation that the surface drops', ADMIN, 'PasswordGrantPublicClient'],
+      ])('stops on %s', (_name, key, target) => {
+        const surface = toPublicClientSurface(full, undefined, SECRET).spec;
+
+        expect(errorOf(() => validateSplitTargets({ [key]: split(['wrapped', target]) }, full, surface))).toContain(
+          `unknown targetVariant "${target}" for the split wrapper "wrapped" of "${key}".`,
+        );
+      });
+
+      it('reads the variants of the full spec for an operation that the surface narrows or drops', () => {
+        const surface = toPublicClientSurface(full, undefined).spec;
+        const hints = {
+          // `PasswordGrant` carries no mark: the narrow step drops this wrapper with no message.
+          [EXCHANGE]: split(['exchange_password', 'PasswordGrant']),
+          // The surface has no `POST /admin/token`.
+          [ADMIN]: split(['admin_password', 'PasswordGrant'], ['admin_owner', 'Owner']),
+        };
+
+        expect(errorOf(() => validateSplitTargets(hints, full, surface))).toBe('no error');
+        expect(
+          errorOf(() => validateSplitTargets({ [ADMIN]: split(['wrapped', 'CodeGrant']) }, full, surface)),
+        ).toContain('The request body of "POST /admin/token" has the variants: PasswordGrant, Owner.');
+      });
+
+      it('passes the hints of a surface on that surface: a second run changes nothing', () => {
+        const config = {
+          [TOKEN]: split(['create_password', 'PasswordGrant'], ['create_code', 'CodeGrant']),
+          [EXCHANGE]: split(['exchange_password', 'PasswordGrant'], ['exchange_code', 'CodeGrant']),
+        };
+        const first = toPublicClientSurface(full, config, SECRET);
+        const second = toPublicClientSurface(first.spec, first.operationHints, SECRET);
+
+        expect(second).toEqual(first);
+        expect(errorOf(() => validateSplitTargets(first.operationHints!, first.spec, second.spec))).toBe('no error');
+      });
+    });
+  });
+});

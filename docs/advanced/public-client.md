@@ -433,6 +433,38 @@ export default {
 
 `oagen generate --public-client` and the retry of `oagen verify --public-client` read `modelHints` in this way. `oagen resolve` does not read `modelHints`.
 
+## The `targetVariant` of a `split` wrapper
+
+`oagen generate`, `oagen resolve` and the retry of `oagen verify` stop on a `split` wrapper whose `targetVariant` names no variant of the request body of its operation. See [The `targetVariant` of a `split` wrapper](../cli.md#the-targetvariant-of-a-split-wrapper) for the rule of a full run. With `--public-client`, the check reads the variants of the full document for each operation. It also reads the variants of the surface, for an operation where the run keeps each wrapper as written.
+
+Take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies), with `publicClientOmitFields: ["client_secret"]`. `POST /token` carries the mark, and its body sends the copies `PasswordGrantPublicClient` and `CodeGrantPublicClient`. The run keeps `POST /token/exchange` through `CodeGrant`.
+
+| The `targetVariant` of the wrapper                           | On `POST /token`   | On `POST /token/exchange`                         |
+| ------------------------------------------------------------ | ------------------ | ------------------------------------------------- |
+| `CodeGrant`: a variant with the mark                         | The wrapper stays. | The wrapper stays.                                |
+| `PasswordGrant`: a variant without the mark                  | The wrapper stays. | The wrapper leaves the operation with no message. |
+| `CodeGrantPublicClient`: the copy of a variant               | The wrapper stays. | The run stops.                                    |
+| `CODEGrant`: a variant with the mark, in another case        | The run stops.     | The run stops.                                    |
+| `PASSWORDGrant`: a variant without the mark, in another case | The run stops.     | The wrapper leaves the operation with no message. |
+| `Grant`, `Token`, `Nope`: no variant of the body             | The run stops.     | The run stops.                                    |
+
+The run reads a `targetVariant` as the document writes it, for two steps. It keeps a wrapper of a narrowed operation by that name, and it points a wrapper at the copy of its variant by that name. The rules follow from that:
+
+- **An operation that carries the mark.** The run keeps each wrapper of such an operation as written. Thus a wrapper can name a variant of the body in the surface: a copy. The run makes the copy `CodeGrantPublicClient` only with `publicClientOmitFields`. Without it, and in a full run, that name is no variant, and the run stops.
+- **An operation that the run keeps through its variants.** The run keeps a wrapper of such an operation only when its `targetVariant` is the name that the document gives a variant with the mark. It then points the wrapper at the copy of that variant. The run cannot keep a wrapper that names the copy, or that names the variant in another case. So it stops, and the message gives the name to write:
+
+  ```
+  ConfigError: operationHints: the split wrapper "exchange_code" of "POST /token/exchange" names the variant "CodeGrant" as "CODEGrant". This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant. Write "CodeGrant".
+  ```
+
+- **A variant without the mark.** A wrapper that names it is valid, because a full run with the same config writes that wrapper. The public-client run drops it from a narrowed operation with no message, in each case of the name.
+- **A name in another case.** Such a name is valid where the run does nothing with the wrapper: in a full run, on a variant that keeps its name, and on a wrapper that leaves a narrowed operation. When the surface sends a copy of the variant, the run cannot point the wrapper at that copy, so it stops. In the table, `CODEGrant` on `POST /token` stops the run for that cause. Without `publicClientOmitFields`, `CodeGrant` keeps its name on `POST /token`, and the wrapper stays as written.
+- **An operation that the run drops.** Its hint is checked against the full document, as in a full run.
+
+So a config that writes each `targetVariant` as the document names the variant passes the full run and the public-client run, or stops the two. Each wrapper that the surface keeps names a variant of the body of its operation in the surface.
+
+Two wrappers pass the check and leave a narrowed operation with no message. One names a variant of an inner union: a variant of the body that is a `oneOf` itself. The other names the model of a media type that is not a union. The run keeps only the wrappers that name a marked variant that the union of the body lists itself.
+
 ## The names of an existing SDK
 
 `oagen generate --public-client --api-surface <surface>` keeps the names of an existing SDK. The compat overlay maps each model of the run to a type of that SDK, and an emitter writes the model below the name of that type. The overlay reads the surface, and it holds a name for the models that the public-client SDK holds: the models of step 2 in [What the run does](#what-the-run-does).

@@ -244,10 +244,6 @@ export function toPublicClientSurface(
   // type: the one `requestBody` was read from, or another. The hint keeps
   // the wrappers that target a marked variant of any of its media types,
   // since each entry is narrowed by its own marks in pass 2.
-  const markedVariantsOf = (ref: TypeRef | undefined): string[] => {
-    const union = bodyUnionOf(ref, modelsByName);
-    return union ? modelNamesOf(union.variants).filter((name) => publicModels.has(name)) : [];
-  };
   const keptByService: { service: Service; kept: KeptOperation[] }[] = [];
   for (const service of spec.services) {
     const kept: KeptOperation[] = [];
@@ -255,7 +251,7 @@ export function toPublicClientSurface(
       const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
       let variantNames: Set<string> | undefined;
       if (!isPublicClient(op)) {
-        variantNames = new Set(bodyTypeRefsOf(op).flatMap(markedVariantsOf));
+        variantNames = new Set(markedVariantNamesOf(op, modelsByName, publicModels));
         if (variantNames.size === 0) continue;
       }
       const hint = hints?.[key];
@@ -1527,6 +1523,73 @@ function releaseBodyOwnedQueryParams(
 // ---------------------------------------------------------------------------
 // Hints
 // ---------------------------------------------------------------------------
+
+/**
+ * The marked variants of each union that a request body of `op` is, in each
+ * media type (`bodyTypeRefsOf`). `publicModels` holds the names of the
+ * models that carry the mark.
+ *
+ * A public-client run keeps an operation with no mark of its own when this
+ * list is not empty (pass 1). In such an operation, `narrowHint` keeps the
+ * `split` wrappers whose `targetVariant` is one of these names, and no
+ * other. `validateSplitTargets` asks the same function, so the check and the
+ * narrow step read one list.
+ */
+export function markedVariantNamesOf(
+  op: Operation,
+  modelsByName: ReadonlyMap<string, Model>,
+  publicModels: ReadonlySet<string>,
+): string[] {
+  return bodyTypeRefsOf(op).flatMap((ref) => {
+    const union = bodyUnionOf(ref, modelsByName);
+    return union ? modelNamesOf(union.variants).filter((name) => publicModels.has(name)) : [];
+  });
+}
+
+/**
+ * The names that a `split` wrapper of `op` can give as its `targetVariant`:
+ * the models that a request body of `op` sends as a variant.
+ *
+ * - A body that is a union (`bodyUnionOf`) gives the model of each variant.
+ *   A variant that is a union too gives its name and the models of its own
+ *   variants. The name of the union component that the body refers to is
+ *   not a variant of the body.
+ * - A body that is one model and not a union gives that model. Such a body
+ *   has one form, and a wrapper can name it.
+ * - Each other body gives no name: an array, a primitive, a union with no
+ *   variant that is a model.
+ *
+ * The function reads each media type of the body (`bodyTypeRefsOf`), as
+ * `markedVariantNamesOf` does. Thus each name of that list is in the result.
+ * `validateSplitTargets` reads the result to find a wrapper that names no
+ * variant.
+ */
+export function splitTargetNamesOf(op: Operation, modelsByName: ReadonlyMap<string, Model>): string[] {
+  const names = new Set<string>();
+  // The unions already read. A union component can name itself through a variant.
+  const read = new Set<Model | UnionType>();
+  const readVariants = (union: BodyUnion): void => {
+    const self = union.named ?? union.inline;
+    if (!self || read.has(self)) return;
+    read.add(self);
+    for (const variant of union.variants) {
+      const name = variantModelName(variant);
+      if (name !== undefined) names.add(name);
+      const nested = bodyUnionOf(variant, modelsByName);
+      if (nested) readVariants(nested);
+    }
+  };
+  for (const ref of bodyTypeRefsOf(op)) {
+    const union = bodyUnionOf(ref, modelsByName);
+    if (union) {
+      readVariants(union);
+      continue;
+    }
+    const name = variantModelName(ref);
+    if (name !== undefined) names.add(name);
+  }
+  return [...names];
+}
 
 function narrowHint(hint: OperationHint, keptVariantNames: Set<string> | undefined, omit: Set<string>): OperationHint {
   const next: OperationHint = { ...hint };
