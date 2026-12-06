@@ -1593,7 +1593,10 @@ export interface Model {
    * additionalProperties: { $ref: Key } }` is `Keys { additionalProperties:
    * map<Key> }`; a `$ref` to such a component stays a reference to the
    * model). An emitter reads that field as the keys no named field claims,
-   * never as a property named `additionalProperties` on the wire.
+   * never as a property named `additionalProperties` on the wire. The field
+   * has a doc text of its own, which tells it from a property that the
+   * document names `additionalProperties` (`isCatchAllField` in
+   * `ir/body-field.ts`).
    */
   fields: Field[];
   /**

@@ -552,6 +552,67 @@ describe.each(VERSIONS)('#g30: what the run does not move, OpenAPI %s', (openapi
 });
 
 // ---------------------------------------------------------------------------
+// A query parameter named `additionalProperties`
+// ---------------------------------------------------------------------------
+
+describe.each(VERSIONS)('#g30: a query parameter named additionalProperties, OpenAPI %s', (openapi) => {
+  const NAME = 'additionalProperties';
+  const params = [NAME, 'q'];
+  const map = { type: 'object', additionalProperties: STRING };
+  /** A model with a property named `additionalProperties` that is a map, and one with the keyword. */
+  const property = { type: 'object', properties: { [NAME]: map, q: STRING } };
+  const keyword = { type: 'object', properties: { breed: STRING }, additionalProperties: { type: 'integer' } };
+  const plain = object(['breed']);
+  const content = { [JSON_TYPE]: oneOf('Cat', 'Bird'), [FORM_TYPE]: oneOf('Dog', 'Bird') };
+  const byHand = { [FORM_TYPE]: oneOf('Dog') };
+
+  it('goes back to `queryParams` when the body that leaves declares a property of that name', async () => {
+    // The property is a map, as the field of the keyword is. It is still a field of the body,
+    // so the answer of the models changes when the run drops the JSON body.
+    const schemas = { Cat: property, Bird: property, Dog: { ...plain, ...MARK } };
+    const { input, kept } = await expectByHand(
+      { openapi, content, params, schemas },
+      { openapi, content: byHand, params, schemas },
+    );
+    expect(lists(opNamed(input))).toEqual({ query: [], bodyOwned: [NAME, 'q'], order: undefined });
+    expect(lists(kept)).toEqual({ query: [NAME, 'q'], bodyOwned: [], order: undefined });
+  });
+
+  it('goes to the body when the body that stays declares a property of that name', async () => {
+    const schemas = { Cat: plain, Bird: plain, Dog: { ...property, ...MARK } };
+    const { input, kept } = await expectByHand(
+      { openapi, content, params, schemas },
+      { openapi, content: byHand, params, schemas },
+    );
+    expect(lists(opNamed(input))).toEqual({ query: [NAME, 'q'], bodyOwned: [], order: undefined });
+    expect(lists(kept)).toEqual({ query: [], bodyOwned: [NAME, 'q'], order: undefined });
+  });
+
+  it('stays in `queryParams` when the body that stays has the keyword only', async () => {
+    // The field of the keyword takes the keys that no named field has. It is not a property
+    // named `additionalProperties`, so the body does not own the parameter.
+    const schemas = { Cat: plain, Bird: plain, Dog: { ...keyword, ...MARK } };
+    const { input, kept } = await expectByHand(
+      { openapi, content, params, schemas },
+      { openapi, content: byHand, params, schemas },
+    );
+    expect(lists(kept)).toEqual({ query: [NAME, 'q'], bodyOwned: [], order: undefined });
+    expect(kept.queryParams).toBe(opNamed(input).queryParams);
+  });
+
+  it('goes back when the body that leaves has the property and the keyword, and the body that stays the keyword', async () => {
+    const both = { ...property, additionalProperties: { type: 'integer' } };
+    const schemas = { Cat: both, Bird: both, Dog: { ...keyword, ...MARK } };
+    const { input, kept } = await expectByHand(
+      { openapi, content, params, schemas },
+      { openapi, content: byHand, params, schemas },
+    );
+    expect(lists(opNamed(input))).toEqual({ query: [], bodyOwned: [NAME, 'q'], order: undefined });
+    expect(lists(kept)).toEqual({ query: [NAME, 'q'], bodyOwned: [], order: undefined });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // publicClientOmitFields
 // ---------------------------------------------------------------------------
 
@@ -668,14 +729,30 @@ describe.each(VERSIONS)('#g30: an IR from JSON, and an IR without the key, OpenA
     });
   });
 
-  it('keeps the lists when the models do not hold a model of the body', async () => {
-    const input = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: oneOf('Dog', 'Puppy', 'Cat') }, params }));
-    // An IR by hand: the body names `Puppy`, and the models do not hold it.
-    const broken: ApiSpec = { ...input, models: input.models.filter((m) => m.name !== 'Puppy') };
+  it('reads a body whose model the models do not hold as a body without a field', async () => {
+    // An IR by hand: the run drops the JSON body, the parser then reads the multipart body `Pet`,
+    // and the models do not hold `Pet`. Such a body owns no parameter, as before: each parameter
+    // of the dropped body goes back to `queryParams`.
+    const content = {
+      [JSON_TYPE]: oneOf('Cat', 'Bird'),
+      [MULTIPART_TYPE]: ref('Pet'),
+      [FORM_TYPE]: oneOf('Dog', 'Cat'),
+    };
+    const input = await parse(petsDoc({ openapi, content, params: ['q', 'indoor', 'name', 'kind'] }));
+    expect(lists(opNamed(input))).toEqual({
+      query: ['q', 'name'],
+      bodyOwned: ['indoor', 'kind'],
+      order: ['q', 'indoor', 'name', 'kind'],
+    });
+    expect(lists(opNamed(narrow(input).spec))).toEqual({
+      query: ['q', 'indoor', 'kind'],
+      bodyOwned: ['name'],
+      order: ['q', 'indoor', 'name', 'kind'],
+    });
+    const broken: ApiSpec = { ...input, models: input.models.filter((m) => m.name !== 'Pet') };
     const kept = opNamed(toPublicClientSurface(broken, undefined, {}).spec);
-    expect(kept.requestBody).toEqual({ kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] });
-    expect(kept.queryParams).toBe(opNamed(input).queryParams);
-    expect(kept.bodyOwnedQueryParams).toBe(opNamed(input).bodyOwnedQueryParams);
+    expect(kept.requestBody).toEqual({ kind: 'model', name: 'Pet' });
+    expect(lists(kept)).toEqual({ query: ['q', 'indoor', 'name', 'kind'], bodyOwned: [], order: undefined });
   });
 
   it('gives an emitter the two lists and the key of the surface', async () => {

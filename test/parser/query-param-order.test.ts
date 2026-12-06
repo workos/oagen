@@ -6,6 +6,7 @@ import { parseSpec } from '../../src/parser/parse.js';
 import { extractOperations } from '../../src/parser/operations.js';
 import { parseCommand } from '../../src/cli/parse.js';
 import { expandDocUrls } from '../../src/utils/expand-doc-urls.js';
+import { CATCH_ALL_FIELD_DESCRIPTION, isCatchAllField } from '../../src/ir/body-field.js';
 import { bodyOwnedQueryParamNames, documentQueryParams } from '../../src/ir/body-owned-query-params.js';
 import type { ApiSpec, Operation } from '../../src/ir/types.js';
 
@@ -395,7 +396,7 @@ describe.each(VERSIONS)('#g30: the reader of the models beside the reader of the
     const byModels = bodyOwnedQueryParamNames(op, new Map(spec.models.map((m) => [m.name, m])));
     return {
       schema: names(op.bodyOwnedQueryParams),
-      models: byModels && CANDIDATES.filter((name) => byModels.has(name)),
+      models: CANDIDATES.filter((name) => byModels.has(name)),
       warnings,
     };
   }
@@ -452,6 +453,35 @@ describe.each(VERSIONS)('#g30: the reader of the models beside the reader of the
     const { schema, models } = await readers(body);
     expect(schema).toEqual(bySchema);
     expect(models).toEqual(byModels);
+  });
+
+  it('tells the field of the keyword `additionalProperties` from a property of that name', async () => {
+    // The parser gives the field of the keyword a doc text of its own, and the reader of the
+    // models reads that field as no named field (`isCatchAllField`). A property named
+    // `additionalProperties` is a field as each other, also when it is a map.
+    const map = { type: 'object', additionalProperties: STRING };
+    const more = {
+      Keyword: { ...object(['a']), additionalProperties: STRING },
+      Property: { type: 'object', properties: { a: STRING, additionalProperties: map } },
+      Both: { type: 'object', properties: { a: STRING, additionalProperties: map }, additionalProperties: STRING },
+    };
+    const { spec } = await parse(petsDoc({ openapi, parameters: CANDIDATES, body: ref('Keyword'), schemas: more }));
+    const catchAlls = (name: string) => spec.models.find((m) => m.name === name)!.fields.map(isCatchAllField);
+    expect(catchAlls('Keyword')).toEqual([false, true]);
+    expect(catchAlls('Property')).toEqual([false, false]);
+    expect(catchAlls('Both')).toEqual([false, false, true]);
+    expect(spec.models.find((m) => m.name === 'Keyword')!.fields[1].description).toBe(CATCH_ALL_FIELD_DESCRIPTION);
+    for (const [body, expected] of [
+      ['Keyword', ['a']],
+      ['Property', ['a', 'additionalProperties']],
+      ['Both', ['a', 'additionalProperties']],
+    ] as const) {
+      const parsed = await parse(petsDoc({ openapi, parameters: CANDIDATES, body: ref(body), schemas: more }));
+      const op = opOf(parsed.spec);
+      const byModels = bodyOwnedQueryParamNames(op, new Map(parsed.spec.models.map((m) => [m.name, m])));
+      expect(names(op.bodyOwnedQueryParams)).toEqual(expected);
+      expect(CANDIDATES.filter((name) => byModels.has(name))).toEqual(expected);
+    }
   });
 
   it('gives fewer names than the parser for a property that no model of the body holds', async () => {

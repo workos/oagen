@@ -137,9 +137,7 @@ export function groupedParameterNames(op: Operation): Set<string> {
 
 /**
  * The names that the request body of the operation can take from the query
- * parameters, as the models give them. The result is `undefined` when
- * `models` does not hold a model of the body: the question has no answer
- * then.
+ * parameters, as the models give them.
  *
  * A name is in the result when three conditions are true:
  *
@@ -160,9 +158,10 @@ export function groupedParameterNames(op: Operation): Set<string> {
  *
  * The public-client surface asks this function two times, for the body of
  * the document and for the narrowed body, and it moves a parameter only
- * when the answer for its name changes. Where the models do not agree with
- * the schema, they do so for the two bodies, and the parameter stays where
- * the parser put it.
+ * when the answer for its name changes. A body that the models do not read
+ * as the schema does gives the same answer the two times while it is the
+ * body, and the parameter then stays where the parser put it. The limit of
+ * that rule is in `followBodyOwnedQueryParams` of `public-client.ts`.
  *
  * Example: `POST /pets` has the body `oneOf: [Dog, Cat]` and the query
  * parameters `name` and `breed`. The two models declare `name`, and only
@@ -170,10 +169,8 @@ export function groupedParameterNames(op: Operation): Set<string> {
  * `oneOf: [Dog]` it holds `name` and `breed`: the answer for `breed`
  * changes.
  */
-export function bodyOwnedQueryParamNames(op: Operation, models: ReadonlyMap<string, Model>): Set<string> | undefined {
+export function bodyOwnedQueryParamNames(op: Operation, models: ReadonlyMap<string, Model>): Set<string> {
   if (!BODY_CARRYING_METHODS.has(op.httpMethod)) return new Set();
-  const fields = sharedBodyFieldNames(op.requestBody, models);
-  if (!fields) return undefined;
   const grouped = groupedParameterNames(op);
-  return new Set([...fields].filter((name) => !grouped.has(name)));
+  return new Set([...sharedBodyFieldNames(op.requestBody, models)].filter((name) => !grouped.has(name)));
 }

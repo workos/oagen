@@ -1370,8 +1370,7 @@ function omitGroupMembers(op: Operation, omit: Set<string>, changes: GroupChange
  * parser reads the schema for that. The run has the models, and it asks
  * them the same question two times (`bodyOwnedQueryParamNames`): `wasOwned`
  * holds the names for the body of the document, and `nowOwned` those for
- * the narrowed body. When the models do not hold a model of one of the two
- * bodies, the operation keeps its lists.
+ * the narrowed body.
  *
  * Only a parameter whose answer changes moves:
  *
@@ -1423,11 +1422,10 @@ function omitGroupMembers(op: Operation, omit: Set<string>, changes: GroupChange
  */
 function followBodyOwnedQueryParams(
   op: Operation,
-  wasOwned: ReadonlySet<string> | undefined,
-  nowOwned: ReadonlySet<string> | undefined,
+  wasOwned: ReadonlySet<string>,
+  nowOwned: ReadonlySet<string>,
   omit: ReadonlySet<string>,
 ): Operation {
-  if (!wasOwned || !nowOwned) return op;
   const iterator = new Set([op.pagination?.param, op.pagination?.limitParam]);
   return splitQueryParams(op, (param, owned) => {
     const { name } = param;

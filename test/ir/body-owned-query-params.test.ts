@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { sharedBodyFieldNames } from '../../src/ir/body-field.js';
+import { CATCH_ALL_FIELD_DESCRIPTION, isCatchAllField, sharedBodyFieldNames } from '../../src/ir/body-field.js';
 import {
   BODY_CARRYING_METHODS,
   bodyOwnedQueryParamNames,
@@ -34,7 +34,7 @@ const model = (name: string, fields: string[], more: Partial<Model> = {}): Model
 });
 const lookup = (...models: Model[]): Map<string, Model> => new Map(models.map((m) => [m.name, m]));
 const param = (name: string): Parameter => ({ name, type: STRING, required: false });
-const sorted = (names: Set<string> | undefined): string[] | undefined => names && [...names].sort();
+const sorted = (names: Set<string>): string[] => [...names].sort();
 
 const Dog = model('Dog', ['name', 'breed']);
 const Cat = model('Cat', ['name', 'indoor']);
@@ -113,17 +113,36 @@ describe('#g30: sharedBodyFieldNames', () => {
   });
 
   it('does not read the field that holds the values of `additionalProperties` as a named field', () => {
-    // `Extra: { properties: { breed }, additionalProperties: { type: 'integer' } }`. The parser
-    // gives such a model a last field `additionalProperties` with a map type (`Model.fields`).
-    const catchAll: Field = field('additionalProperties', { kind: 'map', valueType: STRING });
+    // `Extra: { properties: { breed }, additionalProperties: { type: 'string' } }`. The parser
+    // gives such a model a last field `additionalProperties` with a map type and a doc text of
+    // its own (`Model.fields`, `CATCH_ALL_FIELD_DESCRIPTION`).
+    const map: TypeRef = { kind: 'map', valueType: STRING };
+    const catchAll: Field = { ...field('additionalProperties', map), description: CATCH_ALL_FIELD_DESCRIPTION };
+    expect(isCatchAllField(catchAll)).toBe(true);
     const Extra: Model = { name: 'Extra', fields: [field('breed'), catchAll] };
     expect(sorted(sharedBodyFieldNames(ref('Extra'), lookup(Extra)))).toEqual(['breed']);
     // A model has the field through `allOf` at another place.
     const More: Model = { name: 'More', fields: [catchAll, field('name')] };
     expect(sorted(sharedBodyFieldNames(ref('More'), lookup(More)))).toEqual(['name']);
-    // A property with that name and another type is a field as each other.
-    const Named: Model = { name: 'Named', fields: [field('additionalProperties'), field('breed')] };
+  });
+
+  it('reads a property named `additionalProperties` as a field, also when it is a map', () => {
+    // `properties: { additionalProperties: { type: 'object', additionalProperties: { type: 'string' } } }`
+    // is a property of the document. Only the doc text tells it from the field of the keyword.
+    const map: TypeRef = { kind: 'map', valueType: STRING };
+    const property = field('additionalProperties', map);
+    expect(isCatchAllField(property)).toBe(false);
+    expect(isCatchAllField({ ...property, description: 'The other properties of the pet.' })).toBe(false);
+    expect(isCatchAllField({ ...field('additionalProperties'), description: CATCH_ALL_FIELD_DESCRIPTION })).toBe(false);
+    expect(isCatchAllField({ ...field('extra', map), description: CATCH_ALL_FIELD_DESCRIPTION })).toBe(false);
+    const Named: Model = { name: 'Named', fields: [property, field('breed')] };
     expect(sorted(sharedBodyFieldNames(ref('Named'), lookup(Named)))).toEqual(['additionalProperties', 'breed']);
+    const Text: Model = { name: 'Text', fields: [field('additionalProperties'), field('breed')] };
+    expect(sorted(sharedBodyFieldNames(ref('Text'), lookup(Text)))).toEqual(['additionalProperties', 'breed']);
+    // A model with the property and the keyword has the two fields, and the property gives the name.
+    const catchAll: Field = { ...field('additionalProperties', map), description: CATCH_ALL_FIELD_DESCRIPTION };
+    const Both: Model = { name: 'Both', fields: [property, field('breed'), catchAll] };
+    expect(sorted(sharedBodyFieldNames(ref('Both'), lookup(Both)))).toEqual(['additionalProperties', 'breed']);
   });
 
   it('reads a nullable wrapper as the type that it wraps', () => {
@@ -144,14 +163,16 @@ describe('#g30: sharedBodyFieldNames', () => {
     expect(sorted(sharedBodyFieldNames(body, MODELS))).toEqual([]);
   });
 
-  it('gives no answer when the models do not hold a model of the body', () => {
-    expect(sharedBodyFieldNames(ref('Ghost'), MODELS)).toBeUndefined();
-    expect(sharedBodyFieldNames(union(ref('Dog'), ref('Ghost')), MODELS)).toBeUndefined();
-    expect(sharedBodyFieldNames(nullable(ref('Ghost')), MODELS)).toBeUndefined();
+  it('reads a model that the models do not hold as a model without a field', () => {
+    expect(sorted(sharedBodyFieldNames(ref('Ghost'), MODELS))).toEqual([]);
+    expect(sorted(sharedBodyFieldNames(nullable(ref('Ghost')), MODELS))).toEqual([]);
+    // A value of the union can be a value of `Ghost`, so no name is in each variant.
+    expect(sorted(sharedBodyFieldNames(union(ref('Dog'), ref('Ghost')), MODELS))).toEqual([]);
     const NewPet = model('NewPet', [], { variants: [ref('Dog'), ref('Ghost')] });
-    expect(sharedBodyFieldNames(ref('NewPet'), lookup(Dog, NewPet))).toBeUndefined();
+    expect(sorted(sharedBodyFieldNames(ref('NewPet'), lookup(Dog, NewPet)))).toEqual([]);
+    // The own fields of a model that dispatches stay.
     const Shape = model('Shape', ['id'], { discriminator: { property: 'kind', mapping: { a: 'Ghost' } } });
-    expect(sharedBodyFieldNames(ref('Shape'), lookup(Shape))).toBeUndefined();
+    expect(sorted(sharedBodyFieldNames(ref('Shape'), lookup(Shape)))).toEqual(['id']);
   });
 
   it('ends for a union that names itself, and gives no name through the model that it is in', () => {
@@ -170,7 +191,7 @@ describe('#g30: sharedBodyFieldNames', () => {
 
   it('does not change the models, and gives a set of its own each time', () => {
     const before = JSON.stringify([...MODELS]);
-    const first = sharedBodyFieldNames(union(ref('Dog')), MODELS)!;
+    const first = sharedBodyFieldNames(union(ref('Dog')), MODELS);
     first.add('ghost');
     expect(sorted(sharedBodyFieldNames(union(ref('Dog')), MODELS))).toEqual(['breed', 'name']);
     expect(JSON.stringify([...MODELS])).toBe(before);
@@ -217,9 +238,9 @@ describe('#g30: bodyOwnedQueryParamNames', () => {
     expect(sorted(bodyOwnedQueryParamNames(op, MODELS))).toEqual(['breed']);
   });
 
-  it('gives no name for an operation without a body, and no answer for a model that is not there', () => {
+  it('gives no name for an operation without a body, and for a body whose model is not there', () => {
     expect(sorted(bodyOwnedQueryParamNames(operation(), MODELS))).toEqual([]);
-    expect(bodyOwnedQueryParamNames(operation({ requestBody: ref('Ghost') }), MODELS)).toBeUndefined();
+    expect(sorted(bodyOwnedQueryParamNames(operation({ requestBody: ref('Ghost') }), MODELS))).toEqual([]);
   });
 });
 

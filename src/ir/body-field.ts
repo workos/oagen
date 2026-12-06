@@ -75,21 +75,36 @@ export function declaredBodyField(
 }
 
 /**
- * Whether `field` holds the values of the `additionalProperties` keyword of
- * its model: a field named `additionalProperties` with a map type
- * (`Model.fields`). That field takes the keys that no named field has. It is
- * not a property named `additionalProperties` on the wire, so it is not a
- * field that a query parameter of that name can go into.
+ * The doc text of the field that holds the values of the
+ * `additionalProperties` keyword of a model. The parser writes it on that
+ * field, and on no other field (`catchAllFieldOf` in `parser/schemas.ts`).
  */
-function isCatchAllField(field: Field): boolean {
-  return field.name === 'additionalProperties' && field.type.kind === 'map';
+export const CATCH_ALL_FIELD_DESCRIPTION = 'Additional properties not captured by named fields';
+
+/**
+ * Whether `field` holds the values of the `additionalProperties` keyword of
+ * its model (`Model.fields`). That field takes the keys that no named field
+ * has. It is not a property named `additionalProperties` on the wire, so it
+ * is not a field that a query parameter of that name can go into.
+ *
+ * The parser gives that field the name `additionalProperties`, a map type,
+ * and the doc text `CATCH_ALL_FIELD_DESCRIPTION`. A document can declare a
+ * property with that name too, also with a map type. Such a property is a
+ * field as each other, and only the doc text tells the two apart. So a
+ * model can have the two: the property, and after it the field of the
+ * keyword.
+ */
+export function isCatchAllField(field: Field): boolean {
+  return (
+    field.name === 'additionalProperties' &&
+    field.type.kind === 'map' &&
+    field.description === CATCH_ALL_FIELD_DESCRIPTION
+  );
 }
 
 /**
  * The names of the fields that each value of the request body `body` has,
  * as the models give them. `models` holds the models of the spec by name.
- * The result is `undefined` when the body names a model that `models` does
- * not hold: the question has no answer then.
  *
  * - A body that is a model has each field of `Model.fields`. One field is
  *   not a named field: the map that holds the values of the
@@ -107,7 +122,8 @@ function isCatchAllField(field: Field): boolean {
  *   such a union has no name in the result.
  * - A `nullable` wrapper is read as the type that it wraps.
  * - Each other body has no field: an array, a map, a primitive, an enum.
- *   An operation without `requestBody` has none.
+ *   An operation without `requestBody` has none, and a model that `models`
+ *   does not hold has none.
  *
  * A model on `path` is not read again and gives no name, so a union that
  * names itself ends.
@@ -140,14 +156,13 @@ export function sharedBodyFieldNames(
   body: TypeRef | undefined,
   models: ReadonlyMap<string, Model>,
   path: ReadonlySet<string> = new Set(),
-): Set<string> | undefined {
+): Set<string> {
   if (!body) return new Set();
   if (body.kind === 'nullable') return sharedBodyFieldNames(body.inner, models, path);
-  const inEach = (variants: readonly TypeRef[], on: ReadonlySet<string>): Set<string> | undefined => {
+  const inEach = (variants: readonly TypeRef[], on: ReadonlySet<string>): Set<string> => {
     let shared: Set<string> | undefined;
     for (const variant of variants) {
       const names = sharedBodyFieldNames(variant, models, on);
-      if (!names) return undefined;
       shared = shared ? new Set([...shared].filter((name) => names.has(name))) : names;
     }
     return shared ?? new Set();
@@ -155,7 +170,7 @@ export function sharedBodyFieldNames(
   if (body.kind === 'union') return inEach(body.variants, path);
   if (body.kind !== 'model' || path.has(body.name)) return new Set();
   const model = models.get(body.name);
-  if (!model) return undefined;
+  if (!model) return new Set();
   const on = new Set([...path, model.name]);
   if (model.variants) return inEach(model.variants, on);
   const own = new Set(model.fields.filter((field) => !isCatchAllField(field)).map((field) => field.name));
@@ -165,5 +180,5 @@ export function sharedBodyFieldNames(
     dispatched.map((name): TypeRef => ({ kind: 'model', name })),
     on,
   );
-  return mapped && new Set([...own, ...mapped]);
+  return new Set([...own, ...mapped]);
 }
