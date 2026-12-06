@@ -620,8 +620,8 @@ const NO_RENAMES: ReadonlyMap<string, string> = new Map();
  * narrowed and gets no copy.
  *
  * A second run finds no variant to remove: each component that a body of
- * the result sends has its marked variants only. So the second run gives
- * no model a new form, and the result is stable.
+ * the result sends has its marked variants only. So the second run changes
+ * no model, and the result is stable.
  *
  * The limit: a model has one narrowed form, because it has one copy name.
  * Two views can need two different narrowed forms of one model. For

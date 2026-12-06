@@ -1022,6 +1022,27 @@ describe('#f08: two operations kept through their variants that send different c
     expect(operationsNotAlone(input)).toEqual([]);
   });
 
+  it('gives two operations whose components share a variant the form of that variant that each has alone', () => {
+    // `NewPet = Dog | Cat` and `Adoption = Dog | Bird` share `Dog`, and `Dog.friend` is `NewPet`.
+    // `createPet` sends `NewPet`: its `Dog.friend` reads `NewPet` with `Dog` only. `POST /shelter` sends
+    // `Adoption`, and does not send `NewPet`: its `Dog.friend` reads `NewPet` with every variant.
+    const models = [...friends(), model('Bird', ['kind']), union('Adoption', ['Dog', 'Bird'])];
+    const shelter = op('post', '/shelter', { requestBody: ref('Adoption') });
+    const input = api([svc('Pets', [createPet(), shelter])], models);
+    const { spec } = narrow(input);
+    // Before the fix the run narrowed the two components in place, and `POST /shelter` read `NewPet (Dog)`.
+    expect(bodies(spec)).toEqual(['POST /pets: NewPetPublicClient (DogPublicClient)', 'POST /shelter: Adoption (Dog)']);
+    expect(bodyReach(spec, 'POST /pets')).toEqual(['DogPublicClient', 'NewPetPublicClient']);
+    expect(bodyReach(spec, 'POST /shelter')).toEqual(['Adoption', 'Cat', 'Dog', 'NewPet']);
+    expect(operationsNotAlone(input)).toEqual([]);
+    expect(bodyReach(narrow(alone(input, 'POST /shelter')).spec, 'POST /shelter')).toEqual([
+      'Adoption',
+      'Cat',
+      'Dog',
+      'NewPet',
+    ]);
+  });
+
   it('gives the two components of one operation their public variants at each reference', () => {
     const input = api([svc('Pets', [adoptPet()])], toys());
     const { spec } = narrow(input);
