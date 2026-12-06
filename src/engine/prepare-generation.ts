@@ -69,6 +69,16 @@ export async function prepareGeneration(
   // The narrow step of a public-client run. See `emittedSpecOf`.
   const { spec, operationHints } = emittedSpecOf(fullSpec, options);
 
+  // A full run makes no copy. A check of a hint that finds a name that the
+  // full spec does not hold asks one question: is this a name of the
+  // public-client run of the same config? `publicClientSpecOf` gives the
+  // spec of that run. The run computes it one time at most, and only for
+  // such a name. The three checks below share the answer.
+  let otherRun: { spec: ApiSpec | undefined } | undefined;
+  const publicClientSpec = (): ApiSpec | undefined =>
+    (otherRun ??= { spec: publicClientSpecOf(fullSpec, options) }).spec;
+  const hintable = (keys: string[]): Model[] => hintableModels(fullSpec, spec, keys, publicClientSpec);
+
   // Fail loud on modelHints typos up front. Placement (assignModelsToServices)
   // is intentionally lenient because it runs over partial model/service
   // slices; this single check is where typos are caught, and it stays correct
@@ -76,9 +86,10 @@ export async function prepareGeneration(
   // of the FULL spec, and the models are those of `hintableModels`. The check
   // comes after the narrow step, because only that step knows the copies:
   // without a surface, the name of a copy and an unknown name look the same.
-  // Thus a document that the narrow step refuses stops the run first.
+  // Thus a document that the narrow step refuses stops a public-client run
+  // first.
   if (options.modelHints) {
-    validateModelHints(hintableModels(fullSpec, spec), fullSpec.services, options.modelHints);
+    validateModelHints(hintable(Object.keys(options.modelHints)), fullSpec.services, options.modelHints);
   }
 
   // The same kind of check for `fieldHints`: a key that names no model, or a
@@ -86,9 +97,13 @@ export async function prepareGeneration(
   // such an entry for no field and gives no message. The models are those of
   // `hintableModels`, as for `modelHints`: each model of the FULL spec, and
   // each copy of the surface. Thus a hint for a model that the run does not
-  // write stays valid, and a key can name a copy. See `validateFieldHints`.
+  // write stays valid, and a key can name a copy. A key that the record of
+  // the parser holds is not unknown: it names an error body that the parser
+  // folded. See `validateFieldHints`.
   if (options.fieldHints) {
-    validateFieldHints(hintableModels(fullSpec, spec), options.fieldHints, options.fieldHintTargets);
+    const read = options.fieldHintTargets ?? {};
+    const keys = Object.keys(options.fieldHints).filter((key) => !Object.hasOwn(read, key));
+    validateFieldHints(hintable(keys), options.fieldHints, options.fieldHintTargets);
   }
 
   // The same kind of check for the `split` wrappers of `operationHints`: a
@@ -100,9 +115,12 @@ export async function prepareGeneration(
   // for an operation that the surface narrows or drops is checked as in a
   // full run. The check reads the spec that the emitter gets too: a wrapper
   // of an operation with the mark can name a copy that is a variant of the
-  // body in the surface. See `validateSplitTargets`.
+  // body in the surface. A full run stops on the name of a copy too: a
+  // wrapper is a method of the SDK, so the run cannot ignore it. The spec of
+  // the public-client run is there for the message only. See
+  // `validateSplitTargets`.
   if (options.operationHints) {
-    validateSplitTargets(options.operationHints, fullSpec, spec);
+    validateSplitTargets(options.operationHints, fullSpec, spec, publicClientSpec);
   }
 
   // Scoped generation: validate + expand the selection to POST-MOUNT names. The
@@ -177,31 +195,84 @@ export function emittedSpecOf(
 }
 
 /**
- * The models that a `modelHints` key or a `fieldHints` key can name in one
- * run: each model of `fullSpec`, and each model that only `emittedSpec`
- * holds (`modelsAddedTo`). `emittedSpec` is the spec that the emitter gets.
+ * The models that a `modelHints` key or a `fieldHints` key can name: each
+ * model of `fullSpec`, and each copy of the public-client surface of
+ * `fullSpec` with the config of the run. `emittedSpec` is the spec that the
+ * emitter gets.
  *
- * Without `--public-client` the two specs are one, and the result is the
- * models of the full spec. With `--public-client`, `emittedSpec` is the
- * surface of `toPublicClientSurface`. The surface holds each model of the
- * full spec, and the copies that the narrow step made: `<Name>PublicClient`
- * and `<Name>PublicClientAllVariants`. The emitter gets each copy, because a
- * request body of the surface reaches it. Thus a hint can place a copy:
+ * A copy is a model that only the surface of `toPublicClientSurface` holds:
+ * `<Name>PublicClient` and `<Name>PublicClientAllVariants`. The emitter of a
+ * public-client run gets each copy, because a request body of the surface
+ * reaches it. Thus a hint can place a copy:
  * `{ GrantPublicClient: 'Tokens' }`.
+ *
+ * - With `--public-client`, `emittedSpec` is that surface, and the copies
+ *   are the models that only `emittedSpec` holds (`modelsAddedTo`).
+ * - Without `--public-client`, the two specs are one, and the run makes no
+ *   copy. `keys` holds the keys of the hint, and `publicClientSpec` gives
+ *   the spec of the public-client run of the same config
+ *   (`publicClientSpecOf`). The function calls `publicClientSpec` only when
+ *   a key names no model of `fullSpec`. When each key names a model, the
+ *   result is `fullSpec.models` itself.
+ *
+ * Thus a full run and a public-client run with one config accept the same
+ * keys. One config file can hold the hint of a copy and serve the two runs.
+ * A full run does not use that hint: its spec holds no model with the name
+ * of the key, so no step places or changes a model for it.
  *
  * The result holds each model of the full spec. Thus a hint for a model that
  * only a dropped operation reads stays valid (#809). A key that names no
- * model of the result is unknown. The name of a copy that this run does not
- * make is such a key: `GrantPublicClientAllVariants` in a run with no
- * `publicClientOmitFields`, or `GrantPublicClient` in a full run.
+ * model of the result is unknown, in each run. The name of a copy that the
+ * config does not make is such a key: `GrantPublicClientAllVariants` in a
+ * config with no `publicClientOmitFields`.
  *
  * A copy has no `modelHints` entry but its own. It does not take the entry
  * of the model that it copies. A copy has the domain names of the model
  * that it copies, and a `fieldHints` key of its own gives it other names.
  */
-export function hintableModels(fullSpec: ApiSpec, emittedSpec: ApiSpec): Model[] {
-  if (emittedSpec === fullSpec) return fullSpec.models;
-  return [...fullSpec.models, ...modelsAddedTo(fullSpec, emittedSpec)];
+export function hintableModels(
+  fullSpec: ApiSpec,
+  emittedSpec: ApiSpec,
+  keys: readonly string[] = [],
+  publicClientSpec: () => ApiSpec | undefined = () => undefined,
+): Model[] {
+  if (emittedSpec !== fullSpec) return [...fullSpec.models, ...modelsAddedTo(fullSpec, emittedSpec)];
+  const inFullSpec = new Set(fullSpec.models.map((m) => m.name));
+  if (keys.every((key) => inFullSpec.has(key))) return fullSpec.models;
+  const surface = publicClientSpec();
+  const copies = surface ? modelsAddedTo(fullSpec, surface) : [];
+  return copies.length === 0 ? fullSpec.models : [...fullSpec.models, ...copies];
+}
+
+/**
+ * The spec that the emitter of a `--public-client` run of `fullSpec` gets
+ * with the config of `options` (`emittedSpecOf`). The result is `undefined`
+ * when the narrow step refuses the document: that run stops, and makes no
+ * surface.
+ *
+ * A full run asks this function about a name of a hint that the full spec
+ * does not hold. The spec of the public-client run tells a copy
+ * (`<Name>PublicClient`) from a name that no run has: see `hintableModels`
+ * for `modelHints` and `fieldHints`, and `validateSplitTargets` for the
+ * `split` wrappers. Thus a full run and a public-client run read one config
+ * in one way. A full run does not narrow, so it does not stop with the
+ * error of the narrow step.
+ *
+ * The surface comes from the document, from `operationHints` and from
+ * `publicClientOmitFields`. A full run reads `publicClientOmitFields` here,
+ * and in no other step.
+ */
+export function publicClientSpecOf(
+  fullSpec: ApiSpec,
+  options: Pick<PrepareGenerationOptions, 'operationHints' | 'publicClientOmitFields' | 'fieldHints'>,
+): ApiSpec | undefined {
+  try {
+    return emittedSpecOf(fullSpec, { ...options, publicClient: true }).spec;
+  } catch {
+    // Each error here is an error of a run that the caller does not do. That
+    // run makes no spec, so no name of the config is a name of that run.
+    return undefined;
+  }
 }
 
 /**

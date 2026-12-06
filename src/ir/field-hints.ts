@@ -29,12 +29,14 @@ export type FieldHintTargets = Record<string, string[]>;
  * - A key must name a model of `models`, or a model of `targets`.
  * - Each name below a key must be the wire name of a field of that model.
  *
- * `models` holds the models that a key can name in the run: each model of
- * the full spec and, in a public-client run, each copy that the narrow step
- * made (`hintableModels`). Thus a hint for a model that the run does not
+ * `models` holds the models that a key can name (`hintableModels`): each
+ * model of the full spec, and each copy that a public-client run makes with
+ * the config of the run. Thus a hint for a model that the run does not
  * write stays valid, and a hint can name a copy
- * (`applyFieldHintsToCopies`). The name of a copy that the run does not make
- * is an unknown model.
+ * (`applyFieldHintsToCopies`). A full run accepts the key of a copy too,
+ * and does nothing with it: each name below the key must be a field of the
+ * copy, as in a public-client run. The name of a copy that the config does
+ * not make is an unknown model.
  *
  * `targets` is the record that the parser gives for the same `fieldHints`
  * (`FieldHintTargets`). Without it, a key that names an error body that the

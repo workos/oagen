@@ -603,6 +603,17 @@ function resolveResponseModelName(op: Operation): string | null {
  * A hint whose key names no operation of `fullSpec` is not checked. No step
  * reads such a hint.
  *
+ * A full run stops on the name of a copy too. A wrapper is a method of each
+ * SDK that has its operation, so a run cannot ignore it, and a full run has
+ * no model with the name of a copy. The name that the document gives the
+ * variant serves the two runs: a public-client run points that wrapper at
+ * the copy. `publicClientSpec` gives a full run the spec that the emitter
+ * of a public-client run gets with the same config (`publicClientSpecOf`),
+ * or `undefined` when that run stops on the document. The check calls it
+ * only when a wrapper names no variant, and only for the message: a name
+ * that is a variant of the body of an operation with the mark in that spec
+ * gets a message that says so.
+ *
  * The message names the operation, the wrapper and the variants of the
  * request body.
  */
@@ -610,11 +621,23 @@ export function validateSplitTargets(
   hints: Record<string, OperationHint>,
   fullSpec: ApiSpec,
   emittedSpec: ApiSpec = fullSpec,
+  publicClientSpec: () => ApiSpec | undefined = () => undefined,
 ): void {
   const split = Object.entries(hints).filter(([, hint]) => hint?.split && hint.split.length > 0);
   if (split.length === 0) return;
   const written = splitTargetsByKey(fullSpec);
   const emitted = emittedSpec === fullSpec ? written : splitTargetsByKey(emittedSpec);
+  // What a public-client run of the same config reads, for a full run. The
+  // check reads it one time, and only when a wrapper names no variant.
+  let otherRun: Map<string, SplitTargets> | undefined;
+  const inPublicClientRun = (key: string): SplitTargets | undefined => {
+    if (emittedSpec !== fullSpec) return undefined;
+    if (!otherRun) {
+      const surface = publicClientSpec();
+      otherRun = surface ? splitTargetsByKey(surface) : new Map<string, SplitTargets>();
+    }
+    return otherRun.get(key);
+  };
   for (const [key, hint] of split) {
     const document = written.get(key);
     if (!document) continue;
@@ -633,6 +656,20 @@ export function validateSplitTargets(
           `operationHints: ${of} names "${target}", a variant of the request body in this run only. ` +
             `This run keeps "${key}" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: ${document.marked.join(', ')}.`,
         );
+      }
+      // A full run. A public-client run of the same config keeps each
+      // wrapper of an operation with the mark, and it reads a name there as
+      // this check does for that run: against the variants of the document
+      // and the variants that only its surface has.
+      const other = names.length > 0 ? inPublicClientRun(key) : undefined;
+      if (other?.publicClient) {
+        const added = other.names.filter((name) => !document.names.includes(name));
+        if (matchSplitTarget(target, [...document.names, ...added]) !== undefined) {
+          throw configError(
+            `operationHints: ${of} names "${target}", a variant of the request body in a --public-client run only. ` +
+              `A run without --public-client writes the wrapper too, and the request body of "${key}" has these variants there: ${document.names.join(', ')}.`,
+          );
+        }
       }
       const variants =
         names.length === 0

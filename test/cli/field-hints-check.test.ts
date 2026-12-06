@@ -624,24 +624,38 @@ export default {
           [],
           unknownField('grant_typ', 'CodeGrant', 'The model "CodeGrant" has the fields: client_secret, grant_type.'),
         ],
-        // The name of a copy, in a run that does not make the copy.
-        [
-          'copy.config.mjs',
-          { fieldHints: COPY, publicClientOmitFields: SECRET },
-          [],
-          unknownModel('CodeGrantPublicClient'),
-        ],
+        // The name of a copy that the config does not make: no run makes
+        // `CodeGrantPublicClient` without `publicClientOmitFields`.
+        ['no-copy.config.mjs', { fieldHints: COPY }, [], unknownModel('CodeGrantPublicClient')],
       ];
-      const outcomes = await Promise.all(
-        rows.map(([name, config, flags]) =>
+      // The name of a copy that the public-client run of the config makes,
+      // in a full run. The key is valid there, and the run makes no copy.
+      const full = join(tmp, 'full');
+      const [copyInFullRun, ...outcomes] = await Promise.all([
+        cli(
+          writeConfig('copy.config.mjs', { fieldHints: COPY, publicClientOmitFields: SECRET }),
+          'generate',
+          '--lang',
+          'pets',
+          '--spec',
+          spec,
+          '--output',
+          full,
+        ),
+        ...rows.map(([name, config, flags]) =>
           cli(writeConfig(name, config), 'generate', '--lang', 'pets', '--spec', spec, '--output', sdk, ...flags),
         ),
-      );
+      ]);
       // Before: exit 0, and no message.
       for (const [index, [, , , error]] of rows.entries()) {
         expect(outcomes[index]).toEqual({ code: 1, stdout: '', stderr: `${error}\n` });
       }
       expect(sources(sdk)).toEqual([]);
+      // Before the follow-up of this row: exit 1, `unknown model
+      // "CodeGrantPublicClient"`. One config now serves the two runs.
+      expect(copyInFullRun).toMatchObject({ code: 0, stderr: '' });
+      expect(modelLine(full, 'CodeGrant')).toBe('client_secret, grant_type as grantType');
+      expect(sources(full)).not.toContain('models/CodeGrantPublicClient.ts');
       // `resolve` and `parse` read `fieldHints` for the parser only, and do no such check.
       const file = writeConfig('key.config.mjs', { fieldHints: WRONG_KEY });
       const [resolved, parsed] = await Promise.all([

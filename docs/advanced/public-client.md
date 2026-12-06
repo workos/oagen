@@ -415,21 +415,8 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 
 - A copy with no hint of its own is placed by the default assignment: the first service that refers to it gets it. A copy does not take the hint of the model that it copies. With `modelHints: { Grant: "Sessions" }`, `Grant` moves, and `GrantPublicClient` stays with the service of the request body that sends it. Give the copy its own key to move it.
 - The value of a hint is a service of the full document, as it is for each other model. Thus a hint can name a service that the surface drops.
-- A key that names no model of the document and no copy of the run stops the run: `ConfigError: modelHints: unknown model "GrantPublicClientAllVariants"`. The name of a copy that the run does not make is such a key. For example, the run makes `GrantPublicClientAllVariants` only with `publicClientOmitFields`.
-- Without `--public-client`, the run makes no copy, so the name of a copy is an unknown model there too.
-
-A full run and a public-client run thus cannot share a `modelHints` entry for a copy. Give each run its own config file (`--config`), or give the entry to the public-client run only:
-
-```ts
-const publicClient = process.argv.includes("--public-client");
-
-export default {
-  modelHints: {
-    User: "Users",
-    ...(publicClient ? { GrantPublicClient: "Sessions" } : {}),
-  },
-};
-```
+- A key that names no model of the document and no copy stops the run: `ConfigError: modelHints: unknown model "GrantPublicClientAllVariants"`. The name of a copy that the config does not make is such a key. For example, a run makes `GrantPublicClientAllVariants` only with `publicClientOmitFields`.
+- Without `--public-client`, the run makes no copy, and the entry of a copy places no model. The key is valid there too. Thus one config file serves the full run and the public-client run. See [One config for the two runs](#one-config-for-the-two-runs).
 
 `oagen generate --public-client` and the retry of `oagen verify --public-client` read `modelHints` in this way. `oagen resolve` does not read `modelHints`.
 
@@ -451,11 +438,11 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 
 - A copy with no key of its own has the names of the model that it copies. With only the entry for `CodeGrant`, the two models have `grantType`.
 - An entry gives a name to one model. The key of a copy does not change the model that it copies, and it does not change a second copy of that model.
-- A key that names no model of the document and no copy of the run stops the run: `ConfigError: fieldHints: unknown model "CodeGrantPublicClient"`. The name of a copy that the run does not make is such a key. For example, the run makes `CodeGrantPublicClient` only with `publicClientOmitFields`, and a full run makes no copy.
+- A key that names no model of the document and no copy stops the run: `ConfigError: fieldHints: unknown model "CodeGrantPublicClient"`. The name of a copy that the config does not make is such a key. For example, a run makes `CodeGrantPublicClient` only with `publicClientOmitFields`.
 - A name below a key must be the wire name of a field of that model. A copy does not have the fields of `publicClientOmitFields`. Thus `CodeGrantPublicClient: { client_secret: "secret" }` stops the run, and the message gives the fields of the copy. The same entry for `CodeGrant` is valid.
 - A key for a model that the surface drops is valid, as in a full run. So is an entry for a field that the run removes from a model in place.
 
-A full run and a public-client run thus cannot share a `fieldHints` entry for a copy. Give each run its own config file, or give the entry to the public-client run only, as for [a `modelHints` entry](#a-modelhints-entry-for-a-copy). See [The check of `fieldHints`](../cli.md#the-check-of-fieldhints) for the rule of a full run.
+Without `--public-client`, the run makes no copy, and the entry of a copy gives no domain name. The key is valid there too, and each name below it must be a field of the copy, as with the flag. Thus one config file serves the full run and the public-client run. See [One config for the two runs](#one-config-for-the-two-runs), and [The check of `fieldHints`](../cli.md#the-check-of-fieldhints) for the rule of a full run.
 
 A new domain name can end a base relation, for a copy as for a model of the document. A field that the SDK shows with another name than the base does is another field (`Model.bases`). For example, each variant of `Grant` is an `allOf` of `BaseGrant` and its own fields, and `BaseGrant` has `client_secret` and `grant_type`. The run then makes `BaseGrantPublicClient`. `CodeGrantPublicClient` extends it, and takes `grant_type` from it.
 
@@ -499,6 +486,67 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 So a config whose wrappers each name a variant of the document passes the full run and the public-client run, or stops the two. Each wrapper that the surface keeps names a variant of the body of its operation in the surface.
 
 Two wrappers pass the check and leave a narrowed operation with no message. One names a variant of an inner union: a variant of the body that is a `oneOf` itself. The other names the model of a media type that is not a union. The run keeps only the wrappers that name a marked variant that the union of the body lists itself.
+
+## One config for the two runs
+
+One config file can serve `oagen generate` and `oagen generate --public-client`. A hint for a copy does not stop the full run:
+
+```ts
+export default {
+  publicClientOmitFields: ["client_secret"],
+  modelHints: {
+    Grant: "Sessions",
+    GrantPublicClient: "Sessions",
+  },
+  fieldHints: {
+    CodeGrant: { grant_type: "grantType" },
+    CodeGrantPublicClient: { grant_type: "kind" },
+  },
+  operationHints: {
+    "POST /token": {
+      split: [{ name: "create_with_code", targetVariant: "CodeGrant" }],
+    },
+  },
+};
+```
+
+Take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies), with one more service, `Sessions`:
+
+| The entry                                                       | `oagen generate --public-client`                                | `oagen generate`                           |
+| --------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------ |
+| `modelHints: { Grant: "Sessions" }`                             | Places `Grant`.                                                 | Places `Grant`.                            |
+| `modelHints: { GrantPublicClient: "Sessions" }`                 | Places the copy.                                                | Passes the check, and does nothing.        |
+| `fieldHints: { CodeGrantPublicClient: { grant_type: "kind" } }` | Gives `grant_type` of the copy the name `kind`.                 | Passes the check, and does nothing.        |
+| The `split` wrapper with `targetVariant: "CodeGrant"`           | Writes `create_with_code` for the copy `CodeGrantPublicClient`. | Writes `create_with_code` for `CodeGrant`. |
+
+**`modelHints` and `fieldHints`.** A key is valid when it names a model of the document, or a copy that a public-client run makes with the same config. The rule is the same in the two runs:
+
+- A full run makes no copy. It gets the names of the copies from the document and from `publicClientOmitFields`, and only when a key names no model of the document. The full SDK is the SDK of the same config without the entries of the copies.
+- A key that names no model and no copy stops each run with the same message. The name of a copy that the config does not make is such a key: `TokenPublicClient`, or `GrantPublicClientAllVariants` in a config with no `publicClientOmitFields`.
+- The value of an entry is checked in each run. `modelHints: { GrantPublicClient: "Nope" }` stops the two runs: `unknown service "Nope" for model "GrantPublicClient"`. `fieldHints: { CodeGrantPublicClient: { client_secret: "secret" } }` stops the two runs too, because the copy does not have that field.
+- A public-client run can stop on the document itself (see [A name that the document already has](#a-name-that-the-document-already-has)). Such a config makes no copy. A full run does not stop on that error, and it reads the name of a copy as an unknown model.
+
+`oagen generate` and the retry of `oagen verify` follow this rule, with and without `--public-client`.
+
+**`split`.** A wrapper is a method of each SDK that has its operation, so a run cannot ignore it. Write the name that the document gives the variant: `CodeGrant`. The full run writes the wrapper for that model, and the public-client run points the wrapper at the copy of the variant. The name of a copy in `targetVariant` is valid only with `--public-client`, on an operation that carries the mark (see [The `targetVariant` of a `split` wrapper](#the-targetvariant-of-a-split-wrapper)). A full run stops on it, and the message gives the names of the document:
+
+```
+ConfigError: operationHints: the split wrapper "create_with_code" of "POST /token" names "CodeGrantPublicClient", a variant of the request body in a --public-client run only. A run without --public-client writes the wrapper too, and the request body of "POST /token" has these variants there: PasswordGrant, CodeGrant.
+```
+
+`oagen generate`, `oagen resolve` and the retry of `oagen verify` give that message.
+
+**An entry for one run only.** To give an entry to one of the two runs, give each run its own config file (`--config`), or read the command line in the config:
+
+```ts
+const publicClient = process.argv.includes("--public-client");
+
+export default {
+  modelHints: {
+    ...(publicClient ? { Grant: "Sessions" } : {}),
+  },
+};
+```
 
 ## The names of an existing SDK
 
