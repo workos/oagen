@@ -1328,6 +1328,8 @@ export interface UnionType {
    * (`DogCreatePetRequest`). A body
    * that is a `oneOf` of inline objects under the keyword, each pinning the
    * property by the same reading, is folded into one object instead.
+   * A variant that carries `x-public-client: true` stops that fold: the
+   * body is then this union, and the model of the variant has the mark.
    */
   discriminator?: { property: string; mapping: Record<string, string> };
   /** Which OAS composition keyword produced this union. Emitters can use this to

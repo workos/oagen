@@ -69,7 +69,7 @@ A `discriminator` on the union does not change the rule. The `mapping` of a narr
 
 A `oneOf` that a body writes inline has a discriminator without the keyword too, when one property tells its variants apart (see [UnionType](../architecture/ir-types.md#uniontype)). The narrowed body keeps `compositionKind: "oneOf"`, and its `mapping` follows the same rule. For example, `Dog` pins `kind` to `dog`, and `Bird` pins it to `bird`. The body `oneOf [Dog, Bird]` then has the mapping `{ dog: "Dog", bird: "Bird" }` on `kind`. With the mark on `Dog` only, the body becomes `oneOf [Dog]` with the mapping `{ dog: "Dog" }`.
 
-One body with a `discriminator` is not a union: the inline `oneOf` that the parser makes one object of (see [A body with more than one media type](#a-body-with-more-than-one-media-type)). The parser does not do that to an `anyOf`. An `anyOf` of the same variants is a union in each media type, and a marked variant keeps the operation.
+One body with a `discriminator` is not a union: the inline `oneOf` that the parser makes one object of. The parser does that only when no variant of the `oneOf` carries the mark (see [An inline `oneOf` with a `discriminator`](#an-inline-oneof-with-a-discriminator)). The parser does not do that to an `anyOf`. An `anyOf` of the same variants is a union in each media type, and a marked variant keeps the operation.
 
 A `type` list of OAS 3.1 follows the same rule. `null` in the list beside a `oneOf` or an `anyOf` gives a `nullable` wrapper. A list of two or more other types (`type: [object, string]`) is a union with one variant for each type. Only the variant of the object type has a model, and that model carries the mark of the schema. Such a body thus stays with the object type only.
 
@@ -121,9 +121,42 @@ Some properties of an operation come from the media type that the parser read. T
 - The `parameterGroups` of `x-mutually-exclusive-body-groups` have the members and the types of the narrowed body.
 - An inline `oneOf` that becomes `requestBody` keeps the names that the parser gives to its inline variants outside `requestBody` (`<Op><MediaType>Request`). The type is the type that the same schema has as `requestBody`, with those names.
 
-A request body can be an inline `oneOf` with a `discriminator`. When each variant is an inline object that pins the discriminator property to one string, the parser makes one object of the body, in each media type. Such a body has no variant, so a mark on a variant keeps nothing. To keep the union, write a variant as a `$ref` to a component. As an alternative, put `x-public-client: true` on the operation.
-
 A body that is a `$ref` to a component has one type in each place.
+
+### An inline `oneOf` with a `discriminator`
+
+A request body can be an inline `oneOf` with a `discriminator`. When each variant is an inline object that pins the discriminator property to one string, the parser makes one object of the body, in each media type. That object has the fields of each variant, and it has no place for the mark of one variant.
+
+So a variant that carries `x-public-client: true` stops that. The body is then the union, in each media type, as the same `oneOf` is without the keyword. Each variant is a model, and the model of a marked variant carries the mark. The run keeps the operation through the marked variants, and the body has those variants only:
+
+```yaml
+/auth/token:
+  post:
+    operationId: createToken
+    requestBody:
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - type: object # confidential: not marked
+                properties:
+                  grant_type: { const: password }
+              - type: object
+                x-public-client: true
+                properties:
+                  grant_type: { const: authorization_code }
+            discriminator:
+              propertyName: grant_type
+```
+
+| The document                     | The body in the IR                                                                    | The body on the public-client surface         |
+| -------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------- |
+| the document above               | `oneOf [PasswordCreateTokenRequest, AuthorizationCodeCreateTokenRequest]`             | `oneOf [AuthorizationCodeCreateTokenRequest]` |
+| the same document without a mark | `CreateTokenRequest`, one object with `grant_type` and the fields of the two variants | no operation: the body is not a union         |
+
+The parser reads the mark, not the `--public-client` option. So the body of the document above is the union in a run without the option too. Put the mark on an inline variant only when the SDK of each run can have the union for that body.
+
+A body of that kind without a marked variant is one object. It has no variant, so it keeps no operation. In an operation that another media type keeps, it stays as written, with the fields of each variant. To make the run narrow such a body, put the mark on the variants that a public client can send. When a public client can send none of them, write one variant as a `$ref` to a component. The body is then a union without a marked variant, and the run drops that media type.
 
 ### A `oneOf` component with more than one reader
 

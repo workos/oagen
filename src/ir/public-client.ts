@@ -22,7 +22,10 @@ import type { OperationHint, SplitHint } from './operation-hints.js';
  * no API key may call it. On a request-body `oneOf` or `anyOf` variant it means the
  * operation may be called that way with that variant only; the operation's
  * other variants stay confidential. The parser keeps the key in the node's
- * `extensions`; nothing else in oagen reads it.
+ * `extensions`. The parser reads the key in one place: it does not fold a
+ * `oneOf` request body into one object when a variant carries the key
+ * (`flattenDiscriminatedUnionBody`), so that the variant has a model for
+ * the mark. Outside this module, nothing else in oagen reads it.
  */
 export const PUBLIC_CLIENT_EXTENSION = 'x-public-client';
 

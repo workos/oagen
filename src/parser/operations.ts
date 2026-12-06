@@ -47,6 +47,7 @@ import {
 } from '../utils/media-type.js';
 import { pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
 import type { RequestBodyEncoding } from '../ir/media-type.js';
+import { isPublicClient } from '../ir/public-client.js';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
   TEXT_RESPONSE_MEDIA_TYPES,
@@ -5385,6 +5386,8 @@ function typeRequestBodySchema(
   // string-const discriminator, the union is equivalent to a single object, so
   // fold it into that object and let the normal object path below emit
   // ergonomic, spread-able arguments. See flattenDiscriminatedUnionBody.
+  // A variant that carries `x-public-client: true` stops the fold: the body
+  // is then the union, and each variant model has its mark.
   if (!reference && !typedNull && schema.oneOf && schema.discriminator) {
     const merged = flattenDiscriminatedUnionBody(schema, componentSchemas);
     if (merged) schema = merged;
@@ -5693,6 +5696,16 @@ function typeRequestBodySchema(
  * declaration as written still documents its value — its own `description`
  * and `deprecated`, the wrapper's for a wrapped const. Gating on an
  * *explicit* `discriminator` keeps undiscriminated `oneOf` bodies untouched.
+ *
+ * A variant that carries `x-public-client: true` stops the fold too
+ * (`carriesPublicClientMark`). The fold makes one model of the variants,
+ * and that model has no place for the mark of one variant. The
+ * public-client surface (`toPublicClientSurface`) reads the IR only, and
+ * it keeps an operation through the variant models that carry the mark.
+ * So such a body stays the union that the same `oneOf` is without the
+ * keyword, with the discriminator of the keyword
+ * (`builtUnionDiscriminator`), in each media type and in each run. A body
+ * of which no variant carries the mark folds as before.
  */
 function flattenDiscriminatedUnionBody(
   schema: SchemaObject,
@@ -5730,6 +5743,11 @@ function flattenDiscriminatedUnionBody(
     if (pinning) pinning.push(dp!);
     else pins.set(constVal, [dp!]);
   }
+
+  // Each variant is an inline object here. One object has no place for the
+  // mark of one variant. So a variant with the mark keeps the union, and
+  // its model keeps the mark.
+  if (variants.some(carriesPublicClientMark)) return null;
 
   const variantCount = variants.length;
   // The discriminator's declarations as a field written as each is read
@@ -5824,6 +5842,18 @@ function flattenDiscriminatedUnionBody(
     // variant's are not carried, since its fields merge into the one model.
     ...extensionsOf(schema, SCHEMA_CONSUMED_EXTENSIONS),
   };
+}
+
+/**
+ * Whether a variant of a request body `oneOf` carries `x-public-client:
+ * true`. The function reads the extensions as the model of the variant gets
+ * them (`schemaExtensionsEntry`), and the mark as the public-client surface
+ * reads it (`isPublicClient`). So the variant stops the fold exactly when
+ * its model carries the mark: another value of the key (`false`, a string)
+ * is not the mark.
+ */
+function carriesPublicClientMark(variant: SchemaObject): boolean {
+  return isPublicClient(schemaExtensionsEntry(variant));
 }
 
 /**

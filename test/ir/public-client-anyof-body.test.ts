@@ -1347,32 +1347,52 @@ describe.each(VERSIONS)('#f12: the bodies that the parser reads by the keyword, 
   // The parser gives a request body schema one type in each media type (#815), so each reading
   // holds for the JSON body and for the form body.
   describe.each(POSITIONS)('as %s', (_position, at, besideAt) => {
-    it('reads a oneOf of inline objects under a discriminator keyword as one object: it keeps no operation', async () => {
-      const input = await parse(petsDoc({ openapi, content: { [at]: discriminated('oneOf', MARK) } }));
-      // The parser folds the variants into one model, and no model has the mark of a variant.
-      const body = entryOf(opAt(input), at);
+    it('reads a oneOf of inline objects under a discriminator keyword as one object only without a marked variant (#g23)', async () => {
+      // Without a mark the parser folds the variants into one model. Such a body keeps no operation.
+      const folded = await parse(petsDoc({ openapi, content: { [at]: discriminated('oneOf', {}) } }));
+      const body = entryOf(opAt(folded), at);
       expect(body?.kind).toBe('model');
-      expect(unionOf(body, input)).toBeUndefined();
-      expect(narrow(input).spec.services).toEqual([]);
+      expect(unionOf(body, folded)).toBeUndefined();
+      expect(narrow(folded).spec.services).toEqual([]);
+      // A variant with the mark stops the fold (#g23), so the model of that variant has the mark.
+      // Before, this body was the one model too, and it kept no operation.
+      const input = await parse(petsDoc({ openapi, content: { [at]: discriminated('oneOf', MARK) } }));
+      expect(unionOf(entryOf(opAt(input), at), input)?.variants).toHaveLength(2);
+      const { spec } = narrow(input);
+      const narrowed = unionOf(entryOf(opAt(spec), at), spec);
+      expect(narrowed?.variants).toHaveLength(1);
+      expect(Object.keys(narrowed?.discriminator?.mapping ?? {})).toEqual(['code']);
+      expectOnlyUnmarkedVariantsRemoved(input, spec);
     });
 
-    it('keeps that folded oneOf body as written, with the fields of each variant, beside a body that keeps the operation', async () => {
-      const input = await parse(
+    it('keeps the marked variant of that oneOf body beside a body that keeps the operation, and the folded body as written (#g23)', async () => {
+      const beside = (publicGrant: Record<string, unknown>) =>
         petsDoc({
           openapi,
-          content: { [at]: discriminated('oneOf', MARK), [besideAt]: schemaRef('Other') },
+          content: { [at]: discriminated('oneOf', publicGrant), [besideAt]: schemaRef('Other') },
           schemas: OTHER('oneOf'),
-        }),
-      );
+        });
+      // A body with a marked variant is a union (#g23): it has the marked variant only. Before,
+      // it was the folded model as written, with the fields of each variant.
+      const input = await parse(beside(MARK));
       const { spec } = narrow(input);
-      const folded = entryOf(opAt(spec), at);
-      expect(folded).toEqual(entryOf(opAt(input), at));
-      expect(folded?.kind === 'model' && find(spec, folded.name).fields.map((f) => f.name)).toEqual([
+      const narrowed = unionOf(entryOf(opAt(spec), at), spec);
+      expect(narrowed?.variants).toHaveLength(1);
+      const [kept] = narrowed?.variants ?? [];
+      expect(kept.kind === 'model' && find(spec, kept.name).fields.map((f) => f.name)).toEqual(['grant_type', 'code']);
+      expect(show(entryOf(opAt(spec), besideAt), spec.models)).toBe('Other (Puppy)');
+      expectOnlyUnmarkedVariantsRemoved(input, spec);
+      // A body without a marked variant folds. It is one model, not a union, so it stays as written.
+      const unmarked = await parse(beside({}));
+      const surface = narrow(unmarked).spec;
+      const folded = entryOf(opAt(surface), at);
+      expect(folded).toEqual(entryOf(opAt(unmarked), at));
+      expect(folded?.kind === 'model' && find(surface, folded.name).fields.map((f) => f.name)).toEqual([
         'grant_type',
         'password',
         'code',
       ]);
-      expect(show(entryOf(opAt(spec), besideAt), spec.models)).toBe('Other (Puppy)');
+      expect(show(entryOf(opAt(surface), besideAt), surface.models)).toBe('Other (Puppy)');
     });
 
     it('reads the same body with anyOf as a union: it keeps the operation with the marked variant', async () => {
