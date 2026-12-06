@@ -435,6 +435,11 @@ describe.each(VERSIONS)('#g05: the neighbors of one marked variant beside null, 
           const narrowed = narrow(alias).spec;
           expect(bodies(narrowed)).toEqual([`POST /pets: ${at}: PetInput | null`]);
           expect(show({ kind: 'model', name: 'NewPet' }, narrowed.models)).toBe('NewPet (Dog)');
+          // Without `null`, the component is the one variant of a union, and it carries no mark.
+          // The run does not read the variants of a variant, so that body keeps nothing, as before.
+          for (const name of ['NewPet', 'PetInput']) {
+            expect(narrow(await parse(docOf(union(k, name)))).spec.services).toEqual([]);
+          }
         },
       );
 
@@ -450,6 +455,39 @@ describe.each(VERSIONS)('#g05: the neighbors of one marked variant beside null, 
           expect(bodies(without)).toEqual([`POST /pets: ${at}: inline (AnyMarked)`]);
         },
       );
+
+      it.each(NULLS)(
+        'a marked union component with a marked variant, or a marked alias, beside null (%s) stays as written',
+        async (_s, nullable) => {
+          // Before, the body was the component under a wrapper, and the run removed `Cat` from it.
+          const schemas = {
+            MarkedPet: { oneOf: [schemaRef('Dog'), schemaRef('Cat')], ...MARK },
+            MarkedInput: { ...schemaRef('NewPet'), ...MARK },
+          };
+          for (const name of ['MarkedPet', 'MarkedInput']) {
+            const input = await parse(docOf(nullable(k, name), undefined, { schemas }));
+            const surface = narrow(input);
+            expect(bodies(surface.spec)).toEqual([`POST /pets: ${at}: inline (${name}) | null`]);
+            expect(surface.spec.models).toEqual(input.models);
+            const without = narrow(await parse(docOf(union(k, name), undefined, { schemas })));
+            expect(surface).toEqual(withWrappers(without, surface));
+            // With `omitFields`, each variant that the body reaches loses the field.
+            const omitted = narrow(input, undefined, OMIT).spec;
+            expect(fieldNames(omitted, 'Dog')).toEqual(['kind', 'name']);
+            expect(fieldNames(omitted, 'Cat')).toEqual(['kind', 'name']);
+          }
+        },
+      );
+
+      it('the mark beside the keyword of a oneOf around one inline object keeps the operation with null, as before', async () => {
+        // The parser built this union before. The model of the variant takes the `x-*` keys of the
+        // wrapper there, and not without `null`.
+        const variant = object({ a: STRING });
+        const withNull = await parse(docOf({ ...union('oneOf', variant, NULL), ...MARK }));
+        expect(allOps(narrow(withNull).spec).map(keyOf)).toEqual(['POST /pets']);
+        const without = await parse(docOf({ ...union('oneOf', variant), ...MARK }));
+        expect(narrow(without).spec.services).toEqual([]);
+      });
 
       it('a body with no oneOf and no anyOf keeps no operation: a marked model that is the whole body', async () => {
         const nullableObject =
