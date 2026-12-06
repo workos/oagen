@@ -472,7 +472,7 @@ describe('#g26: an array body in another place has the type of the pick, with th
       // One model of each item: no model has two names.
       expect([...modelsOf(spec)].sort()).toEqual([...new Set([...json.models, ...ndjson.models])].sort());
       expect([...enumsOf(spec)].sort()).toEqual([...new Set([...json.enums, ...ndjson.enums])].sort());
-      expect(warnings.filter((warning) => !warning.includes('Unknown schema shape'))).toEqual([]);
+      expect(warnings).toEqual(json.warnings);
     }
   });
 });
