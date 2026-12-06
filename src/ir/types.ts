@@ -2522,6 +2522,9 @@ export function assignModelsToServices(
  * generation — where the complete model/service universe is known — so typos in
  * `modelHints` fail loud even though {@link assignModelsToServices} is
  * intentionally lenient about the partial slices it may be handed.
+ *
+ * A public-client run gives the models of the full spec and the copies that
+ * its surface adds (`<Name>PublicClient`). Thus a hint can place a copy.
  */
 export function validateModelHints(models: Model[], services: Service[], hints: Record<string, string>): void {
   const modelNames = new Set(models.map((m) => m.name));

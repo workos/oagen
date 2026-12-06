@@ -873,19 +873,27 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       expect(outcome.verifyError).toBe(error);
     });
 
-    it('stops as generate --public-client stops, on a hint for a copy only the surface has', async () => {
+    it('writes what generate --public-client writes, on a hint for a copy only the surface has', async () => {
       // `CodeGrantPublicClient` is a model of the narrowed surface, not of the
-      // spec `generate` checks the hints against.
+      // full spec. The emitter gets it, so a hint can name it. Before the
+      // follow-up of #812, `generate` and the retry stopped with
+      // `ConfigError: modelHints: unknown model "CodeGrantPublicClient"`.
       const outcome = await run(openapi, {
         doc: sinkDoc(),
         firstConfig: sinkConfig({}),
         config: sinkConfig({ CodeGrantPublicClient: 'Auth' }),
       });
 
-      const error =
-        'ConfigError: modelHints: unknown model "CodeGrantPublicClient". Hint keys must match an IR model name (post-cleanSchemaName/schemaNameTransform).';
-      expect(outcome.generateError).toBe(error);
-      expect(outcome.verifyError).toBe(error);
+      expect(outcome.generateError).toBeUndefined();
+      expect(outcome.verifyError).toBeUndefined();
+      expect(log).toContain('Compat: converged after 1 retry iteration(s)');
+      expect(outcome.verified).toEqual(outcome.generated);
+      // The emitter gets the copy and the hint that places it.
+      expect(recordOf(outcome.verified, 'models/CodeGrantPublicClient.ts')).toMatchObject({
+        irName: 'CodeGrantPublicClient',
+        placedOn: 'Auth',
+      });
+      expect(recordOf(outcome.verified, 'client.ts').modelHints).toEqual({ CodeGrantPublicClient: 'Auth' });
     });
 
     it.each<[string, Scenario]>([
