@@ -41,7 +41,7 @@ An operation that carries `x-public-client: true` itself is public as a whole. I
 
 ### A body with `anyOf`, and the other union bodies
 
-This page writes `oneOf`. The run does not read the keyword, so each rule for a `oneOf` body or a `oneOf` component is the rule for `anyOf` too. One rule is the exception: the type of a member of a body group, which the parser reads from `oneOf` branches only (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). An `anyOf` body with a marked variant keeps the operation, and each of its media types keeps the marked variants only.
+This page writes `oneOf`. The run does not read the keyword, so each rule for a `oneOf` body or a `oneOf` component is the rule for `anyOf` too. An `anyOf` body with a marked variant keeps the operation, and each of its media types keeps the marked variants only.
 
 A value of an `anyOf` body can match more than one variant at a time. The narrowed body is still an `anyOf`, with the marked variants only. Thus a value can match the marked variants only, and each value that the narrowed body permits is a value that the full body permits.
 
@@ -245,7 +245,7 @@ The parser reads two properties of an operation from the body that `requestBody`
 - Each other member leaves: a field of a variant that left, and a member that no variant declares. The parser gives the second one the type `string`, with a warning.
 - The variant of the group leaves with a member that leaves, because the members of one variant go together. When `optionalFields` names the member, only the member leaves.
 - A variant of the group without a member leaves. A group without a variant leaves.
-- A member that stays has the type and the doc text of the last variant of the body that declares it, as in the parser. When that variant left, the member gets the type and the doc text of the last variant that stays. This rule is for a body written with the keyword `oneOf` only. The parser does not read the branches of an `anyOf` for a group: each member of such a body has the type `string`, and keeps it. A member of a body that is not a union stays as the parser wrote it too.
+- A member that stays has the type and the doc text of the field of the body that it names, as in the parser. In a union body, that is the field of the last variant that declares it. When that variant left, the member gets the type and the doc text of the last variant that stays. In a body that is one model, that is the field of that model. A union component with inline variants is such a model: it has the properties of its variants as its own fields. The run does not change those fields, so a member of such a body keeps its type. This rule is the same for `oneOf` and for `anyOf`.
 - When the parser reads none of the media types that stay, the operation has no `requestBody`, and no body group stays.
 
 Thus each group has the variants and the members that it has on the surface of the same document when you delete the unmarked variants from the body by hand. The parser alone gives one more thing for that document: it keeps a member that it finds in no variant, as a `string`.
@@ -471,20 +471,21 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 The run writes each of the four models below the name of its type. The overlay finds a type in two ways, as in a full run:
 
 - the type of the body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run;
-- the name or the fields of a model with two fields or more. A type with another name must have three fields or more in common with the model, and 60 % or more of the fields of the two.
+- the name or the fields of a model with two fields or more. A type with another name must have three fields or more in common with the model, and 60 % or more of the fields of the two. When two models fit one such type, the model with the better score gets it. The score is the number of fields that the model and the type have in common, divided by the number of fields of the two.
 
 Three rules follow from the spec that the overlay reads:
 
 - A copy is a model of the run, so the overlay can give it a name. The model that a copy replaces in a body keeps its own name: `Grant` is `Grant`, and not the type of the body of `POST /token`.
 - A request body that lost a field of `publicClientOmitFields` is matched by the fields that it keeps.
-- A model that only a confidential operation reaches is not a model of the run, and it gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its own type of the baseline stays with it: the surface of the full SDK holds `AdminSession`, and a model of the run with the same fields (`Session`) does not get the name `AdminSession`. A model that the document and the surface hold unchanged gets the name that the full document gives it.
+- A model that only a confidential operation reaches is not a model of the run, and it gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its own type of the baseline stays with it: the surface of the full SDK holds `AdminSession`, and a model of the run with the same fields (`Session`) does not get the name `AdminSession`. A model that the document and the surface hold unchanged gets the name that the full document gives it. One case is different: the model gets a type that has the name of a model that the run does not write. A full run writes that second model, so the first model keeps its own name there.
 
 ### One name for one model
 
-In a public-client run, the overlay gives one name to one model. The baseline can be the surface of the full SDK: a user starts a public-client SDK beside the SDK that they ship. That SDK has one type, `Grant`, for the response and for the two bodies, and each grant in it has `client_secret`. The overlay then finds `Grant` for three models of the run: `Grant` and its two copies.
+The overlay gives one name to one model, in a public-client run and in a full run (see [One SDK type for one model](../cli.md#one-sdk-type-for-one-model)). The baseline can be the surface of the full SDK: a user starts a public-client SDK beside the SDK that they ship. That SDK has one type, `Grant`, for the response and for the two bodies, and each grant in it has `client_secret`. The overlay then finds `Grant` for three models of the run: `Grant` and its two copies.
 
 - A model that has the name of the baseline type as its own name keeps that name. `Grant` stays `Grant`, and each copy keeps its own name (`GrantPublicClient`, `GrantPublicClientAllVariants`).
-- When two models get one type of the baseline, and none of them has that name in the document, none of the two gets it. The order of the document does not select one.
+- When two models get one type of the baseline, and none of them has that name in the document, the model that fits the type best keeps it: the model with the better score for the fields. Each other model keeps its own name. When the two fit the type equally, the first model of the document keeps it. A model is before its copies in the document. Thus, when a model and its copy fit a type equally, the model keeps the type.
+- With `publicClientOmitFields`, a model that keeps an omitted field does not keep such a type when the type does not have the field (see [A type without an omitted field](#a-type-without-an-omitted-field)).
 
 Thus the overlay changes names only, and no two models share a name. The type of a request body is the narrowed model, and it does not get a variant or a field that the run removed through a name of the baseline.
 
@@ -492,7 +493,7 @@ Thus the overlay changes names only, and no two models share a name. The type of
 
 With `publicClientOmitFields`, a model of the run can keep an omitted field: a response reads `CodeGrant`, with `client_secret`. Such a model does not get, by its fields, a type of the baseline that does not have the field. That type is the type of a request body of the existing SDK, for example `CodeGrantOptions` with `client_id`, `code` and `grant_type`. The copy `CodeGrantPublicClient` gets it. Thus a type of the existing SDK does not get `client_secret` back. The overlay compares the names as it compares the fields: `client_secret` is `clientSecret`.
 
-A match on a name does not read the fields. A baseline type with the name of a model is the type of that model, and so is the type of the body or of the response of an operation.
+A match on a name does not read the fields. A baseline type with the name of a model is the type of that model, and so is the type of the body or of the response of an operation that one model has. When two models have one such type from two operations, the fields select the model (see [One name for one model](#one-name-for-one-model)).
 
 `oagen verify --public-client` builds its overlays in the same way, with the same function. The SDK that its retry writes is the SDK that `oagen generate --public-client --api-surface` writes.
 
@@ -500,9 +501,9 @@ The overlay does not find a type for each model:
 
 - A model with fewer than two fields has no match on its name or on its fields, and a union copy has no field. The overlay finds its type only as the body or the response of an operation. Without a manifest, the overlay has no operation to read, so such a copy keeps its own name.
 - The overlay reads the body that `Operation.requestBody` holds. The copy of a second media type (`FormGrantPublicClient`) is not that body.
-- The match on the fields gives a type to the first model of the document that fits it. A model that the SDK does not hold can thus take a type that a model of the SDK also fits.
+- The match on the fields gives a type to the model that fits it best, and to the first model of the document when two models fit it equally. A model that the SDK does not hold takes part in the match. Thus it can take a type that a model of the SDK fits equally or less.
 
-A full run has the same three limits.
+A full run has the first two limits, and its match on the fields works in the same way.
 
 ## What the run does
 
@@ -510,6 +511,8 @@ A full run has the same three limits.
 2. Models and enums are pruned to the ones the kept operations reach. The blanket that keeps every discriminated model in a full run is off.
 3. Emitters run as usual over the narrowed spec. `EmitterContext.publicClient` is `true`, for an emitter that wants to adjust what it says about credentials.
 4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory. The guard reads the manifest on its own, so `--no-prune` does not skip it; a directory that holds generated files but no manifest is not checked, so start a public SDK from an empty directory or one with a manifest.
+
+The emitter gets the models and the enums of step 2, and no other. The emitter context (`ctx.spec`) and the spec of each emitter method hold those types only. For example, `GET /pets` carries the mark and reads the enum `ProfileConnectionType`. `GET /admin/owners` carries no mark and reads the enum `ConnectionType`, which has the same values. An emitter that writes one enum for each set of values finds `ProfileConnectionType` only, so the SDK does not get the name `ConnectionType`. A full run follows the same rule: its emitter gets the types that the full run writes, and no other.
 
 `oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks, and for the compat overlay (see [The names of an existing SDK](#the-names-of-an-existing-sdk)). Its retry gives `generate` the full spec and the hints of the config with `--public-client` set, as `oagen generate --public-client` gets them. A patched SDK thus stays public, and a `modelHints` entry can place a model on a service the surface drops.
 

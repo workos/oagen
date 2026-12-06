@@ -1,7 +1,6 @@
 import type {
   ApiSpec,
   Extensions,
-  Field,
   Model,
   Operation,
   Parameter,
@@ -13,6 +12,7 @@ import type {
   UnionType,
 } from './types.js';
 import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
+import { declaredBodyField, type DeclaredField } from './body-field.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
 
@@ -1027,17 +1027,11 @@ function narrowNamedUnion(model: Model, publicModels: Set<string>): Model {
 /** The models of a spec by name: those of the document, or those of the result. */
 type ModelLookup = ReadonlyMap<string, Model>;
 
-/** A field that a variant of a body declares, with the name of the model that declares it. */
-interface DeclaredField {
-  owner: string;
-  field: Field;
-}
-
 /** What a body says about a member of a body group (`narrowBodyGroups`). */
 interface BodyFields {
   /** Whether the narrowed body has a field of that name (`bodyHasField`). */
   sends(name: string): boolean;
-  /** The field that the parser read the member from, in the body of the document (`lastDeclaredField`). */
+  /** The field that the parser read the member from, in the body of the document (`declaredBodyField`). */
   was(name: string): DeclaredField | undefined;
   /** The field that the parser reads the member from, in the narrowed body. */
   now(name: string): DeclaredField | undefined;
@@ -1087,8 +1081,8 @@ function narrowBodyReaders(
     op,
     {
       sends: (name) => bodyHasField(op.requestBody, name, narrowedModels),
-      was: (name) => lastDeclaredField(name, typedVariantsOf(written.requestBody, documentModels), documentModels),
-      now: (name) => lastDeclaredField(name, typedVariantsOf(op.requestBody, narrowedModels), narrowedModels),
+      was: (name) => declaredBodyField(written.requestBody, name, documentModels),
+      now: (name) => declaredBodyField(op.requestBody, name, narrowedModels),
       nameNow: (name) => copies.get(name) ?? name,
       typeNow: (type) => renameRef(type, copies),
     },
@@ -1125,56 +1119,6 @@ function bodyHasField(
   if (!model.variants) return model.fields.some((f) => f.name === name);
   const next = new Set([...path, model.name]);
   return model.variants.some((v) => bodyHasField(v, name, models, next));
-}
-
-/**
- * The variants that the run reads the type of a member of a body group
- * from: the variants of a `oneOf` body. Two bodies give none, and their
- * members stay as the parser typed them:
- *
- * - An `anyOf` body. The parser does not read the branches of an `anyOf`
- *   for a group, and each member has the type `string`.
- * - A body that is not a union. The run does not narrow it.
- */
-function typedVariantsOf(ref: TypeRef | undefined, models: ModelLookup): readonly TypeRef[] {
-  const union = bodyUnionOf(ref, models);
-  if (!union || (union.inline ?? union.named)?.compositionKind === 'anyOf') return [];
-  return union.variants;
-}
-
-/**
- * The field named `name` that the variants of a body union declare, with the
- * model that declares it. The parser types a member of a body group from the
- * last `oneOf` branch that declares a property of its name: a later variant
- * comes after an earlier one, and the variants of a variant that is a union
- * itself come after that variant. This function reads the models in that
- * order. A union component is read by its variants, as in `bodyHasField`.
- * A model on the path is not read again.
- */
-function lastDeclaredField(
-  name: string,
-  variants: readonly TypeRef[],
-  models: ModelLookup,
-  path: ReadonlySet<string> = new Set(),
-): DeclaredField | undefined {
-  let found: DeclaredField | undefined;
-  for (const variant of variants) {
-    const inner = unwrapNullable(variant);
-    if (inner.kind === 'union') {
-      found = lastDeclaredField(name, inner.variants, models, path) ?? found;
-      continue;
-    }
-    if (inner.kind !== 'model' || path.has(inner.name)) continue;
-    const model = models.get(inner.name);
-    if (!model) continue;
-    if (model.variants) {
-      found = lastDeclaredField(name, model.variants, models, new Set([...path, model.name])) ?? found;
-      continue;
-    }
-    const field = model.fields.find((f) => f.name === name);
-    if (field) found = { owner: model.name, field };
-  }
-  return found;
 }
 
 /**
@@ -1278,16 +1222,16 @@ function shapeChanges(written: ParameterGroup, next: ParameterGroup): unknown[] 
  * that member.
  *
  * A member that stays has the type that the parser gives it for the
- * narrowed body. The parser reads a member from the last `oneOf` branch
- * that declares it (`lastDeclaredField`). When that is the model that the
+ * narrowed body. The parser reads a member from the field of the body that
+ * it names (`declaredBodyField`): in a union body, the field of the last
+ * variant that declares it. When that is the model that the
  * parser read it from in the document, or the copy of that model, the
  * member stays as written. Only a model that its type names follows the
  * copy that the narrowed body reads (`BodyFields.typeNow`): a member
  * `friend: NewPet` of `Dog` becomes `friend: NewPetPublicClient`, as the
  * field of the variant does. When it is another model, the member gets the
- * type and the doc text of the field of that model. When the parser reads
- * the member from no branch of the narrowed body, the member stays as
- * written too.
+ * type and the doc text of the field of that model. That holds for each
+ * body: a `oneOf`, an `anyOf`, and a body that is one model.
  *
  * Example: the body is `oneOf: [Dog, Cat]`, only `Dog` carries the mark, and
  * the group `pet` has the variants `dog: [breed]` and `cat: [indoor]`. The
