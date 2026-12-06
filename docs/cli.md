@@ -353,11 +353,16 @@ A write that stops comes after other writes, and the retry does not undo those. 
 
 The compat overlay gives a model the name that its type has in the existing SDK (`--api-surface`), and an emitter writes the model below that name. A type of the existing SDK goes to one model at most. Thus an emitter does not write two models below one name. The rule holds in each run of `generate` and of `verify`, with and without `--public-client`.
 
-The overlay finds the type of a model in three ways, in this order:
+The overlay finds the type of a model in four ways, in this order:
 
-1. The type of the body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run.
-2. A type with the name of the model, or with a name that the language derives from it. The model and the type must have two fields or more.
-3. A type with the fields of the model. The two must have three fields or more in common, and 60 % or more of the fields of the two. The score of a model and a type is that part: the fields in common, divided by the fields of the two.
+1. The type of a request body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run. See [The request bodies of one operation](#the-request-bodies-of-one-operation).
+2. A type with the name of the model. This match needs no number of fields. A union has no field, and it takes the type of its name. A model with one field does the same.
+3. A type with a name that the language derives from the name of the model, for example `<Name>Response`. The model and the type must have two fields or more.
+4. A type with the fields of the model. The two must have three fields or more in common, and 60 % or more of the fields of the two. The score of a model and a type is that part: the fields in common, divided by the fields of the two.
+
+The limit of two fields is for a match that can be false. A derived name is a guess: `ValidateApiKeyResponse` can be the response of the operation that sends `ValidateApiKey { value }`, and not the type of that body. Thus a model with fewer than two fields gets a type with another name only from an operation.
+
+The type with the name of a model stays with that model, with any number of fields. For example, the existing SDK has `Profile { id }` and `LegacyProfile { id, email, name }`, and the document has `Profile { id, email, name }`. The model keeps the name `Profile`. It does not take `LegacyProfile` by its fields.
 
 Two models can fit one type. The type then goes to the model that fits it best:
 
@@ -365,6 +370,20 @@ Two models can fit one type. The type then goes to the model that fits it best:
 - **Two models have almost the same fields.** The existing SDK names the type of `Session` `UserSession`. The document gets a new model, `AdminSession`, before `Session`, with the fields of `Session` and one more. `Session` has each field of `UserSession`, so `Session` gets the name. The overlay takes the pairs of a model and a type in the order of their scores, the best first, and a pair gets its type when the model and the type are free. Thus `AdminSession` gets the next type that fits it, or it keeps its own name. When two models have the same score for one type, the first model of the document gets it.
 
 `oagen verify` compares the SDK with the baseline after the names are given. For the first example, it reports the type of the body of `update_user` as changed: the existing SDK has one type where the document has two models.
+
+### The request bodies of one operation
+
+An operation can declare its request body in two media types or more, and each media type can send a different model. For example, `POST /token/exchange` sends `Grant` as JSON and `FormGrant` as a form. An emitter can give the method one parameter for each body: `create_exchange(body: GrantOptions, form_body: FormGrantOptions)`. The overlay reads the body of each media type (`Operation.requestBody`, and then each other entry of `Operation.requestBodyContents`). The types of the parameters go to the bodies in three steps:
+
+1. A body takes the type of its own name, when a parameter has that type.
+2. When the operation has a body of a second media type, the fields select. The overlay takes the pairs of a body with no type and a type that no body has, in the order of their scores, the best first. A pair must fit: the body and the type have a field in common, or the two have no field, as a union and its type. When pairs fit equally, the first body gets the first type.
+3. The body of `Operation.requestBody` takes the first type of the parameters, when it has no type yet and no body has that type. This step does not compare the fields.
+
+Steps 2 and 3 give a type to one body. A method can have a parameter that is no body, such as `options: RequestOptions`. Step 2 gives a type to a body only when the two fit. Thus `RequestOptions { timeout, retries }` does not go to a body without those fields. A method with one body type gives it to one body: the body that fits it best, and the body of `Operation.requestBody` when the two fit it equally. A body with no type from the operation can get a type by its name or by its fields, as each model can.
+
+An operation with one body has steps 1 and 3 only. Its body takes the type of its own name, or the first type of the parameters.
+
+The parser does not read each media type as `Operation.requestBody`: `application/xml` is in `Operation.requestBodyContents` only. The overlay reads such a body in steps 1 and 2.
 
 ### The compat overlay of a public-client SDK
 
