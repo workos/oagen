@@ -219,6 +219,7 @@ export async function verifyCommand(opts: {
       ? manifestOverlay(baseline, output, emittedSpec, lang, {
           publicClient: opts.publicClient,
           publicClientOmitFields: opts.publicClientOmitFields,
+          fullSpec: parsed?.fullSpec,
         })
       : undefined;
 
@@ -350,8 +351,27 @@ export async function verifyCommand(opts: {
     // The two specs are read as the compat scope reads `--spec`. Under
     // `--public-client`, a type is stale when the SDK of the old surface held
     // it and the SDK of the new surface does not hold it.
-    const oldScopeSpec = (await parseAsGenerate(oldSpec)).scopeSpec;
-    const stalenessResult = runStalenessCheck(baseline, oldScopeSpec, parsed.scopeSpec, lang, resolution, overlay);
+    const oldParsed = await parseAsGenerate(oldSpec);
+    const oldScopeSpec = oldParsed.scopeSpec;
+    // The overlay gives a model the name of its type in the existing SDK, and
+    // the type is in scope below that name. A model that only the old spec
+    // holds has a name in the overlay of the old spec only. Thus the old
+    // spec is read with its own overlay: the same baseline and the same
+    // manifest, with the models of the old spec.
+    const oldOverlay = manifestOverlay(baseline, output, oldParsed.emittedSpec, lang, {
+      publicClient: opts.publicClient,
+      publicClientOmitFields: opts.publicClientOmitFields,
+      fullSpec: oldParsed.fullSpec,
+    });
+    const stalenessResult = runStalenessCheck(
+      baseline,
+      oldScopeSpec,
+      parsed.scopeSpec,
+      lang,
+      resolution,
+      overlay,
+      oldOverlay,
+    );
 
     if (stalenessResult.violations.length > 0) {
       console.log(`Found ${stalenessResult.violations.length} stale symbol(s):`);

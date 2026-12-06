@@ -42,6 +42,17 @@ A live method on a class the new spec still names is stale when the old spec's r
 
 Both mechanisms cross-reference findings against the live SDK surface (`--api-surface`) to confirm the stale symbol actually exists. If a removed spec symbol was never in the SDK (e.g., never generated, or already cleaned up), no warning is emitted.
 
+### Names of the existing SDK
+
+The compat overlay gives a model the name of its type in the existing SDK (`OverlayLookup.modelNameByIR`), and `generate --api-surface` writes the model below that name. The two name sets and the two sets of field paths hold that name too, for each model of the spec:
+
+```
+specDerivedNames(oldSpec, hints, resolution, oldOverlay) − specDerivedNames(newSpec, hints, resolution, overlay)
+specDerivedFieldPaths(oldSpec, hints, oldOverlay) − specDerivedFieldPaths(newSpec, hints, overlay)
+```
+
+`verify` builds `overlay` from the new spec and `oldOverlay` from the old spec, with the same baseline and the same manifest. For example, the existing SDK names the type of the body `CreateUser` `UserOptions`. A live `UserOptions.locale` is stale when `CreateUser` lost the field `locale`. A live `UserOptions` is stale when the new spec has no `CreateUser`, and no model of the new spec gets the name `UserOptions`. A caller of `detectStaleSymbols` that gives one overlay gets the names of that overlay for the two specs. A model that only the old spec holds has no entry there, so its type is then found stale by the name of the model only.
+
 ### Public-client SDKs
 
 With `--public-client`, `verify` narrows each of the two specs to its public-client surface. Then it keeps only the models and the enums that a kept operation reaches: the types that `generate --public-client` gives the emitter. The two name sets come from those specs. Thus a type is stale when the public-client SDK of the old spec held it and the SDK of the new spec does not. An example is a model whose last public operation lost `x-public-client: true`. A type that only confidential operations reach in the two specs is not stale. See [`oagen verify`](../cli.md#oagen-verify).

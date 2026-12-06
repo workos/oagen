@@ -61,6 +61,10 @@ spec's operations (the manifest's `fetchAll` for `GET /pets`, or one a patch
 restored) stay in scope under their own names, since that is what `generate`
 writes. The staleness check reads the same resolution and overlay.
 
+A baseline type that the overlay gives to a model below another name (`UserOptions`
+for the model `CreateUser`) is in scope below that name too, with the fields of the
+model. An SDK that lost the type is a violation, and the loop writes the type again.
+
 **Caps:**
 
 - `--max-retries <n>` flag on `oagen verify` (default 3, set to 0 for single-pass)

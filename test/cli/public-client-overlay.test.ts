@@ -1752,28 +1752,41 @@ describe('generate and verify --public-client: the overlay maps the models of th
         });
       });
 
-      it('does not put a baseline type in the compat scope under a name that is not the name of its model', async () => {
-        // The scope holds the names that the spec derives: `GrantPublicClient`,
-        // and not `GrantOptions`. Thus `verify` does not compare the six
-        // types that the existing SDK names in its own way, and it does not
-        // report one of them when the SDK loses it. A full run has the same
-        // limit for each model that the overlay gives another name.
+      it('puts a baseline type in the compat scope under the name that the overlay gives its model', async () => {
+        // The scope holds the names that the spec derives, and the names
+        // that the overlay gives the models: `GrantPublicClient`, and also
+        // `GrantOptions`. Thus `verify` compares the six types that the
+        // existing SDK names in its own way, and it reports each of them
+        // that the SDK does not hold. Before, the scope held the names of
+        // the spec only, and the six types were out of scope (`8/14`). A
+        // full run has the same rule.
         const setup = await setUp(doc({ markedOperation: true })(openapi), { publicClientOmitFields: SECRET });
         const baseline = setup.baselines.renamed;
         const ownNames = ['CodeGrantOptions', 'GrantOptions', 'GrantOptionsAllVariants', 'PasswordGrantOptions'];
         expect(Object.keys(baseline.interfaces)).toEqual(
           expect.arrayContaining([...ownNames, 'SessionParams', 'UserSession']),
         );
+        // The SDK in `--output` was written with no baseline, so it holds
+        // the six types below the names of the document.
+        for (const name of [...ownNames, 'SessionParams', 'UserSession']) {
+          expect(files(setup.plain)).not.toContain(`models/${name}.ts`);
+        }
         const verified = await verifyWith(setup, baseline);
         expect(verified.error).toBeUndefined();
-        // 14 symbols: 3 classes and 11 types. The six types with a name of the SDK are out of scope.
+        // 14 symbols: 3 classes and 11 types, each in scope. `verify`
+        // reports `Health`, the six types and their fields. Before, it
+        // reported `Health` and its field only: 2 violations.
         expect(verified.found).toEqual([
-          'Retry 1/3: patching 2 violation(s)...',
-          '(scoped to spec: 8/14 baseline symbols in scope)',
-          'compat: 100% (38/38 symbols preserved)',
+          'Retry 1/3: patching 21 violation(s)...',
+          '(scoped to spec: 14/14 baseline symbols in scope)',
+          'compat: 100% (0/0 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);
+        // The retry writes the six types below the names of the existing SDK.
+        for (const name of [...ownNames, 'SessionParams', 'UserSession']) {
+          expect(files(verified.sdk)).toContain(`models/${name}.ts`);
+        }
       });
 
       it('finds no SDK type with another name for the copy of a second media type when the SDK method has one parameter', async () => {

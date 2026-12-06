@@ -1,4 +1,4 @@
-import type { ApiSurface, LanguageHints, OverlayLookup, Violation } from './types.js';
+import type { ApiSurface, LanguageHints, Violation } from './types.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationResolution } from '../ir/operation-hints.js';
 import {
@@ -8,6 +8,7 @@ import {
   memberKeysByClass,
   normalizeMemberName,
 } from './spec-filter.js';
+import type { ScopeOverlay } from './spec-filter.js';
 
 /**
  * Detect symbols that exist in the live SDK surface but are no longer defined
@@ -33,6 +34,17 @@ import {
  * (`.oagen-manifest.json`: `GET /pets` → `Animals.fetchAll`) is keyed under
  * that name too, so it is stale once the new spec drops the route (see
  * `specDerivedMethodPaths`).
+ *
+ * The overlay also gives a model the name of its type in the existing SDK
+ * (`modelNameByIR`), and each spec derives that name and its fields for the
+ * models that it holds (see `specDerivedNames`). `overlay` is the overlay of
+ * the new spec. `oldOverlay` is the overlay of the old spec: the same
+ * baseline and the same manifest, with the models of the old spec. Thus a
+ * live `UserOptions` is stale when the old spec holds its model `CreateUser`
+ * and the new spec does not, and a live `UserOptions.locale` is stale when
+ * the model lost the field. Without `oldOverlay`, the two specs read
+ * `overlay`. A model that only the old spec holds has no entry there, so
+ * its type is then found stale by its IR name only.
  */
 export function detectStaleSymbols(
   liveSurface: ApiSurface,
@@ -40,13 +52,14 @@ export function detectStaleSymbols(
   newSpec: ApiSpec,
   hints: LanguageHints,
   resolution?: OperationResolution,
-  overlay?: Pick<OverlayLookup, 'methodByOperation'>,
+  overlay?: ScopeOverlay,
+  oldOverlay: ScopeOverlay | undefined = overlay,
 ): Violation[] {
   const violations: Violation[] = [];
 
   // Step 1-3: Name-set difference for top-level symbols
-  const oldNames = specDerivedNames(oldSpec, hints, resolution);
-  const newNames = specDerivedNames(newSpec, hints, resolution);
+  const oldNames = specDerivedNames(oldSpec, hints, resolution, oldOverlay);
+  const newNames = specDerivedNames(newSpec, hints, resolution, overlay);
 
   const removedNames = new Set<string>();
   for (const name of oldNames) {
@@ -97,8 +110,8 @@ export function detectStaleSymbols(
   }
 
   // Step 4-6: Field-level staleness for models that still exist in new spec
-  const oldFieldPaths = specDerivedFieldPaths(oldSpec, hints);
-  const newFieldPaths = specDerivedFieldPaths(newSpec, hints);
+  const oldFieldPaths = specDerivedFieldPaths(oldSpec, hints, oldOverlay);
+  const newFieldPaths = specDerivedFieldPaths(newSpec, hints, overlay);
 
   for (const fieldPath of oldFieldPaths) {
     if (newFieldPaths.has(fieldPath)) continue;
@@ -128,7 +141,7 @@ export function detectStaleSymbols(
   // IR's service and operation names, and a removed service yields none at
   // all, so the methods of a service merged onto a surviving mount target
   // were never found.
-  const oldMembers = memberKeysByClass(specDerivedMethodPaths(oldSpec, resolution, overlay));
+  const oldMembers = memberKeysByClass(specDerivedMethodPaths(oldSpec, resolution, oldOverlay));
   const newMembers = memberKeysByClass(specDerivedMethodPaths(newSpec, resolution, overlay));
 
   for (const [className, members] of oldMembers) {

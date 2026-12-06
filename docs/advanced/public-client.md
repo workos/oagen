@@ -455,7 +455,7 @@ Three rules follow from the spec that the overlay reads:
 
 - A copy is a model of the run, so the overlay can give it a name. The model that a copy replaces in a body keeps its own name: `Grant` is `Grant`, and not the type of the body of `POST /token`.
 - A request body that lost a field of `publicClientOmitFields` is matched by the fields that it keeps.
-- A model that only a confidential operation reaches is not a model of the run, and it gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its own type of the baseline stays with it: the surface of the full SDK holds `AdminSession`, and a model of the run with the same fields (`Session`) does not get the name `AdminSession`. A model that the document and the surface hold unchanged gets the name that the full document gives it. One case is different: the model gets a type that has the name of a model that the run does not write. A full run writes that second model, so the first model keeps its own name there.
+- A model that only a confidential operation reaches is not a model of the run, and it gets no name. It still takes part in the match, as it does in a full run: the full run writes it. A model that no operation of the document reaches takes no part, because no run writes it. Thus its own type of the baseline stays with it: the surface of the full SDK holds `AdminSession`, and a model of the run with the same fields (`Session`) does not get the name `AdminSession`. A model that the document and the surface hold unchanged gets the name that the full document gives it. One case is different: the model gets a type that has the name of a model that the run does not write. A full run writes that second model, so the first model keeps its own name there.
 
 ### One name for one model
 
@@ -479,7 +479,7 @@ The overlay does not find a type for each model:
 
 - A model with fewer than two fields has no match on its fields, and a union copy has no field. Such a model gets the type that has its own name. The overlay finds a type with another name for it only as a body or as the response of an operation. Without a manifest, the overlay has no operation to read. A union copy then keeps its own name when the existing SDK has another name for its type.
 - The copy of the body of a second media type (`FormGrantPublicClient`) gets its type from the operation only when the SDK method has a parameter for that body. A method with one body type gives that type to one body. See [The request bodies of one operation](../cli.md#the-request-bodies-of-one-operation).
-- The match on the fields gives a type to the model that fits it best, and to the first model of the document when two models fit it equally. A model that the SDK does not hold takes part in the match. Thus it can take a type that a model of the SDK fits equally or less.
+- The match on the fields gives a type to the model that fits it best, and to the first model of the document when two models fit it equally. A model that the SDK does not hold takes part in the match when the full SDK holds it. Thus it can take a type that a model of the SDK fits equally or less.
 
 A full run has the first two limits, and its match on the fields works in the same way.
 
@@ -493,6 +493,8 @@ A full run has the first two limits, and its match on the fields works in the sa
 `oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks, and for the compat overlay (see [The names of an existing SDK](#the-names-of-an-existing-sdk)). Its retry gives `generate` the full spec and the hints of the config with `--public-client` set, as `oagen generate --public-client` gets them. A patched SDK thus stays public, and a `modelHints` entry can place a model on a service the surface drops.
 
 The two checks hold the models and the enums of step 2, and no other. A baseline can hold more: the surface of the full SDK holds each type of a confidential operation. Such a type is out of scope, so `oagen verify --public-client` does not report it as removed. With `--old-spec`, a type is stale only when the public-client SDK of the old spec held it. See [`oagen verify`](../cli.md#oagen-verify).
+
+A model of step 2 is in scope below its own name, and below the name that the compat overlay gives it. For the table of [The names of an existing SDK](#the-names-of-an-existing-sdk), the scope holds `GrantPublicClient` and `ExchangeOptions`, and `CodeGrantPublicClient` and `CodeGrantOptions`. If the SDK loses `ExchangeOptions`, `oagen verify --public-client` reports `symbol_removed`, and the retry writes the type again. Before, the scope held the names of the surface only, and the loss passed.
 
 `oagen resolve --public-client` prints the narrowed operation table, so the surface can be reviewed before an SDK is generated.
 
