@@ -15,6 +15,11 @@ import {
 
 type Path = string[];
 
+/** `T` with each key required, at each depth. An array is one value. */
+type DeepRequired<T> = {
+  [K in keyof T]-?: T[K] extends unknown[] ? T[K] : T[K] extends object ? DeepRequired<T[K]> : T[K];
+};
+
 /** The path of each value of `value`: each object, each array and each single value. An array is one value. */
 function pathsOf(value: unknown, path: Path = []): Path[] {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return [path];
@@ -65,8 +70,10 @@ describe('follow-up of #817: sdkBehaviorOverrideFaults', () => {
     });
 
     it('each key of the type, the optional keys and a new status code included', () => {
-      // The compiler checks this value against the type. The check must not refuse it.
-      const every: DeepPartial<SdkBehavior> = {
+      // The compiler refuses this value when it does not have each key of
+      // `SdkBehavior`, the optional keys included. So a new optional key of a
+      // policy must come here, and the check must know it (`OPTIONAL_KEYS`).
+      const every: DeepRequired<SdkBehavior> = {
         retry: {
           retryableStatusCodes: [],
           maxRetries: 0,
@@ -173,23 +180,110 @@ describe('follow-up of #817: sdkBehaviorOverrideFaults', () => {
     });
   });
 
-  describe('what the check does not read', () => {
-    // The check compares a value with its default. These values have none.
-    // The type `DeepPartial<SdkBehavior>` checks them in a typed config.
+  describe('a key that no policy has is one fault', () => {
+    // The merge keeps such a key, and no emitter reads it: the override has
+    // no effect, and no message says so.
+    const POLICIES = 'retry, errors, telemetry, pagination, idempotency, logging, userAgent, requestGuard, timeout';
+    const RETRY = 'retryableStatusCodes, maxRetries, retryOnConnectionError, retryOnTimeout, backoff';
+
     it.each([
-      ['a key that is not a policy', { retries: { maxRetries: 5 } }],
-      ['a key that the policy does not have', { retry: { maxRetry: 5 } }],
-      ['an optional key of the wrong type', { timeout: { timeoutEnvVar: 30 } }],
-      ['a new status code of the wrong type', { errors: { statusCodeMap: { 418: 5 } } }],
+      [
+        'a key that is not a policy',
+        { retries: { maxRetries: 5 } },
+        `sdkBehavior.retries is not a key of sdkBehavior (${POLICIES})`,
+      ],
+      [
+        'a policy with another case',
+        { useragent: { allowAppInfo: false } },
+        `sdkBehavior.useragent is not a key of sdkBehavior (${POLICIES})`,
+      ],
+      [
+        'a key that the policy does not have',
+        { retry: { maxRetry: 5 } },
+        `sdkBehavior.retry.maxRetry is not a key of sdkBehavior.retry (${RETRY})`,
+      ],
+      [
+        'a key of another policy',
+        { retry: { defaultTimeoutSeconds: 30 } },
+        `sdkBehavior.retry.defaultTimeoutSeconds is not a key of sdkBehavior.retry (${RETRY})`,
+      ],
+      [
+        'a key below a policy',
+        { retry: { backoff: { delay: 1 } } },
+        'sdkBehavior.retry.backoff.delay is not a key of sdkBehavior.retry.backoff (initialDelay, multiplier, maxDelay, jitterFactor)',
+      ],
+      [
+        'a key of the prototype of an object',
+        { retry: { toString: 5 } },
+        `sdkBehavior.retry.toString is not a key of sdkBehavior.retry (${RETRY})`,
+      ],
+      [
+        'the optional key of another policy',
+        { errors: { timeoutEnvVar: 'SDK_REQUEST_TIMEOUT' } },
+        'sdkBehavior.errors.timeoutEnvVar is not a key of sdkBehavior.errors (statusCodeMap, serverErrorKind, clientErrorKind, errorDocUrlTemplate)',
+      ],
+    ])('%s', (_name, override, fault) => {
+      expect(sdkBehaviorOverrideFaults(override)).toEqual([fault]);
+    });
+
+    it.each([undefined, null, 5, {}])('is a fault for each value of the key: %s', (value) => {
+      // The name of the key is the fault. The type refuses it for each value too.
+      expect(sdkBehaviorOverrideFaults({ retries: value })).toEqual([
+        `sdkBehavior.retries is not a key of sdkBehavior (${POLICIES})`,
+      ]);
+    });
+
+    it('comes with the other faults, in the order of the keys of the override', () => {
+      expect(sdkBehaviorOverrideFaults({ timeout: 30, retry: { maxRetries: '5', maxRetry: 5 } })).toEqual([
+        'sdkBehavior.timeout must be an object, not a number',
+        'sdkBehavior.retry.maxRetries must be a number, not a string',
+        `sdkBehavior.retry.maxRetry is not a key of sdkBehavior.retry (${RETRY})`,
+      ]);
+    });
+  });
+
+  describe('a key that the defaults do not set', () => {
+    it('an optional key takes a string, and no other type', () => {
+      expect(sdkBehaviorOverrideFaults({ timeout: { timeoutEnvVar: 'SDK_REQUEST_TIMEOUT' } })).toEqual([]);
+      expect(sdkBehaviorOverrideFaults({ errors: { errorDocUrlTemplate: 'https://example.com/{code}' } })).toEqual([]);
+      expect(sdkBehaviorOverrideFaults({ timeout: { timeoutEnvVar: 30 } })).toEqual([
+        'sdkBehavior.timeout.timeoutEnvVar must be a string, not a number',
+      ]);
+      expect(sdkBehaviorOverrideFaults({ errors: { errorDocUrlTemplate: null } })).toEqual([
+        'sdkBehavior.errors.errorDocUrlTemplate must be a string, not null',
+      ]);
+    });
+
+    it('errors.statusCodeMap takes each status code, with a string', () => {
+      expect(sdkBehaviorOverrideFaults({ errors: { statusCodeMap: { 418: 'Teapot', 503: 'Unavailable' } } })).toEqual(
+        [],
+      );
+      expect(sdkBehaviorOverrideFaults({ errors: { statusCodeMap: { 418: 5, 404: 'Missing', 451: null } } })).toEqual([
+        'sdkBehavior.errors.statusCodeMap.418 must be a string, not a number',
+        'sdkBehavior.errors.statusCodeMap.451 must be a string, not null',
+      ]);
+    });
+  });
+
+  describe('what the check does not read', () => {
+    // The type `DeepPartial<SdkBehavior>` checks the entries of an array in a
+    // typed config. No type checks the value of a number.
+    it.each([
       ['an entry of an array', { retry: { retryableStatusCodes: ['429'] } }],
-      ['a key of the prototype of an object', { retry: { toString: 5 } }],
+      ['a key of an entry of an array', { userAgent: { aiAgentEnvVars: [{ env: 'MY_AGENT' }] } }],
+      ['the value of a number', { retry: { maxRetries: -1 } }],
+      ['the value of a string', { errors: { serverErrorKind: '' } }],
     ])('%s', (_name, override) => {
       expect(sdkBehaviorOverrideFaults(override)).toEqual([]);
     });
 
-    it('the type refuses each of them, and each value that the check refuses', () => {
+    it('the type refuses the entries, and each value that the check refuses', () => {
       // `npm run typecheck` reads these lines: a line that compiles is an error there.
       const refused: DeepPartial<SdkBehavior>[] = [
+        // @ts-expect-error -- a status code is a number.
+        { retry: { retryableStatusCodes: ['429'] } },
+        // @ts-expect-error -- `env` is not a key of an entry.
+        { userAgent: { aiAgentEnvVars: [{ env: 'MY_AGENT' }] } },
         // @ts-expect-error -- `retries` is not a policy.
         { retries: { maxRetries: 5 } },
         // @ts-expect-error -- `maxRetry` is not a key of the retry policy.
@@ -198,8 +292,6 @@ describe('follow-up of #817: sdkBehaviorOverrideFaults', () => {
         { timeout: { timeoutEnvVar: 30 } },
         // @ts-expect-error -- an error kind is a string.
         { errors: { statusCodeMap: { 418: 5 } } },
-        // @ts-expect-error -- a status code is a number.
-        { retry: { retryableStatusCodes: ['429'] } },
         // @ts-expect-error -- `timeout` is a policy, not a number.
         { timeout: 30 },
         // @ts-expect-error -- a policy is not `null`.
@@ -207,7 +299,7 @@ describe('follow-up of #817: sdkBehaviorOverrideFaults', () => {
         // @ts-expect-error -- `maxRetries` is a number.
         { retry: { maxRetries: '5' } },
       ];
-      expect(refused).toHaveLength(8);
+      expect(refused).toHaveLength(9);
     });
   });
 

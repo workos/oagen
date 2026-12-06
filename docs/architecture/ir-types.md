@@ -109,7 +109,7 @@ interface SdkBehavior {
 }
 ```
 
-Use `defaultSdkBehavior()` for canonical defaults. Use `mergeSdkBehavior(overrides)` for partial overrides (arrays replace, objects merge recursively). The parser refuses an override that does not have the type of its default: an object, an array, a string, a number or a boolean (`sdkBehaviorOverrideFaults`). It does not check a key that the default does not have.
+Use `defaultSdkBehavior()` for canonical defaults. Use `mergeSdkBehavior(overrides)` for partial overrides (arrays replace, objects merge recursively). The parser refuses an override that is not valid (`sdkBehaviorOverrideFaults`): a key that no policy has, or a value that does not have the type of the key. It does not read the entries of an array.
 
 ## TypeRef (discriminated union)
 

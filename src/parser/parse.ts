@@ -137,10 +137,11 @@ export interface ParseOptions {
    * key. An array, a string, a number or a boolean replaces the default.
    * Without the option, `ApiSpec.sdk` is `defaultSdkBehavior()`.
    *
-   * A value that does not have the type of its default stops the parse with
-   * a `ConfigError` that names the key: `timeout: 30` in place of
-   * `timeout: { defaultTimeoutSeconds: 30 }`. See `sdkBehaviorOverrideFaults`
-   * for the keys that the check does not read.
+   * An override that is not valid stops the parse with a `ConfigError` that
+   * names the key: a key that no policy has (`retry: { maxRetry: 5 }`), or a
+   * value that does not have the type of the key (`timeout: 30` in place of
+   * `timeout: { defaultTimeoutSeconds: 30 }`). See
+   * `sdkBehaviorOverrideFaults` for the rule, and for what it does not read.
    */
   sdkBehavior?: DeepPartial<SdkBehavior>;
   /**
@@ -590,16 +591,16 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
 
 /**
  * `ApiSpec.sdk` of a parse: the defaults, with the `sdkBehavior` option
- * merged over them. A value of the wrong type must not get to an emitter, so
- * it stops the parse here.
+ * merged over them. An override that is not valid must not get to an
+ * emitter, so it stops the parse here.
  */
 function sdkBehaviorOf(overrides: ParseOptions['sdkBehavior']): SdkBehavior {
   if (overrides === undefined) return defaultSdkBehavior();
   const faults = sdkBehaviorOverrideFaults(overrides);
   if (faults.length > 0) {
     throw new ConfigError(
-      `sdkBehavior: the overrides do not have the types of the defaults:\n${faults.map((fault) => `  ${fault}`).join('\n')}`,
-      'Give each key a value of the type that `SdkBehavior` declares. `defaultSdkBehavior()` returns the defaults.',
+      `sdkBehavior: the overrides are not valid:\n${faults.map((fault) => `  ${fault}`).join('\n')}`,
+      'Use the keys and the types that `SdkBehavior` declares. `defaultSdkBehavior()` returns the defaults.',
     );
   }
   return mergeSdkBehavior(overrides);

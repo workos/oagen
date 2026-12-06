@@ -114,7 +114,7 @@ describe.each(VERSIONS)('follow-up of #817: ParseOptions.sdkBehavior (OAS %s)', 
     expect(options.sdkBehavior).toEqual({ timeout: { defaultTimeoutSeconds: 30 } });
   });
 
-  describe('a value that does not have the type of its default stops the parse', () => {
+  describe('an override that is not valid stops the parse', () => {
     it.each([
       ['a policy as a number', { timeout: 30 }, ['sdkBehavior.timeout must be an object, not a number']],
       ['a policy as null', { retry: null }, ['sdkBehavior.retry must be an object, not null']],
@@ -131,6 +131,18 @@ describe.each(VERSIONS)('follow-up of #817: ParseOptions.sdkBehavior (OAS %s)', 
           'sdkBehavior.telemetry.enabledByDefault must be a boolean, not a string',
         ],
       ],
+      [
+        'a key that no policy has',
+        { retries: { maxRetries: 5 } },
+        [
+          'sdkBehavior.retries is not a key of sdkBehavior (retry, errors, telemetry, pagination, idempotency, logging, userAgent, requestGuard, timeout)',
+        ],
+      ],
+      [
+        'a key that the policy does not have, beside a valid key',
+        { timeout: { defaultTimeoutSeconds: 30, seconds: 30 } },
+        ['sdkBehavior.timeout.seconds is not a key of sdkBehavior.timeout (defaultTimeoutSeconds, timeoutEnvVar)'],
+      ],
       ['the overrides as null', null, ['sdkBehavior must be an object, not null']],
       ['the overrides as an array', [], ['sdkBehavior must be an object, not an array']],
       ['the overrides as a string', 'default', ['sdkBehavior must be an object, not a string']],
@@ -138,18 +150,21 @@ describe.each(VERSIONS)('follow-up of #817: ParseOptions.sdkBehavior (OAS %s)', 
       const parse = parseSpec(writeDocument(openapi), { sdkBehavior } as ParseOptions);
       await expect(parse).rejects.toBeInstanceOf(ConfigError);
       await expect(parse).rejects.toThrow(
-        `sdkBehavior: the overrides do not have the types of the defaults:\n${faults.map((fault) => `  ${fault}`).join('\n')}\n` +
-          'Hint: Give each key a value of the type that `SdkBehavior` declares. `defaultSdkBehavior()` returns the defaults.',
+        `sdkBehavior: the overrides are not valid:\n${faults.map((fault) => `  ${fault}`).join('\n')}\n` +
+          'Hint: Use the keys and the types that `SdkBehavior` declares. `defaultSdkBehavior()` returns the defaults.',
       );
     });
   });
 
-  it('a key that the defaults do not have goes to ApiSpec.sdk as written', async () => {
-    // The check compares a value with its default. This key has none, and
-    // `mergeSdkBehavior()` keeps it. A typed config does not compile with it.
+  it('the optional keys and a new status code are valid, and go to ApiSpec.sdk', async () => {
     const spec = await parseSpec(writeDocument(openapi), {
-      sdkBehavior: { retries: { maxRetries: 5 } },
-    } as ParseOptions);
-    expect(spec.sdk).toEqual({ ...defaultSdkBehavior(), retries: { maxRetries: 5 } });
+      sdkBehavior: {
+        errors: { errorDocUrlTemplate: 'https://example.com/errors/{code}', statusCodeMap: { 418: 'Teapot' } },
+        timeout: { timeoutEnvVar: 'SDK_REQUEST_TIMEOUT' },
+      },
+    });
+    expect(spec.sdk.errors.errorDocUrlTemplate).toBe('https://example.com/errors/{code}');
+    expect(spec.sdk.errors.statusCodeMap[418]).toBe('Teapot');
+    expect(spec.sdk.timeout).toEqual({ defaultTimeoutSeconds: 60, timeoutEnvVar: 'SDK_REQUEST_TIMEOUT' });
   });
 });

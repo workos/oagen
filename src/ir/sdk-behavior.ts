@@ -315,36 +315,61 @@ function deepMerge(target: Record<string, unknown>, source: Record<string, unkno
 // ── Check ──────────────────────────────────────────────────────────
 
 /**
+ * The optional keys of the policies, each with a value of its type.
+ * `defaultSdkBehavior()` does not set them, so the check reads their types
+ * here. When a policy gets a new optional key, add it: a test gives the check
+ * a value with each key of `SdkBehavior`, and fails without the new key.
+ */
+const OPTIONAL_KEYS: DeepPartial<SdkBehavior> = {
+  errors: { errorDocUrlTemplate: '' },
+  timeout: { timeoutEnvVar: '' },
+};
+
+/**
+ * The maps of the policies that take each key, by their path. An entry of
+ * such a map has the type of the entries of the default.
+ */
+const OPEN_MAPS: readonly string[] = ['sdkBehavior.errors.statusCodeMap'];
+
+/**
  * The faults of a value that a caller gives as overrides of the defaults:
  * `ParseOptions.sdkBehavior`, the `sdkBehavior` key of `oagen.config.ts`.
  * The result has one line for each fault. It is empty for a value without a
  * fault.
  *
- * The check compares the value with `defaultSdkBehavior()`. Where the default
- * has an object, the override must be an object. Where the default has an
- * array, the override must be an array. Where the default has a string, a
- * number or a boolean, the override must have that type. `undefined` is "no
- * override", as it is for `mergeSdkBehavior()`.
+ * No compiler checks a config that the CLI loads. Without this check, an
+ * override can have no effect, or a wrong effect, and no message says so:
  *
- * No compiler checks a config that the CLI loads. Without this check,
- * `timeout: 30` replaces the policy `timeout: { defaultTimeoutSeconds: 60 }`,
- * and an emitter then reads `undefined` for the timeout.
+ * - A key that no policy has: `retry: { maxRetry: 5 }` for `maxRetries`. The
+ *   merge keeps the key, and no emitter reads it.
+ * - A value that does not have the type of the key: `timeout: 30` replaces
+ *   the policy `timeout: { defaultTimeoutSeconds: 60 }`, and an emitter then
+ *   reads `undefined` for the timeout.
  *
- * The check does not know a key that the default does not have: an optional
- * key (`timeout.timeoutEnvVar`), a new status code of `errors.statusCodeMap`,
- * or a key with a wrong spelling. It does not read the entries of an array.
- * `DeepPartial<SdkBehavior>` checks those in a config that a compiler reads.
+ * The check compares the value with `defaultSdkBehavior()` and the optional
+ * keys. Where they have an object, the override must be an object with keys
+ * of that object only. Where they have an array, the override must be an
+ * array. Where they have a string, a number or a boolean, the override must
+ * have that type. `errors.statusCodeMap` takes each status code, with a
+ * string. `undefined` is "no override", as it is for `mergeSdkBehavior()`.
+ *
+ * The check does not read the entries of an array, and it does not read the
+ * value of a string or of a number (`maxRetries: -1`).
  */
 export function sdkBehaviorOverrideFaults(overrides: unknown): string[] {
   const faults: string[] = [];
-  collectTypeFaults(defaultSdkBehavior(), overrides, 'sdkBehavior', faults);
+  collectFaults(mergeSdkBehavior(OPTIONAL_KEYS), overrides, 'sdkBehavior', faults);
   return faults;
 }
 
-/** Adds to `faults` each place below `path` where `value` does not have the type of `expected`. */
-function collectTypeFaults(expected: unknown, value: unknown, path: string, faults: string[]): void {
-  // `undefined` is "no override". A default of `null` does not give a type.
-  if (value === undefined || expected === null) return;
+/**
+ * Adds to `faults` each fault of `value` at `path` and below it. `expected`
+ * is a value of the type that `value` must have, with each key that an object
+ * can have.
+ */
+function collectFaults(expected: unknown, value: unknown, path: string, faults: string[]): void {
+  // `undefined` is "no override". An `expected` of `null` or `undefined` does not give a type.
+  if (value === undefined || expected === null || expected === undefined) return;
   const wanted = typeNameOf(expected);
   const given = typeNameOf(value);
   if (wanted !== given) {
@@ -352,9 +377,16 @@ function collectTypeFaults(expected: unknown, value: unknown, path: string, faul
     return;
   }
   if (wanted !== 'object') return;
-  const defaults = expected as Record<string, unknown>;
+  const known = expected as Record<string, unknown>;
+  const open = OPEN_MAPS.includes(path);
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (Object.hasOwn(defaults, key)) collectTypeFaults(defaults[key], entry, `${path}.${key}`, faults);
+    if (Object.hasOwn(known, key)) {
+      collectFaults(known[key], entry, `${path}.${key}`, faults);
+    } else if (open) {
+      collectFaults(Object.values(known)[0], entry, `${path}.${key}`, faults);
+    } else {
+      faults.push(`${path}.${key} is not a key of ${path} (${Object.keys(known).join(', ')})`);
+    }
   }
 }
 

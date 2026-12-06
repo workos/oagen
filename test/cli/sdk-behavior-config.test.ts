@@ -139,7 +139,7 @@ export default {
 const withKey = file('with-key.config.mjs');
 const withoutKey = file('without-key.config.mjs');
 const withDocUrl = file('with-doc-url.config.mjs');
-const wrongType = file('wrong-type.config.mjs');
+const notValid = file('not-valid.config.mjs');
 const runner = file('smoke-runner.mjs');
 const irPolicy = file('smoke-ir-policy.json');
 
@@ -152,12 +152,12 @@ interface Recorded {
 const recordedIn = (sdk: string): Recorded =>
   JSON.parse(readFileSync(resolve(sdk, 'surface.json'), 'utf8')) as Recorded;
 
-/** The lines that `handleError` prints for the wrong config. */
-const WRONG_TYPE_ERROR =
-  'ConfigError: sdkBehavior: the overrides do not have the types of the defaults:\n' +
+/** The lines that `handleError` prints for the config that is not valid. */
+const NOT_VALID_ERROR =
+  'ConfigError: sdkBehavior: the overrides are not valid:\n' +
   '  sdkBehavior.timeout must be an object, not a number\n' +
-  '  sdkBehavior.retry.maxRetries must be a number, not a string\n' +
-  'Hint: Give each key a value of the type that `SdkBehavior` declares. `defaultSdkBehavior()` returns the defaults.\n';
+  '  sdkBehavior.retry.maxRetry is not a key of sdkBehavior.retry (retryableStatusCodes, maxRetries, retryOnConnectionError, retryOnTimeout, backoff)\n' +
+  'Hint: Use the keys and the types that `SdkBehavior` declares. `defaultSdkBehavior()` returns the defaults.\n';
 
 beforeAll(() => {
   mkdirSync(dir, { recursive: true });
@@ -168,7 +168,7 @@ beforeAll(() => {
     withDocUrl,
     configSource(`docUrl: 'https://docs.example.com', sdkBehavior: ${JSON.stringify(OVERRIDES)},`),
   );
-  writeFileSync(wrongType, configSource(`sdkBehavior: { timeout: 30, retry: { maxRetries: '5' } },`));
+  writeFileSync(notValid, configSource(`sdkBehavior: { timeout: 30, retry: { maxRetry: 5 } },`));
   // The smoke runner of `verify`: it copies the policy of the IR that `--ir` names.
   writeFileSync(
     runner,
@@ -301,8 +301,10 @@ describe('follow-up of #817: the sdkBehavior key of oagen.config', () => {
     // Two runs of the CLI, and one of the smoke runner: more time than one run gets.
   }, 60_000);
 
-  describe('a value of the wrong type stops each command that parses a spec', () => {
-    const sdk = file('sdk-wrong-type');
+  describe('an override that is not valid stops each command that parses a spec', () => {
+    // The config has a policy of the wrong type (`timeout: 30`) and a key
+    // that the retry policy does not have (`maxRetry`).
+    const sdk = file('sdk-not-valid');
     const surface = file('surface-of-sdk');
 
     beforeAll(() => {
@@ -334,9 +336,9 @@ describe('follow-up of #817: the sdkBehavior key of oagen.config', () => {
       ],
     ])('%s', async (_name, args) => {
       mkdirSync(file('snapshot-a'), { recursive: true });
-      const result = await run(['--config', wrongType, ...args]);
+      const result = await run(['--config', notValid, ...args]);
       expect(result.code).toBe(1);
-      expect(result.stderr).toBe(WRONG_TYPE_ERROR);
+      expect(result.stderr).toBe(NOT_VALID_ERROR);
       // No command wrote an SDK, a report or a table.
       expect(existsSync(sdk)).toBe(false);
       expect(result.stdout).not.toContain('listPets');
@@ -345,13 +347,13 @@ describe('follow-up of #817: the sdkBehavior key of oagen.config', () => {
 
     it('parse', async () => {
       // `parse` has no error handler: Node prints the error and its stack.
-      const result = await run(['--config', wrongType, 'parse', '--spec', spec]);
+      const result = await run(['--config', notValid, 'parse', '--spec', spec]);
       expect(result.code).toBe(1);
       expect(result.stdout).toBe('');
       expect(result.stderr).toContain(
-        'sdkBehavior: the overrides do not have the types of the defaults:\n' +
+        'sdkBehavior: the overrides are not valid:\n' +
           '  sdkBehavior.timeout must be an object, not a number\n' +
-          '  sdkBehavior.retry.maxRetries must be a number, not a string\n',
+          '  sdkBehavior.retry.maxRetry is not a key of sdkBehavior.retry (',
       );
     });
 
@@ -363,7 +365,7 @@ describe('follow-up of #817: the sdkBehavior key of oagen.config', () => {
       ],
     ])('a command that parses no spec does not read the key: %s', async (_name, args) => {
       mkdirSync(file('snapshot-b'), { recursive: true });
-      const result = await run(['--config', wrongType, ...args]);
+      const result = await run(['--config', notValid, ...args]);
       expect(result.stderr).toBe('');
       expect(result.code).toBe(0);
     });

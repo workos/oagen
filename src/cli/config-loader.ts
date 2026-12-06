@@ -145,9 +145,10 @@ export interface OagenConfig {
    * `{ retry: { retryableStatusCodes: [429] } }` keeps the other keys of
    * `retry` and has one status code.
    *
-   * A value that does not have the type of its default stops the command
-   * with a `ConfigError` that names the key. The check does not read a key
-   * that the default does not have. See `ParseOptions.sdkBehavior`.
+   * An override that is not valid stops the command with a `ConfigError`
+   * that names the key: a key that no policy has (`retry: { maxRetry: 5 }`),
+   * or a value that does not have the type of the key (`timeout: 30`). See
+   * `ParseOptions.sdkBehavior`.
    */
   sdkBehavior?: DeepPartial<SdkBehavior>;
   /**

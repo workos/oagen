@@ -164,7 +164,7 @@ export default {
 };
 ```
 
-The parser merges the key over the defaults. An object merges key by key: the example keeps the `multiplier` and the `jitterFactor` of `retry.backoff`. An array, a string, a number or a boolean replaces the default. Each command that parses a spec reads the key. A value that does not have the type of its default (`timeout: 30`) stops the command with a `ConfigError` that names the key.
+The parser merges the key over the defaults. An object merges key by key: the example keeps the `multiplier` and the `jitterFactor` of `retry.backoff`. An array, a string, a number or a boolean replaces the default. Each command that parses a spec reads the key. An override that is not valid stops the command with a `ConfigError` that names the key: a key that no policy has (`retry: { maxRetry: 5 }`), or a value that does not have the type of the key (`timeout: 30`).
 
 One config gives one policy. For a different policy in each language, use one config file for each language (`--config`).
 
