@@ -274,6 +274,8 @@ A member of a group of `x-mutually-exclusive-body-groups` with such a name leave
 
 A request-body model that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed, and every request reference, including a `split` hint's `targetVariant`, points at the copy. A model only a request uses is changed in place, so the public SDK keeps its type names.
 
+A narrowed body can read a copy of a variant, of a base or of a model in a field: `DogPublicClient`, `HomePublicClient` (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). Such a copy and its model lose the omitted fields together, when only request bodies read the model. A body that names one of the two is enough for the two. For example, an operation that carries the mark sends `Home`, and a narrowed body reaches `HomePublicClient` through a field of `Dog`. `Home` and `HomePublicClient` then have no `client_secret`. Thus a copy does not give an omitted field back to a body.
+
 ### A `oneOf` component with two copies
 
 One `oneOf` component can need two copies in one run:

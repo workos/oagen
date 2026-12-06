@@ -296,10 +296,13 @@ export function toPublicClientSurface(
   // `CopyNames` for the names.
   if (omit.size > 0) {
     const current = new Map(models.map((m) => [m.name, m]));
-    const bodyModelNames = new Set<string>();
+    // Each body model, and whether a body names it as a variant in some place.
+    const bodyModelNames = new Map<string, boolean>();
     for (const service of services) {
       for (const op of service.operations) {
-        for (const name of bodyModelNamesOf(op, current)) bodyModelNames.add(name);
+        for (const { name, asVariant } of bodyModelNamesOf(op, current)) {
+          bodyModelNames.set(name, asVariant || bodyModelNames.get(name) === true);
+        }
       }
     }
     if (bodyModelNames.size > 0) {
@@ -309,6 +312,7 @@ export function toPublicClientSurface(
         omit,
         responseReachableNames(services, models),
         copyNames,
+        views.copies,
       );
       models = stripped.models;
       if (stripped.renames.size > 0) {
@@ -394,19 +398,26 @@ function bodyTypeRefsOf(op: Operation): TypeRef[] {
   return op.requestBody ? [op.requestBody, ...contents] : contents;
 }
 
-/** Every model a kept operation's request bodies name: direct, through a union, or as a union component's variant. */
-function bodyModelNamesOf(op: Operation, modelsByName: Map<string, Model>): string[] {
-  const names: string[] = [];
+/**
+ * Every model a kept operation's request bodies name: direct, through a
+ * union, or as a union component's variant. `asVariant` is `false` for a
+ * model that a body entry is, and `true` for a variant.
+ */
+function bodyModelNamesOf(op: Operation, modelsByName: Map<string, Model>): { name: string; asVariant: boolean }[] {
+  const names: { name: string; asVariant: boolean }[] = [];
+  const variants = (refs: readonly TypeRef[]): void => {
+    for (const name of modelNamesOf(refs)) names.push({ name, asVariant: true });
+  };
   for (const ref of bodyTypeRefsOf(op)) {
     const inner = unwrapNullable(ref);
     if (inner.kind === 'union') {
-      names.push(...modelNamesOf(inner.variants));
+      variants(inner.variants);
       continue;
     }
     if (inner.kind !== 'model') continue;
-    names.push(inner.name);
+    names.push({ name: inner.name, asVariant: false });
     const model = modelsByName.get(inner.name);
-    if (model?.variants) names.push(...modelNamesOf(model.variants));
+    if (model?.variants) variants(model.variants);
   }
   return names;
 }
@@ -581,6 +592,33 @@ const LOSES_NO_VARIANT = 'loses no variant';
 const NO_RENAMES: ReadonlyMap<string, string> = new Map();
 
 /**
+ * The copies that pass 2 made, as pass 3 (`omitFields`) reads them. A run
+ * that follows no deeper reference has one model in each place where a
+ * narrowed body now reads a copy, and pass 3 strips that one model for each
+ * body that reaches it. The two maps let pass 3 keep that
+ * (`stripOmittedFields`), so that no body gets an omitted field back
+ * because pass 2 made a copy.
+ */
+interface NarrowedCopies {
+  /**
+   * Each model with its narrowed copy, when the model and the copy are one
+   * body model for pass 3: a body that names one of the two strips the two.
+   * That is each copy but those of `entryCopies`.
+   */
+  paired: Map<string, string>;
+  /**
+   * Each copy of a union component that a body sends, when a reader of
+   * `namesReadAsWritten` reads the component, with the name of the
+   * component. The copy with the marked variants and the component with
+   * every variant are two body models: a body entry that is the copy does
+   * not name the component. Each other place that names the copy does: a
+   * variant or a base of a body model. A run that follows no deeper
+   * reference names the component with every variant there.
+   */
+  entryCopies: Map<string, string>;
+}
+
+/**
  * Gives each body kept through its variants the models that it reads when
  * its operation is the only kept operation of the document. The names of
  * the copies are the only difference.
@@ -637,6 +675,12 @@ const NO_RENAMES: ReadonlyMap<string, string> = new Map();
 class BodyViews {
   private readonly views = new Map<string, BodyView>();
   private readonly narrowedForms = new Map<string, Model>();
+  private readonly made: NarrowedCopies = { paired: new Map(), entryCopies: new Map() };
+
+  /** The copies that `apply` made, as pass 3 reads them (`NarrowedCopies`). */
+  get copies(): NarrowedCopies {
+    return this.made;
+  }
 
   constructor(
     private readonly byName: ReadonlyMap<string, Model>,
@@ -739,6 +783,10 @@ class BodyViews {
     for (const view of views) {
       view.renames = copiesIn(view, result.renames, true);
       view.sentAsWritten = copiesIn(view, result.renames, false);
+    }
+    for (const [name, copy] of result.renames) {
+      if (isSent(name) && readAsWritten.has(name)) this.made.entryCopies.set(copy, name);
+      else this.made.paired.set(name, copy);
     }
     return result.models;
   }
@@ -1680,27 +1728,62 @@ function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: Readon
  * The models that change are one closure (`dependents`), and each of them
  * is copied or changed in place by the step that pass 2 uses too
  * (`withNewForms`).
+ *
+ * `copies` holds the copies that pass 2 made (`NarrowedCopies`). A run
+ * that follows no deeper reference has one model where pass 2 now has the
+ * model and its narrowed copy, and a body that names that model strips it
+ * for each body that reaches it. The two forms keep that. When no reader
+ * outside the bodies reads the model, a body that names one of the two
+ * strips the two. Thus no body gets an omitted field back because pass 2
+ * made a copy. For example, `importPet` carries the mark and sends `Home`,
+ * and the narrowed body of `createPet` reaches `Home` through a field of
+ * `Dog`. The body of `createPet` reads `HomePublicClient`, and that copy
+ * loses the omitted fields with `Home`.
  */
 function stripOmittedFields(
   models: Model[],
-  bodyNames: Set<string>,
+  bodyNames: ReadonlyMap<string, boolean>,
   omit: Set<string>,
   responseReachable: Set<string>,
   copyNames: CopyNames,
+  copies: NarrowedCopies,
 ): { models: Model[]; renames: Map<string, string> } {
   const byName = new Map(models.map((m) => [m.name, m]));
 
+  // A model that pass 2 split and its narrowed copy are one body model: a
+  // body that names one of the two strips the two. Only request bodies read
+  // such a model, so the two change in place.
+  const otherForm = new Map<string, string>();
+  for (const [name, copy] of copies.paired) {
+    if (responseReachable.has(name)) continue;
+    otherForm.set(name, copy);
+    otherForm.set(copy, name);
+  }
+  // The copy of a sent component beside a reader as written names the
+  // component too, in each place but a body entry.
+  const componentOf = (copy: string): string | undefined => {
+    const component = copies.entryCopies.get(copy);
+    return component === undefined || responseReachable.has(component) ? undefined : component;
+  };
+
   // The chain: the body models, the variants of the union components among
-  // them, and transitively the bases they extend.
+  // them, and transitively the bases they extend. `deeper` says that the
+  // place is a variant or a base, not a body entry.
   const chain = new Set<string>();
-  const queue = [...bodyNames];
+  const queue = [...bodyNames].map(([name, deeper]) => ({ name, deeper }));
   while (queue.length > 0) {
-    const name = queue.pop()!;
+    const { name, deeper } = queue.pop()!;
+    const component = deeper ? componentOf(name) : undefined;
+    if (component !== undefined && !chain.has(component)) queue.push({ name: component, deeper: true });
     if (chain.has(name)) continue;
     const model = byName.get(name);
     if (!model) continue;
     chain.add(name);
-    queue.push(...modelNamesOf(model.bases ?? []), ...modelNamesOf(model.variants ?? []));
+    for (const ref of [...modelNamesOf(model.bases ?? []), ...modelNamesOf(model.variants ?? [])]) {
+      queue.push({ name: ref, deeper: true });
+    }
+    const other = otherForm.get(name);
+    if (other !== undefined) queue.push({ name: other, deeper: true });
   }
 
   // A model changes when it declares an omitted field, or when a base or a
