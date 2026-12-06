@@ -1051,6 +1051,49 @@ const ALIAS_ROWS: ShapeRow[] = [
   },
 ];
 
+/**
+ * A component that composes a union with a base or with properties. The parser gives an object
+ * model with a discriminator mapping and with no `variants`: the mapping alone names the
+ * variants. The run reads the body as the union of those models (follow-up G33): these five rows
+ * were `not a union` rows.
+ */
+const COMPOSED_ROWS: ShapeRow[] = [
+  {
+    name: 'an allOf of a base and a union, as a component',
+    schema: () => schemaRef('Composed'),
+    schemas: (k) => ({
+      Base: object({ id: STRING }),
+      Composed: { allOf: [schemaRef('Base'), union(k, 'Dog', 'Cat')] },
+    }),
+    shown: 'Composed',
+  },
+  {
+    name: 'an allOf of a union and an object, as a component',
+    schema: () => schemaRef('Composed'),
+    schemas: (k) => ({ Composed: { allOf: [union(k, 'Dog', 'Cat'), object({ extra: STRING })] } }),
+    shown: 'Composed',
+  },
+  {
+    name: 'an allOf of one inline union, as a component',
+    schema: () => schemaRef('Composed'),
+    schemas: (k) => ({ Composed: { allOf: [union(k, 'Dog', 'Cat')] } }),
+    shown: 'Composed',
+  },
+  {
+    name: 'properties beside the keyword, in a component',
+    schema: () => schemaRef('Both'),
+    schemas: (k) => ({ Both: { ...object({ extra: STRING }), ...union(k, 'Dog', 'Cat') } }),
+    shown: 'Both',
+  },
+  {
+    // The parser composes the two unions, and the model has the mapping of the `anyOf`: `dog` and `bird`.
+    name: 'oneOf and anyOf in one component',
+    schema: () => schemaRef('Both'),
+    schemas: () => ({ Both: { ...union('oneOf', 'Dog', 'Cat'), ...union('anyOf', 'Dog', 'Bird') } }),
+    shown: 'Both',
+  },
+];
+
 /** A body that is not a union: it keeps no operation, and stays as written beside a body that keeps one. */
 const NOT_A_UNION_ROWS: ShapeRow[] = [
   // Without the mark on the variant, the parser reads the wrapper as the model under a wrapper (follow-up G05).
@@ -1074,42 +1117,10 @@ const NOT_A_UNION_ROWS: ShapeRow[] = [
   { name: 'an allOf of one marked model', schema: () => ({ allOf: [schemaRef('Dog')] }), shown: 'Dog' },
   { name: 'an inline object with the mark', schema: () => object({ a: STRING }, MARK) },
   {
-    name: 'an allOf of a base and a union, as a component',
-    schema: () => schemaRef('Composed'),
-    schemas: (k) => ({
-      Base: object({ id: STRING }),
-      Composed: { allOf: [schemaRef('Base'), union(k, 'Dog', 'Cat')] },
-    }),
-    shown: 'Composed',
-  },
-  {
-    name: 'an allOf of a union and an object, as a component',
-    schema: () => schemaRef('Composed'),
-    schemas: (k) => ({ Composed: { allOf: [union(k, 'Dog', 'Cat'), object({ extra: STRING })] } }),
-    shown: 'Composed',
-  },
-  {
-    name: 'an allOf of one inline union, as a component',
-    schema: () => schemaRef('Composed'),
-    schemas: (k) => ({ Composed: { allOf: [union(k, 'Dog', 'Cat')] } }),
-    shown: 'Composed',
-  },
-  {
+    // Written in the media type itself, the parser gives one object with the fields of each variant.
     name: 'an allOf of a base and a union, inline',
     schema: (k) => ({ allOf: [schemaRef('Base'), union(k, 'Dog', 'Cat')] }),
     schemas: () => ({ Base: object({ id: STRING }) }),
-  },
-  {
-    name: 'properties beside the keyword, in a component',
-    schema: () => schemaRef('Both'),
-    schemas: (k) => ({ Both: { ...object({ extra: STRING }), ...union(k, 'Dog', 'Cat') } }),
-    shown: 'Both',
-  },
-  {
-    name: 'oneOf and anyOf in one component',
-    schema: () => schemaRef('Both'),
-    schemas: () => ({ Both: { ...union('oneOf', 'Dog', 'Cat'), ...union('anyOf', 'Dog', 'Bird') } }),
-    shown: 'Both',
   },
   {
     name: 'a component with a discriminator mapping and no union keyword',
@@ -1249,6 +1260,31 @@ describe.each(VERSIONS)('#f12: the bodies that the parser reads as a union, Open
             discriminator: { property: 'kind', mapping: { dog: 'Dog' } },
           });
           const narrowed = new Set(beside ? ['Alias', 'U', 'Other'] : ['Alias', 'U']);
+          expect(spec.models.filter((m) => !narrowed.has(m.name))).toEqual(
+            input.models.filter((m) => !narrowed.has(m.name)),
+          );
+        }
+      });
+
+      it.each(COMPOSED_ROWS)('a union: $name', async (row) => {
+        // The marked variant keeps the operation, alone and beside a body with another component.
+        for (const beside of [undefined, schemaRef('Other')]) {
+          const input = await parse(docOf(row, k, beside));
+          // The body names an object model, which has no variants of its own: its mapping names them.
+          expect(unionOf(entryOf(opAt(input), at), input)).toBeUndefined();
+          const composed = find(input, row.shown!);
+          expect(composed.variants).toBeUndefined();
+          expect(Object.values(composed.discriminator?.mapping ?? {})).toContain('Dog');
+          const { spec } = narrow(input);
+          expect(entryOf(opAt(spec), at)).toEqual(entryOf(opAt(input), at));
+          expect(show(entryOf(opAt(spec), at), spec.models)).toBe(row.shown);
+          if (beside) expect(show(entryOf(opAt(spec), besideAt), spec.models)).toBe('Other (Puppy)');
+          // The mapping of the model names the marked variant only. No other model changes.
+          expect(find(spec, row.shown!)).toEqual({
+            ...composed,
+            discriminator: { property: 'kind', mapping: { dog: 'Dog' } },
+          });
+          const narrowed = new Set(beside ? [row.shown, 'Other'] : [row.shown]);
           expect(spec.models.filter((m) => !narrowed.has(m.name))).toEqual(
             input.models.filter((m) => !narrowed.has(m.name)),
           );

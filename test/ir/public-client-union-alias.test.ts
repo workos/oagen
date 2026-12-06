@@ -1328,26 +1328,37 @@ interface NotAliasRow {
   model: string;
 }
 
-const NOT_ALIAS_ROWS: NotAliasRow[] = [
-  {
-    name: 'an alias of an object component',
-    schemas: { W: schemaRef('Dog') },
-    model: 'W {kind, name, secret} bases (Dog)',
-  },
+/**
+ * A component that adds a property or a second base to the union component. The parser gives
+ * `W` the component among its bases, so the run reads the body as that union (follow-up G33):
+ * these three rows were `not a union` rows. `surface` is `W` after the run.
+ */
+const EXTENDS_ROWS: (NotAliasRow & { surface: string })[] = [
   {
     name: 'an allOf of the component and an object',
     schemas: { W: { allOf: [schemaRef('U'), object({ extra: STRING })] } },
     model: 'W {extra} bases (U) mapping {dog: Dog, cat: Cat}',
+    surface: 'W {extra} bases (U) mapping {dog: Dog}',
   },
   {
     name: 'an allOf of the component with properties beside it',
     schemas: { W: { allOf: [schemaRef('U')], properties: { extra: STRING } } },
     model: 'W {extra} bases (U) mapping {dog: Dog, cat: Cat}',
+    surface: 'W {extra} bases (U) mapping {dog: Dog}',
   },
   {
     name: 'an allOf of a base and the component',
     schemas: { Base: object({ id: STRING }), W: { allOf: [schemaRef('Base'), schemaRef('U')] } },
     model: 'W {id} bases (Base, U) mapping {dog: Dog, cat: Cat}',
+    surface: 'W {id} bases (Base, U) mapping {dog: Dog}',
+  },
+];
+
+const NOT_ALIAS_ROWS: NotAliasRow[] = [
+  {
+    name: 'an alias of an object component',
+    schemas: { W: schemaRef('Dog') },
+    model: 'W {kind, name, secret} bases (Dog)',
   },
   {
     name: 'an allOf of two union components',
@@ -1408,6 +1419,25 @@ describe.each(VERSIONS)('#g04: a model that is not an alias of a union component
     const lessOther = (models: Model[]) => models.filter((m) => m.name !== 'Other');
     expect(lessOther(spec.models)).toEqual(lessOther(input.models));
     expect(modelLine(find(spec, 'Other'))).toBe('Other {} variants (Puppy) mapping {puppy: Puppy}');
+  });
+
+  it.each(EXTENDS_ROWS)('a union: $name', async (row) => {
+    // The marked variant of `U` keeps the operation, alone and beside a body with another component.
+    for (const beside of [{}, { [FORM_TYPE]: schemaRef('Other') }]) {
+      const input = await parse(
+        petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('W'), ...beside }, schemas: row.schemas }),
+      );
+      expect(modelLine(find(input, 'W'))).toBe(row.model);
+      const { spec } = narrow(input);
+      expect(show(opAt(spec).requestBody)).toBe('W');
+      // `W` and its component lose the unmarked variant. `W` keeps what it adds to the union.
+      expect(modelLine(find(spec, 'W'))).toBe(row.surface);
+      expect(modelLine(find(spec, 'U'))).toBe('U {} variants (Dog) mapping {dog: Dog}');
+      const narrowed = new Set(['W', 'U', 'Other']);
+      expect(spec.models.filter((m) => !narrowed.has(m.name))).toEqual(
+        input.models.filter((m) => !narrowed.has(m.name)),
+      );
+    }
   });
 
   it('an alias of a type list of OAS 3.1 is a union of the alias and the other type: the mark of the component is not on the alias', async () => {
@@ -1487,11 +1517,15 @@ describe('#g04: an IR built by hand', () => {
     expect(find(surface.spec, 'U').variants).toEqual([ref('Dog')]);
   });
 
-  it('a model with a field of its own is not an alias, and a model with a field of a variant is', () => {
+  it('a model with a field of its own leads to the union too, and so does a model with a field of a variant (#g33)', () => {
     const field = (name: string) => ({ name, type: { kind: 'primitive', type: 'string' } as TypeRef, required: false });
     const barking = model('Dog', { extensions: MARK, fields: [field('bark')] });
     const own = specWith([barking, cat, union, model('A', { bases: [ref('U')], fields: [field('extra')] })], ref('A'));
-    expect(narrow(own).spec.services).toEqual([]);
+    // Follow-up G33: `A` adds `extra` to the union. The body is the union, and `A` keeps the field.
+    const kept = narrow(own);
+    expect(bodies(kept.spec)).toEqual([`POST /pets: ${JSON_TYPE}: A`]);
+    expect(modelLine(find(kept.spec, 'A'))).toBe('A {extra} bases (U)');
+    expect(find(kept.spec, 'U').variants).toEqual([ref('Dog')]);
     const flat = specWith(
       [
         barking,
