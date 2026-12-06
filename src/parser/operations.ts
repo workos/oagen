@@ -5754,15 +5754,13 @@ function loneVariantBesideNull(
   const union = body.kind === 'nullable' ? body.inner : body;
   const variant = union.kind === 'union' && union.variants.length === 1 ? union.variants[0] : undefined;
   if (union.kind !== 'union' || variant === undefined) return undefined;
-  // A pointer is settled in place, under each wrapper that the schema it
-  // names has. So only a pointer that is the variant itself waits, and only
-  // in a union with no discriminator: a mapping entry of the rehearsal is
-  // not settled with the union.
-  if (variant.kind === 'model' && isPendingSchemaRef(variant)) {
-    return union.discriminator ? undefined : { withoutNull, marked: undefined, union };
-  }
   const model = variant.kind === 'nullable' ? variant.inner : variant;
   if (model.kind !== 'model') return undefined;
+  // A pointer waits for its model, in a union with no discriminator only: a
+  // mapping entry of the rehearsal is not settled with the union.
+  if (isPendingSchemaRef(model)) {
+    return union.discriminator ? undefined : { withoutNull, marked: undefined, union };
+  }
   const marked = isComponentModelRef(model)
     ? componentSchemas !== undefined && markedComponentModels.get(componentSchemas)?.has(model.name) === true
     : isPublicClient(models.find((built) => built.name === model.name));
@@ -5792,6 +5790,8 @@ const pointerVariantUnions = new WeakMap<TypeRef, Extract<TypeRef, { kind: 'unio
  * function puts the union between the wrapper and the reference, in place.
  * The union is the union that the body is without the `null`
  * (`pointerVariantUnions`), and its one variant is the settled reference.
+ * The pointer is settled in place, under each wrapper that the schema it
+ * names has.
  * So the body is the body of the same document without the `null`, under a
  * wrapper, as for a `$ref` to a component. A body of which the reference
  * is a model without the mark, or no model, does not change.
@@ -5807,7 +5807,10 @@ export function keepMarkedPointerVariants(services: readonly Service[], models: 
         const model = body.inner.kind === 'nullable' ? body.inner.inner : body.inner;
         if (!union || model.kind !== 'model' || !marked.has(model.name)) continue;
         pointerVariantUnions.delete(body);
-        body.inner = { ...union, variants: [body.inner] };
+        // The variant of the union is the reference, under the wrapper that
+        // the variant itself writes around it (a nested `oneOf` with `null`).
+        const wrapped = union.variants[0]?.kind === 'nullable';
+        body.inner = { ...union, variants: [wrapped ? { kind: 'nullable', inner: body.inner } : body.inner] };
       }
     }
   }

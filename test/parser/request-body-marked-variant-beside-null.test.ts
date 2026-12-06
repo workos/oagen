@@ -382,6 +382,16 @@ describe.each(VERSIONS)('#g05: one variant that is a pointer deeper into a compo
         }
       });
 
+      it('a pointer under a nullable wrapper of its own, or under an allOf: the IR is the IR without null, with a wrapper', async () => {
+        const variants: Schema[] = [union(keyword, pointer('pet'), NULL), { allOf: [pointer('pet')] }];
+        for (const variant of variants) {
+          const withNull = await parse(petsDoc(openapi, at, union(keyword, variant, NULL), holder));
+          const without = await parse(petsDoc(openapi, at, union(keyword, variant), holder));
+          expect(show(entryOf(without.spec, at))).toMatch(/^\(HolderPet( \| null)?\)$/);
+          expect(withNull.spec).toEqual(withNullableBody(without.spec, at));
+        }
+      });
+
       it('a pointer beside a discriminator keyword: the wrapper is typed as before', async () => {
         // A mapping entry of such a union is settled with the union, which the parser does not build here.
         const schema = { ...union(keyword, pointer('pet'), NULL), discriminator: { propertyName: 'a' } };
