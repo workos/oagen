@@ -46,11 +46,12 @@ export const PUBLIC_CLIENT_EXTENSION = 'x-public-client';
 export const PUBLIC_CLIENT_COPY_SUFFIX = 'PublicClient';
 
 /**
- * The suffix of the stripped copy of a model, when the same run made the
- * narrowed copy of that model: `<Name>PublicClientAllVariants`. For a union
- * component, the copy has every variant of the component, without the
- * omitted fields. For each other model, the copy refers to the component
- * with every variant.
+ * The suffix of the stripped copy of a model, when the models hold the
+ * narrowed copy of that model: `<Name>PublicClientAllVariants`. This run
+ * made that narrowed copy, or an earlier run made it (`narrowedCopiesIn`).
+ * For a union component, the copy has every variant of the component,
+ * without the omitted fields. For each other model, the copy refers to the
+ * component with every variant.
  *
  * Example: `Grant` is `oneOf: [PasswordGrant, CodeGrant]`, and only
  * `CodeGrant` carries the mark. `POST /token` carries the mark itself and
@@ -82,9 +83,13 @@ export interface PublicClientOptions {
    * them from the client configuration or sends them. A model a response
    * also uses is copied first, so the response keeps its fields. The copy is
    * named `<Name>PublicClient` (see `PUBLIC_CLIENT_COPY_SUFFIX`). It is named
-   * `<Name>PublicClientAllVariants` when the run also made the copy of the
-   * model that the narrowed bodies read (see
+   * `<Name>PublicClientAllVariants` when the models also hold the copy of
+   * the model that the narrowed bodies read (see
    * `PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX`).
+   *
+   * A run over a narrowed surface can have more names than the run that
+   * made the surface. The result is then the result of one run with the
+   * names of the two runs.
    */
   omitFields?: string[];
 }
@@ -186,7 +191,7 @@ export interface PublicClientSurface {
  * `omitFields` names the request-body fields a public client never sends.
  * A body model that loses a field and that a response also uses is copied,
  * and the bodies refer to the copy. The copy is named `<Name>PublicClient`
- * too, with one exception: when the run made a narrowed copy of the same
+ * too, with one exception: when the models hold a narrowed copy of the same
  * model, the narrowed copy keeps that name, and the copy of the model as
  * written is named `<Name>PublicClientAllVariants`.
  * Each name comes from the name of the model and from the kinds of copy
@@ -202,6 +207,27 @@ export interface PublicClientSurface {
  *
  * The result is stable: narrowing a narrowed surface again, with the same
  * options, changes nothing.
+ *
+ * `spec` can be a surface that an earlier run narrowed, and this run can
+ * have more names in `omitFields` than that run. The result is then the
+ * result of one run with the names of the two runs. For example,
+ * `narrow(narrow(spec, {}), { omitFields })` is
+ * `narrow(spec, { omitFields })`: the same models in the same order, the
+ * same bodies and the same hints. For that, pass 3 reads the narrowed
+ * copies from the models (`narrowedCopiesIn`), not from what pass 2 of this
+ * run did. Thus a copy `<Name>PublicClient` that an earlier run made is not
+ * a name that stops the run: the copy of `<Name>` without the omitted
+ * fields gets the second name, and the two lose the omitted fields as in
+ * one run. A model of the document with that name and with other content
+ * stops the run, as before.
+ *
+ * One property does not follow that rule. A run without a name in
+ * `omitFields` can move a query parameter of that name back to
+ * `queryParams` (`releaseBodyOwnedQueryParams`). A later run cannot tell
+ * that parameter from a query parameter that no body owns, so the
+ * parameter stays in `queryParams`. To keep such a parameter out of the
+ * URL, give each name of `omitFields` to the run that narrows the full
+ * spec.
  */
 export function toPublicClientSurface(
   spec: ApiSpec,
@@ -258,14 +284,11 @@ export function toPublicClientSurface(
       return { kept: k, op, view: views.viewOf(op) };
     }),
   }));
-  let models = views.apply(
-    spec.models,
-    namesReadAsWritten(
-      keptByService.flatMap(({ kept }) => kept),
-      modelsByName,
-    ),
-    copyNames,
+  const readAsWritten = namesReadAsWritten(
+    keptByService.flatMap(({ kept }) => kept),
+    modelsByName,
   );
+  let models = views.apply(spec.models, readAsWritten, copyNames);
 
   // Each narrowed body now refers to the models as its view reads them, and
   // a `split` wrapper targets the variant that the body has. The parser
@@ -277,6 +300,8 @@ export function toPublicClientSurface(
   // narrowed bodies read it.
   const narrowedModels = new Map(models.map((m) => [m.name, m]));
   const groupChanges: GroupChanges = new Map();
+  // Each entry of each body kept through its variants, as the surface has it.
+  const narrowedEntries: TypeRef[] = [];
   let services: Service[] = bodiesByService.map(({ service, operations }) => ({
     ...service,
     operations: operations.map(({ kept, op, view }) => {
@@ -285,6 +310,7 @@ export function toPublicClientSurface(
       const hint = nextHints?.[key];
       if (nextHints && hint) nextHints[key] = renameSplitTargets(hint, view.renames);
       const body = renameBodyRefs(op, (ref) => renameEntryRef(renameRef(ref, view.renames, true), view.sentAsWritten));
+      narrowedEntries.push(...bodyTypeRefsOf(body));
       return narrowBodyReaders(kept.op, body, modelsByName, narrowedModels, view.renames, groupChanges, omit);
     }),
   }));
@@ -293,7 +319,9 @@ export function toPublicClientSurface(
   // Pass 3: the fields a public client never sends. A body model that a
   // response also uses is copied and the copy is stripped. Pass 2 and this
   // pass can each need a copy of one union component, so they ask one
-  // `CopyNames` for the names.
+  // `CopyNames` for the names. This pass reads the narrowed copies from the
+  // models (`narrowedCopiesIn`): those that pass 2 made, and those that an
+  // earlier run made when `spec` is a narrowed surface.
   if (omit.size > 0) {
     const current = new Map(models.map((m) => [m.name, m]));
     // Each body model, and whether a body names it as a variant in some place.
@@ -312,7 +340,7 @@ export function toPublicClientSurface(
         omit,
         responseReachableNames(services, models),
         copyNames,
-        views.copies,
+        narrowedCopiesIn(models, narrowedEntries, readAsWritten, publicModels),
       );
       models = stripped.models;
       if (stripped.renames.size > 0) {
@@ -466,8 +494,9 @@ function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
  *   for example.
  * - The stripped copy of a model loses the omitted fields only, so a union
  *   component keeps every variant. It is `<Name>PublicClient` too. It is
- *   `<Name>PublicClientAllVariants` when pass 2 made a narrowed copy of the
- *   same model.
+ *   `<Name>PublicClientAllVariants` when the models hold a narrowed copy of
+ *   the same model (`narrowedCopiesIn`): pass 2 of this run made that copy,
+ *   or an earlier run made it.
  *
  * Thus the second name is used only when the surface needs the two copies.
  * A body of the surface reaches each narrowed copy: pass 2 makes a copy
@@ -483,7 +512,9 @@ function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
  * a model or an enum (`documentTypeNames`). Each copy name of the two
  * passes goes through that one check (`refuseDocumentName`), and the
  * message names the kind of the type that has the name. A copy that this
- * run made is not a type of the document.
+ * run made is not a type of the document. The narrowed copy that an
+ * earlier run made has the first name of its model, so the stripped copy
+ * of that model gets the second name, and the run does not stop.
  *
  * Two models of the result never have the same name. The two suffixes end
  * differently, so only the two copies of one component can get one name,
@@ -492,9 +523,6 @@ function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
  * either: the run leaves the enums of the document as they are.
  */
 class CopyNames {
-  /** The models of which this run made a narrowed copy. A body of the surface reaches each of those copies. */
-  private readonly narrowed = new Set<string>();
-
   /** `documentTypes` holds the type names of the input (`documentTypeNames`), before the run adds a copy. */
   constructor(private readonly documentTypes: ReadonlyMap<string, DocumentTypeKind>) {}
 
@@ -514,13 +542,16 @@ class CopyNames {
         ? `${name} is sent with its public variants only by one operation and read with every variant by another reader,`
         : `${name} reaches a component that one operation sends with its public variants only, and another reader reads ${name} as written,`,
     );
-    this.narrowed.add(name);
     return copy;
   }
 
-  /** The name of the copy of model `name` that loses the omitted fields only. */
-  strippedCopyOf(name: string): string {
-    const suffix = this.narrowed.has(name) ? PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX : PUBLIC_CLIENT_COPY_SUFFIX;
+  /**
+   * The name of the copy of model `name` that loses the omitted fields
+   * only. `narrowed` says that the models hold the narrowed copy of `name`
+   * (`narrowedCopiesIn`): that copy has the first name.
+   */
+  strippedCopyOf(name: string, narrowed: boolean): string {
+    const suffix = narrowed ? PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX : PUBLIC_CLIENT_COPY_SUFFIX;
     const copy = `${name}${suffix}`;
     this.refuseDocumentName(copy, `${name} is both request and response surface`);
     return copy;
@@ -592,12 +623,13 @@ const LOSES_NO_VARIANT = 'loses no variant';
 const NO_RENAMES: ReadonlyMap<string, string> = new Map();
 
 /**
- * The copies that pass 2 made, as pass 3 (`omitFields`) reads them. A run
- * that follows no deeper reference has one model in each place where a
- * narrowed body now reads a copy, and pass 3 strips that one model for each
- * body that reaches it. The two maps let pass 3 keep that
- * (`stripOmittedFields`), so that no body gets an omitted field back
- * because pass 2 made a copy.
+ * The narrowed copies that the models hold, as pass 3 (`omitFields`) reads
+ * them: the copies of pass 2, from this run or from an earlier run
+ * (`narrowedCopiesIn`). A run that follows no deeper reference has one
+ * model in each place where a narrowed body now reads a copy, and pass 3
+ * strips that one model for each body that reaches it. The two maps let
+ * pass 3 keep that (`stripOmittedFields`), so that no body gets an omitted
+ * field back because pass 2 made a copy.
  */
 interface NarrowedCopies {
   /**
@@ -675,12 +707,6 @@ interface NarrowedCopies {
 class BodyViews {
   private readonly views = new Map<string, BodyView>();
   private readonly narrowedForms = new Map<string, Model>();
-  private readonly made: NarrowedCopies = { paired: new Map(), entryCopies: new Map() };
-
-  /** The copies that `apply` made, as pass 3 reads them (`NarrowedCopies`). */
-  get copies(): NarrowedCopies {
-    return this.made;
-  }
 
   constructor(
     private readonly byName: ReadonlyMap<string, Model>,
@@ -783,10 +809,6 @@ class BodyViews {
     for (const view of views) {
       view.renames = copiesIn(view, result.renames, true);
       view.sentAsWritten = copiesIn(view, result.renames, false);
-    }
-    for (const [name, copy] of result.renames) {
-      if (isSent(name) && readAsWritten.has(name)) this.made.entryCopies.set(copy, name);
-      else this.made.paired.set(name, copy);
     }
     return result.models;
   }
@@ -1695,9 +1717,14 @@ function responseReachableNames(services: Service[], models: Model[]): Set<strin
  * marked variants only, and a model that reaches such a component refers to
  * that narrowed form. Such a body reads each other model as written, and
  * `BodyViews.apply` adds those models to the readers as written.
+ *
+ * The set holds models of `modelsByName` only. A reference to a model that
+ * the document does not have reads no model. So the name of such a
+ * reference does not make a copy of the run a model that a reader reads as
+ * written (`narrowedCopiesIn`).
  */
 function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: ReadonlyMap<string, Model>): Set<string> {
-  return reachableModelNames(
+  const names = reachableModelNames(
     modelNamesIn(
       kept.flatMap(({ op, variantNames }) =>
         variantNames === undefined ? [...nonBodyTypeRefsOf(op), ...bodyTypeRefsOf(op)] : nonBodyTypeRefsOf(op),
@@ -1705,6 +1732,7 @@ function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: Readon
     ),
     (name) => modelsByName.get(name),
   );
+  return new Set([...names].filter((name) => modelsByName.has(name)));
 }
 
 // ---------------------------------------------------------------------------
@@ -1712,12 +1740,114 @@ function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: Readon
 // ---------------------------------------------------------------------------
 
 /**
+ * The narrowed copies that `models` hold (`NarrowedCopies`), read from the
+ * models themselves. `models` are the models after pass 2. Pass 3 asks this
+ * function in each run. Thus it reads a copy that an earlier run made as it
+ * reads a copy that pass 2 of this run made.
+ *
+ * A model named `<Name>PublicClient` is the narrowed copy of the model
+ * `<Name>` when these three statements are true:
+ *
+ * - Only bodies kept through their variants read it. One of those bodies
+ *   reaches it (`narrowedEntries` holds the entries of those bodies), and
+ *   no reader as written reads it (`readAsWritten`).
+ * - It has the content of `<Name>`, with every variant or with the marked
+ *   variants only (`narrowNamedUnion`).
+ * - Each of its references names the model that `<Name>` names in that
+ *   place, a copy suffix aside (`writtenNames`).
+ *
+ * That is the model that pass 2 makes for that name (`BodyViews.apply`). A
+ * model of the document with that name and with other content is not a
+ * copy, and `CopyNames` stops the run when a copy needs its name.
+ *
+ * Example: a run without `omitFields` gives `Grant` and
+ * `GrantPublicClient = CodeGrant`. A second run, with `omitFields`, reads
+ * the result of the first run. It finds `GrantPublicClient` here. So the
+ * copy of `Grant` without the omitted fields is
+ * `GrantPublicClientAllVariants`, as in one run with that option.
+ */
+function narrowedCopiesIn(
+  models: readonly Model[],
+  narrowedEntries: readonly TypeRef[],
+  readAsWritten: ReadonlySet<string>,
+  publicModels: Set<string>,
+): NarrowedCopies {
+  const copies: NarrowedCopies = { paired: new Map(), entryCopies: new Map() };
+  const byName = new Map(models.map((m) => [m.name, m]));
+  // Each model with the name of a copy, beside the model that has that name without the suffix.
+  const candidates = models.flatMap((copy): [Model, Model][] => {
+    if (!copy.name.endsWith(PUBLIC_CLIENT_COPY_SUFFIX) || readAsWritten.has(copy.name)) return [];
+    const model = byName.get(copy.name.slice(0, -PUBLIC_CLIENT_COPY_SUFFIX.length));
+    return model ? [[copy, model]] : [];
+  });
+  if (candidates.length === 0) return copies;
+
+  const reached = reachableModelNames(modelNamesIn(narrowedEntries), (name) => byName.get(name));
+  const sent = new Set(modelNamesOf(narrowedEntries));
+  const written = writtenNames(byName);
+  const contentOf = (model: Model): Model => renameModelRefs({ ...model, name: '' }, written, true);
+  for (const [copy, model] of candidates) {
+    if (!reached.has(copy.name)) continue;
+    const forms = model.variants ? [narrowNamedUnion(model, publicModels), model] : [model];
+    if (!forms.some((form) => sameContent(contentOf(form), contentOf(copy)))) continue;
+    // The two kinds of `BodyViews.apply`: the copy of a component that a
+    // body sends beside a reader as written, and each other copy.
+    const sentComponent = (model.variants?.length ?? 0) > 0 && sent.has(copy.name);
+    if (sentComponent && readAsWritten.has(model.name)) copies.entryCopies.set(copy.name, model.name);
+    else copies.paired.set(model.name, copy.name);
+  }
+  return copies;
+}
+
+/**
+ * Each model name that is the name of a copy, with the name of the model
+ * that the copy was made from: the name without its copy suffixes
+ * (`PUBLIC_CLIENT_COPY_SUFFIX`, `PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX`),
+ * while `byName` has a model of the shorter name. For example,
+ * `DogPublicClient` and `DogPublicClientAllVariants` give `Dog` when the
+ * models hold `Dog`. Two references name the same model, the copies aside,
+ * when the two names give one name here.
+ */
+function writtenNames(byName: ReadonlyMap<string, Model>): Map<string, string> {
+  const suffixes = [PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX, PUBLIC_CLIENT_COPY_SUFFIX];
+  const written = new Map<string, string>();
+  for (const name of byName.keys()) {
+    let origin = name;
+    for (;;) {
+      const at = origin;
+      const suffix = suffixes.find((s) => at.endsWith(s) && byName.has(at.slice(0, -s.length)));
+      if (suffix === undefined) break;
+      origin = at.slice(0, -suffix.length);
+    }
+    if (origin !== name) written.set(name, origin);
+  }
+  return written;
+}
+
+/**
+ * Whether two values of the IR have the same content. The order of the
+ * keys of an object does not count, and a key with the value `undefined`
+ * is the same as no key.
+ */
+function sameContent(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, index) => sameContent(item, b[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].every((key) => sameContent(left[key], right[key]));
+}
+
+/**
  * Remove the omitted fields from the request-body models and from the bases
  * they extend. A model that is also response surface is copied and the copy
  * is stripped instead; `renames` says which, and gives the name of the copy.
  *
  * The copy is named `<Name>PublicClient`. Pass 2 gives that name to the
- * narrowed copy of a model. When pass 2 made that narrowed copy and the
+ * narrowed copy of a model. When the models hold that narrowed copy and the
  * model as written must be copied here too, the copy made here is named
  * `<Name>PublicClientAllVariants` (`CopyNames.strippedCopyOf`). No response
  * uses the narrowed copy, so it loses its fields in place and keeps its
@@ -1729,7 +1859,7 @@ function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: Readon
  * is copied or changed in place by the step that pass 2 uses too
  * (`withNewForms`).
  *
- * `copies` holds the copies that pass 2 made (`NarrowedCopies`). A run
+ * `copies` holds the narrowed copies of `models` (`narrowedCopiesIn`). A run
  * that follows no deeper reference has one model where pass 2 now has the
  * model and its narrowed copy, and a body that names that model strips it
  * for each body that reaches it. The two forms keep that. When no reader
@@ -1800,12 +1930,13 @@ function stripOmittedFields(
   // A shared model stays as it was for the responses, and its copy follows
   // it. No model of `models` has the name of a copy made here: `CopyNames`
   // stops the run when a model of the document has it, and gives the
-  // second name when pass 2 made a narrowed copy of the same model.
+  // second name when the models hold a narrowed copy of the same model.
+  const narrowed = new Set([...copies.paired.keys(), ...copies.entryCopies.values()]);
   return withNewForms(
     models,
     needs,
     responseReachable,
-    (name) => copyNames.strippedCopyOf(name),
+    (name) => copyNames.strippedCopyOf(name, narrowed.has(name)),
     (model, renames) => {
       const stripped = model.fields.filter((f) => !omit.has(f.name));
       return renameModelRefs({ ...model, fields: stripped }, renames, false);
