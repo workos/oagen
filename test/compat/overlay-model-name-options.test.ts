@@ -14,11 +14,9 @@ import { defaultSdkBehavior } from '../../src/ir/sdk-behavior.js';
 // surface (`GrantPublicClient`) and the model that it copies (`Grant`) match
 // the same SDK type.
 //
-// `reservedNames`: an exact name match is reserved for each model of the
-// spec, so that a model with the same fields cannot take it. A model that
-// the spec leaves out cannot reserve its name. The overlay of a
-// public-client run reads no model of a confidential operation, and the
-// option keeps the SDK types of those models from the models of the run.
+// `written`: a public-client run does not write a model of a confidential
+// operation. Such a model gets no entry. It still takes part in the match,
+// so that it keeps its SDK type from a model of the run with the same fields.
 //
 // `omittedFields`: a public-client run removes fields from request bodies
 // (`publicClientOmitFields`). An SDK type without such a field is the type of
@@ -358,84 +356,113 @@ describe('buildOverlayLookup — distinctModelNames', () => {
   });
 });
 
-describe('buildOverlayLookup — reservedNames', () => {
-  // The SDK has `AdminUser` for a model that the spec leaves out. The model
-  // `User` of the spec has the same fields, and the SDK has no type `User`.
-  const userModels = { User: ['id', 'email', 'name'], Token: ['access_token', 'token_type'] };
-  const adminSdk = { AdminUser: ['id', 'email', 'name'], Token: ['access_token', 'token_type'] };
-  const reservedNames = new Set(['AdminUser']);
+describe('buildOverlayLookup — written', () => {
+  // The run writes `User` and `Token`, and it does not write `AdminUser`.
+  // `AdminUser` and `User` have the same fields.
+  const models = {
+    AdminUser: ['id', 'email', 'name'],
+    User: ['id', 'email', 'name'],
+    Token: ['access_token', 'token_type'],
+  };
+  const writtenOf = (spec: ApiSpec, names: string[]) => ({
+    models: spec.models.filter((m) => names.includes(m.name)),
+    enums: spec.enums,
+  });
+  /** The entries of the models that the run writes, from a build with no option. */
+  const plain = (surface: ApiSurface, spec: ApiSpec, names: string[], manifest?: ManifestEntry[]) =>
+    Object.fromEntries(
+      [...buildOverlayLookup(surface, manifest, spec).modelNameByIR].filter(([name]) => names.includes(name)),
+    );
 
-  it('without the option, gives a model the SDK type of a model that the spec leaves out', () => {
-    const spec = specOf([], userModels);
-    const { surface } = surfaceOf([], adminSdk);
+  it('gives an entry to the models that the run writes, and to no other', () => {
+    const spec = specOf([], models);
+    const { surface } = surfaceOf([], { AdminUser: models.AdminUser, User: models.User, Token: models.Token });
     expect(entries(buildOverlayLookup(surface, undefined, spec).modelNameByIR)).toEqual({
+      AdminUser: 'AdminUser',
       Token: 'Token',
-      User: 'AdminUser',
+      User: 'User',
     });
-  });
-
-  it('gives no model a reserved name by its fields', () => {
-    const spec = specOf([], userModels);
-    const { surface } = surfaceOf([], adminSdk);
-    const lookup = buildOverlayLookup(surface, undefined, spec, undefined, { reservedNames });
-    expect(entries(lookup.modelNameByIR)).toEqual({ Token: 'Token' });
-    // The file of the SDK type stays below its own name only.
+    const lookup = buildOverlayLookup(surface, undefined, spec, undefined, {
+      written: writtenOf(spec, ['User', 'Token']),
+    });
+    expect(entries(lookup.modelNameByIR)).toEqual({ Token: 'Token', User: 'User' });
+    // The SDK type keeps its own file, and the model that the run does not write has no other.
     expect(lookup.fileBySymbol.get('AdminUser')).toBe('src/AdminUser.ts');
+  });
+
+  // Each row: the SDK has one type that the model `AdminUser` takes in the
+  // full match. The run does not write `AdminUser`. `User` has the same
+  // fields, and it must not get that type.
+  it.each([
+    { how: 'by its name', type: 'AdminUser' },
+    { how: 'by a derived name', type: 'AdminUserResponse' },
+    { how: 'by its fields', type: 'AdminUserInfo' },
+  ])('keeps the SDK type that a model outside the run takes $how from a model of the run', ({ type }) => {
+    const spec = specOf([], models);
+    const { surface } = surfaceOf([], { [type]: ['id', 'email', 'name'], Token: models.Token });
+    const written = writtenOf(spec, ['User', 'Token']);
+    expect(buildOverlayLookup(surface, undefined, spec).modelNameByIR.get('AdminUser')).toBe(type);
+    // When only the models of the run take part in the match, `User` takes the type.
+    const alone = buildOverlayLookup(surface, undefined, { ...spec, models: written.models });
+    expect(alone.modelNameByIR.get('User')).toBe(type);
+
+    const lookup = buildOverlayLookup(surface, undefined, spec, undefined, { written });
+    expect(entries(lookup.modelNameByIR)).toEqual({ Token: 'Token' });
     expect(lookup.fileBySymbol.has('User')).toBe(false);
+    expect(lookup.fileBySymbol.get(type)).toBe(`src/${type}.ts`);
   });
 
-  it('gives the entry that the model has when the spec holds the owner of the name', () => {
-    // With `AdminUser` in the spec, the exact name match gives the type to
-    // `AdminUser`, and `User` gets no entry. The option gives `User` the same.
-    const withOwner = specOf([], { AdminUser: ['id', 'email', 'name'], ...userModels });
-    const { surface } = surfaceOf([], adminSdk);
-    const full = buildOverlayLookup(surface, undefined, withOwner).modelNameByIR;
-    expect(entries(full)).toEqual({ AdminUser: 'AdminUser', Token: 'Token' });
-    const reserved = buildOverlayLookup(surface, undefined, specOf([], userModels), undefined, { reservedNames });
-    for (const name of Object.keys(userModels)) expect(reserved.modelNameByIR.get(name)).toBe(full.get(name));
-    // And with the two models in the other order.
-    const reversed = specOf([], { ...userModels, AdminUser: ['id', 'email', 'name'] });
-    expect(entries(buildOverlayLookup(surface, undefined, reversed).modelNameByIR)).toEqual(entries(full));
-  });
-
-  it('gives no model a reserved name by a derived name', () => {
-    // `PetResponse` is a derived name of `Pet`, and it is the name of a model that the spec leaves out.
-    const spec = specOf([], { Pet: ['id', 'name'] });
-    const { surface } = surfaceOf([], { PetResponse: ['id', 'name'] });
-    expect(entries(buildOverlayLookup(surface, undefined, spec).modelNameByIR)).toEqual({ Pet: 'PetResponse' });
-    const lookup = buildOverlayLookup(surface, undefined, spec, undefined, { reservedNames: new Set(['PetResponse']) });
-    expect(entries(lookup.modelNameByIR)).toEqual({});
-  });
-
-  it('takes the next SDK type that fits when the best one is reserved', () => {
-    const spec = specOf([], { User: ['id', 'email', 'name'] });
-    const { surface } = surfaceOf([], { AdminUser: ['id', 'email', 'name'], Member: ['id', 'email', 'name'] });
-    expect(entries(buildOverlayLookup(surface, undefined, spec).modelNameByIR)).toEqual({ User: 'AdminUser' });
-    const lookup = buildOverlayLookup(surface, undefined, spec, undefined, { reservedNames });
-    expect(entries(lookup.modelNameByIR)).toEqual({ User: 'Member' });
-  });
-
-  it('still gives a reserved name by an operation match, as it gives each other SDK type', () => {
-    // The method of the SDK returns `AdminUser` for the operation that returns `User`.
+  it('gives each model of the run the entry that it has with no option', () => {
+    // The rule as one statement, for each row above and for an operation match.
     const ops: Op[] = [{ method: 'get', path: '/me', response: model('User') }];
-    const spec = specOf(ops, userModels);
-    const { surface, manifest } = surfaceOf([{ returns: 'AdminUser' }], adminSdk);
-    const before = buildOverlayLookup(surface, manifest(ops), spec);
-    expect(entries(before.modelNameByIR)).toEqual({ Token: 'Token', User: 'AdminUser' });
-    const lookup = buildOverlayLookup(surface, manifest(ops), spec, undefined, { reservedNames });
-    expect([...lookup.modelNameByIR]).toEqual([...before.modelNameByIR]);
+    const rows: { spec: ApiSpec; sdk: ReturnType<typeof surfaceOf>; ops: Op[] }[] = [
+      { spec: specOf([], models), sdk: surfaceOf([], { AdminUser: models.AdminUser }), ops: [] },
+      { spec: specOf([], models), sdk: surfaceOf([], { AdminUserResponse: models.AdminUser }), ops: [] },
+      {
+        spec: specOf([], models),
+        sdk: surfaceOf([], { AdminUserInfo: models.AdminUser, Member: models.User }),
+        ops: [],
+      },
+      // The models in the other order: `User` is the first model that fits the type.
+      {
+        spec: specOf([], Object.fromEntries(Object.entries(models).reverse())),
+        sdk: surfaceOf([], { AdminUserInfo: models.AdminUser }),
+        ops: [],
+      },
+      // The method of the SDK returns `AdminUser` for the operation that returns `User`.
+      { spec: specOf(ops, models), sdk: surfaceOf([{ returns: 'AdminUser' }], { AdminUser: models.AdminUser }), ops },
+    ];
+    for (const { spec, sdk, ops: rowOps } of rows) {
+      const names = ['User', 'Token'];
+      const manifest = rowOps.length > 0 ? sdk.manifest(rowOps) : undefined;
+      const lookup = buildOverlayLookup(sdk.surface, manifest, spec, undefined, { written: writtenOf(spec, names) });
+      expect(entries(lookup.modelNameByIR)).toEqual(plain(sdk.surface, spec, names, manifest));
+    }
   });
 
-  it('changes nothing when no SDK type has a reserved name', () => {
-    const spec = specOf([], userModels);
-    const { surface } = surfaceOf([], adminSdk);
+  it('reads the types that the run writes for distinctModelNames', () => {
+    // An operation gives `User` the SDK type `AdminUser`. `AdminUser` is a
+    // model of the spec. When the run writes it, the name is taken. When the
+    // run does not write it, no type of the run has that name.
+    const ops: Op[] = [{ method: 'get', path: '/me', response: model('User') }];
+    const spec = specOf(ops, { AdminUser: ['id'], User: ['id', 'email', 'name'] });
+    const { surface, manifest } = surfaceOf([{ returns: 'AdminUser' }], { AdminUser: ['id'] });
+    const whole = buildOverlayLookup(surface, manifest(ops), spec, undefined, { distinctModelNames: true });
+    expect(entries(whole.modelNameByIR)).toEqual({ AdminUser: 'AdminUser' });
+    const lookup = buildOverlayLookup(surface, manifest(ops), spec, undefined, {
+      distinctModelNames: true,
+      written: writtenOf(spec, ['User']),
+    });
+    expect(entries(lookup.modelNameByIR)).toEqual({ User: 'AdminUser' });
+  });
+
+  it('changes nothing when the run writes each model of the spec', () => {
+    const spec = specOf([], models);
+    const { surface } = surfaceOf([], { AdminUserInfo: models.AdminUser, Token: models.Token });
     const before = buildOverlayLookup(surface, undefined, spec);
-    // The SDK has no type `Owner` and no type `User`.
-    for (const names of [new Set<string>(), new Set(['Owner', 'User'])]) {
-      const lookup = buildOverlayLookup(surface, undefined, spec, undefined, { reservedNames: names });
-      expect([...lookup.modelNameByIR]).toEqual([...before.modelNameByIR]);
-      expect([...lookup.fileBySymbol]).toEqual([...before.fileBySymbol]);
-    }
+    const lookup = buildOverlayLookup(surface, undefined, spec, undefined, { written: spec });
+    expect([...lookup.modelNameByIR]).toEqual([...before.modelNameByIR]);
+    expect([...lookup.fileBySymbol]).toEqual([...before.fileBySymbol]);
   });
 });
 

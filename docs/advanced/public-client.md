@@ -351,7 +351,7 @@ export default {
 
 ## The names of an existing SDK
 
-`oagen generate --public-client --api-surface <surface>` keeps the names of an existing SDK. The compat overlay maps each model of the run to a type of that SDK, and an emitter writes the model below the name of that type. The overlay reads the models that the public-client SDK holds: the models of step 2 in [What the run does](#what-the-run-does).
+`oagen generate --public-client --api-surface <surface>` keeps the names of an existing SDK. The compat overlay maps each model of the run to a type of that SDK, and an emitter writes the model below the name of that type. The overlay reads the surface, and it holds a name for the models that the public-client SDK holds: the models of step 2 in [What the run does](#what-the-run-does).
 
 Take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies), with `publicClientOmitFields: ["client_secret"]`. The existing public-client SDK has its own names for three types:
 
@@ -371,7 +371,7 @@ Three rules follow from the spec that the overlay reads:
 
 - A copy is a model of the run, so the overlay can give it a name. The model that a copy replaces in a body keeps its own name: `Grant` is `Grant`, and not the type of the body of `POST /token`.
 - A request body that lost a field of `publicClientOmitFields` is matched by the fields that it keeps.
-- A model that only a confidential operation reaches is not a model of the run. It gets no name, and it cannot take the name that a model of the run needs. Its own type of the baseline stays with it: the surface of the full SDK holds `AdminSession`, and a model of the run with the same fields (`Session`) does not get the name `AdminSession`.
+- A model that only a confidential operation reaches is not a model of the run, and it gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its own type of the baseline stays with it: the surface of the full SDK holds `AdminSession`, and a model of the run with the same fields (`Session`) does not get the name `AdminSession`. A model that the document and the surface hold unchanged gets the name that the full document gives it.
 
 ### One name for one model
 
@@ -394,8 +394,9 @@ The overlay does not find a type for each model:
 
 - A model with fewer than two fields has no match on its name or on its fields, and a union copy has no field. The overlay finds its type only as the body or the response of an operation. Without a manifest, the overlay has no operation to read, so such a copy keeps its own name.
 - The overlay reads the body that `Operation.requestBody` holds. The copy of a second media type (`FormGrantPublicClient`) is not that body.
+- The match on the fields gives a type to the first model of the document that fits it. A model that the SDK does not hold can thus take a type that a model of the SDK also fits.
 
-A full run has the same two limits.
+A full run has the same three limits.
 
 ## What the run does
 

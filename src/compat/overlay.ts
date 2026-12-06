@@ -13,8 +13,8 @@ export interface OverlayOptions {
   strictModelMatch?: boolean;
   /** Give each model of the spec a name of its own. See `buildOverlayLookup`. */
   distinctModelNames?: boolean;
-  /** Names of SDK types that no model of the spec gets by its name or by its fields. See `buildOverlayLookup`. */
-  reservedNames?: ReadonlySet<string>;
+  /** The models and the enums of the spec that the run writes: only those models get an entry. See `buildOverlayLookup`. */
+  written?: Pick<ApiSpec, 'models' | 'enums'>;
   /** Names of fields that a match on the fields does not give back to an SDK type. See `buildOverlayLookup`. */
   omittedFields?: readonly string[];
 }
@@ -89,13 +89,14 @@ function findClassForProperty(
  * two models. An emitter then writes two models below one name. Set the
  * option when that must not occur (see `dropSharedModelNames`).
  *
- * `options.reservedNames` holds names of SDK types that no model of `spec`
- * gets by its name or by its fields. Give it the names of the models that
- * `spec` leaves out and that have a type in the SDK. An exact name match is
- * reserved for each model of `spec`, so that a model with the same fields
- * cannot take it. A model that is not in `spec` cannot reserve its name in
- * that way, and this option does it. An operation match can still give such
- * a name, as it can give the name of each other SDK type.
+ * `options.written` holds the models and the enums of `spec` that the run
+ * writes, when it does not write each of them. Only a model of `written`
+ * gets an entry. Each other model of `spec` still takes part in the match,
+ * and an SDK type that it takes goes to no other model. Thus a model of
+ * `written` gets the entry that it gets with no option: a model that the
+ * run does not write keeps its SDK type from a model with the same name
+ * pattern or the same fields. `distinctModelNames` reads the types of
+ * `written` only.
  *
  * `options.omittedFields` holds the names of fields that a run removed from
  * some models of `spec` (the `publicClientOmitFields` of a public-client
@@ -298,8 +299,18 @@ export function buildOverlayLookup(
   // Auto-infer IR model name → SDK interface name mappings
   if (spec) {
     buildModelNameMap(surface, spec, lookup, resolvedHints, options);
-    // Before the file remap, so that a dropped entry leaves no file behind.
-    if (options?.distinctModelNames) dropSharedModelNames(lookup.modelNameByIR, spec);
+    // The two steps come before the file remap, so that a dropped entry
+    // leaves no file behind.
+    const written = options?.written;
+    if (written) {
+      // A model that the run does not write took part in the match, and
+      // thus it kept its SDK type. It gets no entry.
+      const writtenModels = new Set(written.models.map((m) => m.name));
+      for (const name of lookup.modelNameByIR.keys()) {
+        if (!writtenModels.has(name)) lookup.modelNameByIR.delete(name);
+      }
+    }
+    if (options?.distinctModelNames) dropSharedModelNames(lookup.modelNameByIR, written ?? spec);
 
     // Remap fileBySymbol so IR model names point to the SDK symbol's file
     for (const [irName, sdkName] of lookup.modelNameByIR) {
@@ -481,8 +492,7 @@ function buildModelNameMap(
   // Pre-compute SDK interface field signatures
   const sdkSignatures: { name: string; fields: Set<string>; fieldCount: number }[] = [];
   for (const [name, iface] of Object.entries(surface.interfaces)) {
-    // A reserved name is the SDK type of a model that the spec leaves out.
-    if (usedSdkNames.has(name) || options?.reservedNames?.has(name)) continue;
+    if (usedSdkNames.has(name)) continue;
     const fields = sdkInterfaceFieldSignature(iface);
     if (fields.size >= 2) {
       sdkSignatures.push({ name, fields, fieldCount: fields.size });
@@ -562,7 +572,8 @@ function buildModelNameMap(
 /**
  * Drop each entry of `modelNameByIR` that gives a model the name of a second
  * type of `spec`. After the call, each model and each enum of `spec` has a
- * name of its own: its entry, or its IR name when it has no entry.
+ * name of its own: its entry, or its IR name when it has no entry. `spec`
+ * holds the types that the run writes.
  *
  * - A type that keeps its IR name owns that name. An entry that gives the
  *   name to a second model is dropped, and that model keeps its IR name.
@@ -578,7 +589,7 @@ function buildModelNameMap(
  * Models and enums are one namespace here: an emitter can write the two
  * into one directory. No entry gets a name that it did not have.
  */
-function dropSharedModelNames(modelNameByIR: Map<string, string>, spec: ApiSpec): void {
+function dropSharedModelNames(modelNameByIR: Map<string, string>, spec: Pick<ApiSpec, 'models' | 'enums'>): void {
   const modelNames = new Set(spec.models.map((m) => m.name));
   const typeNames = [...modelNames, ...spec.enums.map((e) => e.name).filter((name) => !modelNames.has(name))];
   for (;;) {

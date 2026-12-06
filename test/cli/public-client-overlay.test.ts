@@ -1126,7 +1126,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
       });
     });
 
-    describe('with the names of an existing SDK, the SDK keeps each name that the overlay can find', () => {
+    describe('with the names of an existing SDK', () => {
       // The overlay finds a baseline type for a model in two ways: the type
       // of the body or of the response of an operation of the manifest, and
       // the name or the fields of a model with two fields or more. A baseline
@@ -1146,9 +1146,43 @@ describe('generate and verify --public-client: the overlay maps the models of th
           [true, generated.renamed],
           [false, fresh.renamed],
         ] as const) {
+          const row = `manifest: ${manifest}`;
+          // Each copy has the name of its SDK type, when the overlay can find that type.
           const held = new Set(sdk.models.map((m) => m.name));
-          for (const name of Object.keys(baseline.interfaces)) {
-            if (found(baseline, name, manifest)) expect(held, `${name}, manifest: ${manifest}`).toContain(name);
+          for (const copy of setup.copies) {
+            const sdkName = copy.replace('PublicClient', 'Options');
+            if (!baseline.interfaces[sdkName] || !found(baseline, sdkName, manifest)) continue;
+            expect(held, `${sdkName}, ${row}`).toContain(sdkName);
+          }
+        }
+      });
+    });
+
+    describe('a model that the two specs hold has the entry that the full spec gives it', () => {
+      // The one exception is the defect of before. The full spec gives the
+      // SDK type of a narrowed body to the model that a copy replaces, or it
+      // gives a baseline type with no omitted field to the model that keeps
+      // the field. Now a copy has that type.
+      it.each(runs)('$label', async (run) => {
+        const { setup, generated, fresh } = await rowOf(openapi, run);
+        const fullSpec = await parseSpec(setup.spec, { operationHints: run.operationHints });
+        for (const baseline of BASELINES) {
+          for (const [manifest, sdk] of [
+            [true, generated[baseline]],
+            [false, fresh[baseline]],
+          ] as const) {
+            const before = buildOverlayLookup(
+              setup.baselines[baseline],
+              manifest ? readManifestSync(setup.dir) : undefined,
+              fullSpec,
+              nodeHints,
+            ).modelNameByIR;
+            const ofCopies = new Set(setup.copies.flatMap((copy) => entries(sdk)[copy] ?? []));
+            for (const name of sdk.client.given.filter((n) => !setup.copies.includes(n))) {
+              const entry = before.get(name);
+              if (entry !== undefined && ofCopies.has(entry)) continue;
+              expect(entries(sdk)[name], `${name}, ${baseline}, manifest: ${manifest}`).toBe(entry);
+            }
           }
         }
       });
@@ -1201,12 +1235,10 @@ describe('generate and verify --public-client: the overlay maps the models of th
         });
       });
 
-      it('gives each kind the name of its SDK type, with no manifest', async () => {
+      it('gives each copy with fields the name of its SDK type, with no manifest', async () => {
         const setup = await setUp(kinds, config);
         const baseline = setup.baselines.renamed;
-        // `AdminSession` is before `Session` in the document, and it has the
-        // three fields of `Session`. It took the name of the SDK type of
-        // `Session`, and the SDK has no file for `AdminSession`.
+        // With no manifest, the overlay has no operation to read. No copy had an entry.
         expect(await ofFullSpec(setup, baseline, false)).toEqual({
           AdminSession: 'UserSession',
           CodeGrant: 'CodeGrant',
@@ -1216,18 +1248,17 @@ describe('generate and verify --public-client: the overlay maps the models of th
           Token: 'Token',
         });
         const sdk = await generateWith(setup, baseline, { manifest: false });
+        // Each copy with fields has its entry. `AdminSession`, which the SDK
+        // does not hold, has none. Each other model has the entry of before.
         expect(entries(sdk)).toEqual({
           CodeGrant: 'CodeGrant',
           CodeGrantPublicClient: 'CodeGrantOptions',
           Health: 'Health',
           PasswordGrant: 'PasswordGrant',
           PasswordGrantPublicClient: 'PasswordGrantOptions',
-          Session: 'UserSession',
           SessionRequest: 'SessionParams',
           Token: 'Token',
         });
-        expect(files(sdk)).toContain('models/UserSession.ts');
-        expect(files(sdk)).not.toContain('models/Session.ts');
       });
 
       it('gives no entry to a model that the SDK does not hold, with the surface of the full SDK', async () => {
@@ -1276,8 +1307,8 @@ describe('generate and verify --public-client: the overlay maps the models of th
           expect(ofFull).not.toHaveProperty('Session');
 
           const sdk = await generateWith(setup, baseline, { manifest });
-          // `Session` does not take the type of `AdminSession`, although the
-          // spec of the overlay has no `AdminSession` to keep it.
+          // `Session` does not take the type of `AdminSession`: that model
+          // gets no entry, and it still takes part in the match.
           expect(entries(sdk)).not.toHaveProperty('Session');
           expect(entries(sdk)).not.toHaveProperty('AdminSession');
           expect(files(sdk)).toContain('models/Session.ts');
@@ -1485,6 +1516,30 @@ describe('generate and verify --public-client: the overlay maps the models of th
     });
 
     describe('left as it is', () => {
+      it('gives a baseline type to the first model of the document that fits it, as the full spec does', async () => {
+        // `AdminSession` is before `Session` in the document, and it has the
+        // three fields of `Session` and one more. The existing SDK names the
+        // type of `Session` `UserSession`. With no manifest, the match on the
+        // fields gives `UserSession` to `AdminSession`, which the SDK does
+        // not hold. `Session` keeps its own name, as with the full spec.
+        const setup = await setUp(doc({ markedOperation: true, lookAlike: true })(openapi), {
+          publicClientOmitFields: SECRET,
+        });
+        const baseline = setup.baselines.renamed;
+        const fullSpec = await parseSpec(setup.spec, {});
+        const before = buildOverlayLookup(baseline, undefined, fullSpec, nodeHints).modelNameByIR;
+        expect(before.get('AdminSession')).toBe('UserSession');
+        expect(before.has('Session')).toBe(false);
+
+        const sdk = await generateWith(setup, baseline, { manifest: false });
+        expect(entries(sdk)).not.toHaveProperty('Session');
+        expect(entries(sdk)).not.toHaveProperty('AdminSession');
+        expect(files(sdk)).toContain('models/Session.ts');
+        expect(files(sdk)).not.toContain('models/UserSession.ts');
+        // With the manifest, the method that returns `Session` gives the type.
+        expect(entries(await generateWith(setup, baseline))).toMatchObject({ Session: 'UserSession' });
+      });
+
       it('finds no SDK type for a copy that has no field and is the body of no operation of the manifest', async () => {
         // With no manifest, the overlay has no operation match. A union has
         // no field, so the match on the fields does not read it. A full run

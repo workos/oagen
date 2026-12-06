@@ -349,11 +349,11 @@ A write that stops comes after other writes, and the retry does not undo those. 
 
 ### The compat overlay of a public-client SDK
 
-The compat overlay gives a model the name that its type has in the existing SDK (`--api-surface`). With `--public-client`, `generate` and `verify` build it from the types of the compat scope: the models that the public-client SDK holds. One function builds the overlay of `generate`, the overlay of `verify` and the overlay of the retry, so the three read one spec.
+The compat overlay gives a model the name that its type has in the existing SDK (`--api-surface`). With `--public-client`, `generate` and `verify` build it from the surface, and it holds a name for the types of the compat scope only: the models that the public-client SDK holds. One function builds the overlay of `generate`, the overlay of `verify` and the overlay of the retry, so the three read one spec.
 
 - A copy that the narrow step made keeps the name of its type in the existing SDK. For example, the existing SDK names the body of `POST /token/exchange` `ExchangeOptions`. The run then writes the copy `GrantPublicClient` as `ExchangeOptions`.
 - A request body that lost a field of `publicClientOmitFields` is matched by the fields that it keeps.
-- A model that the SDK does not hold gets no name. Thus a model of a confidential operation cannot take the name that a model of the SDK needs. Such a model also keeps its own type of the baseline: a model of the SDK with the same fields does not take that type.
+- A model that the SDK does not hold gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its type of the baseline does not go to a model of the SDK with the same fields, and a model that the document and the surface hold unchanged gets the name that the full document gives it.
 - The model that a copy replaces in a body keeps its own name. It does not get the name of the SDK type of that body.
 - A model that keeps a field of `publicClientOmitFields`, because a response reads it, does not get by its fields a type of the baseline without that field. The copy without the field gets that type. Thus a type of the existing SDK does not get the field back.
 

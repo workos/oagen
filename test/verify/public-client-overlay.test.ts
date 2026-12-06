@@ -382,19 +382,22 @@ describe('the compat overlay of a public-client SDK (follow-up of #812)', () => 
         }
       });
 
-      it('reads overlaySpec for a public-client SDK, and gives each model a name of its own', async () => {
+      it('gives a name to the models of overlaySpec for a public-client SDK, each a name of its own', async () => {
         const { surface } = await specs(openapi);
         const overlay = buildSdkOverlay(publicSdk, manifest, surface, nodeHints, { publicClient: true });
-        const spec = overlaySpec(surface, { publicClient: true });
-        // The names of the models that the SDK does not hold.
-        const reservedNames = new Set(names(surface).filter((name) => !names(spec).includes(name)));
-        expect([...reservedNames].sort()).toEqual(['AdminSession', 'Owner']);
+        // The match reads the surface, and only the models that the SDK holds get an entry.
+        const written = overlaySpec(surface, { publicClient: true });
+        expect(
+          names(surface)
+            .filter((name) => !names(written).includes(name))
+            .sort(),
+        ).toEqual(['AdminSession', 'Owner']);
         // No `publicClientOmitFields` in the mode: no field name to guard.
         expect(mapsOf(overlay)).toEqual(
           mapsOf(
-            buildOverlayLookup(publicSdk, manifest, spec, nodeHints, {
+            buildOverlayLookup(publicSdk, manifest, surface, nodeHints, {
               distinctModelNames: true,
-              reservedNames,
+              written,
               omittedFields: [],
             }),
           ),
@@ -402,9 +405,9 @@ describe('the compat overlay of a public-client SDK (follow-up of #812)', () => 
         const mode = { publicClient: true, publicClientOmitFields: SECRET };
         expect(mapsOf(buildSdkOverlay(publicSdk, manifest, surface, nodeHints, mode))).toEqual(
           mapsOf(
-            buildOverlayLookup(publicSdk, manifest, spec, nodeHints, {
+            buildOverlayLookup(publicSdk, manifest, surface, nodeHints, {
               distinctModelNames: true,
-              reservedNames,
+              written,
               omittedFields: SECRET,
             }),
           ),
@@ -437,7 +440,8 @@ describe('the compat overlay of a public-client SDK (follow-up of #812)', () => 
           SessionRequest: 'SessionRequest',
           Token: 'Token',
         });
-        // With no manifest, a model of a confidential operation takes the SDK type of `Session`.
+        // With no manifest, no copy has an entry. `AdminSession`, a model of a
+        // confidential operation, is before `Session` and takes its SDK type.
         expect(entries(buildOverlayLookup(publicSdk, undefined, fullSpec, nodeHints))).toEqual({
           AdminSession: 'UserSession',
           CodeGrant: 'CodeGrant',
@@ -445,13 +449,16 @@ describe('the compat overlay of a public-client SDK (follow-up of #812)', () => 
           SessionRequest: 'SessionRequest',
           Token: 'Token',
         });
+        // Now each copy with fields has its entry, and `AdminSession` has
+        // none. Each model that the two specs hold has the entry of before:
+        // `AdminSession` still takes part in the match, so `Session` has no
+        // entry, as before.
         const { surface } = await specs(openapi);
         expect(entries(buildSdkOverlay(publicSdk, undefined, surface, nodeHints, { publicClient: true }))).toEqual({
           CodeGrant: 'CodeGrant',
           CodeGrantPublicClient: 'CodeGrantOptions',
           PasswordGrant: 'PasswordGrant',
           PasswordGrantPublicClient: 'PasswordGrantOptions',
-          Session: 'UserSession',
           SessionRequest: 'SessionRequest',
           Token: 'Token',
         });
@@ -479,7 +486,7 @@ describe('the compat overlay of a public-client SDK (follow-up of #812)', () => 
         );
         const spec = overlaySpec(surface, { publicClient: true });
         // Without the rule, three models get the name `Grant`.
-        expect(entries(buildOverlayLookup(fullSdk, manifest, spec, nodeHints))).toMatchObject({
+        expect(entries(buildOverlayLookup(fullSdk, manifest, surface, nodeHints))).toMatchObject({
           Grant: 'Grant',
           GrantPublicClient: 'Grant',
           GrantPublicClientAllVariants: 'Grant',
@@ -498,32 +505,35 @@ describe('the compat overlay of a public-client SDK (follow-up of #812)', () => 
         expect(overlay.fileBySymbol.has('GrantPublicClient')).toBe(false);
       });
 
-      it('does not give a model of the SDK the type of a model that the SDK does not hold', async () => {
-        // The surface of a full SDK that has one type for two models with the
-        // same fields: `AdminSession`, and no `Session`. The SDK of the run
-        // holds `Session`, and it does not hold `AdminSession`.
+      // The surface of a full SDK that has one type for two models with the
+      // same fields. That type is the type of `AdminSession`: by its name, by
+      // a derived name, or by its fields. The SDK of the run holds `Session`,
+      // and it does not hold `AdminSession`.
+      it.each([
+        { how: 'its name', type: 'AdminSession' },
+        { how: 'a derived name', type: 'AdminSessionResponse' },
+        { how: 'its fields', type: 'StaffSession' },
+      ])('does not give a model of the SDK the type that a model outside the SDK has by $how', async ({ type }) => {
         const { fullSpec, surface } = await specs(openapi);
         const { UserSession: _session, ...types } = sdkTypes;
         const fullSdk = surfaceOf(
           { Sessions: { create_session: { body: 'SessionRequest', returns: 'string' } } },
-          { ...types, AdminSession: ['id', 'user_id', 'expires_at', 'admin_note'], Owner: ['id', 'name'] },
+          { ...types, [type]: ['id', 'user_id', 'expires_at', 'admin_note'], Owner: ['id', 'name'] },
         );
         // The full spec gives the type to `AdminSession`, and `Session` gets no entry.
         const ofFullSpec = entries(buildOverlayLookup(fullSdk, undefined, fullSpec, nodeHints));
-        expect(ofFullSpec).toMatchObject({ AdminSession: 'AdminSession', Owner: 'Owner' });
+        expect(ofFullSpec).toMatchObject({ AdminSession: type, Owner: 'Owner' });
         expect(ofFullSpec).not.toHaveProperty('Session');
-        // The spec of the overlay has no `AdminSession`. With no more rule, `Session` takes its type.
-        const spec = overlaySpec(surface, { publicClient: true });
-        expect(entries(buildOverlayLookup(fullSdk, undefined, spec, nodeHints))).toMatchObject({
-          Session: 'AdminSession',
-        });
+        // When only the models of the SDK take part in the match, `Session` takes the type.
+        const written = overlaySpec(surface, { publicClient: true });
+        expect(entries(buildOverlayLookup(fullSdk, undefined, written, nodeHints))).toMatchObject({ Session: type });
 
         const overlay = entries(buildSdkOverlay(fullSdk, undefined, surface, nodeHints, { publicClient: true }));
         expect(overlay).not.toHaveProperty('Session');
         expect(overlay).not.toHaveProperty('AdminSession');
         expect(overlay).not.toHaveProperty('Owner');
         // Each model that the two specs hold has the entry that the full spec gives it.
-        for (const name of names(spec).filter((n) => names(fullSpec).includes(n))) {
+        for (const name of names(written).filter((n) => names(fullSpec).includes(n))) {
           expect(overlay[name], name).toBe(ofFullSpec[name]);
         }
       });
@@ -542,9 +552,8 @@ describe('the compat overlay of a public-client SDK (follow-up of #812)', () => 
         expect(entries(buildOverlayLookup(handSdk, undefined, fullSpec, nodeHints))).toMatchObject({
           CodeGrant: 'CodeGrantOptions',
         });
-        // The spec of the overlay gives the same entry when no rule guards the field.
-        const spec = overlaySpec(surface, { publicClient: true });
-        expect(entries(buildOverlayLookup(handSdk, undefined, spec, nodeHints))).toMatchObject({
+        // The surface gives the same entry when no rule guards the field.
+        expect(entries(buildOverlayLookup(handSdk, undefined, surface, nodeHints))).toMatchObject({
           CodeGrant: 'CodeGrantOptions',
         });
 

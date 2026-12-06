@@ -48,23 +48,23 @@ export interface SdkMode {
 }
 
 /**
- * The spec that the compat overlay of a run reads: `emittedSpec` with the
- * models and the enums that the run gives the emitter, and no other.
- * `emittedSpec` is the spec that the emitter gets (`emittedSpecOf`).
+ * The spec whose models the compat overlay of a run gives a name:
+ * `emittedSpec` with the models and the enums that the run gives the
+ * emitter, and no other. `emittedSpec` is the spec that the emitter gets
+ * (`emittedSpecOf`).
  *
- * The overlay maps each model of the spec that it reads to a name of the
- * existing SDK (`OverlayLookup.modelNameByIR`). Thus that spec must hold the
- * models that the emitter writes.
+ * The overlay maps a model to a name of the existing SDK
+ * (`OverlayLookup.modelNameByIR`), and an emitter writes the model below
+ * that name. Thus the overlay must hold the models that the emitter writes.
  *
  * For a public-client run, the result is the spec of the compat scope
  * (`compatScopeSpec`): one function gives the two, so the scope and the
- * overlay read one set of names. It holds each copy that the narrow step
+ * overlay hold one set of names. It holds each copy that the narrow step
  * made (`<Name>PublicClient`), a request body without the fields of
  * `publicClientOmitFields`, and no model that only a confidential operation
- * reaches. The full spec is wrong in each of the three cases. It has no
- * copy. It gives the name of the SDK type of a narrowed body to the model
- * as the document writes it. And a model that the SDK does not hold can
- * take the name that a model of the SDK needs.
+ * reaches. The full spec is wrong for a copy and for a narrowed body. It has
+ * no copy, and it gives the SDK type of a narrowed body to the model as the
+ * document writes it.
  *
  * Without `publicClient`, the result is `emittedSpec` itself, as before.
  */
@@ -78,8 +78,9 @@ export function overlaySpec(emittedSpec: ApiSpec, mode: SdkMode): ApiSpec {
  * `verify` call this one function, so the three cannot read different
  * specs.
  *
- * For a public-client run, the overlay reads `overlaySpec`, with three
- * rules that keep a name of the baseline with the model that it belongs to.
+ * For a public-client run, the overlay reads the surface, and it gives a
+ * name to the models of `overlaySpec` only. Three rules keep a name of the
+ * baseline with the model that it belongs to.
  *
  * Each model gets a name of its own (`distinctModelNames`). A copy and the
  * model that it copies have almost the same fields, and a baseline can hold
@@ -90,12 +91,15 @@ export function overlaySpec(emittedSpec: ApiSpec, mode: SdkMode): ApiSpec {
  * fields that the narrow step removed. With the rule, `Grant` keeps its
  * name and the copy keeps `GrantPublicClient`.
  *
- * A model that the SDK does not hold keeps its baseline type from the other
- * models (`reservedNames`). `overlaySpec` leaves out each model that only a
- * confidential operation reaches. The surface of the full SDK holds the
- * types of those models. Without the rule, a model of the SDK with the same
- * fields takes such a type: `User` gets the name `AdminUser`. With the rule
- * it gets no entry there, as it gets none from the full spec.
+ * A model that the SDK does not hold gets no entry, and it keeps its
+ * baseline type from the other models (`written`). The surface holds each
+ * model of the document, and each of them takes part in the match, as it
+ * does with the full spec. The surface of the full SDK holds a type for a
+ * model of a confidential operation: `AdminUser`, or `AdminUserResponse`.
+ * If only the models of the SDK took part, a model of the SDK with the same
+ * fields took that type: `User` got the name `AdminUserResponse`. With the
+ * rule, a model that the two specs hold unchanged has the entry that the
+ * full spec gives it.
  *
  * A model that keeps a field of `publicClientOmitFields` does not get, by
  * its fields, a baseline type without that field (`omittedFields`). Such a
@@ -116,12 +120,9 @@ export function buildSdkOverlay(
   mode: SdkMode,
 ): OverlayLookup {
   if (!mode.publicClient || !emittedSpec) return buildOverlayLookup(baseline, manifest, emittedSpec, hints);
-  const spec = overlaySpec(emittedSpec, mode);
-  const held = new Set(spec.models.map((m) => m.name));
-  const reservedNames = new Set(emittedSpec.models.filter((m) => !held.has(m.name)).map((m) => m.name));
-  return buildOverlayLookup(baseline, manifest, spec, hints, {
+  return buildOverlayLookup(baseline, manifest, emittedSpec, hints, {
     distinctModelNames: true,
-    reservedNames,
+    written: overlaySpec(emittedSpec, mode),
     omittedFields: mode.publicClientOmitFields ?? [],
   });
 }
