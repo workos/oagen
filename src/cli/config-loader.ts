@@ -105,7 +105,8 @@ export interface OagenConfig {
    * post-schemaNameTransform model names (e.g. `User`, not `UserlandUser`).
    *
    * With `--public-client`, a key can also name a copy that the run makes:
-   * `<Name>PublicClient` or `<Name>PublicClientAllVariants`. The hint places
+   * `<Name>PublicClient`, `<Name>PublicClientAllVariants` or
+   * `<Name>PublicClientFor<A>And<B>`. The hint places
    * the copy. A copy with no hint of its own is placed by the default
    * assignment: it does not take the hint of the model that it copies.
    * Without `--public-client`, the name of a copy is an unknown name. See

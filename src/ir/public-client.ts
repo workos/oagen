@@ -43,6 +43,11 @@ export const PUBLIC_CLIENT_EXTENSION = 'x-public-client';
  * One model can need the two copies in one run. The narrowed copy
  * then keeps this suffix, and the stripped copy gets
  * `PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX` (`CopyNames` gives each name).
+ *
+ * Two narrowed bodies can read one model in two forms. One form can then
+ * keep this suffix (the first form of `BodyViews`), and each further form
+ * gets a name that starts with it and says which form it is
+ * (`FURTHER_COPY_FOR`).
  */
 export const PUBLIC_CLIENT_COPY_SUFFIX = 'PublicClient';
 
@@ -68,6 +73,26 @@ export const PUBLIC_CLIENT_COPY_SUFFIX = 'PublicClient';
  *   the body of `POST /token/exchange`.
  */
 export const PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX = `${PUBLIC_CLIENT_COPY_SUFFIX}AllVariants`;
+
+/**
+ * The two words of the name of a further narrowed copy of a model:
+ * `<Name>PublicClientFor<A>And<B>`. Two operations kept through their
+ * variants can read one model in two forms, and each form needs a name.
+ * One form can be the first form (`BodyViews`): it has the name of
+ * `PUBLIC_CLIENT_COPY_SUFFIX`, or is in place. Each further form is a
+ * copy with this name. `<A>` and `<B>` are the union components that the
+ * form reads with their marked variants only, in the order of their names
+ * (`CopyNames.furtherCopyOf`).
+ *
+ * Example: `Dog` has a field `toy: Toy`. `POST /pets` sends `NewPet`, and
+ * `POST /adoptions` sends `NewPet` as JSON and `Toy` as a form. The first
+ * body reads `Dog.toy` with every variant of `Toy`, and the second one
+ * with the marked variants only. So `NewPet` has two forms: the first one
+ * is `NewPet` in place, and the second one is the copy
+ * `NewPetPublicClientForNewPetAndToy`.
+ */
+const FURTHER_COPY_FOR = 'For';
+const FURTHER_COPY_AND = 'And';
 
 /** Whether an IR node carries `x-public-client: true`. */
 export function isPublicClient(node: { extensions?: Extensions } | undefined): boolean {
@@ -182,10 +207,15 @@ export interface PublicClientSurface {
  * `DogPublicClient` with `friend: NewPetPublicClient`. A model that only
  * narrowed bodies read is changed in place.
  *
- * A model has one such copy. When two operations kept through their
- * variants need two different copies of one model, the two read the models
- * together: each of them narrows each component that one of them sends
- * (the limit of `BodyViews`).
+ * Two operations kept through their variants can need two different forms
+ * of one model: one of them sends a component that the other one reaches
+ * and does not send. Each form is then a model of its own. The form that
+ * narrows the fewest components is the form above, when each other form
+ * narrows those components too: in place, or `<Name>PublicClient`. Each
+ * further form is a copy named `<Name>PublicClientFor<A>And<B>`, where
+ * `<A>` and `<B>` are the components that the form reads with their marked
+ * variants only (`BodyViews`, `CopyNames.furtherCopyOf`). So each of the
+ * two bodies is the body that its operation has alone.
  *
  * A service with no kept operation is dropped, as are the document's
  * webhooks: a public client receives none. The models and enums are left in
@@ -294,7 +324,9 @@ export function toPublicClientSurface(
   // in the body itself (`BodyViews`). A model that a reader of the kept
   // surface reads as written (`namesReadAsWritten`) is copied: the narrowed
   // bodies refer to the copy, and that reader keeps the model as written. A
-  // model that only narrowed bodies read is changed in place.
+  // model that only narrowed bodies read is changed in place. A model that
+  // two narrowed bodies read in two forms gets one more copy for each
+  // further form.
   const copyNames = new CopyNames(documentTypeNames(spec));
   const views = new BodyViews(modelsByName, publicModels);
   const bodiesByService = keptByService.map(({ service, kept }) => ({
@@ -486,6 +518,11 @@ function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
  *   the copy of a model that a narrowed body reaches and that refers to
  *   such a component: a variant with a field of the type of the component,
  *   for example.
+ * - A further narrowed copy of a model is
+ *   `<Name>PublicClientFor<A>And<B>` (`furtherCopyOf`). The run makes it
+ *   only when the narrowed bodies read the model in two or more forms
+ *   (`BodyViews.apply`). The first form of the model, when it has one, has
+ *   the name above or is in place.
  * - The stripped copy of a model loses the omitted fields only, so a union
  *   component keeps every variant. It is `<Name>PublicClient` too. It is
  *   `<Name>PublicClientAllVariants` when the models hold a narrowed copy of
@@ -513,8 +550,12 @@ function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
  * Two models of the result never have the same name. The two suffixes end
  * differently, so only the two copies of one component can get one name,
  * and the stripped copy of a component that has a narrowed copy takes the
- * second name. A copy does not have the name of an enum of the result
- * either: the run leaves the enums of the document as they are.
+ * second name. The name of a further narrowed copy has the names of its
+ * components after the first suffix. Such a name can be the name of
+ * another copy only when a name of the document holds a word of a copy
+ * name, and the run then stops (`madeOnce`). A copy does not have the name
+ * of an enum of the result either: the run leaves the enums of the
+ * document as they are.
  */
 class CopyNames {
   /** `documentTypes` holds the type names of the input (`documentTypeNames`), before the run adds a copy. */
@@ -530,12 +571,48 @@ class CopyNames {
    */
   narrowedCopyOf(name: string, sent: boolean): string {
     const copy = `${name}${PUBLIC_CLIENT_COPY_SUFFIX}`;
-    this.refuseDocumentName(
-      copy,
-      sent
-        ? `${name} is sent with its public variants only by one operation and read with every variant by another reader,`
-        : `${name} reaches a component that one operation sends with its public variants only, and another reader reads ${name} as written,`,
-    );
+    const why = sent
+      ? `${name} is sent with its public variants only by one operation and read with every variant by another reader,`
+      : `${name} reaches a component that one operation sends with its public variants only, and another reader reads ${name} as written,`;
+    this.refuseDocumentName(copy, why);
+    return this.madeOnce(copy, why);
+  }
+
+  /**
+   * The name of a further narrowed copy of model `name`:
+   * `<Name>PublicClientFor<A>And<B>`. The narrowed bodies of the run read
+   * `name` in two or more forms, and this copy is not the first form
+   * (`BodyViews.apply`). `components` holds the union components that the
+   * form reads with their marked variants only, in the order of their
+   * names. Thus the name says which form the copy is. It comes from the
+   * names of the models only, not from the order of the document.
+   */
+  furtherCopyOf(name: string, components: readonly string[]): string {
+    const copy = `${name}${PUBLIC_CLIENT_COPY_SUFFIX}${FURTHER_COPY_FOR}${components.join(FURTHER_COPY_AND)}`;
+    const why = `${name} has a further form for the narrowed bodies, which reads ${components.join(' and ')} with the public variants only,`;
+    this.refuseDocumentName(copy, why);
+    return this.madeOnce(copy, why);
+  }
+
+  /** The name of each copy that this run made (`madeOnce`). */
+  private readonly made = new Set<string>();
+
+  /**
+   * `copy`, the name of a new copy of this run. The run stops when it made
+   * a copy of that name before: two models of the result must not have one
+   * name. `why` says which model needs the copy, and for what. Two copies
+   * get one name only when a name of the document holds a word of a copy
+   * name. For example, one further form of `Den` reads the component
+   * `CatAndDog`, and another one reads the components `Cat` and `Dog`:
+   * each of the two is `DenPublicClientForCatAndDog`.
+   */
+  private madeOnce(copy: string, why: string): string {
+    if (this.made.has(copy)) {
+      throw new Error(
+        `public-client: ${why} and would be copied as ${copy}, but another copy of this run already has that name`,
+      );
+    }
+    this.made.add(copy);
     return copy;
   }
 
@@ -547,8 +624,9 @@ class CopyNames {
   strippedCopyOf(name: string, narrowed: boolean): string {
     const suffix = narrowed ? PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX : PUBLIC_CLIENT_COPY_SUFFIX;
     const copy = `${name}${suffix}`;
-    this.refuseDocumentName(copy, `${name} is both request and response surface`);
-    return copy;
+    const why = `${name} is both request and response surface`;
+    this.refuseDocumentName(copy, why);
+    return this.madeOnce(copy, why);
   }
 
   /**
@@ -568,28 +646,25 @@ class CopyNames {
  * the models. The operations of one view send the same union components
  * with the marked variants only (`sent`).
  *
- * In a view, each component of `narrowed` has its marked variants only, at
+ * In a view, each component of `sent` has its marked variants only, at
  * each reference to it: in the body, in a field of a variant, in a base, in
- * a discriminator mapping. Each other model is as written. `narrowed` holds
- * the components of `sent`. Those are the models that the operation reads
- * when it is the only kept operation of the document: the run then narrows
- * each component of `sent` in place. `narrowed` holds more components only
- * for the limit of `BodyViews`.
+ * a discriminator mapping. Each other model is as written. Those are the
+ * models that the operation reads when it is the only kept operation of
+ * the document: the run then narrows each component of `sent` in place.
  */
 interface BodyView {
-  /** The union components that a body entry of the view refers to. */
+  /** The union components that a body entry of the view refers to. The view reads each of them with its marked variants only. */
   readonly sent: ReadonlySet<string>;
-  /** The union components that the view reads with their marked variants only: `sent`, or more (the limit of `BodyViews`). */
-  narrowed: ReadonlySet<string>;
   /** The models that the body entries of the view name, after `narrowBodies`. */
   readonly roots: Set<string>;
   /** The models that the bodies of the view reach, each read as the view reads it. */
   reached: Set<string>;
   /**
    * The models that have a narrowed form in the view, each with the key of
-   * that form: the components of `narrowed` that lose a variant and that
+   * that form: the components of `sent` that lose a variant and that
    * the model reaches in the view. Such a component reaches itself. Two
-   * views read one form of a model when the two keys are equal. A component
+   * views read one form of a model when the two keys are equal, and two
+   * forms when the keys differ (`BodyViews.apply`). A component
    * of `sent` that loses no variant, and that reaches no component that
    * does, has the key `LOSES_NO_VARIANT`.
    */
@@ -615,6 +690,36 @@ const LOSES_NO_VARIANT = 'loses no variant';
 
 /** No model has a copy. */
 const NO_RENAMES: ReadonlyMap<string, string> = new Map();
+
+/**
+ * The union components of the key of a narrowed form (`BodyView.forms`), in
+ * the order of their names. The form reads each of them with its marked
+ * variants only. The key `LOSES_NO_VARIANT` has none.
+ */
+function componentsOf(key: string): string[] {
+  return key === LOSES_NO_VARIANT ? [] : (JSON.parse(key) as string[]);
+}
+
+/**
+ * The order of the forms of one model in the result: the form with fewer
+ * components in its key comes first, and then the form whose components
+ * come first in the order of their names. Thus the order comes from the
+ * names of the models only, and two different keys never have one place.
+ */
+function compareForms(a: string, b: string): number {
+  const [x, y] = [componentsOf(a), componentsOf(b)];
+  if (x.length !== y.length) return x.length - y.length;
+  for (let i = 0; i < x.length; i++) {
+    if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Whether each component of the key `part` is a component of the key `whole`. */
+function isPartOf(part: string, whole: string): boolean {
+  const components = new Set(componentsOf(whole));
+  return componentsOf(part).every((name) => components.has(name));
+}
 
 /**
  * Gives each body kept through its variants the models that it reads when
@@ -644,8 +749,37 @@ const NO_RENAMES: ReadonlyMap<string, string> = new Map();
  *
  * With such a reader the model stays, and the narrowed form is a copy named
  * `<Name>PublicClient` (`CopyNames.narrowedCopyOf`). Without one, the
- * narrowed form takes the place of the model. Either way a model has one
- * narrowed form, and each body that reads that form shares it.
+ * narrowed form takes the place of the model. Each body that reads that
+ * form shares it.
+ *
+ * Two views can read one model in two different forms. For example,
+ * `createPet` sends `NewPet`, `adoptPet` sends `NewPet` and `Toy`, and
+ * `Dog` has a field of type `Toy`. `createPet` reads that field with every
+ * variant of `Toy`, and `adoptPet` reads it with the marked variants only:
+ * two forms of `NewPet`. The key of a form says which form it is: the
+ * components that the form reads with their marked variants only
+ * (`BodyView.forms`). A model then has one form for each key, and each
+ * form is a model of its own (`apply`):
+ *
+ * - The first form is the form of the question above: in place, or
+ *   `<Name>PublicClient`. It is the form whose components are part of the
+ *   components of each other form of the model (`isPartOf`): each other
+ *   form narrows what it narrows, and more. In the example, that is the
+ *   form of `createPet`, with the key `NewPet`.
+ * - Each further form is a copy named `<Name>PublicClientFor<A>And<B>`
+ *   (`CopyNames.furtherCopyOf`). `<A>` and `<B>` are the components of its
+ *   key. In the example, the form of `adoptPet` is
+ *   `NewPetPublicClientForNewPetAndToy`.
+ * - A model can be without a first form. For example, `Den` has a field of
+ *   each of the two components, one operation sends `NewPet`, and another
+ *   one sends `Toy`. No form of `Den` narrows a part of what the other
+ *   one narrows. Each form is then a further form
+ *   (`DenPublicClientForNewPet`, `DenPublicClientForToy`), and the model
+ *   stays as written. So the name `<Name>PublicClient` never comes from
+ *   the order of two names.
+ *
+ * Thus no view reads a model as another view narrows it. A document in
+ * which each model has one form gets no such name.
  *
  * The narrowed copy keeps the name `<Name>PublicClient` in every run. When
  * `omitFields` also needs a copy of the same model as written, that copy
@@ -658,17 +792,6 @@ const NO_RENAMES: ReadonlyMap<string, string> = new Map();
  * A second run finds no variant to remove: each component that a body of
  * the result sends has its marked variants only. So the second run changes
  * no model, and the result is stable.
- *
- * The limit: a model has one narrowed form, because it has one copy name.
- * Two views can need two different narrowed forms of one model. For
- * example, `createPet` sends `NewPet`, `adoptPet` sends `NewPet` and `Toy`,
- * and `Dog` has a field of type `Toy`. Alone, `createPet` reads that field
- * with every variant of `Toy`, and `adoptPet` reads it with the marked
- * variants only: two forms of `NewPet`. Such views read the models
- * together (`settle`): each of them narrows each component that one of
- * them sends. So `createPet` reads `Toy` with its marked variants only too.
- * A body then reaches fewer variants than its operation reaches alone, and
- * never a variant without the mark of a component that it sends.
  */
 class BodyViews {
   private readonly views = new Map<string, BodyView>();
@@ -709,7 +832,6 @@ class BodyViews {
     if (!view) {
       view = {
         sent,
-        narrowed: sent,
         roots: new Set(),
         reached: new Set(),
         forms: new Map(),
@@ -723,60 +845,108 @@ class BodyViews {
   }
 
   /**
-   * The model list with the narrowed form of each model that a view needs:
-   * in place, or as a copy after the model. `readAsWritten` holds the
-   * models that a reader outside the narrowed bodies reads
-   * (`namesReadAsWritten`). The call also gives each view the names of its
-   * copies (`BodyView.renames`).
+   * The model list with each narrowed form that a view needs: in place, or
+   * as a copy after the model. `readAsWritten` holds the models that a
+   * reader outside the narrowed bodies reads (`namesReadAsWritten`). The
+   * call also gives each view the names of its copies (`BodyView.renames`).
+   *
+   * A model has one form for each key that a view has for it. The first
+   * form is the form whose key is a part of each other key (`isPartOf`).
+   * It is in place or is the copy `<Name>PublicClient`, by the question of
+   * `BodyViews`. Each other form is a further form: a copy with a name of
+   * its own (`CopyNames.furtherCopyOf`). The copies of a model come after
+   * it in the order of `compareForms`. A view that sends a component with
+   * the key `LOSES_NO_VARIANT` reads that component as written. Its form
+   * is a copy only for a reader of `namesReadAsWritten`, and it is then
+   * the first form: its key has no component.
    */
   apply(models: Model[], readAsWritten: ReadonlySet<string>, copyNames: CopyNames): Model[] {
     const views = [...this.views.values()];
-    this.settle(views);
+    for (const view of views) this.read(view);
 
-    // A model has one narrowed form (`settle`), so the first view that has
-    // a form of it gives that form.
-    const formIn = new Map<string, BodyView>();
+    // Each form of each model, with the first view that reads it. Two
+    // views with one key for a model read one form.
+    const formsOf = new Map<string, Map<string, BodyView>>();
     // A narrowed body is a reader as written of each model that it reaches
     // and that its view does not change.
     const readByBody = new Set<string>();
     for (const view of views) {
-      for (const name of view.forms.keys()) if (!formIn.has(name)) formIn.set(name, view);
+      for (const [name, key] of view.forms) {
+        const forms = formsOf.get(name) ?? new Map<string, BodyView>();
+        if (!forms.has(key)) forms.set(key, view);
+        formsOf.set(name, forms);
+      }
       for (const name of view.reached) if (!view.forms.has(name)) readByBody.add(name);
     }
-    const changed = new Set(models.filter((m) => formIn.has(m.name)).map((m) => m.name));
-    // A form with the content of its model needs no copy for such a body:
-    // the two read the same thing.
-    const shared = new Set(
-      [...changed].filter(
-        (name) =>
-          readAsWritten.has(name) || (readByBody.has(name) && formIn.get(name)!.forms.get(name) !== LOSES_NO_VARIANT),
-      ),
-    );
     const isSent = (name: string): boolean => views.some((view) => view.sent.has(name));
+
+    // For each model with a form: the key of its first form, the keys of
+    // its further forms in order, and the name of each of its forms. That
+    // name is the name of a copy, or the name of the model for a form in
+    // place and for a form that is the model as written.
+    const changed = new Set<string>();
+    const shared = new Set<string>();
+    const placed = new Map<string, { first?: string; further: string[]; names: Map<string, string> }>();
+    for (const { name } of models) {
+      const forms = formsOf.get(name);
+      if (!forms) continue;
+      const keys = [...forms.keys()];
+      const narrowedKeys = keys.filter((key) => key !== LOSES_NO_VARIANT).sort(compareForms);
+      // A view sends the model, and its form has the content of the model.
+      const sentUnchanged = narrowedKeys.length < keys.length;
+      // Such a form needs no copy for a narrowed body: the two read the
+      // same thing. It is a model of its own only for a reader of
+      // `namesReadAsWritten`, or when the model has no other form.
+      let first: string | undefined;
+      if (sentUnchanged && (narrowedKeys.length === 0 || readAsWritten.has(name))) first = LOSES_NO_VARIANT;
+      else if (narrowedKeys.every((key) => isPartOf(narrowedKeys[0], key))) first = narrowedKeys[0];
+      const names = new Map<string, string>(keys.map((key) => [key, name]));
+      if (first !== undefined) {
+        changed.add(name);
+        // A view that sends the model with the key `LOSES_NO_VARIANT` reads
+        // it as written, as a body that reaches it does.
+        const readByView = first !== LOSES_NO_VARIANT && (readByBody.has(name) || sentUnchanged);
+        if (readAsWritten.has(name) || readByView) {
+          shared.add(name);
+          names.set(first, copyNames.narrowedCopyOf(name, isSent(name)));
+        }
+      }
+      const further = narrowedKeys.filter((key) => key !== first);
+      for (const key of further) names.set(key, copyNames.furtherCopyOf(name, componentsOf(key)));
+      placed.set(name, { first, further, names });
+    }
+
     // The copies of a view: those of the models that it changes, or those
     // of the components that it sends as written.
-    const copiesIn = (view: BodyView, renames: ReadonlyMap<string, string>, changes: boolean): Map<string, string> =>
+    const copiesIn = (view: BodyView, changes: boolean): Map<string, string> =>
       new Map(
-        [...view.forms].flatMap(([name, key]): [string, string][] =>
-          renames.has(name) && (key !== LOSES_NO_VARIANT) === changes ? [[name, renames.get(name)!]] : [],
-        ),
+        [...view.forms].flatMap(([name, key]): [string, string][] => {
+          const copy = placed.get(name)?.names.get(key);
+          return copy !== undefined && copy !== name && (key !== LOSES_NO_VARIANT) === changes ? [[name, copy]] : [];
+        }),
       );
-    const result = withNewForms(
+    for (const view of views) {
+      view.renames = copiesIn(view, true);
+      view.sentAsWritten = copiesIn(view, false);
+    }
+    // The form of `model` with the key `key`, as the first view that has
+    // that form reads it. Each view with that key reads the same form.
+    const formOf = (model: Model, key: string): Model => {
+      const view = formsOf.get(model.name)!.get(key)!;
+      const form = view.sent.has(model.name) ? this.narrowedForm(model.name) : model;
+      return renameModelRefs(form, view.renames);
+    };
+    return withNewForms(
       models,
       changed,
       shared,
-      (name) => copyNames.narrowedCopyOf(name, isSent(name)),
-      (model, renames) => {
-        const view = formIn.get(model.name)!;
-        const form = view.narrowed.has(model.name) ? this.narrowedForm(model.name) : model;
-        return renameModelRefs(form, copiesIn(view, renames, true));
+      (name) => placed.get(name)!.names.get(placed.get(name)!.first!)!,
+      (model) => formOf(model, placed.get(model.name)!.first!),
+      (model) => {
+        const forms = placed.get(model.name);
+        return (forms?.further ?? []).map((key) => ({ ...formOf(model, key), name: forms!.names.get(key)! }));
       },
-    );
-    for (const view of views) {
-      view.renames = copiesIn(view, result.renames, true);
-      view.sentAsWritten = copiesIn(view, result.renames, false);
-    }
-    return result.models;
+    ).models;
   }
 
   /** Union component `name` with its marked variants only. */
@@ -799,12 +969,12 @@ class BodyViews {
 
   /**
    * Fill `reached` and `forms` of a view. The walk reads each component of
-   * `narrowed` with its marked variants only, so it does not reach a model
+   * `sent` with its marked variants only, so it does not reach a model
    * that only a variant that left refers to.
    */
   private read(view: BodyView): void {
     const read = (name: string): Model | undefined =>
-      view.narrowed.has(name) ? this.narrowedForm(name) : this.byName.get(name);
+      view.sent.has(name) ? this.narrowedForm(name) : this.byName.get(name);
     const refs = new Map<string, string[]>();
     const refsOf = (name: string): string[] => {
       let names = refs.get(name);
@@ -816,51 +986,13 @@ class BodyViews {
       return names;
     };
     view.reached = reachableModelNames(view.roots, read);
-    const members = [...view.narrowed].filter((name) => this.losesVariant(name)).sort();
+    const members = [...view.sent].filter((name) => this.losesVariant(name)).sort();
     const reaching = members.map((member) => dependents(view.reached, (name) => name === member, refsOf));
     view.forms = new Map();
     for (const name of view.reached) {
       const key = members.filter((_, index) => reaching[index].has(name));
       if (key.length > 0) view.forms.set(name, JSON.stringify(key));
       else if (view.sent.has(name)) view.forms.set(name, LOSES_NO_VARIANT);
-    }
-  }
-
-  /**
-   * Read each view, and make each model have one narrowed form (the limit
-   * of `BodyViews`). Two views that have two different forms of one model
-   * read the models together from then on: each of them narrows each
-   * component that one of them narrows. The loop reads those views again,
-   * and ends when no model has two forms. Each round joins two views or
-   * more, so the loop ends.
-   */
-  private settle(views: BodyView[]): void {
-    for (;;) {
-      for (const view of views) this.read(view);
-      const group = new Map<BodyView, BodyView>(views.map((view) => [view, view]));
-      const groupOf = (view: BodyView): BodyView => {
-        let top = view;
-        while (group.get(top) !== top) top = group.get(top)!;
-        return top;
-      };
-      const byForm = new Map<string, BodyView>();
-      let joined = false;
-      for (const view of views) {
-        for (const [name, key] of view.forms) {
-          const other = byForm.get(name);
-          if (!other) byForm.set(name, view);
-          else if (other.forms.get(name) !== key && groupOf(other) !== groupOf(view)) {
-            group.set(groupOf(view), groupOf(other));
-            joined = true;
-          }
-        }
-      }
-      if (!joined) return;
-      for (const top of new Set(views.map(groupOf))) {
-        const together = views.filter((view) => groupOf(view) === top);
-        const narrowed = new Set(together.flatMap((view) => [...view.narrowed]));
-        for (const view of together) view.narrowed = narrowed;
-      }
     }
   }
 }
@@ -1588,6 +1720,12 @@ function dependents(
  * name. `rebuild` gives the new form of a model. It gets the name of each
  * copy (`renames`), so that a reference to a copied model can follow the
  * copy.
+ *
+ * Pass 2 can give a model more forms than one. `further` gives each such
+ * form of a model, as a copy with a name of its own. Those copies come
+ * after the model and its first new form, in the order of `further`. A
+ * model that is not in `changed` can have such copies too: it then stays
+ * as it is.
  */
 function withNewForms(
   models: Model[],
@@ -1595,6 +1733,7 @@ function withNewForms(
   shared: ReadonlySet<string>,
   copyName: (name: string) => string,
   rebuild: (model: Model, renames: ReadonlyMap<string, string>) => Model,
+  further?: (model: Model) => Model[],
 ): { models: Model[]; renames: Map<string, string> } {
   const renames = new Map<string, string>();
   for (const name of changed) {
@@ -1602,13 +1741,14 @@ function withNewForms(
   }
   const out: Model[] = [];
   for (const model of models) {
-    if (!changed.has(model.name)) {
+    if (changed.has(model.name)) {
+      // A shared model stays as it was for its other readers; its copy follows it.
+      if (renames.has(model.name)) out.push(model);
+      out.push({ ...rebuild(model, renames), name: renames.get(model.name) ?? model.name });
+    } else {
       out.push(model);
-      continue;
     }
-    // A shared model stays as it was for its other readers; its copy follows it.
-    if (renames.has(model.name)) out.push(model);
-    out.push({ ...rebuild(model, renames), name: renames.get(model.name) ?? model.name });
+    if (further) out.push(...further(model));
   }
   return { models: out, renames };
 }
@@ -1687,6 +1827,14 @@ function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: Readon
  * model of the document with that name and with other content is not a
  * copy, and `CopyNames` stops the run when a copy needs its name.
  *
+ * A further narrowed copy of a model has another name
+ * (`CopyNames.furtherCopyOf`), and the models can hold such copies without
+ * the copy `<Name>PublicClient`: the model has no first form then
+ * (`BodyViews`). So a model with the name of a further copy of `<Name>` is
+ * read in the same way, by the same three statements (`furtherCopyOrigin`).
+ * A reference to a further copy is read as a reference to its model
+ * (`writtenNames`).
+ *
  * Example: a run without `omitFields` gives `Grant` and
  * `GrantPublicClient = CodeGrant`. A second run, with `omitFields`, reads
  * the result of the first run. It finds `GrantPublicClient` here. So the
@@ -1701,10 +1849,14 @@ function narrowedCopiesIn(
 ): Set<string> {
   const narrowed = new Set<string>();
   const byName = new Map(models.map((m) => [m.name, m]));
-  // Each model with the name of a copy, beside the model that has that name without the suffix.
+  // Each model with the name of a narrowed copy, beside the model that the name gives: the name
+  // without the suffix, or the model of a further copy.
   const candidates = models.flatMap((copy): [Model, Model][] => {
-    if (!copy.name.endsWith(PUBLIC_CLIENT_COPY_SUFFIX) || readAsWritten.has(copy.name)) return [];
-    const model = byName.get(copy.name.slice(0, -PUBLIC_CLIENT_COPY_SUFFIX.length));
+    if (readAsWritten.has(copy.name)) return [];
+    const origin = copy.name.endsWith(PUBLIC_CLIENT_COPY_SUFFIX)
+      ? copy.name.slice(0, -PUBLIC_CLIENT_COPY_SUFFIX.length)
+      : furtherCopyOrigin(copy.name, byName);
+    const model = origin === undefined ? undefined : byName.get(origin);
     return model ? [[copy, model]] : [];
   });
   if (candidates.length === 0) return narrowed;
@@ -1728,6 +1880,9 @@ function narrowedCopiesIn(
  * `DogPublicClient` and `DogPublicClientAllVariants` give `Dog` when the
  * models hold `Dog`. Two references name the same model, the copies aside,
  * when the two names give one name here.
+ *
+ * The name of a further narrowed copy gives its model too
+ * (`furtherCopyOrigin`): `DogPublicClientForNewPetAndToy` gives `Dog`.
  */
 function writtenNames(byName: ReadonlyMap<string, Model>): Map<string, string> {
   const suffixes = [PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX, PUBLIC_CLIENT_COPY_SUFFIX];
@@ -1737,12 +1892,43 @@ function writtenNames(byName: ReadonlyMap<string, Model>): Map<string, string> {
     for (;;) {
       const at = origin;
       const suffix = suffixes.find((s) => at.endsWith(s) && byName.has(at.slice(0, -s.length)));
-      if (suffix === undefined) break;
-      origin = at.slice(0, -suffix.length);
+      const shorter = suffix === undefined ? furtherCopyOrigin(at, byName) : at.slice(0, -suffix.length);
+      if (shorter === undefined) break;
+      origin = shorter;
     }
     if (origin !== name) written.set(name, origin);
   }
   return written;
+}
+
+/**
+ * The name of the model that the further narrowed copy `name` was made
+ * from, or `undefined` when `name` is not the name of such a copy
+ * (`CopyNames.furtherCopyOf`). `<Name>PublicClientFor<A>And<B>` gives
+ * `<Name>` when `byName` has the model `<Name>`, and `<A>` and `<B>` are
+ * union components of `byName`. The longest such `<Name>` is the result.
+ */
+function furtherCopyOrigin(name: string, byName: ReadonlyMap<string, Model>): string | undefined {
+  const words = `${PUBLIC_CLIENT_COPY_SUFFIX}${FURTHER_COPY_FOR}`;
+  for (let at = name.lastIndexOf(words); at > 0; at = name.lastIndexOf(words, at - 1)) {
+    const origin = name.slice(0, at);
+    if (byName.has(origin) && namesComponents(name.slice(at + words.length), byName)) return origin;
+  }
+  return undefined;
+}
+
+/**
+ * Whether `text` is the names of one or more union components of `byName`,
+ * with the word of `FURTHER_COPY_AND` between two names: `NewPetAndToy`.
+ */
+function namesComponents(text: string, byName: ReadonlyMap<string, Model>): boolean {
+  for (const [name, model] of byName) {
+    if (!model.variants || !text.startsWith(name)) continue;
+    const rest = text.slice(name.length);
+    if (rest === '') return true;
+    if (rest.startsWith(FURTHER_COPY_AND) && namesComponents(rest.slice(FURTHER_COPY_AND.length), byName)) return true;
+  }
+  return false;
 }
 
 /**

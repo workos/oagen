@@ -142,8 +142,9 @@ export function emittedSpecOf(
  * Without `--public-client` the two specs are one, and the result is the
  * models of the full spec. With `--public-client`, `emittedSpec` is the
  * surface of `toPublicClientSurface`. The surface holds each model of the
- * full spec, and the copies that the narrow step made: `<Name>PublicClient`
- * and `<Name>PublicClientAllVariants`. The emitter gets each copy, because a
+ * full spec, and the copies that the narrow step made: `<Name>PublicClient`,
+ * `<Name>PublicClientAllVariants` and `<Name>PublicClientFor<A>And<B>`. The
+ * emitter gets each copy, because a
  * request body of the surface reaches it. Thus a hint can place a copy:
  * `{ GrantPublicClient: 'Tokens' }`.
  *

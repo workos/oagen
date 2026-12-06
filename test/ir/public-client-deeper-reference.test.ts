@@ -1518,14 +1518,14 @@ describe('#f08: the copy of a model between the body and the component needs a n
 });
 
 // ---------------------------------------------------------------------------
-// The limit: one model, two forms
+// One model, two forms (the limit until follow-up G06)
 // ---------------------------------------------------------------------------
 
-describe('#f08: the limit, when two operations need two different forms of one model', () => {
+describe('#f08: two operations that need two different forms of one model (the limit until follow-up G06)', () => {
   /** `Dog` has a field `toy: Toy`. `createPet` sends `NewPet`; `adoptPet` sends `NewPet` and `Toy`. */
   const toys = (): Model[] => pets([dogWith(field('toy', ref('Toy')))]);
 
-  it('gives the two operations one form, in which each component that one of them sends is narrowed', () => {
+  it('gives each of the two operations the form that it has alone since follow-up G06: the second form is a further copy', () => {
     const input = api([svc('Pets', [createPet(), adoptPet()])], toys());
     const { spec } = narrow(input);
     // Alone, `createPet` reads `Dog.toy` as `Toy (Ball | Bone)`, and `adoptPet` reads it as `Toy (Ball)`.
@@ -1542,23 +1542,23 @@ describe('#f08: the limit, when two operations need two different forms of one m
       'NewPet',
       'Toy',
     ]);
-    // `NewPet` has one narrowed form, so the two read `Toy (Ball)`.
+    // Until G06, `NewPet` had one narrowed form, and the two read `Toy (Ball)`. Now `NewPet` has two
+    // forms: the first one is in place, and the form of `adoptPet` is a further copy.
     expect(bodies(spec)).toEqual([
       'POST /pets: NewPet (Dog)',
-      `POST /adoptions: ${JSON_TYPE}: NewPet (Dog); ${FORM_TYPE}: Toy (Ball)`,
+      `POST /adoptions: ${JSON_TYPE}: NewPetPublicClientForNewPetAndToy (DogPublicClient); ${FORM_TYPE}: ToyPublicClient (Ball)`,
     ]);
-    expect(bodyReach(spec, 'POST /pets')).toEqual(['Ball', 'Dog', 'NewPet', 'Toy']);
-    expect(operationsNotAlone(input)).toEqual(['POST /pets']);
-    // The body of `createPet` has fewer variants than alone, and nothing else differs.
+    expect(bodyReach(spec, 'POST /pets')).toEqual(['Ball', 'Bone', 'Dog', 'NewPet', 'Toy']);
+    expect(operationsNotAlone(input)).toEqual([]);
     expect(operationsNotAlone(input, {}, undefined, true)).toEqual([]);
   });
 
-  it('gives the same forms beside a reader as written, as copies', () => {
+  it('gives the two forms beside a reader as written, as copies', () => {
     const input = api([svc('Pets', [createPet({ response: ref('NewPet') }), adoptPet()])], toys());
     const { spec } = narrow(input);
     expect(bodies(spec)).toEqual([
-      'POST /pets: NewPetPublicClient (DogPublicClient)',
-      `POST /adoptions: ${JSON_TYPE}: NewPetPublicClient (DogPublicClient); ${FORM_TYPE}: ToyPublicClient (Ball)`,
+      'POST /pets: NewPetPublicClient (Dog)',
+      `POST /adoptions: ${JSON_TYPE}: NewPetPublicClientForNewPetAndToy (DogPublicClient); ${FORM_TYPE}: ToyPublicClient (Ball)`,
     ]);
     expect(modelLines(spec)).toMatchInlineSnapshot(`
       [
@@ -1566,7 +1566,8 @@ describe('#f08: the limit, when two operations need two different forms of one m
         "DogPublicClient { kind, secret, toy: ToyPublicClient }",
         "Cat { kind, secret }",
         "NewPet = Dog | Cat [dog: Dog, cat: Cat]",
-        "NewPetPublicClient = DogPublicClient [dog: DogPublicClient]",
+        "NewPetPublicClient = Dog [dog: Dog]",
+        "NewPetPublicClientForNewPetAndToy = DogPublicClient [dog: DogPublicClient]",
         "Ball { kind, secret }",
         "Bone { kind, secret }",
         "Toy = Ball | Bone [ball: Ball, bone: Bone]",
@@ -1574,10 +1575,11 @@ describe('#f08: the limit, when two operations need two different forms of one m
         "Pet { id }",
       ]
     `);
+    expect(operationsNotAlone(input)).toEqual([]);
     expect(operationsNotAlone(input, {}, undefined, true)).toEqual([]);
   });
 
-  it('joins two operations whose components refer to each other', () => {
+  it('gives two operations whose components refer to each other one form each', () => {
     // `Dog.toy` is `Toy`, and `Ball.owner` is `NewPet`. Alone, `createPet` reads `Ball.owner` with
     // `Dog` only and `Dog.toy` with every variant; `sendToy` reads the reverse.
     const models = pets([
@@ -1586,17 +1588,32 @@ describe('#f08: the limit, when two operations need two different forms of one m
     ]);
     const input = api([svc('Pets', [createPet(), sendToy()])], models);
     const { spec } = narrow(input);
-    expect(bodies(spec)).toEqual(['POST /pets: NewPet (Dog)', 'POST /toys: Toy (Ball)']);
-    expect(bodyReach(spec, 'POST /pets')).toEqual(['Ball', 'Dog', 'NewPet', 'Toy']);
-    expect(bodyReach(spec, 'POST /toys')).toEqual(['Ball', 'Dog', 'NewPet', 'Toy']);
-    expect(operationsNotAlone(input).sort()).toEqual(['POST /pets', 'POST /toys']);
+    // No form narrows a part of what the other one narrows, so each form says which one it is.
+    expect(bodies(spec)).toEqual([
+      'POST /pets: NewPetPublicClientForNewPet (DogPublicClientForNewPet)',
+      'POST /toys: ToyPublicClientForToy (BallPublicClientForToy)',
+    ]);
+    expect(bodyReach(spec, 'POST /pets')).toEqual([
+      'BallPublicClientForNewPet',
+      'Bone',
+      'DogPublicClientForNewPet',
+      'NewPetPublicClientForNewPet',
+      'ToyPublicClientForNewPet',
+    ]);
+    expect(bodyReach(spec, 'POST /toys')).toEqual([
+      'BallPublicClientForToy',
+      'Cat',
+      'DogPublicClientForToy',
+      'NewPetPublicClientForToy',
+      'ToyPublicClientForToy',
+    ]);
+    expect(operationsNotAlone(input)).toEqual([]);
     expect(operationsNotAlone(input, {}, undefined, true)).toEqual([]);
   });
 
-  it('joins a third operation that reads a model of the two in another form', () => {
+  it('gives a third operation that reads a model of the two the form that it has alone', () => {
     // `POST /others` sends `NewPet` and `Other`. Alone, it reads `Dog.toy` with every variant of `Toy`,
-    // as `createPet` does. The two other operations give `NewPet` one form, with `Toy (Ball)`, and
-    // `POST /others` reads that form too.
+    // as `createPet` does. So the two share the first form of `NewPet`, and `adoptPet` has the further copy.
     const models = pets([
       dogWith(field('toy', ref('Toy'))),
       model('Bird', ['kind'], PUBLIC),
@@ -1612,15 +1629,15 @@ describe('#f08: the limit, when two operations need two different forms of one m
     const input = api([svc('Pets', [createPet(), adoptPet(), third])], models);
     const { spec } = narrow(input);
     expect(bodies(spec)[2]).toBe(`POST /others: ${JSON_TYPE}: NewPet (Dog); ${FORM_TYPE}: Other (Bird)`);
-    expect(bodyReach(spec, 'POST /others')).toEqual(['Ball', 'Bird', 'Dog', 'NewPet', 'Other', 'Toy']);
-    expect(operationsNotAlone(input).sort()).toEqual(['POST /others', 'POST /pets']);
+    expect(bodyReach(spec, 'POST /others')).toEqual(['Ball', 'Bird', 'Bone', 'Dog', 'NewPet', 'Other', 'Toy']);
+    expect(operationsNotAlone(input)).toEqual([]);
     expect(operationsNotAlone(input, {}, undefined, true)).toEqual([]);
     // The order of the operations does not change that.
     const reversed = narrow(api([svc('Pets', [third, adoptPet(), createPet()])], models));
     expect(modelLines(reversed.spec)).toEqual(modelLines(spec));
   });
 
-  it('does not join an operation that reads none of the models that the two change: it keeps the body that it has alone', () => {
+  it('gives an operation that reads none of the models that the two change the body that it has alone', () => {
     const models = pets([
       dogWith(field('toy', ref('Toy'))),
       model('Bird', ['kind'], PUBLIC),
@@ -1629,7 +1646,7 @@ describe('#f08: the limit, when two operations need two different forms of one m
     ]);
     const third = op('post', '/others', { requestBody: ref('Other') });
     const input = api([svc('Pets', [createPet(), adoptPet(), third])], models);
-    expect(operationsNotAlone(input)).toEqual(['POST /pets']);
+    expect(operationsNotAlone(input)).toEqual([]);
     expect(bodies(narrow(input).spec)[2]).toBe('POST /others: Other (Bird)');
   });
 

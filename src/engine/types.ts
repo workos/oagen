@@ -46,7 +46,8 @@ export interface EmitterContext {
    * the configured service instead of the default first-reference winner.
    *
    * In a public-client run, a key can name a copy of the surface
-   * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`). `spec.models`
+   * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`,
+   * `<Name>PublicClientFor<A>And<B>`). `spec.models`
    * holds that copy, so the same call places it. A copy takes no hint from
    * the model that it copies.
    *
