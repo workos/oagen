@@ -20,10 +20,48 @@
 | -------------------------- | ------------------------------------------------------------ |
 | `--compat-report <path>`   | Write machine-readable classified compat report to this path |
 | `--compat-fail-on <level>` | Override fail threshold: `none`, `breaking`, or `soft-risk`  |
-| `--compat-baseline <path>` | Path to baseline compatibility snapshot                      |
+| `--compat-baseline <path>` | Baseline API surface JSON. See [The Baseline](#the-baseline) |
 | `--compat-explain`         | Include provenance explanations in terminal output           |
 
 CLI flags take precedence over `oagen.config.ts` settings.
+
+## The Baseline
+
+The compat step compares the SDK in `--output` with a baseline: the API surface JSON that `oagen extract` writes. `verify` makes the compat step when a setting names a baseline. Three settings can name it, and `verify` reads the first of them that is set:
+
+1. `--compat-baseline <path>`
+2. `--api-surface <path>`
+3. `compat.baselinePath` in `oagen.config.ts`
+
+A flag comes before the config. With `compat.baselinePath`, a run without the two flags makes the compat step. The example shows the lines of the step:
+
+```ts
+// oagen.config.ts
+export default {
+  compat: { baselinePath: "sdk-node-surface.json" },
+};
+```
+
+```
+$ oagen verify --lang node --output ./sdk --spec openapi.yml
+Baseline: /project/sdk-node-surface.json (from compat.baselinePath)
+(scoped to spec: 6/6 baseline symbols in scope)
+compat: 100% (6/6 symbols preserved)
+Compat: passed
+```
+
+- A path of a flag is relative to the working directory. A relative `compat.baselinePath` is relative to the directory of the config file. `compat.reportPath` stays relative to the working directory.
+- The `Baseline:` line names the file and the setting that gives it. A run that gets the baseline from `--api-surface` does not print the line.
+- The compat scope, the overlay, the retry and the staleness step (`--old-spec`) read the same baseline.
+- Without a baseline, `verify` makes no compat step, and it reads no other key of the `compat` section.
+- `compat.baselinePath` is one file, and an API surface holds one language. In a config for more than one language, give the baseline of each run with a flag.
+- `oagen generate` does not read `compat.baselinePath`. Give `generate` the baseline for its overlay with `--api-surface`.
+
+`verify` stops with exit code 1 on a baseline that it cannot read:
+
+- a `compat.baselinePath` that is not a string with text: `ConfigError: compat.baselinePath: not a path`. `verify` checks the key when a flag gives the baseline, too;
+- a compat snapshot, the file of `oagen compat-extract`: `error: --compat-baseline: "snapshot.json" is a compat snapshot, and the compat step of verify reads an API surface`. The compat scope, the overlay and the retry read the classes and the types of an API surface;
+- a file that is not there: `Error: ENOENT: no such file or directory, open '/project/sdk-node-surface.json'`.
 
 ## Report Outputs
 
@@ -115,7 +153,7 @@ The threshold and the approvals are the fail policy of a run. The compat step of
 - A change fails the run when its severity is at the threshold and no approval of `compat.allow` matches it.
 - When a change fails the run, the compat step stops `verify` with exit code 1. The smoke step does not run.
 - When no change fails the run, `verify` goes to the next step. A failure of the smoke step keeps its exit code (1 or 2).
-- `verify` reads the policy when the compat step runs (`--api-surface`). A run without that step does not read it.
+- `verify` reads the policy when the compat step runs: in a run with a baseline (see [The Baseline](#the-baseline)). A run without that step does not read it.
 
 For example, the baseline types `Toy.id` as a `number`, and the SDK types it as a `string`. The examples show the lines of the compat step about the changes and the result. Without a compat setting, the run fails:
 

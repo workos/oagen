@@ -7,10 +7,15 @@
  *
  * The fail policy is here too: it says which of the classified changes fail
  * a command (`resolveCompatFailPolicy`, `applyCompatFailPolicy`).
+ *
+ * The other settings of the `compat` config are read here: the overrides of
+ * the language policy (`languagePolicyOf`) and the baseline of the compat
+ * step (`resolveCompatBaseline`).
  */
 
+import * as path from 'node:path';
 import { CommandError, ConfigError } from '../errors.js';
-import type { LanguageId } from './ir.js';
+import type { CompatSnapshot, LanguageId } from './ir.js';
 import type { ClassifiedChange } from './classify.js';
 import type { CompatApproval, CompatConfig, CompatFailLevel } from './config.js';
 import { severityMeetsThreshold } from './config.js';
@@ -156,6 +161,143 @@ export function mergePolicy(defaults: CompatPolicyHints, overrides: Partial<Comp
 /** All supported language IDs. */
 export const ALL_LANGUAGE_IDS: readonly LanguageId[] = Object.keys(LANGUAGE_DEFAULTS) as LanguageId[];
 
+// The hints that an entry of `compat.languagePolicy` can have. The compiler
+// stops when `CompatPolicyHints` gets a key that this list does not have.
+const HINT_KEYS: Record<keyof CompatPolicyHints, true> = {
+  callerUsesParamNames: true,
+  constructorOrderMatters: true,
+  methodParameterNamesArePublicApi: true,
+  constructorParameterNamesArePublicApi: true,
+  overloadsArePublicApi: true,
+  arityIsPublicApi: true,
+  parameterTypesAreStructural: true,
+};
+
+/**
+ * The overrides that `compat.languagePolicy` gives for the language of a
+ * run, or nothing when the config gives none for that language.
+ *
+ * The policy of a run is the built-in default of its language with these
+ * overrides merged over it (`mergePolicy`). An entry has the hints that
+ * diverge and no other: a hint that the entry does not give keeps its
+ * default. A hint with the value `undefined` or `null` is not given.
+ *
+ * `compat.languagePolicy` is checked as a whole, for each language, before
+ * the entry of `language` is read. A setting that the function cannot read
+ * as it is written stops the command with a `ConfigError`. If not, the
+ * override does not apply, and the check is weaker with no message:
+ *
+ * - a key that is no built-in language (`nodejs`). A language of a plugin
+ *   has no built-in default, so it has no entry;
+ * - an entry that is not an object;
+ * - a hint that `CompatPolicyHints` does not have;
+ * - a hint that is not `true` or `false`. The string `'false'` is not
+ *   `false`.
+ */
+export function languagePolicyOf(
+  config: CompatConfig | undefined,
+  language: string,
+): Partial<CompatPolicyHints> | undefined {
+  const entries = checkedLanguagePolicy(isRecord(config) ? config.languagePolicy : undefined);
+  // `language` can be each text (`toString`), so only an entry that the
+  // check made counts.
+  const entry = Object.hasOwn(entries, language) ? entries[language] : undefined;
+  return entry && Object.keys(entry).length > 0 ? entry : undefined;
+}
+
+/**
+ * `compat.languagePolicy` as one entry for each language that has a hint, or
+ * a `ConfigError` that names each setting that is not valid. An entry holds
+ * the hints that the config gives, and no hint that is not given.
+ */
+function checkedLanguagePolicy(value: unknown): Record<string, Partial<CompatPolicyHints>> {
+  if (value === undefined || value === null) return {};
+  if (!isRecord(value)) {
+    throw new ConfigError(
+      'compat.languagePolicy: not an object',
+      'Set compat.languagePolicy to an object with one entry for each language that diverges.',
+    );
+  }
+  const problems: string[] = [];
+  const unknownLanguages = unknownKeys(value, LANGUAGE_DEFAULTS);
+  if (unknownLanguages.length > 0) {
+    problems.push(
+      `compat.languagePolicy: unknown language ${quoted(unknownLanguages)}. The languages are ${quoted(ALL_LANGUAGE_IDS)}.`,
+    );
+  }
+  // The names of the languages and of the hints are fixed lists, so each
+  // entry and each hint is read as a property, as `compat.failOn` is read.
+  const entries: Record<string, Partial<CompatPolicyHints>> = {};
+  for (const language of ALL_LANGUAGE_IDS) {
+    const entry = value[language];
+    if (entry === undefined || entry === null) continue;
+    const name = `compat.languagePolicy.${language}`;
+    if (!isRecord(entry)) {
+      problems.push(`${name}: not an object`);
+      continue;
+    }
+    const unknownHints = unknownKeys(entry, HINT_KEYS);
+    if (unknownHints.length > 0) {
+      problems.push(`${name}: unknown key ${quoted(unknownHints)}. The keys are ${quoted(Object.keys(HINT_KEYS))}.`);
+    }
+    const hints: Partial<CompatPolicyHints> = {};
+    for (const key of Object.keys(HINT_KEYS) as (keyof CompatPolicyHints)[]) {
+      const hint = entry[key];
+      if (hint === undefined || hint === null) continue;
+      if (typeof hint === 'boolean') hints[key] = hint;
+      else problems.push(`${name}.${key}: must be true or false`);
+    }
+    entries[language] = hints;
+  }
+  if (problems.length > 0) {
+    throw new ConfigError(
+      problems.join('\n'),
+      'An entry of compat.languagePolicy has the name of a language and the hints of CompatPolicyHints, each true or false. See docs/core/compatibility-policy.md.',
+    );
+  }
+  return entries;
+}
+
+/**
+ * Give a snapshot the policy of a run.
+ *
+ * `apiSurfaceToSnapshot` writes the default policy of the language into a
+ * snapshot: into `policies`, and into the `sensitivity.publicName` of each
+ * parameter. The classifier reads that flag before it reads the policy
+ * (`parameterNameIsPublicApi`). Thus, without this step, an override that
+ * sets `methodParameterNamesArePublicApi` to `false` has no effect in a
+ * language whose default is `true`: the flag of the default still says that
+ * the name is public.
+ *
+ * The result has `policy` as its `policies`. The name of a parameter is
+ * public when the hint of its owner says so: the constructor hint for a
+ * parameter of a constructor, and the method hint for each other parameter.
+ * `snapshot` does not change.
+ */
+export function withCompatPolicy(snapshot: CompatSnapshot, policy: CompatPolicyHints): CompatSnapshot {
+  const nameIsPublic = (symbol: CompatSnapshot['symbols'][number]): boolean =>
+    Boolean(
+      symbol.kind === 'constructor'
+        ? policy.constructorParameterNamesArePublicApi
+        : policy.methodParameterNamesArePublicApi,
+    );
+  return {
+    ...snapshot,
+    policies: policy,
+    symbols: snapshot.symbols.map((symbol) =>
+      symbol.parameters
+        ? {
+            ...symbol,
+            parameters: symbol.parameters.map((parameter) => ({
+              ...parameter,
+              sensitivity: { ...parameter.sensitivity, publicName: nameIsPublic(symbol) },
+            })),
+          }
+        : symbol,
+    ),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Fail policy
 // ---------------------------------------------------------------------------
@@ -201,7 +343,9 @@ export interface CompatVerdict {
  * - a key that `CompatConfig` does not have (`failon`);
  * - an approval that `validateApproval` rejects (a wildcard symbol, no
  *   reason), and an approval that the matcher cannot read as it is written
- *   (see `approvalProblems`).
+ *   (see `approvalProblems`);
+ * - a `baselinePath` that is not a path (see `resolveCompatBaseline`), and a
+ *   `languagePolicy` that is not valid (see `languagePolicyOf`).
  *
  * @param settings.flag The flag of the command that gives the level, with
  *   its name for the error message.
@@ -217,6 +361,11 @@ export function resolveCompatFailPolicy(
   const fromFlag = failLevelOf(flag?.value, (text) => new CommandError(`error: ${flag?.name}: ${text}`, '', 1));
   const config = checkedSection(settings.config);
   const fromConfig = failLevelOf(config.failOn, (text) => new ConfigError(`compat.failOn: ${text}`, ''));
+  // The two keys below do not change the fail policy. They are checked here
+  // because this function is the strict check of the section: a config that
+  // one command reads must be valid as a whole.
+  baselinePathOf(config.baselinePath);
+  checkedLanguagePolicy(config.languagePolicy);
   return { failOn: fromFlag ?? fromConfig ?? 'breaking', allow: checkedApprovals(config.allow) };
 }
 
@@ -253,7 +402,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** The keys of `value` that `known` does not have. */
-function unknownKeys(value: Record<string, unknown>, known: Record<string, true>): string[] {
+function unknownKeys(value: Record<string, unknown>, known: Record<string, unknown>): string[] {
   return Object.keys(value).filter((key) => !Object.hasOwn(known, key));
 }
 
@@ -381,4 +530,64 @@ export function applyCompatFailPolicy(
     ),
     approved: changes.filter((change) => !unapproved.has(change)),
   };
+}
+
+// ---------------------------------------------------------------------------
+// The baseline of the compat step
+// ---------------------------------------------------------------------------
+
+/** The baseline of the compat step of a run: its file, and the setting that names the file. */
+export interface CompatBaselineSource {
+  /** The path of the baseline API surface, as the command reads it. */
+  path: string;
+  /** The setting that gives the path: the name of a flag, or `compat.baselinePath`. */
+  from: string;
+}
+
+/**
+ * Find the baseline of the compat step of a run, or nothing when no setting
+ * names one. A command without a baseline makes no compat step.
+ *
+ * The first flag of `flags` that has a value gives the path. `verify` gives
+ * `--compat-baseline` and then `--api-surface`. Without a flag,
+ * `compat.baselinePath` of the config gives it: a flag comes before the
+ * config.
+ *
+ * A path of a flag is read as it is written, relative to the working
+ * directory. A relative `compat.baselinePath` is relative to `configDir`,
+ * the directory of the config file. Without `configDir`, it is read as it
+ * is written too.
+ *
+ * A `baselinePath` that is not a string with text stops the command with a
+ * `ConfigError`, with and without a flag. If not, a config that names a
+ * baseline gets no compat step, with no message. A `compat` section that is
+ * not an object names no baseline: the strict check of the section
+ * (`resolveCompatFailPolicy`) reports it when a compat step runs.
+ */
+export function resolveCompatBaseline(settings: {
+  flags?: readonly { name: string; value: string | undefined }[];
+  config?: CompatConfig;
+  configDir?: string;
+}): CompatBaselineSource | undefined {
+  const { configDir } = settings;
+  const fromConfig = baselinePathOf(isRecord(settings.config) ? settings.config.baselinePath : undefined);
+  const flag = settings.flags?.find((candidate) => candidate.value);
+  if (flag?.value) return { path: flag.value, from: flag.name };
+  if (fromConfig === undefined) return undefined;
+  return {
+    path: configDir === undefined ? fromConfig : path.resolve(configDir, fromConfig),
+    from: 'compat.baselinePath',
+  };
+}
+
+/** `compat.baselinePath` as a path, nothing when the key is not there, or a `ConfigError`. */
+function baselinePathOf(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || value === '') {
+    throw new ConfigError(
+      'compat.baselinePath: not a path',
+      'Set compat.baselinePath to the path of the baseline API surface, as a string that is not empty.',
+    );
+  }
+  return value;
 }

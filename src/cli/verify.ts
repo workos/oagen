@@ -7,8 +7,9 @@ import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
 import type { ApiSurface } from '../compat/types.js';
 import type { CompatConfig } from '../compat/config.js';
-import { resolveCompatFailPolicy } from '../compat/policy.js';
-import type { CompatFailPolicy } from '../compat/policy.js';
+import { languagePolicyOf, resolveCompatBaseline, resolveCompatFailPolicy } from '../compat/policy.js';
+import type { CompatBaselineSource, CompatFailPolicy } from '../compat/policy.js';
+import { validateSnapshot } from '../compat/schema.js';
 import { generateReport, formatHumanSummary } from '../compat/report.js';
 import { runCompatCheck, manifestOverlay, compatScopeSpec } from '../verify/run-compat-check.js';
 import { runOverlayRetryLoop } from '../verify/run-overlay-retry-loop.js';
@@ -22,6 +23,9 @@ import type { SchemaNameTransform } from '../parser/schemas.js';
 export type { VerifyDiagnostics } from '../verify/types.js';
 
 const separator = '='.repeat(60);
+
+/** The flag that gave the compat baseline before the other two settings had a reader. */
+const API_SURFACE_FLAG = '--api-surface';
 
 /**
  * The two specs that `verify` gets from one spec file. Without
@@ -98,11 +102,39 @@ function failPolicyLine(policy: CompatFailPolicy, result: CompatCheckResult): st
   return `${failing.length} unapproved change(s) at or above '${policy.failOn}' threshold${approvedPart}`;
 }
 
+/**
+ * Read the baseline of the compat step: the API surface that `oagen extract`
+ * writes. Each source of the baseline is read in the same way, as
+ * `--api-surface` was read before.
+ *
+ * A compat snapshot (the file of `oagen compat-extract`) is no API surface:
+ * the compat scope, the overlay and the retry read the classes and the
+ * types of a surface. The command stops with a message that names the
+ * setting and the two commands.
+ */
+function readBaseline(source: CompatBaselineSource): ApiSurface | undefined {
+  const data: unknown = JSON.parse(readFileSync(source.path, 'utf-8'));
+  if (validateSnapshot(data)) {
+    throw new CommandError(
+      `error: ${source.from}: "${source.path}" is a compat snapshot, and the compat step of verify reads an API surface`,
+      'Write the API surface with `oagen extract`. `oagen compat-diff` reads a compat snapshot.',
+      1,
+    );
+  }
+  // A file that holds `null` gives no baseline, as before.
+  return data as ApiSurface | undefined;
+}
+
 export async function verifyCommand(opts: {
   spec?: string;
   oldSpec?: string;
   lang: string;
   output: string;
+  /**
+   * From `--api-surface`: the baseline API surface of the compat step. With
+   * a baseline, `verify` makes the compat step. `--compat-baseline` comes
+   * before this flag, and this flag comes before `compat.baselinePath`.
+   */
   apiSurface?: string;
   rawResults?: string;
   smokeConfig?: string;
@@ -136,12 +168,24 @@ export async function verifyCommand(opts: {
    * Config `compat`. With `compatFailOn`, it gives the fail policy of the
    * compat step (`resolveCompatFailPolicy`): the step fails, with exit code
    * 1, when a change is at the fail level and `compat.allow` does not
-   * approve it.
+   * approve it. `compat.baselinePath` names the baseline of the step when no
+   * flag names one, and `compat.languagePolicy` gives the overrides of the
+   * language policy that the step classifies each change with.
    */
   compatConfig?: CompatConfig;
+  /**
+   * The directory of the config file. A relative `compat.baselinePath` is
+   * relative to it. Without it, the path is read as it is written.
+   */
+  compatConfigDir?: string;
   compatReport?: string;
   /** From `--compat-fail-on`: the fail level. It comes before `compat.failOn`. */
   compatFailOn?: string;
+  /**
+   * From `--compat-baseline`: the baseline API surface of the compat step.
+   * It comes before `--api-surface` and before `compat.baselinePath`
+   * (`resolveCompatBaseline`).
+   */
   compatBaseline?: string;
   compatExplain?: boolean;
 }): Promise<void> {
@@ -231,9 +275,19 @@ export async function verifyCommand(opts: {
   const effectiveExplain = compatExplain ?? compatConfig?.explain ?? false;
 
   let stepNum = 1;
-  const baseline: ApiSurface | undefined = apiSurface
-    ? (JSON.parse(readFileSync(apiSurface, 'utf-8')) as ApiSurface)
-    : undefined;
+  // The baseline of the compat step: `--compat-baseline`, then
+  // `--api-surface`, then `compat.baselinePath`. Each step below that reads
+  // a baseline reads this one. Without a baseline, the run has no compat
+  // step and no staleness step, and it reads no other compat setting.
+  const baselineSource = resolveCompatBaseline({
+    flags: [
+      { name: '--compat-baseline', value: opts.compatBaseline },
+      { name: API_SURFACE_FLAG, value: apiSurface },
+    ],
+    config: compatConfig,
+    configDir: opts.compatConfigDir,
+  });
+  const baseline = baselineSource ? readBaseline(baselineSource) : undefined;
   // The overlay `generate --api-surface` wrote the SDK in `--output` with:
   // the baseline's own names for the operations its `.oagen-manifest.json`
   // maps. The compat scope and the staleness check keep those methods in
@@ -248,10 +302,16 @@ export async function verifyCommand(opts: {
         })
       : undefined;
 
-  if (apiSurface && baseline) {
+  if (baselineSource && baseline) {
     console.log(`\n${separator}`);
     console.log(`Step ${stepNum}: Compat verification`);
     console.log(separator);
+    // A run that gets its baseline from `--api-surface` prints the lines of
+    // before. The line says which baseline the step reads when another
+    // setting names it.
+    if (baselineSource.from !== API_SURFACE_FLAG) {
+      console.log(`Baseline: ${baselineSource.path} (from ${baselineSource.from})`);
+    }
 
     // The fail policy decides the exit code of this step: the fail level
     // (`--compat-fail-on`, then `compat.failOn`, then `breaking`) and the
@@ -262,6 +322,15 @@ export async function verifyCommand(opts: {
       flag: { name: '--compat-fail-on', value: opts.compatFailOn },
       config: compatConfig,
     });
+    // The language policy decides the severity of a change:
+    // `compat.languagePolicy[<lang>]`, merged over the built-in default of
+    // the language. Each check below gets the overrides, as it gets the fail
+    // policy. A run without an override prints no line about it.
+    const policyOverrides = languagePolicyOf(compatConfig, lang);
+    if (policyOverrides) {
+      const hints = Object.entries(policyOverrides).map(([hint, value]) => `${hint}: ${value}`);
+      console.log(`Language policy of ${lang} (from compat.languagePolicy): ${hints.join(', ')}`);
+    }
 
     const effectiveScope = scope ?? (spec ? 'spec-only' : 'full');
     if (effectiveScope === 'spec-only' && !emittedSpec) {
@@ -291,6 +360,7 @@ export async function verifyCommand(opts: {
             // `generate` narrows them itself (#809).
             generateFrom: { spec: scoped.fullSpec, operationHints },
             failPolicy,
+            policyOverrides,
             onRetry: (attemptNumber, retryLimit, patchableCount) => {
               console.log(`\nRetry ${attemptNumber}/${retryLimit}: patching ${patchableCount} violation(s)...`);
             },
@@ -304,7 +374,7 @@ export async function verifyCommand(opts: {
               output,
               lang,
               scopeSpec,
-              undefined,
+              policyOverrides,
               resolution,
               overlay,
               failPolicy,
@@ -387,7 +457,7 @@ export async function verifyCommand(opts: {
     stepNum++;
   }
 
-  if (oldSpec && parsed && apiSurface && baseline) {
+  if (oldSpec && parsed && baselineSource && baseline) {
     console.log(`\n${separator}`);
     console.log(`Step ${stepNum}: Staleness detection`);
     console.log(separator);

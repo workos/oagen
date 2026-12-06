@@ -9,7 +9,13 @@ import {
 } from '../compat/differ.js';
 import { apiSurfaceToSnapshot } from '../compat/ir.js';
 import type { LanguageId } from '../compat/ir.js';
-import { applyCompatFailPolicy, getDefaultPolicy, mergePolicy, resolveCompatFailPolicy } from '../compat/policy.js';
+import {
+  applyCompatFailPolicy,
+  getDefaultPolicy,
+  mergePolicy,
+  resolveCompatFailPolicy,
+  withCompatPolicy,
+} from '../compat/policy.js';
 import type { CompatFailPolicy, CompatPolicyHints } from '../compat/policy.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationResolution } from '../ir/operation-hints.js';
@@ -172,6 +178,13 @@ export function compatScopeSpec(emittedSpec: ApiSpec, mode: { publicClient?: boo
  * types of the SDK and no other. For a public-client SDK, give the spec
  * that `compatScopeSpec` makes from the surface.
  *
+ * `policyOverrides` are the hints of the language policy that the run sets
+ * (`compat.languagePolicy`, see `languagePolicyOf`). The policy of the check
+ * is the built-in default of `lang` with the overrides merged over it. The
+ * classifier and the two snapshots get that one policy (`withCompatPolicy`),
+ * so an override to `false` applies as an override to `true` does. Without
+ * an override, the check is the check of before.
+ *
  * `failPolicy` says which changes fail the check (`applyCompatFailPolicy`):
  * the result is `passed` when no change is at the fail level without an
  * approval. Without `failPolicy`, each breaking change fails the check, as
@@ -207,11 +220,17 @@ export async function runCompatCheck(
     scopedSymbolCount = symbolCount(scopedBaseline);
   }
 
-  const baseSnap = apiSurfaceToSnapshot(scopedBaseline);
-  const candSnap = apiSurfaceToSnapshot(candidate);
-
   const langId = lang as LanguageId;
   const policy = policyOverrides ? mergePolicy(getDefaultPolicy(langId), policyOverrides) : getDefaultPolicy(langId);
+  // A snapshot holds the default policy of its language. With an override,
+  // each snapshot gets the policy of the run. An empty override is no
+  // override.
+  const overridden = policyOverrides !== undefined && Object.keys(policyOverrides).length > 0;
+  const snapshotOf = (surface: ApiSurface) =>
+    overridden ? withCompatPolicy(apiSurfaceToSnapshot(surface), policy) : apiSurfaceToSnapshot(surface);
+
+  const baseSnap = snapshotOf(scopedBaseline);
+  const candSnap = snapshotOf(candidate);
 
   // The scoped baseline is what is compared. Which types the SDK's callers
   // build, and which fields it already has, is read from the whole of it: a
@@ -221,7 +240,7 @@ export async function runCompatCheck(
     baseSnap,
     candSnap,
     policy,
-    scopedToSpec ? { unscopedBaseline: apiSurfaceToSnapshot(baseline) } : undefined,
+    scopedToSpec ? { unscopedBaseline: snapshotOf(baseline) } : undefined,
   );
   const verdict = applyCompatFailPolicy(diff.changes, failPolicy, lang);
   // The symbols of the compared baseline, and how many of them the SDK
