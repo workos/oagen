@@ -383,26 +383,7 @@ describe('#g21 the check of the split targets, through generate, resolve and ver
           },
         },
         'ConfigError: operationHints: the split wrapper "exchange_copy" of "POST /token/exchange" names "CodeGrantPublicClient", a variant of the request body in this run only. ' +
-          'This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant: CodeGrant.',
-      ],
-      [
-        'a marked variant in another case on the narrowed operation',
-        { config: { operationHints: { [EXCHANGE]: split(['exchange_code', 'CODEGrant']) } } },
-        'ConfigError: operationHints: the split wrapper "exchange_code" of "POST /token/exchange" names the variant "CodeGrant" as "CODEGrant". ' +
-          'This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant. ' +
-          'Write "CodeGrant".',
-      ],
-      [
-        'a variant in another case on the operation with the mark, when the surface sends its copy',
-        {
-          config: {
-            operationHints: { [TOKEN]: split(['create_code', 'CODEGrant']) },
-            publicClientOmitFields: SECRET,
-          },
-        },
-        'ConfigError: operationHints: the split wrapper "create_code" of "POST /token" names the variant "CodeGrant" as "CODEGrant". ' +
-          'This run sends a copy of that variant, and it points a wrapper at the copy only by the name that the document gives the variant. ' +
-          'Write "CodeGrant".',
+          'This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: CodeGrant.',
       ],
     ])(
       'stops generate, resolve and the retry of verify, and removes no file, on %s',
@@ -463,10 +444,33 @@ describe('#g21 the check of the split targets, through generate, resolve and ver
         { [TOKEN]: [], [EXCHANGE]: ['exchange_code -> CODEGrant'] },
       ],
       [
-        'a public-client run, with a name in another case on the operation with the mark',
-        { config: { operationHints: { [TOKEN]: split(['create_code', 'CODEGrant']) } } },
-        // No field is omitted, so `CodeGrant` keeps its name, and the wrapper stays as written.
-        { [TOKEN]: ['create_code -> CODEGrant'], [EXCHANGE]: [] },
+        'a public-client run, with a marked variant in another case on the two operations',
+        {
+          config: {
+            operationHints: {
+              [TOKEN]: split(['create_code', 'CODEGrant']),
+              [EXCHANGE]: split(['exchange_code', 'CODEGrant'], ['exchange_password', 'PASSWORDGrant']),
+            },
+          },
+        },
+        // No field is omitted, so `CodeGrant` keeps its name, and each wrapper
+        // stays as written. Before, the narrowed operation dropped
+        // `exchange_code`. It drops the variant without the mark, as before.
+        { [TOKEN]: ['create_code -> CODEGrant'], [EXCHANGE]: ['exchange_code -> CODEGrant'] },
+      ],
+      [
+        'a public-client run with publicClientOmitFields, with a marked variant in another case on the two operations',
+        {
+          config: {
+            operationHints: {
+              [TOKEN]: split(['create_code', 'CODEGrant']),
+              [EXCHANGE]: split(['exchange_code', 'CODEGrant']),
+            },
+            publicClientOmitFields: SECRET,
+          },
+        },
+        // Each body sends the copy of the variant, and the run points each wrapper at that copy.
+        { [TOKEN]: ['create_code -> CodeGrantPublicClient'], [EXCHANGE]: ['exchange_code -> CodeGrantPublicClient'] },
       ],
     ])('passes %s: the retry writes what generate writes', async (_name, scenario, wrappers) => {
       const outcome = await run(openapi, scenario);

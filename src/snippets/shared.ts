@@ -1,6 +1,6 @@
 import type { EmitterContext } from '../engine/types.js';
 import { ConfigError } from '../errors.js';
-import { matchSplitTarget } from '../ir/operation-hints.js';
+import { matchSplitTarget } from '../ir/split-target.js';
 import type { ResolvedOperation, ResolvedWrapper } from '../ir/operation-hints.js';
 import type { Field, Model, Parameter } from '../ir/types.js';
 import { toSnakeCase } from '../utils/naming.js';

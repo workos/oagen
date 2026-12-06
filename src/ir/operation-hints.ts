@@ -8,6 +8,7 @@ import type {
   PaginationStrategy,
 } from './types.js';
 import { isPublicClient, markedVariantNamesOf, splitTargetNamesOf } from './public-client.js';
+import { matchSplitTarget } from './split-target.js';
 
 /** Minimal snake_case converter for path segments (avoids cross-layer import). */
 function toSnake(s: string): string {
@@ -562,29 +563,6 @@ function resolveResponseModelName(op: Operation): string | null {
 // ---------------------------------------------------------------------------
 
 /**
- * The name of `names` that a `targetVariant` names. The result is
- * `undefined` when it names none.
- *
- * - A `targetVariant` that is one of the names is that name.
- * - A `targetVariant` that differs from exactly one of the names only in
- *   case is that name. A naming policy can keep an acronym (`MFATotpRequest`)
- *   where the IR name is `MfaTotpRequest`.
- * - When two or more names differ from it only in case, it names none: the
- *   function does not guess.
- *
- * Each reader of a `targetVariant` that accepts a difference in case asks
- * this function: the check of the `split` wrappers
- * (`validateSplitTargets`) and the snippets (`collectWrapperArgs`).
- */
-export function matchSplitTarget(targetVariant: unknown, names: readonly string[]): string | undefined {
-  if (typeof targetVariant !== 'string') return undefined;
-  if (names.includes(targetVariant)) return targetVariant;
-  const folded = targetVariant.toLowerCase();
-  const matches = names.filter((name) => name.toLowerCase() === folded);
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
-/**
  * Check the `targetVariant` of each `split` wrapper of `hints`. Run once
  * before the emitter runs, as `validateModelHints` is: a wrapper that the
  * check refuses stops the run with a `ConfigError`. Without the check, a
@@ -604,19 +582,18 @@ export function matchSplitTarget(targetVariant: unknown, names: readonly string[
  *   full run. A wrapper that names a variant without the mark stays valid:
  *   the narrow step drops it from a narrowed operation with no message.
  * - A variant of the body in `emittedSpec` is valid too, when the operation
- *   carries the mark there. The run keeps each wrapper of such an operation
- *   as written, so a wrapper can name a copy (`CodeGrantPublicClient`).
+ *   carries the mark there. The run keeps each wrapper of such an
+ *   operation, so a wrapper can name a copy (`CodeGrantPublicClient`).
  *
- * A run that narrows the spec has one more rule, because the narrow step
- * reads a `targetVariant` as the document writes it:
+ * A name in another case has one meaning in each run. The narrow step asks
+ * `matchSplitTarget` too: it keeps a wrapper of a narrowed operation whose
+ * `targetVariant` names a marked variant in another case, and it points
+ * such a wrapper at the copy of its variant.
  *
- * - It keeps a wrapper of an operation that it keeps through its variants
- *   only when the `targetVariant` is the name that the document gives a
- *   marked variant (`markedVariantNamesOf`). Thus the name of a copy is not
- *   valid there, and a marked variant in another case stops the run.
- * - It points a wrapper at the copy of its variant only by that name too.
- *   Thus, on an operation with the mark, a variant in another case stops the
- *   run when the surface sends a copy of that variant.
+ * An operation that `emittedSpec` keeps through its variants has one more
+ * rule. The narrow step keeps a wrapper of such an operation by the name
+ * that the document gives a marked variant (`markedVariantNamesOf`). The
+ * name of a copy is thus not valid there: the run cannot keep that wrapper.
  *
  * So a wrapper leaves a run with no message only when its variant leaves
  * the body too, and each wrapper that the surface keeps names a variant of
@@ -642,51 +619,32 @@ export function validateSplitTargets(
     const document = written.get(key);
     if (!document) continue;
     const run = emittedSpec === fullSpec ? undefined : emitted.get(key);
-    // The run keeps each wrapper of an operation with the mark as written.
+    // The run keeps each wrapper of an operation with the mark, so a wrapper can name a variant of the surface.
     const runNames = run?.publicClient ? run.names.filter((name) => !document.names.includes(name)) : [];
     const names = [...document.names, ...runNames];
     // The run keeps this operation through its variants, and the narrow step reads the names of the document.
     const narrowed = run !== undefined && !run.publicClient;
     for (const wrapper of hint.split ?? []) {
       const target = wrapper.targetVariant;
-      const variant = matchSplitTarget(target, names);
+      if (matchSplitTarget(target, names) !== undefined) continue;
       const of = `the split wrapper "${wrapper.name}" of "${key}"`;
-      const byDocumentName = `This run keeps "${key}" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant`;
-      if (variant === undefined && narrowed && matchSplitTarget(target, run.names) !== undefined) {
+      if (narrowed && matchSplitTarget(target, run.names) !== undefined) {
         throw configError(
           `operationHints: ${of} names "${target}", a variant of the request body in this run only. ` +
-            `${byDocumentName}: ${document.marked.join(', ')}.`,
+            `This run keeps "${key}" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: ${document.marked.join(', ')}.`,
         );
       }
-      if (variant === undefined) {
-        const variants =
-          names.length === 0
-            ? document.hasBody
-              ? `The request body of "${key}" has no variant that is a model, so a split wrapper has no variant to name.`
-              : `"${key}" has no request body, so a split wrapper has no variant to name.`
-            : `The request body of "${key}" has the variants: ${document.names.join(', ')}.` +
-              (runNames.length > 0 ? ` In this run it also has: ${runNames.join(', ')}.` : '');
-        throw configError(
-          `operationHints: unknown targetVariant ${typeof target === 'string' ? `"${target}"` : target} for ${of}. ` +
-            `A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ${variants}`,
-        );
-      }
-      // A name in another case. The narrow step reads a `targetVariant` as
-      // the document writes it: to keep a wrapper of a narrowed operation,
-      // and to point a wrapper at the copy of its variant.
-      if (run === undefined || variant === target) continue;
-      if (narrowed && document.marked.includes(variant)) {
-        throw configError(
-          `operationHints: ${of} names the variant "${variant}" as "${target}". ${byDocumentName}. Write "${variant}".`,
-        );
-      }
-      if (!narrowed && document.names.includes(variant) && !run.names.includes(variant)) {
-        throw configError(
-          `operationHints: ${of} names the variant "${variant}" as "${target}". ` +
-            `This run sends a copy of that variant, and it points a wrapper at the copy only by the name that the document gives the variant. ` +
-            `Write "${variant}".`,
-        );
-      }
+      const variants =
+        names.length === 0
+          ? document.hasBody
+            ? `The request body of "${key}" has no variant that is a model, so a split wrapper has no variant to name.`
+            : `"${key}" has no request body, so a split wrapper has no variant to name.`
+          : `The request body of "${key}" has the variants: ${document.names.join(', ')}.` +
+            (runNames.length > 0 ? ` In this run it also has: ${runNames.join(', ')}.` : '');
+      throw configError(
+        `operationHints: unknown targetVariant ${typeof target === 'string' ? `"${target}"` : target} for ${of}. ` +
+          `A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ${variants}`,
+      );
     }
   }
 }

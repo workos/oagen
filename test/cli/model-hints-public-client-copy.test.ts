@@ -574,7 +574,7 @@ describe('modelHints for a public-client copy, through generate and verify (foll
       // with no message.
       await expect(generateWith([code('create')], [code('exchange'), copy('exchange')]).catch(errorText)).resolves.toBe(
         'ConfigError: operationHints: the split wrapper "exchange_copy" of "POST /token/exchange" names "CodeGrantPublicClient", a variant of the request body in this run only. ' +
-          'This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper only by the name that the document gives a marked variant: CodeGrant.',
+          'This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: CodeGrant.',
       );
       expect(readTree(sdk)).toEqual({});
 
