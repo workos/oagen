@@ -1,7 +1,13 @@
 import type { ApiSpec, AuthScheme, EnumRef, Model } from '../ir/types.js';
-import { defaultSdkBehavior } from '../ir/sdk-behavior.js';
+import {
+  defaultSdkBehavior,
+  mergeSdkBehavior,
+  sdkBehaviorOverrideFaults,
+  type DeepPartial,
+  type SdkBehavior,
+} from '../ir/sdk-behavior.js';
 import { foldHttpAuthScheme, isHttpAuthScheme } from '../ir/http-auth-scheme.js';
-import { SpecParseError } from '../errors.js';
+import { ConfigError, SpecParseError } from '../errors.js';
 import { loadAndBundleSpec } from './refs.js';
 import {
   extractSchemas,
@@ -124,6 +130,19 @@ export interface ParseOptions {
    * status code (`<Op>Error<code>`).
    */
   collapseErrorBodies?: boolean;
+  /**
+   * Overrides of the runtime policy of the SDK (`ApiSpec.sdk`): the
+   * `sdkBehavior` key of `oagen.config.ts`. The parser merges them over
+   * `defaultSdkBehavior()` with `mergeSdkBehavior()`. An object merges key by
+   * key. An array, a string, a number or a boolean replaces the default.
+   * Without the option, `ApiSpec.sdk` is `defaultSdkBehavior()`.
+   *
+   * A value that does not have the type of its default stops the parse with
+   * a `ConfigError` that names the key: `timeout: 30` in place of
+   * `timeout: { defaultTimeoutSeconds: 30 }`. See `sdkBehaviorOverrideFaults`
+   * for the keys that the check does not read.
+   */
+  sdkBehavior?: DeepPartial<SdkBehavior>;
   /**
    * Pre-IR overlay applied to the bundled OpenAPI document before any IR
    * extraction runs. Use this when the upstream spec can't be changed but you
@@ -550,7 +569,7 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
     enums,
     auth,
     security: extractSecurityRequirements(spec.security, 'the document'),
-    sdk: defaultSdkBehavior(),
+    sdk: sdkBehaviorOf(options?.sdkBehavior),
   };
 
   // Needs the finished models and enums: divergence is decided on member
@@ -568,6 +587,24 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
 
   return result;
 }
+
+/**
+ * `ApiSpec.sdk` of a parse: the defaults, with the `sdkBehavior` option
+ * merged over them. A value of the wrong type must not get to an emitter, so
+ * it stops the parse here.
+ */
+function sdkBehaviorOf(overrides: ParseOptions['sdkBehavior']): SdkBehavior {
+  if (overrides === undefined) return defaultSdkBehavior();
+  const faults = sdkBehaviorOverrideFaults(overrides);
+  if (faults.length > 0) {
+    throw new ConfigError(
+      `sdkBehavior: the overrides do not have the types of the defaults:\n${faults.map((fault) => `  ${fault}`).join('\n')}`,
+      'Give each key a value of the type that `SdkBehavior` declares. `defaultSdkBehavior()` returns the defaults.',
+    );
+  }
+  return mergeSdkBehavior(overrides);
+}
+
 /**
  * Apply `fieldHints` onto the built models, setting `Field.domainName` for each
  * matching (model name, wire field name) pair. Serialization still uses

@@ -166,8 +166,9 @@ export interface SdkBehavior {
 // ── Defaults ───────────────────────────────────────────────────────
 
 /**
- * Canonical SDK behavior defaults. Per-language or per-project overrides can
- * be applied via `mergeSdkBehavior()` in each SDK's `oagen.config.ts`.
+ * Canonical SDK behavior defaults. The `sdkBehavior` key of `oagen.config.ts`
+ * gives the overrides of a project. The parser merges them over these
+ * defaults with `mergeSdkBehavior()` (`ParseOptions.sdkBehavior`).
  *
  * - Retry: exponential backoff with jitter, retries on 429/5xx
  * - Errors: standard HTTP status → exception kind mapping
@@ -309,4 +310,62 @@ function deepMerge(target: Record<string, unknown>, source: Record<string, unkno
     }
   }
   return result;
+}
+
+// ── Check ──────────────────────────────────────────────────────────
+
+/**
+ * The faults of a value that a caller gives as overrides of the defaults:
+ * `ParseOptions.sdkBehavior`, the `sdkBehavior` key of `oagen.config.ts`.
+ * The result has one line for each fault. It is empty for a value without a
+ * fault.
+ *
+ * The check compares the value with `defaultSdkBehavior()`. Where the default
+ * has an object, the override must be an object. Where the default has an
+ * array, the override must be an array. Where the default has a string, a
+ * number or a boolean, the override must have that type. `undefined` is "no
+ * override", as it is for `mergeSdkBehavior()`.
+ *
+ * No compiler checks a config that the CLI loads. Without this check,
+ * `timeout: 30` replaces the policy `timeout: { defaultTimeoutSeconds: 60 }`,
+ * and an emitter then reads `undefined` for the timeout.
+ *
+ * The check does not know a key that the default does not have: an optional
+ * key (`timeout.timeoutEnvVar`), a new status code of `errors.statusCodeMap`,
+ * or a key with a wrong spelling. It does not read the entries of an array.
+ * `DeepPartial<SdkBehavior>` checks those in a config that a compiler reads.
+ */
+export function sdkBehaviorOverrideFaults(overrides: unknown): string[] {
+  const faults: string[] = [];
+  collectTypeFaults(defaultSdkBehavior(), overrides, 'sdkBehavior', faults);
+  return faults;
+}
+
+/** Adds to `faults` each place below `path` where `value` does not have the type of `expected`. */
+function collectTypeFaults(expected: unknown, value: unknown, path: string, faults: string[]): void {
+  // `undefined` is "no override". A default of `null` does not give a type.
+  if (value === undefined || expected === null) return;
+  const wanted = typeNameOf(expected);
+  const given = typeNameOf(value);
+  if (wanted !== given) {
+    faults.push(`${path} must be ${withArticle(wanted)}, not ${withArticle(given)}`);
+    return;
+  }
+  if (wanted !== 'object') return;
+  const defaults = expected as Record<string, unknown>;
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (Object.hasOwn(defaults, key)) collectTypeFaults(defaults[key], entry, `${path}.${key}`, faults);
+  }
+}
+
+/** The type of a value as the faults name it: `typeof`, with `null` and `array` apart from `object`. */
+function typeNameOf(value: unknown): string {
+  if (value === null) return 'null';
+  return Array.isArray(value) ? 'array' : typeof value;
+}
+
+/** `an object`, `a number`; `null` has no article. */
+function withArticle(typeName: string): string {
+  if (typeName === 'null') return typeName;
+  return `${'aeiou'.includes(typeName[0]) ? 'an' : 'a'} ${typeName}`;
 }

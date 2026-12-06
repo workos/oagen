@@ -1,4 +1,4 @@
-import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
+import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
 import { generate } from '../engine/orchestrator.js';
 import { emittedSpecOf } from '../engine/prepare-generation.js';
 import { getEmitter } from '../engine/registry.js';
@@ -38,6 +38,7 @@ export async function generateCommand(opts: {
   modelHints?: Record<string, string>;
   fieldHints?: Record<string, Record<string, string>>;
   collapseErrorBodies?: boolean;
+  sdkBehavior?: ParseOptions['sdkBehavior'];
   emitterOptions?: Record<string, unknown>;
 }): Promise<void> {
   let ir = await parseSpec(opts.spec, {
@@ -47,6 +48,7 @@ export async function generateCommand(opts: {
     fieldHints: opts.fieldHints,
     operationHints: opts.operationHints,
     collapseErrorBodies: opts.collapseErrorBodies,
+    sdkBehavior: opts.sdkBehavior,
   });
   if (opts.docUrl) {
     ir = expandDocUrls(ir, opts.docUrl);

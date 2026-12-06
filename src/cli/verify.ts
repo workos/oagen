@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { CommandError } from '../errors.js';
-import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
+import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
 import { emittedSpecOf } from '../engine/prepare-generation.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { ApiSpec } from '../ir/types.js';
@@ -94,6 +94,7 @@ export async function verifyCommand(opts: {
   transformSpec?: (spec: OpenApiDocument) => OpenApiDocument;
   fieldHints?: Record<string, Record<string, string>>;
   collapseErrorBodies?: boolean;
+  sdkBehavior?: ParseOptions['sdkBehavior'];
   // What `generate` reads beyond the parse. The spec is expanded with `docUrl`
   // as `generate` expands it; the rest goes to the overlay retry's
   // regeneration (#567).
@@ -133,6 +134,7 @@ export async function verifyCommand(opts: {
     transformSpec,
     fieldHints,
     collapseErrorBodies,
+    sdkBehavior,
     docUrl,
     operationHints,
     mountRules,
@@ -171,6 +173,7 @@ export async function verifyCommand(opts: {
       fieldHints,
       operationHints,
       collapseErrorBodies,
+      sdkBehavior,
     });
     const fullSpec = docUrl ? expandDocUrls(ir, docUrl) : ir;
     const emitted = emittedSpecOf(fullSpec, {
