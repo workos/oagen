@@ -1,5 +1,5 @@
 import type { Field, Model, TypeRef } from './types.js';
-import { unionComponentOf } from './union-component.js';
+import { ownFieldsOf, unionComponentOf } from './union-component.js';
 
 /**
  * Which field of a request body a name refers to. A group of
@@ -128,7 +128,12 @@ export function isCatchAllField(field: Field): boolean {
  * - A model that dispatches on a discriminator without `Model.variants` has
  *   its own fields. A value of it is also a value of one model of
  *   `discriminator.mapping`, so the result holds the names that each of
- *   those models has too.
+ *   those models has too. `unionComponentOf` reads such a model as a union
+ *   of the models of its mapping, and a model that leads to a union through
+ *   its bases as that union. The result then holds the fields that those
+ *   models have themselves (`ownFieldsOf`), and the names that each variant
+ *   has. A model that the mapping of its own union names is one variant,
+ *   and it is read by its own fields and by its own mapping.
  * - A body that is an inline union is read by its variants: a `oneOf`, an
  *   `anyOf`, a `type` list. A variant that is not a model has no field, so
  *   such a union has no name in the result.
@@ -191,7 +196,8 @@ export function sharedBodyFieldNames(
   if (component) {
     if (path.has(component.union.name)) return new Set();
     const names = [...component.aliases.map((alias) => alias.name), component.union.name];
-    return inEach(component.variants, new Set([...path, ...names]));
+    const own = ownFieldsOf(component, models).filter((field) => !isCatchAllField(field));
+    return new Set([...own.map((field) => field.name), ...inEach(component.variants, new Set([...path, ...names]))]);
   }
   const on = new Set([...path, model.name]);
   const own = new Set(model.fields.filter((field) => !isCatchAllField(field)).map((field) => field.name));

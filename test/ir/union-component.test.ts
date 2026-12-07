@@ -58,18 +58,30 @@ describe('#g04: unionComponentOf', () => {
     for (const name of ['Dog', 'Terrier', 'Missing']) expect(unionComponentOf(name, models)).toBeUndefined();
   });
 
-  it('a model with two bases is no alias', () => {
+  it('a model with two bases leads to the union component among them (#g33)', () => {
     const base = model('Base', { fields: [field('id')] });
     const both = model('Both', { bases: [ref('Base'), ref('NewPet')] });
-    expect(unionComponentOf('Both', lookup(dog, cat, newPet, base, both))).toBeUndefined();
+    // Follow-up G33: one base of `Both` leads to a union, so `Both` composes that union.
+    expect(unionComponentOf('Both', lookup(dog, cat, newPet, base, both))).toEqual({
+      union: newPet,
+      variants: newPet.variants,
+      aliases: [both],
+    });
+    // Two bases that lead to two unions give no union.
+    const other = model('Other', { variants: [ref('Dog')], compositionKind: 'oneOf' });
+    const two = model('Two', { bases: [ref('NewPet'), ref('Other')] });
+    expect(unionComponentOf('Two', lookup(dog, cat, newPet, other, two))).toBeUndefined();
   });
 
-  it('a model with a field that no variant declares is no alias', () => {
+  it('a model with a field that no variant declares leads to the union too (#g33)', () => {
     const extended = model('Extended', { bases: [ref('NewPet')], fields: [field('extra')] });
-    expect(unionComponentOf('Extended', lookup(dog, cat, newPet, extended))).toBeUndefined();
-    // An alias of that model is no alias of the union either.
+    // Follow-up G33: `Extended` adds `extra` to the union, and a body that names it is the union.
+    expect(unionComponentOf('Extended', lookup(dog, cat, newPet, extended))?.union).toBe(newPet);
+    // An alias of that model leads to the union through it.
     const outer = model('Outer', { bases: [ref('Extended')] });
-    expect(unionComponentOf('Outer', lookup(dog, cat, newPet, extended, outer))).toBeUndefined();
+    const component = unionComponentOf('Outer', lookup(dog, cat, newPet, extended, outer));
+    expect(component?.union).toBe(newPet);
+    expect(component?.aliases).toEqual([outer, extended]);
   });
 
   it('a chain of bases that comes back to itself ends', () => {
@@ -155,10 +167,11 @@ describe('#g04: declaredBodyField reads an alias of a union component by the var
     expect(declaredBodyField(ref('Flat'), 'breed', models)).toEqual({ owner: 'Flat', field: flat.fields[1] });
   });
 
-  it('a model that is no alias has no field of a variant', () => {
+  it('a model that adds a field to the union has the fields of the variants too (#g33)', () => {
     const extended = model('Extended', { bases: [ref('NewPet')], fields: [field('extra')] });
     const models = lookup(dog, cat, newPet, extended);
-    expect(declaredBodyField(ref('Extended'), 'breed', models)).toBeUndefined();
+    // Follow-up G33: `Extended` composes the union, so a member can name a field of a variant.
+    expect(declaredBodyField(ref('Extended'), 'breed', models)).toEqual({ owner: 'Dog', field: dog.fields[1] });
     expect(declaredBodyField(ref('Extended'), 'extra', models)).toEqual({
       owner: 'Extended',
       field: extended.fields[0],

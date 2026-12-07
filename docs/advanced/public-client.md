@@ -45,7 +45,7 @@ This page writes `oneOf`. The run does not read the keyword, so each rule for a 
 
 A value of an `anyOf` body can match more than one variant at a time. The narrowed body is still an `anyOf`, with the marked variants only. Thus a value can match the marked variants only, and each value that the narrowed body permits is a value that the full body permits.
 
-The run reads the marks of a body only when the parser reads that body as a union. A union is a `union` type or a model with `variants`, under a `nullable` wrapper or not. A model that is an alias of a model with `variants` is a union too (see [An alias of a union component](#an-alias-of-a-union-component)). A body that is not a union keeps no operation. In an operation that another media type keeps, it stays (see [A body with more than one media type](#a-body-with-more-than-one-media-type)).
+The run reads the marks of a body only when the parser reads that body as a union. A union is a `union` type or a model with `variants`, under a `nullable` wrapper or not. A model that is an alias of a model with `variants` is a union too (see [An alias of a union component](#an-alias-of-a-union-component)). So is an object model that composes a union, when the IR links it to the variants (see [A component that composes a union](#a-component-that-composes-a-union)). A body that is not a union keeps no operation. In an operation that another media type keeps, it stays (see [A body with more than one media type](#a-body-with-more-than-one-media-type)).
 
 | The schema of the body                                                                                   | The parser reads                                                                                             | On the public-client surface                                            |
 | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
@@ -56,11 +56,13 @@ The run reads the marks of a body only when the parser reads that body as a unio
 | the same schema as a component                                                                           | a union with one variant under a `nullable` wrapper                                                          | stays when that variant carries the mark                                |
 | one inline object variant beside a `null` variant                                                        | a union with one variant under a `nullable` wrapper. An `anyOf` without the mark: that model under a wrapper | stays when that variant carries the mark                                |
 | an `allOf` with one member that is a union, written in the media type itself                             | that union                                                                                                   | the marked variants only                                                |
-| an `allOf` with a second member beside the union (a base, an object), or one inline union in a component | an object model                                                                                              | not a union                                                             |
-| a component with `properties` beside the keyword                                                         | an object model                                                                                              | not a union                                                             |
-| a component with `oneOf` and `anyOf`                                                                     | an object model                                                                                              | not a union                                                             |
+| an `allOf` with a second member beside the union (a base, an object), or one inline union in a component | an object model, with the mapping of the union when the parser finds one                                     | with the mapping: the marked variants only (see below)                  |
+| a component with `properties` beside the keyword                                                         | an object model, with the mapping of the union when the parser finds one                                     | with the mapping: the marked variants only (see below)                  |
+| a component with `oneOf` and `anyOf`                                                                     | an object model, with the mapping of one of the two unions when the parser finds one                         | with the mapping: the marked variants only (see below)                  |
+| an `allOf` with a second member beside the union, written in the media type itself                       | an object model with the properties of each variant                                                          | not a union                                                             |
 | a `oneOf` or an `anyOf` beside a `$ref`                                                                  | the `$ref` only                                                                                              | as the component that the `$ref` names                                  |
 | a component that is only a `$ref` to a union component, or an `allOf` of that one `$ref`                 | a model of its own, with the component as its one base                                                       | as the union component: the marked variants only (see below)            |
+| an `allOf` of a `$ref` to a union component and a property or a second base                              | a model of its own, with the component among its bases                                                       | as the union component: the marked variants only (see below)            |
 | a component with a `discriminator` mapping and no `oneOf` or `anyOf`                                     | an object model                                                                                              | not a union                                                             |
 | a `oneOf` or an `anyOf` of string `const` values                                                         | an enum                                                                                                      | not a union                                                             |
 | an array of a union                                                                                      | an array                                                                                                     | not a union                                                             |
@@ -145,8 +147,66 @@ A component of which each variant carries the mark loses no variant. A body that
 Three rules do not change:
 
 - The run reads the mark from the model that a variant names. An alias does not get the mark of the component that it names. When a variant of a body is an alias, put the mark on the alias. That variant then stays as written.
-- A component that adds to the reference is not an alias: a property that no variant declares, or a second `$ref` member. It is an object model, and not a union.
-- The run reads the link from the alias to its component in the IR (`Model.bases`). The parser keeps that link when it finds a discriminator mapping for the union: the `mapping` of the `discriminator` keyword, or one property that each variant pins to a value. Without such a mapping, the parser removes the link in some documents: when a variant requires a property, for example, or when two variants declare one property with two types. Such an alias is not a union for the run. Refer to the union component in the request body, or put `x-public-client: true` on the operation.
+- A component that adds to the reference is not an alias: a property, or a second `$ref` member. The run reads it as the union too, and it keeps what it adds (see [A component that composes a union](#a-component-that-composes-a-union)).
+- The run reads the link from the alias to its component in the IR (`Model.bases`). The parser keeps that link when it finds a discriminator mapping for the union: the `mapping` of the `discriminator` keyword, or one property that each variant pins to a value. Without such a mapping, the parser removes the link in some documents: when a variant requires a property, for example, or when two variants declare one property with two types. Such an alias is not a union for the run. Refer to the union component in the request body, or put `x-public-client: true` on the operation. An alias that has a discriminator mapping of its own is a union through that mapping: the alias of a union of inline variants that pin one property, for example.
+
+### A component that composes a union
+
+A component can compose a union with other members. The parser gives an object model for such a component, and not a model with `variants`:
+
+```yaml
+components:
+  schemas:
+    PetInput:
+      allOf:
+        - $ref: "#/components/schemas/Base" # the properties of each pet
+        - oneOf:
+            - $ref: "#/components/schemas/Dog" # carries x-public-client: true
+            - $ref: "#/components/schemas/Cat"
+```
+
+`Dog` and `Cat` each pin the property `kind` to one value. So the parser finds a discriminator mapping for the union. `PetInput` is an object model with the fields of `Base` and with the mapping `{ dog: Dog, cat: Cat }`, and that mapping alone names the variants. The run reads the mapping: a request body that refers to `PetInput` is the union of `Dog` and `Cat`. The mark on `Dog` keeps the operation, and the mapping of `PetInput` then names `Dog` only. The fields of `PetInput` do not change. A body with no marked variant is dropped, as each other union body is. The result is the model that the parser gives for the same document without `Cat`.
+
+The rule holds for each way to compose the union in a component:
+
+| The component                                                   | The model in the IR                             |
+| --------------------------------------------------------------- | ----------------------------------------------- |
+| an `allOf` of the union and a base or an object, in each order  | the fields of the other member, and the mapping |
+| an `allOf` of the union only                                    | the mapping                                     |
+| `properties` beside the `oneOf` or the `anyOf`                  | those properties, and the mapping               |
+| the `oneOf` or the `anyOf` beside an `allOf`                    | the fields of the `allOf`, and the mapping      |
+| a `oneOf` beside an `anyOf`: the parser composes the two unions | the mapping of one of the two unions            |
+
+It holds for `oneOf` and for `anyOf`, and for a `discriminator` keyword with a `mapping`. It holds for inline variants that pin one property too: the parser gives each of them a model, and that model carries the mark of the variant.
+
+A component can also add to a union component:
+
+```yaml
+components:
+  schemas:
+    PetInput:
+      allOf:
+        - $ref: "#/components/schemas/NewPet" # oneOf [Dog, Cat]
+        - type: object
+          properties:
+            note: { type: string }
+```
+
+The parser gives `PetInput` the base `NewPet`. The run reads the body as `NewPet`, as it does for an alias: `NewPet` has `Dog` only, and `PetInput` loses what `NewPet` loses. `PetInput` keeps `note`. A component with a second base (`allOf: [{ $ref: Base }, { $ref: NewPet }]`) follows the same rule. So does a component that refers to `PetInput` in one of these ways: an alias of it, or an `allOf` with it.
+
+Each such model follows the rule of a union component for its copies (see [A `oneOf` component with more than one reader](#a-oneof-component-with-more-than-one-reader)). When only the narrowed bodies read `PetInput`, it changes in place. When another reader reads it as written, the body gets the copy `PetInputPublicClient`.
+
+The run reads the IR only. So it does not read these bodies as a union. Each of them keeps no operation, and stays as written in an operation that another media type keeps:
+
+- **A union without a discriminator mapping.** No property tells the variants apart, and the keyword has no `mapping`. The parser then gives the component the properties of each variant as optional fields, and the IR has no link from the model to the variants. Give the union a `discriminator` with a `mapping`. Or write the union as a component of its own and refer to it (`allOf: [{ $ref: Base }, { $ref: NewPet }]`). The base is then the link, and the model loses the fields that only a variant that left declares. The parser removes that base in some documents, as it does for an alias (see [An alias of a union component](#an-alias-of-a-union-component)). Or put `x-public-client: true` on the operation.
+- **The same schema in the media type itself.** The parser gives one object with the properties of each variant. Write the schema as a component.
+- **A component with two union components among its bases** (`allOf: [{ $ref: NewPet }, { $ref: Other }]`).
+
+Three more limits come from the IR:
+
+- A component can compose two unions. The run reads one of them: the union component among the bases, or else the union of the mapping. The properties of the variants of the other union stay as fields, and the marks of those variants do not count.
+- A model without a mapping has the properties of the variants as fields. The IR does not tell such a field from a property that the component declares itself. So a property of the component with the name of a property of a variant that left leaves too. A query parameter of that name, which the body owned, then goes back to the URL.
+- A variant can extend its own union: `Dog: { allOf: [{ $ref: Pet }, …] }` under `Pet` with `mapping: { dog: Dog, cat: Cat }`. The mapping names `Dog`, so `Dog` is one variant. A body that refers to `Dog` is not the union, and the mark on `Cat` does not keep its operation. Without a mapping, the IR does not tell such a variant from an alias of the union, and the run reads the body as the union.
 
 ### A body with more than one media type
 
@@ -414,7 +474,7 @@ The parser reads two properties of an operation from the body that `requestBody`
 
 `POST /pets` is kept with the body `Dog`. Its group `pet` keeps the variant `dog: [breed]` only, because the narrowed body has no field `indoor`. The rules:
 
-- A member stays only when the body that `requestBody` is read from has a field of its name. For a `oneOf` body, that is a field of a variant that stays. For a body that is not a union, that is a field of its model.
+- A member stays only when the body that `requestBody` is read from has a field of its name. For a `oneOf` body, that is a field of a variant that stays. For a component that composes a union, that is a field of a variant that stays or a field of the component itself. For a body that is not a union, that is a field of its model.
 - Each other member leaves: a field of a variant that left, and a member that no variant declares. The parser gives the second one the type `string`, with a warning.
 - The variant of the group leaves with a member that leaves, because the members of one variant go together. When `optionalFields` names the member, only the member leaves.
 - A variant of the group without a member leaves. A group without a variant leaves.

@@ -15,7 +15,14 @@ import type {
 import { collectModelTypeRefs, collectOperationTypeRefs, collectWebhookTypeRefs, mapTypeRef } from './types.js';
 import { declaredBodyField, type DeclaredField } from './body-field.js';
 import { bodyOwnedQueryParamNames, settleQueryParamOrder, splitQueryParams } from './body-owned-query-params.js';
-import { declaresField, unionComponentOf, type UnionComponent } from './union-component.js';
+import {
+  declaresField,
+  ownFieldsOf,
+  unionBehind,
+  unionComponentOf,
+  unionVariantsOf,
+  type UnionComponent,
+} from './union-component.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
 import { inOperationKeyOrder } from './operation-key-order.js';
@@ -136,9 +143,12 @@ export interface PublicClientSurface {
  * An operation is kept when it carries `x-public-client: true`, or when its
  * request body is a union (a `oneOf`, an `anyOf`, a `type` list) in at least one of its media types — written
  * inline, or as a `$ref` to a union component, under a `nullable` wrapper
- * or not — and at least one variant model carries it. A `$ref` to an alias
- * of a union component is a `$ref` to that component (`unionComponentOf`):
- * `Alias: { $ref: NewPet }`, for example. `null` is not a variant: one
+ * or not — and at least one variant model carries it. A `$ref` to a model
+ * that composes a union is a `$ref` to that union (`unionComponentOf`): an
+ * alias (`Alias: { $ref: NewPet }`), a component that adds a property or a
+ * base to a union component, and a component that the parser reads as an
+ * object model with a discriminator mapping (`allOf: [{ $ref: Base }, {
+ * oneOf: [...] }]`, for example). `null` is not a variant: one
  * marked variant beside `null` (`oneOf: [{ $ref: Dog }, { type: 'null' }]`)
  * is a union of that variant under a `nullable` wrapper, because the parser
  * does not collapse such a wrapper. An operation that
@@ -573,9 +583,11 @@ function unwrapNullable(ref: TypeRef): TypeRef {
 
 /**
  * The union a request body is (a `oneOf`, an `anyOf`, a `type` list), through a `nullable` wrapper and a `$ref`
- * to a union component. A `$ref` to an alias of a union component is a
- * `$ref` to that component (`unionComponentOf`), and `named` is then the
- * component. A union with no variant is a union too: a
+ * to a union component. A `$ref` to a model that composes a union is a
+ * `$ref` to that union (`unionComponentOf`): an alias of a union
+ * component, or a component that the parser reads as an object model with
+ * a discriminator mapping. `named` is then the model that has the
+ * variants. A union with no variant is a union too: a
  * `oneOf` of `null` variants alone, for example. The result is `undefined` for
  * a body that is not a union: an object, an array, a primitive.
  */
@@ -591,48 +603,71 @@ function bodyUnionOf(ref: TypeRef | undefined, modelsByName: ReadonlyMap<string,
 }
 
 /**
- * Alias `alias` of the union component `union`, for a reader that reads
- * the component as `narrowed`: with its marked variants only. The alias
- * has what the parser copied from the union, so it loses what the union
- * loses:
+ * Model `alias`, which leads to the union `union` through its bases
+ * (`unionBehind`), for a reader that reads the union as `narrowed`: with
+ * its marked variants only. The model has what the parser copied from the
+ * union, so it loses what the union loses:
  *
  * - The discriminator mapping loses each entry that names a model that
  *   `union` names and `narrowed` does not: a variant that left, or the
  *   target of a mapping entry that left (`narrowNamedUnion`).
- * - The fields keep those that a variant of `narrowed` declares
- *   (`placeOf`). The parser gives the alias of a union without a
- *   discriminator mapping the properties of each variant as optional fields. A
- *   field of a variant that left is not a field that the body can send.
- *   Each field that stays is still a field of a variant, so the result is
- *   still an alias (`unionComponentOf`). The fields that stay are in the
- *   order in which the variants of `narrowed` declare them, as the fields
- *   of the component are (`variantFieldsOf`, `inVariantOrder`).
+ * - The fields lose those of the variants that left. The parser gives a
+ *   model that leads to a union without a discriminator mapping the
+ *   properties of each variant as optional fields. A field of a variant
+ *   that left is not a field that the body can send. The fields of the
+ *   variants that stay are in the order in which the variants of
+ *   `narrowed` declare them, as the fields of the component are
+ *   (`variantFieldsOf`, `inVariantOrder`).
  *
- * An alias loses nothing when its union loses nothing. Thus a second run,
- * which finds no variant to remove, changes no alias. `placeOf` gives the
- * place of a field among the variants of `narrowed` (`variantPlaceOf`), or
- * `undefined` when none of them declares it. `nameOf` gives the name by
- * which two references are compared. The result is `alias` itself when
- * nothing leaves.
+ * A field stays when one of these is true:
+ *
+ * - The model has the mapping of the union: `union` has its variants in
+ *   its mapping only (`unionVariantsOf`), or an entry of the mapping of
+ *   the model names a variant of `union`. The parser found a mapping for
+ *   the union there, so the model has no property of a variant as a field.
+ * - The field has `inheritedFrom`: it is the declaration of a base.
+ * - No variant of `union` declares a field of its name (`declared`): the
+ *   model adds the field to the union.
+ * - A variant of `narrowed` declares a field of its name. `placeOf` gives
+ *   the place of the field among those variants (`variantPlaceOf`), or
+ *   `undefined` when none of them declares it.
+ *
+ * So a field leaves only when a variant that left declares it and no
+ * variant that stays does. The IR does not tell a property that the
+ * component declares from a property of a variant. Thus a property that
+ * the component declares itself, with the name of a property of a variant
+ * that left, leaves too, when the model has no mapping.
+ *
+ * A model loses nothing when its union loses nothing. Thus a second run,
+ * which finds no variant to remove, changes no such model. `nameOf` gives
+ * the name by which two references are compared. The result is `alias`
+ * itself when nothing leaves.
  */
 function narrowAlias(
   alias: Model,
   union: Model,
   narrowed: Model,
   placeOf: (field: string) => VariantPlace | undefined,
+  declared: (field: string) => boolean,
   nameOf: (name: string) => string = (name) => name,
 ): Model {
   const namesIn = (model: Model): string[] =>
     [...modelNamesOf(model.variants ?? []), ...Object.values(model.discriminator?.mapping ?? {})].map(nameOf);
+  const written = new Set(namesIn(union));
   const stays = new Set(namesIn(narrowed));
-  const left = new Set(namesIn(union).filter((name) => !stays.has(name)));
+  const left = new Set([...written].filter((name) => !stays.has(name)));
   if (left.size === 0) return alias;
-  const fields = inVariantOrder(
-    alias.fields.filter((f) => placeOf(f.name) !== undefined),
-    (f) => placeOf(f.name),
-  );
   const entries = Object.entries(alias.discriminator?.mapping ?? {});
   const mapping = entries.filter(([, target]) => !left.has(nameOf(target)));
+  const hasMapping = !union.variants || entries.some(([, target]) => written.has(nameOf(target)));
+  // A field that the model adds to the union stays, and it keeps its place.
+  const added = (f: Field): boolean => f.inheritedFrom !== undefined || !declared(f.name);
+  const fields = hasMapping
+    ? alias.fields
+    : inVariantOrder(
+        alias.fields.filter((f) => added(f) || placeOf(f.name) !== undefined),
+        (f) => (added(f) ? undefined : placeOf(f.name)),
+      );
   const sameFields = fields.length === alias.fields.length && fields.every((f, i) => f === alias.fields[i]);
   if (sameFields && mapping.length === entries.length) return alias;
   return {
@@ -928,17 +963,18 @@ class CopyNames {
  *
  * In a view, each component of `narrowed` has its marked variants only, at
  * each reference to it: in the body, in a field of a variant, in a base, in
- * a discriminator mapping. An alias of such a component loses what the
- * component loses (`BodyViews.modelIn`). Each other model is as written. `narrowed` holds
+ * a discriminator mapping. A model that leads to such a component through
+ * its bases loses what the component loses (`BodyViews.modelIn`). Each
+ * other model is as written. `narrowed` holds
  * the components of `sent`. Those are the models that the operation reads
  * when it is the only kept operation of the document: the run then narrows
  * each component of `sent` in place. `narrowed` holds more components only
  * for the limit of `BodyViews`.
  */
 interface BodyView {
-  /** The union components that a body entry of the view refers to: by name, or through an alias (`unionComponentOf`). */
+  /** The union components that a body entry of the view refers to: by name, or through a model that leads to one (`unionComponentOf`). */
   readonly sent: ReadonlySet<string>;
-  /** The components of `sent` that a body entry of the view names. A component that each entry reaches through an alias is not here. */
+  /** The components of `sent` that a body entry of the view names. A component that each entry reaches through another model is not here. */
   readonly named: Set<string>;
   /** The union components that the view reads with their marked variants only: `sent`, or more (the limit of `BodyViews`). */
   narrowed: ReadonlySet<string>;
@@ -1061,9 +1097,9 @@ class BodyViews {
    * The view of operation `op`, whose body entries are those that
    * `narrowBodies` kept. An entry that refers to a union component sends
    * that component with its marked variants only. An entry that refers to
-   * an alias of a union component sends that component too
-   * (`unionComponentOf`). The operations that send the same components
-   * share one view.
+   * a model which is a union component through another model sends that
+   * component too (`unionComponentOf`): an alias, for example. The
+   * operations that send the same components share one view.
    */
   viewOf(op: Operation): BodyView {
     const entries = bodyTypeRefsOf(op);
@@ -1166,35 +1202,45 @@ class BodyViews {
   private losesVariant(name: string): boolean {
     const model = this.byName.get(name)!;
     const form = this.narrowedForm(name);
+    const variants = (m: Model): number => (unionVariantsOf(m) ?? []).length;
     const entries = (m: Model): number => Object.keys(m.discriminator?.mapping ?? {}).length;
-    return form.variants!.length !== model.variants!.length || entries(form) !== entries(model);
+    return variants(form) !== variants(model) || entries(form) !== entries(model);
   }
 
   /**
    * Model `name` as `view` reads it. A component of `narrowed` has its
-   * marked variants only. An alias of such a component loses what the
-   * component loses (`narrowAlias`): the alias is that component for each
-   * reader (`unionComponentOf`). Each other model is as written.
+   * marked variants only. A model that leads to such a component through
+   * its bases loses what the component loses (`narrowAlias`): an alias, a
+   * component that adds a property or a base to the union, and a variant
+   * that extends its own union (`unionBehind`). Each other model is as
+   * written.
    *
-   * The fields of an alias that stay are those that a variant that stays
-   * declares, and the view reads that variant too. An alias that the call
-   * reads again on that walk is read as written, so a union that names its
-   * own alias as a variant ends.
+   * A field of a variant stays in such a model when a variant that stays
+   * declares it, and the view reads that variant too. A model that the
+   * call reads again on that walk is read as written, so a union that names
+   * its own alias as a variant ends.
    */
   private modelIn(view: BodyView, name: string): Model | undefined {
     if (view.narrowed.has(name)) return this.narrowedForm(name);
     const model = this.byName.get(name);
     if (!model || model.variants || this.aliasesInWork.has(name)) return model;
-    const component = unionComponentOf(name, this.byName);
+    const component = unionBehind(name, this.byName);
     if (!component || !view.narrowed.has(component.union.name)) return model;
     const narrowed = this.narrowedForm(component.union.name);
+    const declaredIn = (variants: readonly TypeRef[], field: string, read: (other: string) => Model | undefined) =>
+      variants.some((variant) => declaresField(variant, field, read, new Set()));
     this.aliasesInWork.add(name);
     try {
       const read = (other: string): Model | undefined => this.modelIn(view, other);
-      return narrowAlias(model, component.union, narrowed, (field) =>
-        variantPlaceOf(narrowed.variants ?? [], field, read, (variant) =>
-          declaresField(variant, field, read, new Set()),
-        ),
+      return narrowAlias(
+        model,
+        component.union,
+        narrowed,
+        (field) =>
+          variantPlaceOf(unionVariantsOf(narrowed) ?? [], field, read, (variant) =>
+            declaresField(variant, field, read, new Set()),
+          ),
+        (field) => declaredIn(component.variants, field, (other) => this.byName.get(other)),
       );
     } finally {
       this.aliasesInWork.delete(name);
@@ -1204,8 +1250,8 @@ class BodyViews {
   /**
    * Whether `view` reads model `name` in another form than the document
    * has, apart from the names of the copies: a component of `narrowed` that
-   * loses a variant, or an alias that loses a field or an entry of its
-   * mapping with that component.
+   * loses a variant, or a model that leads to that component and loses a
+   * field or an entry of its mapping with it.
    */
   private changesIn(view: BodyView, name: string): boolean {
     if (view.narrowed.has(name)) return this.losesVariant(name);
@@ -1215,8 +1261,8 @@ class BodyViews {
   /**
    * Fill `reached` and `forms` of a view. The walk reads each component of
    * `narrowed` with its marked variants only, so it does not reach a model
-   * that only a variant that left refers to. It reads an alias of such a
-   * component in the same way (`modelIn`).
+   * that only a variant that left refers to. It reads a model that leads
+   * to such a component in the same way (`modelIn`).
    */
   private read(view: BodyView): void {
     const read = (name: string): Model | undefined => this.modelIn(view, name);
@@ -1425,8 +1471,8 @@ function narrowUnion(union: UnionType, variants: TypeRef[]): UnionType {
 }
 
 /**
- * Union component `model` with its marked variants only. Three things of
- * the component follow its variants:
+ * The union `model` with its marked variants only (`unionVariantsOf`).
+ * Three things of a union component follow its variants:
  *
  * - `variants` keeps the variants whose model carries the mark.
  * - The discriminator mapping keeps the entries that name a variant that
@@ -1434,12 +1480,18 @@ function narrowUnion(union: UnionType, variants: TypeRef[]): UnionType {
  * - `fields` keeps the fields that the narrowed component can send
  *   (`variantFieldsOf`).
  *
+ * An object model that has its variants in its mapping only keeps the
+ * entries that name a marked model. It gets no `variants`, and its fields
+ * stay: they are the fields that the model adds to the union.
+ *
  * `models` holds the models that the variants name, as the document has
  * them.
  */
 function narrowNamedUnion(model: Model, publicModels: Set<string>, models: ModelLookup): Model {
-  const variants = markedVariants(model.variants ?? [], publicModels);
-  const next: Model = { ...model, variants, fields: variantFieldsOf(model, variants, models) };
+  const variants = markedVariants(unionVariantsOf(model) ?? [], publicModels);
+  const next: Model = model.variants
+    ? { ...model, variants, fields: variantFieldsOf(model, variants, models) }
+    : { ...model };
   if (model.discriminator) {
     const kept = new Set(modelNamesOf(variants));
     const mapping = Object.fromEntries(
@@ -1635,7 +1687,8 @@ function narrowBodyReaders(
  * Whether a request body has a field named `name`: a field of its model,
  * or a field of a variant of the union that it is. A union component is
  * read by its variants: its own `fields` hold the properties of its inline
- * variants only, and they follow its variants (`variantFieldsOf`). A body
+ * variants only, and they follow its variants (`variantFieldsOf`). A model
+ * that composes a union has its own fields too (`BodyModel.own`). A body
  * that is not a model or a union has no field, and an
  * operation without `requestBody` has none. A model on the path is not read
  * again, so a union that names itself ends.
@@ -1657,25 +1710,37 @@ function bodyHasField(
   const read = bodyModelOf(inner.name, models, path);
   if (!read) return false;
   if (!read.variants) return read.model.fields.some((f) => f.name === name);
-  return read.variants.some((v) => bodyHasField(v, name, models, read.path));
+  return read.own.some((f) => f.name === name) || read.variants.some((v) => bodyHasField(v, name, models, read.path));
 }
 
-/** How a walk over a body reads one model: by its fields, or by the variants of the union component that it is. */
+/**
+ * How a walk over a body reads one model: by its fields, or by the variants
+ * of the union component that it is. `own` holds the fields that the models
+ * of such a body have themselves, beside the fields of the variants.
+ */
 type BodyModel =
   | { model: Model; variants?: undefined }
-  | { model: Model; variants: readonly TypeRef[]; path: ReadonlySet<string> };
+  | { model: Model; variants: readonly TypeRef[]; path: ReadonlySet<string>; own: readonly Field[] };
 
 /**
  * How a walk over a body reads the model named `name`. A union component
- * is read by its variants, and so is an alias of a union component
- * (`unionComponentOf`): `model` is then that component, and `path` is the
- * path of the walk with the component and its aliases. Each other model is
- * read by its fields.
+ * is read by its variants, and so is each other model that is a union for
+ * a body (`unionComponentOf`): `model` is then the model that has the
+ * variants, and `path` is the path of the walk with that model and the
+ * models that lead to it. Each other model is read by its fields.
+ *
+ * A model that composes a union can add fields to it: `id` of
+ * `allOf: [{ $ref: Base }, { oneOf: [...] }]`, for example. `own` holds
+ * those fields (`ownFieldsOf`): each value of the body has a place for a
+ * field that the model adds. `sharedBodyFieldNames` reads the same list,
+ * so the members of a body group and the query parameters that a body owns
+ * get one answer. The own `fields` of a union component are not in `own`:
+ * they hold the properties of its inline variants only.
  *
  * `path` holds the models that the walk is in. The result is `undefined`
- * for a model on the path, for an alias of a component on the path, and
- * for a name that has no model. Thus a union that names itself ends, with
- * or without an alias on the way.
+ * for a model on the path, for a model that leads to a component on the
+ * path, and for a name that has no model. Thus a union that names itself
+ * ends, with or without an alias on the way.
  */
 function bodyModelOf(name: string, models: ModelLookup, path: ReadonlySet<string>): BodyModel | undefined {
   if (path.has(name)) return undefined;
@@ -1685,7 +1750,12 @@ function bodyModelOf(name: string, models: ModelLookup, path: ReadonlySet<string
   if (!component) return { model };
   if (path.has(component.union.name)) return undefined;
   const names = [...component.aliases.map((alias) => alias.name), component.union.name];
-  return { model: component.union, variants: component.variants, path: new Set([...path, ...names]) };
+  return {
+    model: component.union,
+    variants: component.variants,
+    path: new Set([...path, ...names]),
+    own: ownFieldsOf(component, models),
+  };
 }
 
 /**
@@ -2025,20 +2095,36 @@ export function markedVariantNamesOf(
 }
 
 /**
+ * Whether the IR holds each variant of the union that a body is: an inline
+ * union, or a union component with `variants`, by its name or through a
+ * model that leads to it. An object model that has its variants in its
+ * discriminator mapping only is the other union of `bodyUnionOf`
+ * (`unionVariantsOf`). The public-client run narrows it by that mapping.
+ * But the mapping can name a part of the variants only: a second union of
+ * the component has its variants in the fields, and a `mapping` of the
+ * keyword can leave a variant out.
+ */
+function holdsEachVariant(union: BodyUnion): boolean {
+  return union.inline !== undefined || union.named?.variants !== undefined;
+}
+
+/**
  * The models that a request body of `op` is, in a media type where the body
- * is one model and not a union (`bodyUnionOf`).
+ * is one model and the IR does not hold each variant of it
+ * (`holdsEachVariant`).
  *
- * The IR does not hold the variants of such a body. The parser reads some
- * unions as one object model: `allOf` with a `oneOf` member, `properties`
- * beside `oneOf`, `oneOf` beside `allOf`. The variants are then in
- * `discriminator.mapping` only, or the model holds their fields and no name
- * of a variant. So no reader of the IR can tell a variant of such a body
- * from another model. `validateSplitTargets` thus accepts each model of the
- * spec as the `targetVariant` of a wrapper of an operation with such a body.
+ * The parser reads some unions as one object model: `allOf` with a `oneOf`
+ * member, `properties` beside `oneOf`, `oneOf` beside `allOf`. The variants
+ * are then in `discriminator.mapping` only, or the model holds their fields
+ * and no name of a variant. So no reader of the IR can tell each variant of
+ * such a body from another model. `validateSplitTargets` thus accepts each
+ * model of the spec as the `targetVariant` of a wrapper of an operation
+ * with such a body.
  */
 export function wholeModelBodiesOf(op: Operation, modelsByName: ReadonlyMap<string, Model>): string[] {
   return bodyTypeRefsOf(op).flatMap((ref) => {
-    if (bodyUnionOf(ref, modelsByName)) return [];
+    const union = bodyUnionOf(ref, modelsByName);
+    if (union && holdsEachVariant(union)) return [];
     const name = variantModelName(ref);
     return name === undefined ? [] : [name];
   });
@@ -2080,7 +2166,7 @@ export function splitTargetNamesOf(op: Operation, modelsByName: ReadonlyMap<stri
   };
   for (const ref of bodyTypeRefsOf(op)) {
     const union = bodyUnionOf(ref, modelsByName);
-    if (union) {
+    if (union && holdsEachVariant(union)) {
       readVariants(union);
       continue;
     }
@@ -2571,9 +2657,9 @@ function omitParameters(op: Operation, omit: ReadonlySet<string>): Operation {
  *   reaches it (`narrowedEntries` holds the entries of those bodies), and
  *   no reader as written reads it (`readAsWritten`).
  * - It has the content of `<Name>`, with every variant or with the marked
- *   variants only (`narrowNamedUnion`). The copy of an alias of a union
- *   component has the content of the alias, less what the component of the
- *   copy lost (`narrowAlias`).
+ *   variants only (`narrowNamedUnion`). The copy of a model that leads to
+ *   a union component has the content of the model, less what the
+ *   component of the copy lost (`narrowAlias`).
  * - Each of its references names the model that `<Name>` names in that
  *   place, a copy suffix aside (`writtenNames`).
  *
@@ -2607,7 +2693,9 @@ function narrowedCopiesIn(
   const written = writtenNames(byName);
   const contentOf = (model: Model): Model => renameModelRefs({ ...model, name: '' }, written);
   const writtenName = (name: string): string => written.get(name) ?? name;
-  // Alias `alias` of the component `union`, as a reader that reads the component as `to` reads it (`BodyViews.modelIn`).
+  // Model `alias`, which leads to the union `union`, as a reader that reads the union as `to` reads it (`BodyViews.modelIn`).
+  const declaredIn = (variants: readonly TypeRef[], field: string): boolean =>
+    variants.some((v) => declaresField(v, field, (name) => byName.get(name), new Set()));
   const aliasFor = (alias: Model, union: Model, to: UnionComponent): Model =>
     narrowAlias(
       alias,
@@ -2620,17 +2708,18 @@ function narrowedCopiesIn(
           (name) => byName.get(name),
           (v) => declaresField(v, field, (name) => byName.get(name), new Set()),
         ),
+      (field) => declaredIn(unionVariantsOf(union) ?? [], field),
       writtenName,
     );
   for (const [copy, model] of candidates) {
     if (!reached.has(copy.name)) continue;
+    const behind = unionBehind(model.name, byName);
     const forms = [model];
-    if (model.variants) forms.push(narrowNamedUnion(model, publicModels, byName));
-    // The copy of an alias leads to the form of the component that its
-    // body reads, so the alias loses what that form lost.
-    const component = model.variants ? undefined : unionComponentOf(model.name, byName);
-    const to = component && unionComponentOf(copy.name, byName);
-    if (component && to) forms.push(aliasFor(model, component.union, to));
+    if (behind?.union === model) forms.push(narrowNamedUnion(model, publicModels, byName));
+    // The copy of a model that leads to a union leads to the form of the
+    // union that its body reads, so the model loses what that form lost.
+    const to = behind && behind.union !== model ? unionBehind(copy.name, byName) : undefined;
+    if (behind && to) forms.push(aliasFor(model, behind.union, to));
     if (forms.some((form) => sameContent(contentOf(form), contentOf(copy)))) narrowed.add(model.name);
   }
   return narrowed;

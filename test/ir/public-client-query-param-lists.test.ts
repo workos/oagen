@@ -908,9 +908,11 @@ describe.each(VERSIONS)('#g30: left as it is, OpenAPI %s', (openapi) => {
       properties: { kind: pin(value), ...Object.fromEntries(fields.map((f) => [f, STRING])) },
       required: ['kind'],
     });
+    // Since follow-up G33 the run reads `Shape` as the union of the models of its mapping. The two
+    // carry the mark, so `Shape` loses no variant and stays the body, as this test needs.
     const schemas = {
-      KindA: kind('a', 'tag'),
-      KindB: kind('b', 'tag'),
+      KindA: { ...kind('a', 'tag'), ...MARK },
+      KindB: { ...kind('b', 'tag'), ...MARK },
       KindC: kind('c'),
       Shape: {
         allOf: [
