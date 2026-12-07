@@ -32,6 +32,10 @@ With `--public-client`, the compat overlay of `--api-surface` maps the models of
 
 The compat overlay of `--api-surface` gives a type of the existing SDK to one model at most, and to the model that fits it best. See [One SDK type for one model](#one-sdk-type-for-one-model).
 
+The write step of `generate` is all or nothing. If a write stops with an error, `generate` puts each file of `--output` and of `--target` back as it was before the run. It then exits with the error of the write. A file that the run added is gone, and a file that the run changed or removed has its bytes and its permission bits again. Each `.oagen-manifest.json` is the manifest of the earlier run, and a directory that had no manifest gets none.
+
+For example, `--output` holds a hand-written file `README.md`, and the emitter returns the path `README.md/child.ts`. `generate` then prints `Error: EEXIST: file already exists, mkdir '<output>/README.md'` and exits with `1`. The files that the run wrote before that path are gone again, and so is a merge into `package.json`. If `generate` cannot put a file back, a warning names that file. A process that is killed puts no file back. A file that the format command of the emitter makes for itself, for example a cache, stays.
+
 ### The check of `fieldHints`
 
 The parser applies `fieldHints`: it gives a field the domain name of its entry. An entry that names no field does nothing there, and the parser gives no message. Thus `oagen generate` and the retry of `oagen verify` check each entry before they write or delete a file, as they check `modelHints`. An entry that names no field stops the command with exit code `1`. The message names the key, or the field and the fields of the model:
@@ -396,7 +400,7 @@ Each retry deletes the generated files in `--output` and writes them again. A re
 
 The emitter runs one time in each retry, after the delete, because an emitter can read the SDK in `--output`. If the emitter or a write stops then, the retry writes each deleted file back with its bytes. An emitter stops, for example, on an `emitterOptions` entry that it rejects, or on `operationHints` that give two operations one method name. It stops before the first write, so `--output` is then byte for byte as it was. If the retry cannot write a file back, a warning names that file.
 
-A write that stops comes after other writes, and the retry does not undo those. A file that the retry did not delete keeps what the writer merged into it before the stop (a `.json` file, a hand-written file), and a file that the stopped run added stays. A stopped `oagen generate` run leaves those files in the same state.
+A write that stops comes after other writes. `generate` puts each of them back, because its write step is all or nothing (see [`oagen generate`](#oagen-generate)). A file that the stopped run added is gone, and a `.json` file or a hand-written file that the writer merged into has its bytes again. The retry then writes back the files that it deleted. Thus `--output` is byte for byte as it was before that retry.
 
 **Exit codes:**
 

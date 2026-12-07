@@ -90,8 +90,9 @@ Before the delete, the loop does the checks of `generate` that need no emitter
 retry there, and no file is deleted. The emitter runs one time, after the
 delete. If the emitter or a write stops then, the loop writes the deleted files
 back with their bytes. In each case `verify` exits with the error of `generate`,
-and no file of the SDK is gone. The loop does not undo the other writes of a run
-that stops in a write: see [`oagen verify`](../cli.md#oagen-verify).
+and no file of the SDK is gone. `generate` puts back the other writes of a run
+that stops in a write, because its write step is all or nothing: see
+[`oagen generate`](../cli.md#oagen-generate).
 
 **What it can't fix:** Structural emitter issues (e.g., wrong method signature
 shape, async/sync mismatches). Those require changing emitter code — the loop

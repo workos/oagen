@@ -23,6 +23,7 @@ When changing pipeline behavior:
 - **Changing orchestration** — Modify `src/engine/orchestrator.ts`. The `generate()` function builds `EmitterContext`, calls `generateAllFiles()`, then `writeFiles()`.
 - **Adding a check to `generate`** — Put a check that needs no emitter in `prepareGeneration()` (`src/engine/prepare-generation.ts`). `generate()` calls it first, and the overlay retry of `verify` calls it before it deletes a file, so the check applies to the two.
 - **Changing write behavior** — Modify `src/engine/writer.ts` or `src/engine/merger.ts`. The writer never deletes files; see [Non-Additive Changes](../architecture/non-additive-changes.md) for staleness detection.
+- **Changing the disk in the write step** — Make each write, removal and rename through `diskOf(journal)` (`src/engine/write-journal.ts`), and not through `fs`. `generate()` puts each path of the journal back when the write step stops. A change that misses the journal stays after a stop.
 - **Plugin/config changes** — Modify `src/cli/config-loader.ts`. The `OagenConfig` interface defines all user-facing config fields. See [CLI Reference](../cli.md) for command details.
 
 ## Core Contracts
