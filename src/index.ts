@@ -89,6 +89,10 @@ export {
   findResolvedMethodCollisions,
 } from './ir/operation-hints.js';
 
+// Public-client surface
+export type { PublicClientOptions, PublicClientSurface } from './ir/public-client.js';
+export { PUBLIC_CLIENT_EXTENSION, isPublicClient, toPublicClientSurface } from './ir/public-client.js';
+
 // SDK Behavior IR
 export type {
   SdkBehavior,
@@ -201,6 +205,33 @@ export type {
   SecuritySchemeModified,
   SecuritySchemeChange,
   SecuritySchemeChanged,
+  DiffConfig,
+  DiffApproval,
+  DiffApprovalRecord,
+  DiffApprovalTarget,
+  ModelModifiedParts,
+  EnumModifiedParts,
+  OperationModifiedParts,
+  ReceivedRequestParts,
+  ServerModifiedParts,
+  FieldChangeApproval,
+  VariantChangeApproval,
+  EnumValueChangeApproval,
+  ParamChangeApproval,
+  ReceivedParamChangeApproval,
+  ApprovedEntries,
+  DiffApprovalCount,
+  ResponseHeaderChangeApproval,
+  ResponseContentTypesChangeApproval,
+  ServerVariableChangeApproval,
+  ServerChangeApproval,
+  DiffReportWithApprovals,
+  ReviewedChange,
+  ChangeApproval,
+  BreakingPartApproval,
+  DiffApprovals,
+  UnmatchedDiffApproval,
+  InvalidDiffApproval,
 } from './differ/types.js';
 
 // Core parse + generate
@@ -218,6 +249,7 @@ export {
 export { integrateGeneratedFiles, mapFilesForTargetIntegration, treeShakeFiles } from './engine/integrate.js';
 export { getEmitter, registerEmitter } from './engine/registry.js';
 export { diffSpecs } from './differ/diff.js';
+export { diffApprovalsFail, explainDiffApprovals, hasDiffApprovals } from './differ/approvals.js';
 export { buildDirectionIndex, directionOf } from './differ/direction.js';
 export type { DirectionIndex, ModelDirection } from './differ/direction.js';
 

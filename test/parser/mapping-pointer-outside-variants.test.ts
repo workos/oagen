@@ -166,6 +166,7 @@ describe('#619', () => {
         expect(createPet?.requestBody, dog).toEqual({
           kind: 'union',
           variants: [model('Cat'), model('ZooDog')],
+          compositionKind: 'oneOf',
           discriminator: { property: 'kind', mapping },
         });
         expect(createPet?.response, dog).toEqual(expectedInlineUnion(settled));

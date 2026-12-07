@@ -1,0 +1,78 @@
+openapi: 3.1.0
+info:
+  title: Public Client Shared Fixture
+  version: 1.0.0
+servers:
+  - url: https://api.example.com
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    PasswordGrant:
+      type: object
+      properties:
+        grant_type:
+          type: string
+          const: password
+        client_id:
+          type: string
+        client_secret:
+          type: string
+        password:
+          type: string
+      required: [grant_type, client_id, client_secret, password]
+    CodeGrant:
+      type: object
+      x-public-client: true
+      properties:
+        grant_type:
+          type: string
+          const: authorization_code
+        client_id:
+          type: string
+        client_secret:
+          type: string
+        code:
+          type: string
+      required: [grant_type, client_id, code]
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+      required: [id]
+paths:
+  /sso/jwks:
+    get:
+      operationId: getJwks
+      x-public-client: true
+      security: []
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+  /auth/token:
+    post:
+      operationId: authenticate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/PasswordGrant'
+                - $ref: '#/components/schemas/CodeGrant'
+      responses:
+        '200':
+          description: the grant, echoed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodeGrant'
