@@ -215,6 +215,9 @@ describe('the default response (issue #214)', () => {
     expectConsistent(ir);
   });
 
+  // The items have the name of the body with `Item` in the place of
+  // `Response`, as the items of a success body have (`ListPetsItem`).
+  // Before, the items had the name of the body itself.
   it("materializes inline array items under the body's name, as a field's array items take its name", async () => {
     const ir = await parseWithoutWarnings(
       petsSpec({
@@ -226,9 +229,9 @@ describe('the default response (issue #214)', () => {
       }),
     );
 
-    const items: TypeRef = { kind: 'array', items: model('ListPetsDefaultResponse') };
+    const items: TypeRef = { kind: 'array', items: model('ListPetsDefaultItem') };
     expect(only(ir).defaultResponse).toEqual({ type: items, ...jsonBody(items), description: 'errs' });
-    expect(fieldTypesByModel(ir.models)['ListPetsDefaultResponse']).toEqual({ code: str });
+    expect(fieldTypesByModel(ir.models)['ListPetsDefaultItem']).toEqual({ code: str });
     expectConsistent(ir);
   });
 
@@ -702,6 +705,8 @@ describe('every body shape a field can take is materialized, for default and for
   const obj = (properties: Record<string, unknown>) => ({ type: 'object', properties });
   const code = obj({ code: { type: 'string' } });
   const reason = obj({ reason: { type: 'string' } });
+  /** The name of the items of an array body with the name `name`: `Item` in the place of a last `Response`. */
+  const item = (name: string) => `${name.replace(/Response$/, '')}Item`;
 
   type Shape = {
     label: string;
@@ -746,14 +751,14 @@ describe('every body shape a field can take is materialized, for default and for
     {
       label: 'an array of objects',
       schema: { type: 'array', items: code },
-      type: (n) => ({ kind: 'array', items: model(n) }),
-      models: (n) => [n],
+      type: (n) => ({ kind: 'array', items: model(item(n)) }),
+      models: (n) => [item(n)],
     },
     {
       label: 'a nullable array of objects',
       schema: { type: ['array', 'null'], items: code },
-      type: (n) => ({ kind: 'nullable', inner: { kind: 'array', items: model(n) } }),
-      models: (n) => [n],
+      type: (n) => ({ kind: 'nullable', inner: { kind: 'array', items: model(item(n)) } }),
+      models: (n) => [item(n)],
     },
     {
       label: 'nested objects',
@@ -826,9 +831,9 @@ describe('fallback body enums reach spec.enums', () => {
 
     expect(only(ir).defaultResponse?.type).toEqual({
       kind: 'array',
-      items: { kind: 'enum', name: 'ListPetsDefaultResponse', values: ['retry', 'stop'] },
+      items: { kind: 'enum', name: 'ListPetsDefaultItem', values: ['retry', 'stop'] },
     });
-    expect(enumOf(ir, 'ListPetsDefaultResponse')).toEqual(['retry', 'stop']);
+    expect(enumOf(ir, 'ListPetsDefaultItem')).toEqual(['retry', 'stop']);
   });
 
   it('promotes an enum field nested in an inline body model', async () => {

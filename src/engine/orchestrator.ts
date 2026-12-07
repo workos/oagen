@@ -1,13 +1,14 @@
 import type { ApiSpec } from '../ir/types.js';
-import { validateModelHints } from '../ir/types.js';
 import type { OperationHint, OperationNaming } from '../ir/operation-hints.js';
+import type { FieldHints, FieldHintTargets } from '../ir/field-hints.js';
 import type { Emitter, GeneratedFile } from './types.js';
 import type { ApiSurface, OverlayLookup } from '../compat/types.js';
 import { writeFiles } from './writer.js';
 import { generateFiles } from './generate-files.js';
-import { resolveScopedServices } from './scoped-services.js';
+import { prepareGeneration } from './prepare-generation.js';
 import { integrateGeneratedFiles } from './integrate.js';
 import { formatTargetFiles } from './formatter.js';
+import { WriteJournal } from './write-journal.js';
 import {
   computeStalePaths,
   manifestServiceKeys,
@@ -19,7 +20,7 @@ import {
 } from './manifest.js';
 
 export async function generate(
-  spec: ApiSpec,
+  fullSpec: ApiSpec,
   emitter: Emitter,
   options: {
     namespace: string;
@@ -27,11 +28,32 @@ export async function generate(
     outputDir: string;
     target?: string;
     apiSurface?: ApiSurface;
+    /**
+     * The compat overlay of `--api-surface`: the names that the existing SDK
+     * has for the operations and the models of this run. It maps the models
+     * that the emitter writes. Thus, for a public-client run, build it from
+     * the public-client surface (`toPublicClientSurface`) with the options
+     * `written` and `omittedFields` of `buildOverlayLookup`, not from the full
+     * spec. The surface holds the copies (`<Name>PublicClient`), and the
+     * full spec gives the SDK type of a narrowed body to the model that the
+     * copy replaces. `oagen generate` and `oagen verify` read the surface
+     * with only the types that the emitter gets (`buildSdkOverlay`).
+     */
     overlayLookup?: OverlayLookup;
     operationHints?: Record<string, OperationHint>;
     mountRules?: Record<string, string>;
     operationNaming?: OperationNaming;
     modelHints?: Record<string, string>;
+    /**
+     * The `fieldHints` that `parseSpec` got for `fullSpec`. `generate` stops
+     * on an entry that names no model, or no field of its model
+     * (`validateFieldHints`). In a public-client run, a key with the name of
+     * a copy gives the copy domain names of its own
+     * (`applyFieldHintsToCopies`).
+     */
+    fieldHints?: FieldHints;
+    /** The record of `ParseOptions.onFieldHintTargets` for `fieldHints`. See `validateFieldHints`. */
+    fieldHintTargets?: FieldHintTargets;
     emitterOptions?: Record<string, unknown>;
     /** When true, skip deletion of files recorded in the previous manifest but not in the current emission. */
     noPrune?: boolean;
@@ -44,36 +66,42 @@ export async function generate(
      * manifest is merged so unselected services' records survive.
      */
     services?: string[];
+    /**
+     * Public-client generation (`--public-client`): narrow the spec and the
+     * hints to the public-client surface before anything else runs, so the
+     * emitter writes only what a client without an API key may call. The
+     * surface keeps each operation that has `x-public-client: true` on it or
+     * on a variant of its union request body. See `toPublicClientSurface`.
+     *
+     * Give `generate` the full spec and the hints of the config, not a
+     * surface that the caller narrowed. `generate` checks `modelHints`
+     * against the spec it gets. Thus a hint for a model of a dropped service
+     * passes only with the full spec (#809).
+     *
+     * A `modelHints` key can also name a copy that the narrow step makes
+     * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`,
+     * `<Name>PublicClientFor<A>And<B>`), and the hint
+     * places that copy. See `hintableModels`.
+     */
+    publicClient?: boolean;
+    /** Wire names of request-body fields a public client never sends (config `publicClientOmitFields`). */
+    publicClientOmitFields?: string[];
   },
 ): Promise<GeneratedFile[]> {
-  // Fail loud on modelHints typos up front, against the FULL spec. Placement
-  // (assignModelsToServices) is intentionally lenient because it runs over
-  // partial model/service slices; this single check is where typos are caught,
-  // and it stays correct in scoped runs because the spec is not filtered.
-  if (options.modelHints) {
-    validateModelHints(spec.models, spec.services, options.modelHints);
-  }
-
-  // Scoped generation: validate + expand the selection to POST-MOUNT names. The
-  // spec is NOT filtered — placement/dedup/shared-schemas are computed over the
-  // full spec so shared files stay byte-identical; emitters gate only per-service
-  // resource/test emission on this set.
-  const scopedServices =
-    options.services && options.services.length > 0
-      ? resolveScopedServices(spec, options.services, options.mountRules)
-      : undefined;
+  // Each step that comes before the emitter runs: the public-client narrow
+  // step, the check of `modelHints`, the `--services` selection, the manifests
+  // of the earlier run and their mode. `prepareGeneration` holds those steps,
+  // so that a caller that removes files first can do them before the removal.
+  const {
+    spec,
+    operationHints,
+    scopedServices,
+    outputManifest: outputPrevManifestForCtx,
+    targetManifest: targetManifestForCtx,
+  } = await prepareGeneration(fullSpec, options);
   const scoped = scopedServices !== undefined;
   // Scoped mode implies no-prune so unselected services' files survive.
   const noPrune = options.noPrune === true || scoped;
-
-  // Read previous manifests up front so emitters can mark files the prior run
-  // wrote as safe-to-overwrite (vs files a human hand-maintains), and so scoped
-  // runs can merge prior records. Skipped only when --no-prune is set on a
-  // non-scoped run (opting out of lifecycle tracking). Scoped runs always read,
-  // even though they force no-prune, because the merge needs the prior records.
-  const skipManifestRead = options.noPrune === true && !scoped;
-  const outputPrevManifestForCtx = skipManifestRead ? null : await readManifest(options.outputDir);
-  const targetManifestForCtx = options.target && !skipManifestRead ? await readManifest(options.target) : null;
   const priorManifestForCtx = targetManifestForCtx ?? outputPrevManifestForCtx;
   const priorTargetManifestPaths = priorManifestForCtx ? new Set(priorManifestForCtx.files) : undefined;
   // Services already generated on disk (from the prior manifest's operations).
@@ -89,6 +117,7 @@ export async function generate(
     operations,
   } = generateFiles(spec, emitter, {
     ...options,
+    operationHints,
     priorTargetManifestPaths,
     scopedServices,
     presentServiceKeys,
@@ -104,12 +133,70 @@ export async function generate(
     return withHeaders;
   }
 
+  // The write step is all or nothing. The journal keeps what each path of
+  // the output directory and of the target holds before the step changes it.
+  // If the step stops, the journal puts each path back: a file that the run
+  // added is gone, a file that it changed or removed has its bytes and its
+  // permission bits, and each manifest is the one of the earlier run. The
+  // run then throws the error of the step.
+  const journal = new WriteJournal();
+  try {
+    await writeRun(emitter, options, journal, {
+      withHeaders,
+      header,
+      operations,
+      outputPrevManifestForCtx,
+      targetManifestForCtx,
+      noPrune,
+      scoped,
+    });
+  } catch (error) {
+    journal.restore({ stopped: 'The write step', paths: 'paths that it started to change' });
+    throw error;
+  }
+  return withHeaders;
+}
+
+/**
+ * The write step of `generate`: each change that a run makes on the disk.
+ * The step writes the files of the run to the output directory, removes the
+ * files that only the earlier run wrote, writes the manifest and runs the
+ * format command. With a target, it then does the same for the target.
+ *
+ * Each function of the step gets `journal` and changes the disk through it
+ * (`diskOf`). `generate` puts each path back when the step throws. A new
+ * function that writes, removes or renames a path in this step must get the
+ * journal too.
+ *
+ * The format command is a program of the emitter, and it gets no journal.
+ * In the output directory it gets only files that this step wrote, and the
+ * journal has a record for each of them. In the target it runs last, so no
+ * stop can come after it changes a file. A file that the command makes for
+ * itself, for example a cache, has no record.
+ */
+async function writeRun(
+  emitter: Emitter,
+  options: { outputDir: string; target?: string; publicClient?: boolean },
+  journal: WriteJournal,
+  run: {
+    withHeaders: GeneratedFile[];
+    header: string;
+    operations: Record<string, unknown> | undefined;
+    outputPrevManifestForCtx: Awaited<ReturnType<typeof readManifest>>;
+    targetManifestForCtx: Awaited<ReturnType<typeof readManifest>>;
+    noPrune: boolean;
+    scoped: boolean;
+  },
+): Promise<void> {
+  const { withHeaders, header, operations, outputPrevManifestForCtx, targetManifestForCtx, noPrune, scoped } = run;
+
   // Reuse the manifest read before generation; nothing above writes it.
   const outputPrevManifest = outputPrevManifestForCtx;
 
   const writeResult = await writeFiles(withHeaders, options.outputDir, {
     language: emitter.language,
     header,
+    journal,
   });
 
   if (writeResult.merged.length > 0) {
@@ -130,6 +217,8 @@ export async function generate(
     noPrune,
     operations,
     scoped,
+    publicClient: options.publicClient === true,
+    journal,
   });
 
   // Format output files so the emitter's formatter runs even without --target.
@@ -149,6 +238,7 @@ export async function generate(
       language: emitter.language,
       targetDir: options.target,
       header,
+      journal,
     });
 
     if (targetResult.written.length > 0) {
@@ -171,6 +261,8 @@ export async function generate(
       noPrune,
       operations,
       scoped,
+      publicClient: options.publicClient === true,
+      journal,
     });
 
     // Run the emitter's formatter on all written/merged/identical files
@@ -179,8 +271,6 @@ export async function generate(
       await formatTargetFiles(emitter, options.target, allTargetFiles);
     }
   }
-
-  return withHeaders;
 }
 
 /**
@@ -198,6 +288,10 @@ async function applyManifestPrune(opts: {
   operations?: Record<string, unknown>;
   /** When true, union this scoped run's records with the prior manifest. */
   scoped?: boolean;
+  /** Record the mode, so the next run in the other mode refuses the directory. */
+  publicClient?: boolean;
+  /** The journal of the write step. Each removal and each write of the manifest goes through it. */
+  journal?: WriteJournal;
 }): Promise<void> {
   // A scoped run only emits the selected services' files, so the manifest is
   // merged with the prior records rather than replaced — otherwise unselected
@@ -205,10 +299,15 @@ async function applyManifestPrune(opts: {
   const records = opts.scoped
     ? mergeScopedManifestRecords(opts.prevManifest, opts.currentPaths, opts.operations)
     : { files: opts.currentPaths, operations: opts.operations };
-  const manifestOpts = { language: opts.language, files: records.files, operations: records.operations };
+  const manifestOpts = {
+    language: opts.language,
+    files: records.files,
+    operations: records.operations,
+    publicClient: opts.publicClient,
+  };
   if (opts.noPrune) {
     // Still refresh the manifest so future runs with pruning enabled have a baseline.
-    await writeManifest(opts.dir, manifestOpts);
+    await writeManifest(opts.dir, manifestOpts, opts.journal);
     return;
   }
 
@@ -216,13 +315,16 @@ async function applyManifestPrune(opts: {
     console.log(
       `${opts.label}: no ${MANIFEST_FILENAME} found — skipping prune (this baseline manifest will be written now).`,
     );
-    await writeManifest(opts.dir, manifestOpts);
+    await writeManifest(opts.dir, manifestOpts, opts.journal);
     return;
   }
 
   const stale = computeStalePaths(opts.prevManifest, opts.currentPaths);
   if (stale.length > 0) {
-    const { pruned, preserved } = await pruneStaleFiles(opts.dir, stale, { header: opts.header });
+    const { pruned, preserved } = await pruneStaleFiles(opts.dir, stale, {
+      header: opts.header,
+      journal: opts.journal,
+    });
     if (pruned.length > 0) {
       console.log(`${opts.label}: pruned ${pruned.length} stale file${pruned.length === 1 ? '' : 's'}`);
     }
@@ -234,5 +336,5 @@ async function applyManifestPrune(opts: {
     }
   }
 
-  await writeManifest(opts.dir, manifestOpts);
+  await writeManifest(opts.dir, manifestOpts, opts.journal);
 }

@@ -1,11 +1,16 @@
 import type { Callback, Webhook } from '../ir/types.js';
 import type {
+  CallbackModified,
+  CallbackRemoved,
   CallbackSite,
   Change,
   ParamChange,
   ReceivedRequestModified,
   RequestBodyContentTypesChange,
+  WebhookModified,
+  WebhookRemoved,
 } from './types.js';
+import { RECEIVED_REQUEST, WHOLE, classified, flagParts, listParts, withPartsOf } from './breaking-parts.js';
 import { jsonEncodedOnBothSides, locatedParams, paramKey, parameterContentTypeShift } from './params.js';
 import {
   deprecationDetails,
@@ -56,12 +61,12 @@ export function diffWebhooks(
 
   for (const [k, webhook] of oldByKey) {
     if (!newByKey.has(k)) {
-      changes.push({
-        kind: 'webhook-removed',
-        name: webhook.name,
-        httpMethod: webhook.httpMethod,
-        classification: 'breaking',
-      });
+      changes.push(
+        classified<WebhookRemoved>(
+          { kind: 'webhook-removed', name: webhook.name, httpMethod: webhook.httpMethod },
+          WHOLE,
+        ),
+      );
     }
   }
 
@@ -71,7 +76,15 @@ export function diffWebhooks(
 
     const modified = diffReceivedRequest(oldWebhook, newWebhook, documentSecurity, shapes);
     if (modified) {
-      changes.push({ kind: 'webhook-modified', name: newWebhook.name, httpMethod: newWebhook.httpMethod, ...modified });
+      // The change is `modified` under the webhook's name, so it breaks for
+      // the parts `modified` was classified from.
+      const change: WebhookModified = {
+        kind: 'webhook-modified',
+        name: newWebhook.name,
+        httpMethod: newWebhook.httpMethod,
+        ...modified,
+      };
+      changes.push(withPartsOf(change, modified));
     }
     changes.push(
       ...diffCallbacks(
@@ -121,7 +134,7 @@ export function diffCallbacks(
 
   for (const [k, callback] of oldByKey) {
     if (!newByKey.has(k)) {
-      changes.push({ kind: 'callback-removed', ...identity(callback), ...site, classification: 'breaking' });
+      changes.push(classified<CallbackRemoved>({ kind: 'callback-removed', ...identity(callback), ...site }, WHOLE));
     }
   }
 
@@ -130,7 +143,10 @@ export function diffCallbacks(
     if (!oldCallback) continue;
 
     const modified = diffReceivedRequest(oldCallback, newCallback, documentSecurity, shapes);
-    if (modified) changes.push({ kind: 'callback-modified', ...identity(newCallback), ...site, ...modified });
+    if (modified) {
+      const change: CallbackModified = { kind: 'callback-modified', ...identity(newCallback), ...site, ...modified };
+      changes.push(withPartsOf(change, modified));
+    }
     changes.push(
       ...diffCallbacks(
         oldCallback.callbacks ?? [],
@@ -189,27 +205,37 @@ export function diffReceivedRequest(
     return undefined;
   }
 
-  const hasBreaking =
-    body.breaking ||
-    responses.breaking ||
-    securityBreaking ||
-    paramChanges.some((pc) => pc.classification === 'breaking');
+  // What makes the request breaking, part by part: the payload, the
+  // accepted responses, the security, and each parameter change that
+  // breaks. The classification is read from this list (`classified`), and
+  // an approval names its entries (#754). The report gives the payload one
+  // flag, so the payload is one part.
+  const parts = [
+    ...flagParts<(typeof RECEIVED_REQUEST.flags)[number]>({
+      requestBodyChanged: body.breaking,
+      responsesChanged: responses.breaking,
+      securityChanged: securityBreaking,
+    }),
+    ...listParts(RECEIVED_REQUEST, 'paramChanges', paramChanges),
+  ];
   const details = [...body.changes, ...responses.changes];
-  return {
-    paramChanges,
-    requestBodyChanged: body.changes.length > 0,
-    ...body.encoding,
-    ...(body.mediaTypes ? { requestBodyContentTypeChange: body.mediaTypes } : {}),
-    responsesChanged: responses.changes.length > 0,
-    deprecatedChanged,
-    ...deprecation,
-    securityChanged,
-    ...security,
-    tagsChanged,
-    ...tags,
-    ...(details.length > 0 ? { details: details.join('; ') } : {}),
-    classification: hasBreaking ? 'breaking' : 'additive',
-  };
+  return classified<ReceivedRequestModified>(
+    {
+      paramChanges,
+      requestBodyChanged: body.changes.length > 0,
+      ...body.encoding,
+      ...(body.mediaTypes ? { requestBodyContentTypeChange: body.mediaTypes } : {}),
+      responsesChanged: responses.changes.length > 0,
+      deprecatedChanged,
+      ...deprecation,
+      securityChanged,
+      ...security,
+      tagsChanged,
+      ...tags,
+      ...(details.length > 0 ? { details: details.join('; ') } : {}),
+    },
+    parts,
+  );
 }
 
 /**

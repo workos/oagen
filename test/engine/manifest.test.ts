@@ -32,6 +32,20 @@ describe('manifest read/write', () => {
     }
   });
 
+  it('records publicClient only when set, and reads it back', async () => {
+    const dir = await tmp();
+    try {
+      await writeManifest(dir, { language: 'python', files: ['a.py'] });
+      expect((await readManifest(dir))?.publicClient).toBeUndefined();
+      await writeManifest(dir, { language: 'python', files: ['a.py'], publicClient: true });
+      expect((await readManifest(dir))?.publicClient).toBe(true);
+      const raw = JSON.parse(await fs.readFile(path.join(dir, MANIFEST_FILENAME), 'utf-8'));
+      expect(raw.publicClient).toBe(true);
+    } finally {
+      await fs.rm(dir, { recursive: true });
+    }
+  });
+
   it('readManifest returns null when file is absent', async () => {
     const dir = await tmp();
     try {

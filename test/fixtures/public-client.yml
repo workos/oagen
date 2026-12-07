@@ -1,0 +1,127 @@
+openapi: 3.1.0
+info:
+  title: Public Client Fixture
+  version: 1.0.0
+servers:
+  - url: https://api.example.com
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    Session:
+      type: object
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        user:
+          $ref: '#/components/schemas/User'
+      required: [access_token, refresh_token, user]
+    User:
+      type: object
+      properties:
+        object:
+          type: string
+          enum: [user]
+        id:
+          type: string
+      required: [object, id]
+    Secret:
+      type: object
+      properties:
+        object:
+          type: string
+          enum: [secret]
+        value:
+          type: string
+      required: [object, value]
+webhooks:
+  secret.rotated:
+    post:
+      operationId: secretRotated
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Secret'
+      responses:
+        '200':
+          description: ok
+paths:
+  /sso/jwks:
+    get:
+      operationId: getJwks
+      x-public-client: true
+      security: []
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: string
+  /sso/secret:
+    get:
+      operationId: getSecret
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Secret'
+  /auth/token:
+    post:
+      operationId: authenticate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  properties:
+                    grant_type:
+                      type: string
+                      const: password
+                    client_id:
+                      type: string
+                    client_secret:
+                      type: string
+                    email:
+                      type: string
+                    password:
+                      type: string
+                  required: [grant_type, client_id, client_secret, email, password]
+                - type: object
+                  x-public-client: true
+                  properties:
+                    grant_type:
+                      type: string
+                      const: authorization_code
+                    client_id:
+                      type: string
+                    client_secret:
+                      type: string
+                    code:
+                      type: string
+                    code_verifier:
+                      type: string
+                  required: [grant_type, client_id, code]
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
