@@ -1325,6 +1325,39 @@ describe.each(VERSIONS)('#g03: a union loses a discriminator on an omitted field
     expect(find(spec, 'Holder').fields[1]).toBe(find(input, 'Holder').fields[1]);
   });
 
+  it('removes it from the type of a member of a body group, as from the field that the member names', async () => {
+    // A member of a body group has the type of the field that it names (#827). `Holder.pet` is a
+    // union that pins `kind`, and the group names `pet`. The field loses the discriminator, so the
+    // member must lose it too: an emitter then has one type for the field.
+    const more = {
+      ...schemas(),
+      Holder: object({ pet: oneOf('Dog', 'Bird'), id: STR }),
+      Other: object({ indoor: BOOL }),
+    };
+    const groups = {
+      'x-mutually-exclusive-body-groups': { choice: { optional: false, variants: { a: ['pet'], b: ['indoor'] } } },
+    };
+    const body = { [JSON_TYPE]: oneOf('Holder', 'Other') };
+    const memberOf = (spec: ApiSpec) => opAt(spec).parameterGroups![0].variants[0].parameters[0];
+    const input = await parse(petsDoc({ openapi, schemas: more, content: body, operation: { ...MARK, ...groups } }));
+    expect(show(memberOf(input).type)).toBe('(Dog | Bird) by kind [dog: Dog, bird: Bird]');
+    const { spec } = narrow(input, undefined, KIND);
+    expect(show(memberOf(spec).type)).toBe('(Dog | Bird)');
+    expect(memberOf(spec).type).toEqual(find(spec, 'Holder').fields[0].type);
+    // A response reads `Holder`: the member has the type of the field of the copy.
+    const returned = await parse(
+      petsDoc({ openapi, schemas: more, content: body, operation: { ...MARK, ...groups, ...returns('Holder') } }),
+    );
+    const copied = narrow(returned, undefined, KIND).spec;
+    expect(show(memberOf(copied).type)).toBe('(DogPublicClient | BirdPublicClient)');
+    expect(memberOf(copied).type).toEqual(find(copied, 'HolderPublicClient').fields[0].type);
+    expect(show(find(copied, 'Holder').fields[0].type)).toBe('(Dog | Bird) by kind [dog: Dog, bird: Bird]');
+    // Without the option, and with another name, the member is the object of the document.
+    for (const options of [NONE, { omitFields: ['id'] }]) {
+      expect(memberOf(narrow(input, undefined, options).spec)).toBe(memberOf(input));
+    }
+  });
+
   it('removes the own field and the discriminator of a component with inline variants', async () => {
     const own = {
       NewPet: oneOf(

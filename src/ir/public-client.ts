@@ -1852,7 +1852,9 @@ function separateChangedGroups(services: Service[], changes: GroupChanges): Serv
  * without the field. A member that stays has the type of the field of the
  * stripped model: a model that its type names follows the copy without the
  * omitted fields (`renames`), as pass 2 does for the copies of the narrowed
- * body (`BodyFields.typeNow`).
+ * body (`BodyFields.typeNow`). A union that its type writes inline loses a
+ * discriminator on an omitted field, as the union of the field does
+ * (`withoutOmittedDiscriminators`).
  *
  * A member of a group of `x-mutually-exclusive-parameter-groups` is a
  * parameter of the operation, not a field of the body
@@ -1884,7 +1886,7 @@ function omitGroupMembers(
           return parameter === undefined || leaving.has(parameter) ? [] : [member];
         }
         if (omit.has(member.name)) return [];
-        const type = renameRef(member.type, renames);
+        const type = withoutOmittedDiscriminators(renameRef(member.type, renames), omit);
         return [type === member.type ? member : { ...member, type }];
       }),
     changes,
