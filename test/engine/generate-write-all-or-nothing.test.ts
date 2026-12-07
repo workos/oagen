@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -37,9 +38,10 @@ type Tree = Record<string, string>;
 /**
  * Each path below `dir`: a file with its mode and its text, a directory with
  * its mode, a link with its text. `./` is the directory itself, when it is
- * there.
+ * there. Each name of a file with more than one name (hard links) also
+ * tells the first path of that file.
  */
-function readTree(dir: string, root = dir): Tree {
+function readTree(dir: string, root = dir, names = new Map<string, string>()): Tree {
   const tree: Tree = {};
   if (!existsSync(dir)) return tree;
   if (dir === root) tree['./'] = 'directory';
@@ -51,8 +53,14 @@ function readTree(dir: string, root = dir): Tree {
     if (stat.isSymbolicLink()) tree[path] = `link to ${readlinkSync(full)}`;
     else if (stat.isDirectory()) {
       tree[`${path}/`] = `directory ${mode}`;
-      Object.assign(tree, readTree(full, root));
-    } else tree[path] = `file ${mode}\n${readFileSync(full, 'utf-8')}`;
+      Object.assign(tree, readTree(full, root, names));
+    } else {
+      const id = `${stat.dev}:${stat.ino}`;
+      const first = names.get(id) ?? path;
+      if (stat.nlink > 1) names.set(id, first);
+      const sameFile = stat.nlink > 1 ? `, a name of the file of ${first}` : '';
+      tree[path] = `file ${mode}${sameFile}\n${readFileSync(full, 'utf-8')}`;
+    }
   }
   return tree;
 }
@@ -351,6 +359,27 @@ const rows: Row[] = [
     },
     second: [client(2)],
     stop: noManifest,
+  },
+  {
+    // A write to `client.ts` changes the bytes of the two names. The prune
+    // then reads the stale name, with the new bytes, and removes it.
+    name: 'a stale path that is a second name (a hard link) of a file of the run',
+    first: [client(1), stale],
+    edit: ({ sdk }) => {
+      rmSync(join(sdk, 'old/deep/Stale.ts'));
+      linkSync(join(sdk, 'client.ts'), join(sdk, 'old/deep/Stale.ts'));
+    },
+    second: [client(2)],
+    stop: noManifest,
+  },
+  {
+    name: 'a path of the run that is a second name (a hard link) of a hand-written file',
+    edit: ({ sdk }) => {
+      writeFileSync(join(sdk, 'hand-written.ts'), 'export const mine = true;\n');
+      linkSync(join(sdk, 'hand-written.ts'), join(sdk, 'client.ts'));
+    },
+    second: [client(2)],
+    stop: below('sdk'),
   },
   {
     name: 'a path of the run that is a symbolic link to a hand-written file',

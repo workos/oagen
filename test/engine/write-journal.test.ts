@@ -2,12 +2,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import * as os from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { diskOf, WriteJournal } from '../../src/engine/write-journal.js';
 
@@ -25,9 +27,14 @@ import { diskOf, WriteJournal } from '../../src/engine/write-journal.js';
 // overlay retry of `verify` use the same journal.
 
 type Tree = Record<string, string>;
+const NAME_OF = ', a name of the file of ';
 
-/** Each path below `dir`: a file with its mode and its bytes, a directory with its mode, a link with its text. */
-function readTree(dir: string, root = dir): Tree {
+/**
+ * Each path below `dir`: a file with its mode and its bytes, a directory
+ * with its mode, a link with its text. Each name of a file with more than
+ * one name (hard links) also tells the first path of that file.
+ */
+function readTree(dir: string, root = dir, names = new Map<string, string>()): Tree {
   const tree: Tree = {};
   if (!existsSync(dir)) return tree;
   for (const entry of readdirSync(dir).sort()) {
@@ -38,8 +45,14 @@ function readTree(dir: string, root = dir): Tree {
     if (stat.isSymbolicLink()) tree[path] = `link to ${readlinkSync(full)}`;
     else if (stat.isDirectory()) {
       tree[`${path}/`] = `directory ${mode}`;
-      Object.assign(tree, readTree(full, root));
-    } else tree[path] = `file ${mode} ${readFileSync(full).toString('hex')}`;
+      Object.assign(tree, readTree(full, root, names));
+    } else {
+      const id = `${stat.dev}:${stat.ino}`;
+      const first = names.get(id) ?? path;
+      if (stat.nlink > 1) names.set(id, first);
+      const sameFile = stat.nlink > 1 ? `${NAME_OF}${first}` : '';
+      tree[path] = `file ${mode} ${readFileSync(full).toString('hex')}${sameFile}`;
+    }
   }
   return tree;
 }
@@ -322,6 +335,111 @@ describe('WriteJournal (follow-up of #818)', () => {
     });
   });
 
+  describe('a file with two names', () => {
+    // Two hard links: `a.ts` and `b.ts` are names of one file.
+    const twoNames = (): void => {
+      writeFileSync(join(dir, 'a.ts'), 'old\n');
+      linkSync(join(dir, 'a.ts'), join(dir, 'b.ts'));
+    };
+
+    it('puts the two names back after a write through one name and the removal of the other', async () => {
+      twoNames();
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+      expect(before['b.ts']).toBe(`file 644 ${Buffer.from('old\n').toString('hex')}${NAME_OF}a.ts`);
+
+      // The write changes the bytes of the two names. The journal reads
+      // `b.ts` after that, before the removal.
+      await disk.writeFile(join(dir, 'a.ts'), 'new\n');
+      expect(readFileSync(join(dir, 'b.ts'), 'utf-8')).toBe('new\n');
+      await disk.unlink(join(dir, 'b.ts'));
+
+      // Before: `b.ts` came back as a file of its own with the new bytes.
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readFileSync(join(dir, 'b.ts'), 'utf-8')).toBe('old\n');
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('puts the two names back after the removal of the two', async () => {
+      twoNames();
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      await disk.unlink(join(dir, 'a.ts'));
+      await disk.unlink(join(dir, 'b.ts'));
+      await disk.writeFile(join(dir, 'a.ts'), 'a file of its own\n');
+
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('puts back the bytes of the two names after a write through one name', async () => {
+      twoNames();
+      const journal = new WriteJournal();
+      const before = readTree(dir);
+
+      await diskOf(journal).writeFile(join(dir, 'b.ts'), 'new\n');
+      // The journal has a record for `b.ts` only.
+      expect(journal.size).toBe(1);
+
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('does not write into a file with two names that a rename of the step put at the path', async () => {
+      twoNames();
+      writeFileSync(join(dir, 'z.ts'), 'old z\n');
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      // `z.ts` is a name of the file of `a.ts` and `b.ts` now. `a.ts` holds a file of its own.
+      await disk.rename(join(dir, 'a.ts'), join(dir, 'z.ts'));
+      await disk.writeFile(join(dir, 'a.ts'), 'a file of its own\n');
+      await disk.writeFile(join(dir, 'b.ts'), 'new\n');
+
+      // Before: the write-back of `z.ts` went into the file of `b.ts`.
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('names a removed name that it cannot make a name of the file again', async () => {
+      // The journal has no record for `a.ts`, so it cannot find that name.
+      // `b.ts` comes back with its bytes as a file of its own.
+      twoNames();
+      const journal = new WriteJournal();
+
+      await diskOf(journal).unlink(join(dir, 'b.ts'));
+
+      expect(journal.restore(WHAT)).toEqual([join(dir, 'b.ts')]);
+      const bytes = Buffer.from('old\n').toString('hex');
+      expect(readTree(dir)).toEqual({ 'a.ts': `file 644 ${bytes}`, 'b.ts': `file 644 ${bytes}` });
+      expect(warn.mock.calls).toEqual([
+        [
+          `[oagen] The step stopped, and 1 of the 1 paths of the test could not be written back:\n  ${join(dir, 'b.ts')}`,
+        ],
+      ]);
+    });
+
+    it('keeps a name without a record a name of the file when a path with a record still holds the file', async () => {
+      // Three names. The step writes through `a.ts`, and it removes `b.ts`.
+      twoNames();
+      linkSync(join(dir, 'a.ts'), join(dir, 'c.ts'));
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      await disk.writeFile(join(dir, 'a.ts'), 'new\n');
+      await disk.unlink(join(dir, 'b.ts'));
+
+      // `c.ts` has no record. It has its bytes again, and the three paths are names of one file.
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+  });
+
   describe('a rename', () => {
     it('renames back, and gives the file the bytes from before the rename', async () => {
       // The case repair of the writer: the old name, a temporary name, the new name.
@@ -468,9 +586,9 @@ describe('WriteJournal (follow-up of #818)', () => {
     });
 
     it('puts each path back after a random list of changes (300 lists)', async () => {
-      // The oracle of the journal: for a tree of files, directories and
-      // links, and a list of changes through `diskOf`, `restore` gives the
-      // tree from before the list. A change can stop with an error, as a
+      // The oracle of the journal: for a tree of files, directories,
+      // symbolic links and hard links, and a list of changes through
+      // `diskOf`, `restore` gives the tree from before the list. A change can stop with an error, as a
       // write of the engine does. The lists come from a generator with a
       // fixed start, so each run of this test makes the same lists.
       let state = 20261206;
@@ -505,6 +623,7 @@ describe('WriteJournal (follow-up of #818)', () => {
         }
       };
 
+      let withWarning = 0;
       for (let list = 0; list < 300; list++) {
         const root = join(dir, `tree-${list}`);
         mkdirSync(root);
@@ -524,12 +643,18 @@ describe('WriteJournal (follow-up of #818)', () => {
         }
         for (const name of names) {
           const kind = random();
-          if (kind < 0.45) {
+          if (kind < 0.4) {
             add(name, (full) => {
               writeFileSync(full, `old ${name} ${list}\n`);
               chmodSync(full, pick([0o644, 0o755, 0o600]));
             });
-          } else if (kind < 0.6) add(name, (full) => symlinkSync(pick(linkTexts), full));
+          } else if (kind < 0.5) {
+            // A second name of a file that is there (a hard link).
+            add(name, (full) => {
+              const other = join(root, pick(names));
+              if (lstatOrNull(other)?.isFile()) linkSync(other, full);
+            });
+          } else if (kind < 0.62) add(name, (full) => symlinkSync(pick(linkTexts), full));
         }
         const before = readTree(root);
         // The engine makes no directory where a file or a link was.
@@ -572,9 +697,31 @@ describe('WriteJournal (follow-up of #818)', () => {
         }
 
         const lost = journal.restore(WHAT);
-        expect({ list, changes, lost, tree: readTree(root) }).toEqual({ list, changes, lost: [], tree: before });
+        const after = readTree(root);
+        // `restore` names a path only for a file with a name that the journal
+        // has no record for, when the step removed each name that it knows.
+        // The names of such a file are out of the comparison.
+        const fileOf = (entry: string | undefined): string | undefined => entry?.split(NAME_OF)[1];
+        const entryBefore = (file: string): string | undefined => {
+          // The path can go through a link, and its letter case can differ from the name on the disk.
+          const path = relative(realpathSync(root), join(realpathSync(dirname(file)), basename(file)));
+          return before[path] ?? Object.entries(before).find(([key]) => key.toLowerCase() === path.toLowerCase())?.[1];
+        };
+        const named = lost.map((file) => fileOf(entryBefore(file)));
+        const others = (tree: Tree): Tree =>
+          Object.fromEntries(Object.entries(tree).filter(([path]) => !named.includes(fileOf(before[path]) ?? path)));
+        expect({ list, changes, named, tree: others(after) }).toEqual({
+          list,
+          changes,
+          named: named.map((file) => file ?? 'a name of a file with two names'),
+          tree: others(before),
+        });
+        if (lost.length > 0) withWarning++;
+        else expect({ list, changes, tree: after }).toEqual({ list, changes, tree: before });
       }
-      expect(warn).not.toHaveBeenCalled();
+      expect(warn.mock.calls).toHaveLength(withWarning);
+      // The lists are not all of one kind.
+      expect(withWarning).toBeLessThan(60);
     });
   });
 

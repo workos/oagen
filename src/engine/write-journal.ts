@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import {
   chmodSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -20,7 +21,12 @@ import * as path from 'node:path';
  * What a path held before the first change of it.
  *
  * - `absent`: nothing was there.
- * - `file`: a file, with its bytes and its permission bits.
+ * - `file`: a file, with its bytes and its permission bits. `id` is the
+ *   identity of the file on the disk, and `names` tells how many names (hard
+ *   links) it had. The record of a second name of a file has `nameOf`: the
+ *   path of the first record of the same file. A change through one name
+ *   changes each name, so the two records have the bytes from before the
+ *   first of those changes.
  * - `directory`: a directory, with its permission bits.
  * - `link`: a symbolic link, with its text. A write through the link changes
  *   the path that the link names, and that path then has its own record
@@ -31,7 +37,7 @@ import * as path from 'node:path';
  */
 type State =
   | { was: 'absent' }
-  | { was: 'file'; content: Buffer; mode: number }
+  | { was: 'file'; content: Buffer; mode: number; id: string; names: number; nameOf?: string }
   | { was: 'directory'; mode: number }
   | { was: 'link'; to: string }
   | { was: 'unread' }
@@ -135,7 +141,7 @@ function stateOf(file: string): State {
     if (stat.isDirectory()) return { was: 'directory', mode };
     if (!stat.isFile()) return { was: 'other' };
     try {
-      return { was: 'file', content: readFileSync(file), mode };
+      return { was: 'file', content: readFileSync(file), mode, id: identityOf(stat), names: stat.nlink };
     } catch {
       return { was: 'unread' };
     }
@@ -174,6 +180,27 @@ function giveNameOfRecord(file: string): void {
 }
 
 /**
+ * Make `name` a name of the file at `first` again, when the two paths hold
+ * two files now. The step removed one of the names, and `putBack` wrote a
+ * file of its own there. The function throws when it cannot.
+ */
+function linkAgain(first: string, name: string): void {
+  const file = lstatOrNull(first);
+  const other = lstatOrNull(name);
+  if (!file?.isFile() || !other?.isFile() || identityOf(file) === identityOf(other)) return;
+  // Make the link at a temporary name and rename it over `name`. If the
+  // link stops, `name` keeps its file.
+  const temp = path.join(path.dirname(name), `.oagen-link-${process.pid}-${Date.now()}-${path.basename(name)}`);
+  linkSync(first, temp);
+  try {
+    renameSync(temp, name);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+/**
  * Make `kept.path` hold what the record tells. The function throws when it
  * cannot.
  *
@@ -194,14 +221,19 @@ function putBack(kept: Kept): 'done' | 'later' {
       if (now.isDirectory()) return 'later';
       rmSync(file, { force: true });
       return 'done';
-    case 'file':
+    case 'file': {
+      // Write into the file that is at the path only when it is the file of
+      // the record, or a file with no other name. A rename of the step can
+      // have put a file with two names there, and a write into it changes
+      // its other name too.
+      const sameFile = now !== null && now.isFile() && (identityOf(now) === kept.id || now.nlink === 1);
       // The path holds its bytes: no write. A file that a step kept and did
       // not change thus keeps its modification time.
-      if (!(now?.isFile() && (now.mode & 0o777) === kept.mode && readFileSync(file).equals(kept.content))) {
-        // A link is at the path now: a rename of the step put it there. The
-        // write must not go through it. A directory at the path stays, and
-        // the write then throws.
-        if (now !== null && !now.isFile() && !now.isDirectory()) rmSync(file, { force: true });
+      if (!(sameFile && (now.mode & 0o777) === kept.mode && readFileSync(file).equals(kept.content))) {
+        // Remove a file with another name, and a link: a rename of the step
+        // put it there, and the write must not go through it. A directory
+        // at the path stays, and the write then throws.
+        if (now !== null && !sameFile && !now.isDirectory()) rmSync(file, { force: true });
         mkdirSync(path.dirname(file), { recursive: true });
         writeFileSync(file, kept.content, { mode: kept.mode });
         // `mode` applies only to a file that the write creates. The step
@@ -210,6 +242,7 @@ function putBack(kept: Kept): 'done' | 'later' {
       }
       giveNameOfRecord(file);
       return 'done';
+    }
     case 'directory':
       // The step removed the directory. A file or a link can be at the path now.
       if (now !== null && !now.isDirectory()) rmSync(file, { force: true });
@@ -263,6 +296,13 @@ function putBack(kept: Kept): 'done' | 'later' {
  *   spellings of one path are thus one record: `a/../b.ts`, a path through
  *   a link to a directory, or `pet.ts` for `Pet.ts` on a disk that ignores
  *   the case of a letter. `restore` gives the path that letter case again.
+ * - **A file with two names has one state.** A change through one hard
+ *   link changes each name of the file. The record of a second name thus
+ *   takes the bytes of the first record of that file, and `restore` makes
+ *   the paths names of one file again. The journal knows only the names
+ *   that the step used. When the step removed each of them, and the file
+ *   has one more name, the paths come back with their bytes as a file of
+ *   their own, and the warning names the first of them.
  * - **A record tells what to put back, and the disk tells what a change
  *   touches.** The step can move a link or rename a file after the journal
  *   made a record. Thus the journal reads the disk again before each change
@@ -282,6 +322,8 @@ function putBack(kept: Kept): 'done' | 'later' {
 export class WriteJournal {
   private records: Kept[] = [];
   private readonly byPath = new Map<string, Kept>();
+  /** The first record of each file that has more than one name. */
+  private readonly byIdentity = new Map<string, Kept>();
 
   /** How many paths the journal has a record for. */
   get size(): number {
@@ -373,6 +415,7 @@ export class WriteJournal {
     if (!record) return;
     this.byPath.delete(key);
     this.records = this.records.filter((other) => other !== record);
+    if (record.was === 'file' && this.byIdentity.get(record.id) === record) this.byIdentity.delete(record.id);
   }
 
   /**
@@ -404,6 +447,32 @@ export class WriteJournal {
         lost.add(record.shown);
       }
     }
+    // The names of one file. A name that the step removed is a file of its
+    // own now, with the bytes of the record: make the paths names of one
+    // file again.
+    for (const [id, names] of this.namesOfOneFile()) {
+      const holdsTheFile = (record: Kept): boolean => {
+        const now = lstatOrNull(record.path);
+        return now !== null && now.isFile() && identityOf(now) === id;
+      };
+      // A path that still holds the file, so that a name without a record stays a name of it too.
+      const kept = names.find(holdsTheFile) ?? names[0];
+      for (const record of names) {
+        if (record === kept || lost.has(record.shown)) continue;
+        try {
+          linkAgain(kept.path, record.path);
+        } catch {
+          lost.add(record.shown);
+        }
+      }
+      // The file must have as many names as before. It has fewer when it
+      // had a name that the journal has no record for, and the step removed
+      // each name that it has a record for. Those paths are back with their
+      // bytes, and they are not names of that file now.
+      const first = names[0];
+      const now = lstatOrNull(kept.path);
+      if (first.was === 'file' && !(now?.isFile() && now.nlink === first.names)) lost.add(first.shown);
+    }
     // The directories that the step made, the longest path first: a
     // directory below another one goes first.
     for (const record of madeDirectories.sort((a, b) => b.path.length - a.path.length)) {
@@ -416,6 +485,7 @@ export class WriteJournal {
     const total = this.size;
     this.records = [];
     this.byPath.clear();
+    this.byIdentity.clear();
     if (lost.size > 0) {
       console.warn(
         `[oagen] ${what.stopped} stopped, and ${lost.size} of the ${total} ${what.paths} could not be written back:\n` +
@@ -425,12 +495,33 @@ export class WriteJournal {
     return [...lost];
   }
 
+  /** The records of each file that has two names or more, by the identity of the file. */
+  private namesOfOneFile(): Map<string, Kept[]> {
+    const names = new Map<string, Kept[]>();
+    for (const record of this.records) {
+      if (record.was !== 'file' || !this.byIdentity.has(record.id)) continue;
+      names.set(record.id, [...(names.get(record.id) ?? []), record]);
+    }
+    return names;
+  }
+
   /** The record of `file`. The first call for a path reads the disk. */
   private record(file: string): Kept {
     const onDisk = pathOnDisk(file);
     const known = this.byPath.get(onDisk);
     if (known) return known;
     const record: Kept = { path: onDisk, shown: file, ...stateOf(onDisk) };
+    if (record.was === 'file') {
+      // A second name of a file that has a record. A change through the
+      // first name can have changed the bytes already, so take the bytes of
+      // that record. The step can have removed the first name, and this
+      // name is then the one name that the file has now.
+      const first = this.byIdentity.get(record.id);
+      if (first?.was === 'file') {
+        record.content = first.content;
+        record.nameOf = first.path;
+      } else if (record.names > 1) this.byIdentity.set(record.id, record);
+    }
     this.byPath.set(onDisk, record);
     this.records.push(record);
     return record;

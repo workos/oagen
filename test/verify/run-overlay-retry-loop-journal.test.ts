@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -10,6 +11,7 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -166,6 +168,28 @@ describe('runOverlayRetryLoop: the journal of the deleted files (follow-up of #8
 
         // Before: `models/Toy.ts` was a file with the bytes of `shared/Toy.ts`.
         expect({ sdk: readTree(sdk), shared: readTree(join(tmp, 'shared')) }).toEqual(before);
+        expect(warn).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['emitter', 'write'] as const)(
+      'makes two generated files that were names of one file names of one file again when the %s stops',
+      async (where) => {
+        const options = await setUp(openapi);
+        // A second name (a hard link) of the generated file of `Toy`. It has the header, so the loop deletes the two.
+        linkSync(join(sdk, 'models/Toy.ts'), join(sdk, 'models/ToyAgain.ts'));
+        const before = readTree(sdk);
+        expect(statSync(join(sdk, 'models/Toy.ts')).nlink).toBe(2);
+
+        stop = where;
+        await expect(runOverlayRetryLoop(options)).rejects.toThrow(
+          where === 'emitter' ? 'emitter: stops' : /EEXIST|ENOTDIR/,
+        );
+
+        // Before: the two paths were two files with the same bytes.
+        expect(readTree(sdk)).toEqual(before);
+        expect(statSync(join(sdk, 'models/Toy.ts')).ino).toBe(statSync(join(sdk, 'models/ToyAgain.ts')).ino);
+        expect(statSync(join(sdk, 'models/Toy.ts')).nlink).toBe(2);
         expect(warn).not.toHaveBeenCalled();
       },
     );
