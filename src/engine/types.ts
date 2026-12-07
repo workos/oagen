@@ -26,6 +26,11 @@ export interface EmitterContext {
    * Model-placement pins from `OagenConfig.modelHints`. Emitters that call
    * `assignModelsToServices` should pass this through so hinted models land in
    * the configured service instead of the default first-reference winner.
+   *
+   * In a public-client run, a key can name a copy of the surface
+   * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`). `spec.models`
+   * holds that copy, so the same call places it. A copy takes no hint from
+   * the model that it copies.
    */
   modelHints?: Record<string, string>;
   /** Language-specific emitter options from config for the active emitter. */

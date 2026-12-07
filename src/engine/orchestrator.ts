@@ -53,14 +53,18 @@ export async function generate(
      * surface that the caller narrowed. `generate` checks `modelHints`
      * against the spec it gets. Thus a hint for a model of a dropped service
      * passes only with the full spec (#809).
+     *
+     * A `modelHints` key can also name a copy that the narrow step makes
+     * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`), and the hint
+     * places that copy. See `hintableModels`.
      */
     publicClient?: boolean;
     /** Wire names of request-body fields a public client never sends (config `publicClientOmitFields`). */
     publicClientOmitFields?: string[];
   },
 ): Promise<GeneratedFile[]> {
-  // Each step that comes before the emitter runs: the check of `modelHints`,
-  // the public-client narrow step, the `--services` selection, the manifests
+  // Each step that comes before the emitter runs: the public-client narrow
+  // step, the check of `modelHints`, the `--services` selection, the manifests
   // of the earlier run and their mode. `prepareGeneration` holds those steps,
   // so that a caller that removes files first can do them before the removal.
   const {
