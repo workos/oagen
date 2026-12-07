@@ -5061,12 +5061,13 @@ function collectParameterGroupMemberNames(op: OperationObject): Set<string> {
  * { note }, enum: ['x', 'y'] }` is an enum, and a query parameter `note`
  * stays a query parameter. The test applies to each schema that the type
  * builder reads by its own keywords: the schema of the body, a component
- * that the body or a variant refers to, and the one member that an `allOf`
- * is read as (`allOfReadAsMember`). It does not apply to a `part`, because
- * the type builder reads the `properties` of a part: an inline variant of
- * a `oneOf` or an `anyOf` is an inline object, and each member of a merged
- * `allOf` gives its `properties` to the model, a `$ref` member too.
- * Before, the walk read the `properties` of each schema.
+ * that the body or a variant refers to, the one branch of a nullable
+ * wrapper, and the one member that an `allOf` is read as
+ * (`allOfReadAsMember`). It does not apply to a `part`, because the type
+ * builder reads the `properties` of a part: an inline variant of a union
+ * is an inline object, and each member of a merged `allOf` gives its
+ * `properties` to the model, a `$ref` member too. Before, the walk read
+ * the `properties` of each schema.
  */
 function collectBodyPropertyNames(
   schema: SchemaObject | undefined,
@@ -5094,7 +5095,7 @@ function collectBodyPropertyNames(
   // An `allOf` that the type builder reads as one member is that member, so
   // the member has the place of the schema. Each member of a merged `allOf`
   // is a part.
-  const merged = part || !schema.allOf || allOfReadAsMember(foldSiblingProperties(schema)) === undefined;
+  const merged = part || !schema.allOf || allOfReadAsMember(unwrapNullableSchema(schema)) === undefined;
   for (const sub of schema.allOf ?? []) {
     for (const name of collectBodyPropertyNames(sub, componentSchemas, seen, merged)) names.add(name);
   }
@@ -5102,12 +5103,15 @@ function collectBodyPropertyNames(
     const branches = (alternatives ?? []).filter((alt) => !isNullSchema(alt));
     if (branches.length === 0) continue;
     let common: Set<string> | undefined;
+    // The one branch of a nullable wrapper is the schema itself: a `null`
+    // variant, or OAS 3.0 `nullable: true` for one, beside one other variant.
+    const wrapper = branches.length === 1 && (branches.length < alternatives!.length || unionFlaggedNullable(schema));
     for (const branch of branches) {
       // A `$ref` variant is its component, which the type builder reads by
-      // its own keywords. An inline variant is a part, and so is each
-      // variant below a part: the merge reads the `properties` of each.
+      // its own keywords. An inline variant of a union is a part, and so is
+      // each variant below a part: the merge reads the `properties` of each.
       const inline = (branch as { $ref?: string }).$ref === undefined;
-      const branchNames = collectBodyPropertyNames(branch, componentSchemas, seen, part || inline);
+      const branchNames = collectBodyPropertyNames(branch, componentSchemas, seen, part || (inline && !wrapper));
       common = common ? new Set([...common].filter((name) => branchNames.has(name))) : branchNames;
     }
     for (const name of common ?? []) names.add(name);

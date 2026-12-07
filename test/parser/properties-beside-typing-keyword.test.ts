@@ -992,6 +992,27 @@ describe.each(VERSIONS)('#g27: the query parameters that a request body owns, Op
     });
   });
 
+  it('reads the component through each wrapper that the type builder removes, and as a variant', async () => {
+    // Each of these bodies has no field `note` in the IR, on the base too.
+    const schemas = { Thing: { properties: NOTE, enum: ['x', 'y'] }, Alias: ref('Thing'), Plain: obj(NOTE) };
+    const both = { query: ['note', 'label'], body: [] };
+    expect(await owned(ref('Alias'), schemas)).toEqual(both);
+    expect(await owned({ allOf: [ref('Thing')] }, schemas)).toEqual(both);
+    expect(await owned({ allOf: [ref('Thing'), { description: 'Text.' }] }, schemas)).toEqual(both);
+    // A variant that is the enum `Thing` has no field, so no name is in each variant.
+    expect(await owned({ oneOf: [ref('Thing'), ref('Plain')] }, schemas)).toEqual(both);
+    expect(await owned({ anyOf: [ref('Thing'), obj({ note: str, label: str })] }, schemas)).toEqual(both);
+    if (version === '3.1.0') {
+      expect(await owned({ oneOf: [ref('Thing'), NULL] }, schemas)).toEqual(both);
+      expect(await owned({ anyOf: [{ allOf: [ref('Thing')] }, NULL] }, schemas)).toEqual(both);
+    } else {
+      expect(await owned({ oneOf: [ref('Thing')], nullable: true }, schemas)).toEqual(both);
+    }
+    // A member of a merged `allOf` gives its `properties` to the model, a `$ref` member too.
+    expect(await owned({ allOf: [ref('Thing'), LABELLED] }, schemas)).toEqual({ query: [], body: ['note', 'label'] });
+    expect(await owned({ allOf: [ref('Pet'), ref('Thing')] }, schemas)).toEqual({ query: ['label'], body: ['note'] });
+  });
+
   it('gives the body each name that it owned before', async () => {
     const noteOwned = { query: ['label'], body: ['note'] };
     expect(await owned({ properties: NOTE })).toEqual(noteOwned);
