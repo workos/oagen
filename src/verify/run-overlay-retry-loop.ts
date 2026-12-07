@@ -90,8 +90,8 @@ function cleanGeneratedFiles(dir: string, deleted: WriteJournal): void {
  *    bytes. A warning names a file that it cannot write back.
  *
  * In the two cases the loop throws the error of `generate`, and `outputDir`
- * is byte for byte as it was. The loop and `generate` each put back their
- * own changes, with one `WriteJournal` each. An emitter that stops wrote
+ * is byte for byte as it was before that retry. The loop and `generate` each
+ * put back their own changes, with one `WriteJournal` each. An emitter that stops wrote
  * nothing, so the loop writes back the files that it deleted. A write that
  * stops comes after other writes. `generate` then puts back each path that
  * its write step changed: the directory is as the delete left it. The loop
