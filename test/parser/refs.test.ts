@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll, vi, beforeEach, afterEach, type MockIns
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { loadAndBundleSpec, MAX_ALIAS_COPIES } from '../../src/parser/refs.js';
+import { loadAndBundleSpec, MAX_ALIAS_COPY_SIZE } from '../../src/parser/refs.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { SpecParseError } from '../../src/errors.js';
 import type { ApiSpec } from '../../src/ir/types.js';
@@ -496,21 +496,32 @@ describe('loadAndBundleSpec: a YAML alias', () => {
     });
   });
 
-  describe('aliases that write out to more lists and maps than the limit', () => {
-    // Each alias of a value that holds aliases is a copy of each list and map below it. Each value here is in a
-    // `default`, which the bundler does not walk: before the change the loader read each of these files in a few ms.
-    const LIMIT = MAX_ALIAS_COPIES.toLocaleString('en-US');
+  describe('aliases whose copies are larger than the limit', () => {
+    // The size of a copy is 1 for the list or the map, and 1 for each entry or field (`MAX_ALIAS_COPY_SIZE`). Each
+    // value here is in a `default`, which the bundler does not walk: before the loader wrote the aliases out, it
+    // read each of these files in less than 1 s.
+    const LIMIT = MAX_ALIAS_COPY_SIZE.toLocaleString('en-US');
     const TIMEOUT = 120_000;
     const SIZE = 1000;
+    const many = (count: number, item: string): string => Array.from({ length: count }, () => item).join(', ');
     /**
-     * A `default` with one list of `SIZE - 1` maps and `aliases` aliases of it: `aliases * SIZE` copies. With
-     * `oneMore`, an alias of one more map: one more copy.
+     * One list of `SIZE - 1` numbers and `aliases` aliases of it: copies with a size of `aliases * SIZE`. `more`
+     * is the text of more keys of the same map.
      */
-    const flat = (aliases: number, oneMore = false): string[] => [
-      `value: &v [${Array.from({ length: SIZE - 1 }, () => '{}').join(', ')}]`,
-      `again: [${Array.from({ length: aliases }, () => '*v').join(', ')}]`,
-      ...(oneMore ? ['one: &o {}', 'more: *o'] : []),
+    const numbers = (aliases: number, more: string[] = []): string[] => [
+      `value: &v [${many(SIZE - 1, '0')}]`,
+      `again: [${many(aliases, '*v')}]`,
+      ...more,
     ];
+    /** An alias of a list of 995 numbers (a size of 996) and an alias of a map of 3 fields (a size of 4). */
+    const LAST_THOUSAND = [
+      `short: &s [${many(SIZE - 5, '0')}]`,
+      'more: *s',
+      'fields: &f { a: 0, b: 0, c: 0 }',
+      'also: *f',
+    ];
+    /** An alias of an empty map: a size of 1. */
+    const ONE_MORE = ['one: &o {}', 'last: *o'];
     const noteWith = (lines: string[], more: string[] = []): string =>
       [
         `${header('3.1.0')}${LIST_NOTES}components:`,
@@ -523,22 +534,26 @@ describe('loadAndBundleSpec: a YAML alias', () => {
         '',
       ].join('\n');
     const messageFor = (file: string): string =>
-      `the YAML aliases of the document write out to more than ${LIMIT} lists and maps. The loader stopped in "${file}".`;
+      `the YAML aliases of the document write out to more than ${LIMIT} list entries and map fields. The loader stopped in "${file}".`;
     const HINT =
-      'Hint: Use fewer aliases of a value that holds aliases. Each alias of such a value is a copy of each list and map below it.';
+      'Hint: Use fewer aliases of a large value, or of a value that holds aliases. Each alias is a copy of the value and of each list and map below it.';
 
     it(
-      'loads a document that needs as many copies as the limit, and stops on one copy more',
+      'loads a document whose copies have the size of the limit, and stops on a size of one more',
       async () => {
-        const aliases = MAX_ALIAS_COPIES / SIZE;
+        // The entries of each list, the fields of the map, and each list and map count: the size is
+        // `aliases * 1,000 + 996 + 4`, which is the limit.
+        const aliases = MAX_ALIAS_COPY_SIZE / SIZE - 1;
         expect(Number.isInteger(aliases)).toBe(true);
-        const held = noteOf(await bundled(noteWith(flat(aliases)))).default;
+        const held = noteOf(await bundled(noteWith(numbers(aliases, LAST_THOUSAND)))).default;
         expect(held.again).toHaveLength(aliases);
-        // The bundler wrote nothing here, so each alias is the one list again.
+        // The bundler wrote nothing here, so each alias is the one value again.
         expect(held.again[0]).toBe(held.value);
         expect(held.again[aliases - 1]).toBe(held.value);
+        expect(held.more).toBe(held.short);
+        expect(held.also).toBe(held.fields);
 
-        const file = await write(noteWith(flat(aliases, true)));
+        const file = await write(noteWith(numbers(aliases, [...LAST_THOUSAND, ...ONE_MORE])));
         const error = await errorOf(() => loadAndBundleSpec(file));
         expect(error).toBeInstanceOf(SpecParseError);
         expect(error.message).toBe(`Failed to parse spec: ${messageFor(file)}\n${HINT}`);
@@ -547,13 +562,38 @@ describe('loadAndBundleSpec: a YAML alias', () => {
     );
 
     it(
+      'stops on a list of 1,000,000 numbers with 3,000 aliases before it makes the copies',
+      async () => {
+        // The copies have a size of 3,000,003,000, which is about 24 GB of list entries, in 3,000 lists. A limit
+        // on the number of copied lists and maps does not see them (Greptile on #871).
+        const list = `value: &v [${many(1_000_000, '0')}]`;
+        const timed = async (aliases: number): Promise<{ file: string; error?: Error; ms: number }> => {
+          const file = await write(noteWith([list, `again: [${many(aliases, '*v')}]`]));
+          const started = performance.now();
+          const error = await loadAndBundleSpec(file).then(
+            () => undefined,
+            (thrown: unknown) => thrown as Error,
+          );
+          return { file, error, ms: performance.now() - started };
+        };
+        // The same list with one alias loads. The time of that load is the measure of the machine.
+        const reference = await timed(1);
+        expect(reference.error).toBeUndefined();
+        const stopped = await timed(3000);
+        expect(stopped.error).toBeInstanceOf(SpecParseError);
+        expect(stopped.error?.message).toBe(`Failed to parse spec: ${messageFor(stopped.file)}\n${HINT}`);
+        // The loader stops before the fifth copy. 3,000 copies need the time of some hundred such loads.
+        expect(stopped.ms).toBeLessThan(10 * reference.ms + 10_000);
+      },
+      TIMEOUT,
+    );
+
+    it(
       'stops on a small file with 10 levels of 10 aliases',
       async () => {
-        // The file writes out to 12,345,679,000 lists and maps.
+        // The copies have a size of 46,913,580,120.
         const levels = ['l0: &l0 { name: leaf, size: 1 }'];
-        for (let level = 1; level <= 10; level++) {
-          levels.push(`l${level}: &l${level} [${Array.from({ length: 10 }, () => `*l${level - 1}`).join(', ')}]`);
-        }
+        for (let level = 1; level <= 10; level++) levels.push(`l${level}: &l${level} [${many(10, `*l${level - 1}`)}]`);
         const text = noteWith(levels);
         expect(text.length).toBeLessThan(1200);
         const file = await write(text);
@@ -567,15 +607,15 @@ describe('loadAndBundleSpec: a YAML alias', () => {
     it(
       'counts the copies of the document and of each external file together',
       async () => {
-        // Each file alone is below the limit. The two together need one copy more than the limit.
-        const half = MAX_ALIAS_COPIES / SIZE / 2;
+        // The copies of each file alone are below the limit. The two together have a size of one more.
+        const half = MAX_ALIAS_COPY_SIZE / SIZE / 2;
         expect(Number.isInteger(half)).toBe(true);
-        const file = await write(noteWith(flat(half), ["Thing: { $ref: './shapes.yaml#/Thing' }"]), {
+        const file = await write(noteWith(numbers(half), ["Thing: { $ref: './shapes.yaml#/Thing' }"]), {
           'shapes.yaml': [
             'Thing:',
             '  type: object',
             '  default:',
-            ...flat(half, true).map((line) => `    ${line}`),
+            ...numbers(half, ONE_MORE).map((line) => `    ${line}`),
             '',
           ].join('\n'),
         });

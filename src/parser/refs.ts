@@ -25,7 +25,7 @@ export async function loadAndBundleSpec(specPath: string): Promise<BundledSpec> 
   // The bundler rewrites the document in place, and a YAML alias makes one
   // object stand in two places. So each place gets a value of its own first,
   // and an alias is one object again after the bundle (see `AliasCopies`).
-  const copies: AliasCopies = new Map();
+  const copies: AliasCopies = { originals: new Map(), size: 0 };
   try {
     writeOutAliases(document.parsed, copies, absolutePath);
   } catch (error) {
@@ -90,7 +90,12 @@ export async function loadAndBundleSpec(specPath: string): Promise<BundledSpec> 
  * document that a `transformSpec` hook returns, so the objects that such a
  * document shares stay shared.
  */
-type AliasCopies = Map<object, object>;
+interface AliasCopies {
+  /** Each copy, with the object that it is a copy of. */
+  readonly originals: Map<object, object>;
+  /** The size of the copies so far, for the document and its external files together (see `MAX_ALIAS_COPY_SIZE`). */
+  size: number;
+}
 
 /** A list or a map of the YAML parser. Each other value is one value: a scalar, a `!!set`, a `!!binary`. */
 type Container = unknown[] | Record<string, unknown>;
@@ -101,22 +106,35 @@ function isContainer(value: unknown): value is Container {
 }
 
 /**
- * The largest number of lists and maps that `writeOutAliases` copies for
- * the document and its external files together. Aliases of a value that
- * holds aliases write out to a number of values that grows with each level:
- * a file of 945 characters with 10 levels of 10 aliases writes out to
- * 12,345,679,000 lists and maps. Without a limit, such a file makes the
- * loader run until the memory is full. Before the loader wrote the aliases
- * out, it read such a file in a few milliseconds when the values were in a
+ * The largest size of the copies that `writeOutAliases` makes, for the
+ * document and its external files together. The size of one copy is what
+ * the loader allocates for it: 1 for the list or the map, and 1 for each
+ * entry of the list or each field of the map. An entry that is a string, a
+ * number, a `!!binary` value or a `!!set` value costs that 1 only: the copy
+ * holds the same value, not a copy of it. `writeOutAliases` adds the size
+ * of a copy before it makes the copy, so the loader stops before the
+ * allocation that passes the limit.
+ *
+ * Without a limit, a small file makes the loader run until the memory is
+ * full, in two ways. Aliases of a value that holds aliases grow with each
+ * level: a file of 945 characters with 10 levels of 10 aliases writes out
+ * to a size of 46,913,580,120. And one large value can have many aliases:
+ * a list of 1,000,000 numbers with 3,000 aliases has a size of
+ * 3,000,003,000 in 3,000 copies. Before the loader wrote the aliases out,
+ * it read each such file in less than 1 s when the values were in a
  * `default`: an alias was one object, and the bundler does not walk a
  * `default`.
  *
- * The WorkOS spec (60 anchors, 253 aliases) needs 350 copies, and the limit
- * is 8,571 times that number. A document with 8 levels of 6 aliases needs
- * 2,418,636 copies and loads in about 2 s. The stop at the limit comes in
- * about 2 s, and the process then holds about 600 MB.
+ * The WorkOS spec (60 anchors, 253 aliases) needs a size of 1,283, and the
+ * limit is 3,897 times that number. At the limit the loader takes about 1 s,
+ * and the process holds about 560 MB at most. That is the measure for
+ * copies of lists of empty maps, the form with the most memory for each
+ * unit of size (about 90 bytes). A list of numbers costs 8 bytes for each
+ * entry. A document with 7 levels of 6 aliases has a size of 1,477,998 and
+ * loads in about 0.2 s. With 8 levels the size is 8,868,300, and the loader
+ * stops in about 0.5 s.
  */
-export const MAX_ALIAS_COPIES = 3_000_000;
+export const MAX_ALIAS_COPY_SIZE = 5_000_000;
 
 /**
  * A document that `writeOutAliases` cannot write out, with the `hint` of
@@ -125,7 +143,7 @@ export const MAX_ALIAS_COPIES = 3_000_000;
  * - A value holds itself: `&a [*a]`, or a map with a key that names the
  *   anchor of the map. Such a value has no written-out form and no JSON
  *   form, and the bundler follows it until the stack overflows.
- * - The aliases write out to more than `MAX_ALIAS_COPIES` lists and maps.
+ * - The copies for the aliases have a size of more than `MAX_ALIAS_COPY_SIZE`.
  */
 class AliasWriteOutError extends Error {
   constructor(
@@ -142,17 +160,23 @@ class AliasWriteOutError extends Error {
  * place gets a copy of the object and of each list and map below it, and
  * `copies` records each copy with its object. A document with no alias gets
  * no copy. The walk stops with an `AliasWriteOutError` on a value that holds
- * itself, and when `copies` holds more than `MAX_ALIAS_COPIES` copies. The
- * message names `file`, the file that `root` is the content of.
+ * itself, and before a copy that makes the size of the copies more than
+ * `MAX_ALIAS_COPY_SIZE`. The message names `file`, the file that `root` is
+ * the content of.
  */
 function writeOutAliases(root: unknown, copies: AliasCopies, file: string): void {
   const placed = new Set<object>();
   // The lists and maps around the place at hand, and the reference tokens that lead to it.
   const around: Container[] = [];
-  const tokens: string[] = [];
-  const pointer = (depth: number): string => `#/${tokens.slice(0, depth).map(escapePointerFragment).join('/')}`;
+  // The token of a list entry is its index as a number, so a list of many entries costs no string for each entry.
+  const tokens: Array<string | number> = [];
+  const pointer = (depth: number): string =>
+    `#/${tokens
+      .slice(0, depth)
+      .map((token) => escapePointerFragment(token))
+      .join('/')}`;
 
-  const below = (value: unknown, token: string, copy: boolean): unknown => {
+  const below = (value: unknown, token: string | number, copy: boolean): unknown => {
     tokens.push(token);
     const standing = valueAt(value, copy);
     tokens.pop();
@@ -170,24 +194,32 @@ function writeOutAliases(root: unknown, copies: AliasCopies, file: string): void
     }
     const copied = copy || placed.has(value);
     placed.add(value);
+    if (copied) {
+      // The walk adds the size of a copy before it makes the copy (see `MAX_ALIAS_COPY_SIZE`).
+      copies.size += 1 + (Array.isArray(value) ? value.length : Object.keys(value).length);
+      if (copies.size > MAX_ALIAS_COPY_SIZE) {
+        throw new AliasWriteOutError(
+          `the YAML aliases of the document write out to more than ${MAX_ALIAS_COPY_SIZE.toLocaleString('en-US')} list entries and map fields. The loader stopped in "${file}".`,
+          'Use fewer aliases of a large value, or of a value that holds aliases. Each alias is a copy of the value and of each list and map below it.',
+        );
+      }
+    }
     around.push(value);
     let standing: Container = value;
     if (copied) {
       standing = Array.isArray(value)
-        ? value.map((item, index) => below(item, String(index), true))
+        ? value.map((item, index) => below(item, index, true))
         : Object.fromEntries(Object.entries(value).map(([key, held]) => [key, below(held, key, true)]));
-      copies.set(standing, copies.get(value) ?? value);
-      if (copies.size > MAX_ALIAS_COPIES) {
-        throw new AliasWriteOutError(
-          `the YAML aliases of the document write out to more than ${MAX_ALIAS_COPIES.toLocaleString('en-US')} lists and maps. The loader stopped in "${file}".`,
-          'Use fewer aliases of a value that holds aliases. Each alias of such a value is a copy of each list and map below it.',
-        );
+      copies.originals.set(standing, copies.originals.get(value) ?? value);
+    } else if (Array.isArray(value)) {
+      for (let index = 0; index < value.length; index++) {
+        const held = below(value[index], index, false);
+        if (held !== value[index]) value[index] = held;
       }
     } else {
-      const slots = value as Record<string, unknown>;
-      for (const key of Object.keys(slots)) {
-        const held = below(slots[key], key, false);
-        if (held !== slots[key]) slots[key] = held;
+      for (const key of Object.keys(value)) {
+        const held = below(value[key], key, false);
+        if (held !== value[key]) value[key] = held;
       }
     }
     around.pop();
@@ -205,20 +237,22 @@ function writeOutAliases(root: unknown, copies: AliasCopies, file: string): void
  * and `isDeepStrictEqual` ends on such a value.
  */
 function restoreAliases(document: unknown, copies: AliasCopies): void {
-  if (copies.size === 0) return;
+  if (copies.originals.size === 0) return;
   // The bundler can put one object in two places too, so the walk reads each holder one time.
   const seen = new Set<object>();
   const restore = (holder: Container): void => {
     if (seen.has(holder)) return;
     seen.add(holder);
-    const slots = holder as Record<string, unknown>;
-    for (const key of Object.keys(slots)) {
+    const slots = holder as Record<string | number, unknown>;
+    const restoreAt = (key: string | number): void => {
       const held = slots[key];
-      if (!isContainer(held)) continue;
-      const original = copies.get(held);
+      if (!isContainer(held)) return;
+      const original = copies.originals.get(held);
       if (original !== undefined && isDeepStrictEqual(held, original)) slots[key] = original;
       restore(slots[key] as Container);
-    }
+    };
+    if (Array.isArray(holder)) for (let index = 0; index < holder.length; index++) restoreAt(index);
+    else for (const key of Object.keys(holder)) restoreAt(key);
   };
   if (isContainer(document)) restore(document);
 }
@@ -227,7 +261,7 @@ function restoreAliases(document: unknown, copies: AliasCopies): void {
  * The resolver of the files that an external `$ref` names. It reads each
  * file as `loadAndBundleSpec` reads the document: each place holds a value
  * of its own (`writeOutAliases`), and the copies of each file count
- * against the one limit (`MAX_ALIAS_COPIES`). A file that the walk stops on
+ * against the one limit (`MAX_ALIAS_COPY_SIZE`). A file that the walk stops on
  * answers no `$ref`, and the bundler reports the `$ref` with the reason.
  */
 class WrittenOutResolver extends BaseResolver {
