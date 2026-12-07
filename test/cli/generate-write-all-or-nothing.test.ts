@@ -192,8 +192,11 @@ describe('generate and verify: the write step is all or nothing (follow-up of #8
       const generated = publicClient
         ? ['Pets.ts', 'models/Pet.ts']
         : ['Admin.ts', 'Pets.ts', 'models/Owner.ts', 'models/Pet.ts'];
-      const command = (spec: string, emitterOptions: Record<string, unknown>, more: { target?: string } = {}) =>
-        generateCommand({ spec, lang: LANG, output: sdk, publicClient, emitterOptions, ...more });
+      const command = (
+        spec: string,
+        emitterOptions: Record<string, unknown>,
+        more: { target?: string; services?: string; prune?: boolean } = {},
+      ) => generateCommand({ spec, lang: LANG, output: sdk, publicClient, emitterOptions, ...more });
 
       it('leaves --output as it was when a write of generate fails', async () => {
         const spec = write('spec.json', doc(openapi));
@@ -219,6 +222,29 @@ describe('generate and verify: the write step is all or nothing (follow-up of #8
           name: 'pets',
           version: '1.0.0',
         });
+        expect(warnings).toEqual([]);
+      });
+
+      it.each([
+        { flag: '--services Pets', more: { services: 'Pets' } },
+        { flag: '--no-prune', more: { prune: false } },
+      ])('leaves --output as it was when a write of a run with $flag fails', async ({ more }) => {
+        // These runs write the manifest in another way: a merge with the
+        // records of the earlier run, and no prune.
+        const spec = write('spec.json', doc(openapi));
+        await command(spec, {});
+        addHandWrittenFiles(sdk);
+        rmSync(join(sdk, 'Pets.ts'));
+        const before = readTree(sdk);
+
+        const stop = await stopOf(command(spec, { revision: 2, badPath: true }, more));
+
+        expect(stop?.code).toMatch(/EEXIST|ENOTDIR/);
+        expect(readTree(sdk)).toEqual(before);
+        // The same run with no bad path ends, and it changes the directory.
+        await command(spec, { revision: 2 }, more);
+        expect(readTree(sdk)).not.toEqual(before);
+        expect(readTree(sdk)['models/Pet.ts']).toContain('"revision":2');
         expect(warnings).toEqual([]);
       });
 
