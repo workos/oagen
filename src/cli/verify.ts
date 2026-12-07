@@ -23,6 +23,33 @@ export type { VerifyDiagnostics } from '../verify/types.js';
 
 const separator = '='.repeat(60);
 
+/**
+ * The two specs that `verify` gets from one spec file. Without
+ * `--public-client` they are the same object.
+ */
+interface ParsedSpec {
+  /**
+   * The spec `generate` reads: `verify` parses it with the settings of the
+   * config and expands it with `docUrl`. `generate --public-client` checks
+   * `modelHints` against this spec and builds the compat overlay from it.
+   * Only then does it narrow the spec. The overlay and the retry read this
+   * spec, with the `operationHints` of the config.
+   */
+  fullSpec: ApiSpec;
+  /**
+   * The spec the emitter wrote the SDK in `--output` from. Under
+   * `--public-client` it is the surface that `toPublicClientSurface` makes
+   * from `fullSpec`. The compat scope, the staleness check and the smoke
+   * step read this spec, with `emittedHints`.
+   */
+  emittedSpec: ApiSpec;
+  /**
+   * The hints the emitter resolved the operations with. Under
+   * `--public-client`, the same call narrows them together with `emittedSpec`.
+   */
+  emittedHints: Record<string, OperationHint> | undefined;
+}
+
 function printCompatResult(result: ReturnType<typeof summarizeCompatCheck>, baseline: ApiSurface): void {
   if (result.scopedToSpec) {
     const totalBefore =
@@ -65,7 +92,10 @@ export async function verifyCommand(opts: {
   modelHints?: Record<string, string>;
   emitterOptions?: Record<string, unknown>;
   namespace?: string;
-  /** From `--public-client`: verify the public-client surface, and regenerate it on retry. */
+  /**
+   * From `--public-client`: verify the public-client surface. The retry
+   * regenerates it from the full spec, as `generate --public-client` does.
+   */
   publicClient?: boolean;
   /** Config `publicClientOmitFields`. */
   publicClientOmitFields?: string[];
@@ -111,13 +141,14 @@ export async function verifyCommand(opts: {
   // `ListPetsResponse` a pagination hint makes generation write is scoped out
   // of compat and never found stale; without `operationIdTransform`, the
   // spec-only baseline lists methods the SDK does not have.
-  // A public-client SDK was generated from the narrowed surface, so every
-  // step reads that surface and the hints narrowed with it: one narrowing
-  // call gives both, since a `split` target a copy replaced is only found
-  // in the hints that came out of the same call.
-  const parseAsGenerate = async (
-    path: string,
-  ): Promise<{ spec: ApiSpec; hints: Record<string, OperationHint> | undefined }> => {
+  // The emitter wrote a public-client SDK from the narrowed surface. Thus
+  // the compat scope, the staleness check and the smoke step read that
+  // surface and the hints narrowed with it. One call of
+  // `toPublicClientSurface` gives both: only the hints from the same call
+  // name the copy that replaced a `split` target. `generate` itself read the
+  // full spec and the hints of the config, and narrowed them. Thus the
+  // overlay and the retry read those (#809). See `ParsedSpec`.
+  const parseAsGenerate = async (path: string): Promise<ParsedSpec> => {
     const ir = await parseSpec(path, {
       operationIdTransform,
       schemaNameTransform,
@@ -126,15 +157,16 @@ export async function verifyCommand(opts: {
       operationHints,
       collapseErrorBodies,
     });
-    const expanded = docUrl ? expandDocUrls(ir, docUrl) : ir;
-    if (!opts.publicClient) return { spec: expanded, hints: operationHints };
-    const surface = toPublicClientSurface(expanded, operationHints, { omitFields: opts.publicClientOmitFields });
-    return { spec: surface.spec, hints: surface.operationHints };
+    const fullSpec = docUrl ? expandDocUrls(ir, docUrl) : ir;
+    if (!opts.publicClient) return { fullSpec, emittedSpec: fullSpec, emittedHints: operationHints };
+    const surface = toPublicClientSurface(fullSpec, operationHints, { omitFields: opts.publicClientOmitFields });
+    return { fullSpec, emittedSpec: surface.spec, emittedHints: surface.operationHints };
   };
   // `--spec`, parsed once for every step that reads it.
   const parsed = spec ? await parseAsGenerate(spec) : undefined;
-  const parsedSpec = parsed?.spec;
-  const effectiveHints = parsed ? parsed.hints : operationHints;
+  const fullSpec = parsed?.fullSpec;
+  const emittedSpec = parsed?.emittedSpec;
+  const emittedHints = parsed ? parsed.emittedHints : operationHints;
   // Resolve as `generate` resolves, so the compat scope and the staleness
   // check read the classes and methods the SDK in `--output` has — the mount
   // targets and the resolved method names — rather than the IR's service and
@@ -142,7 +174,7 @@ export async function verifyCommand(opts: {
   // `{ Pets: 'Animals' }` rule makes generation write is no name the spec
   // derives: it is scoped out of compat, a method it lost is never reported
   // removed, and it is never found stale.
-  const resolution: OperationResolution = { operationHints: effectiveHints, mountRules, operationNaming };
+  const resolution: OperationResolution = { operationHints: emittedHints, mountRules, operationNaming };
 
   // Resolve compat options: CLI flags take precedence over config
   const effectiveFailOn: CompatFailLevel =
@@ -158,7 +190,8 @@ export async function verifyCommand(opts: {
   // the baseline's own names for the operations its `.oagen-manifest.json`
   // maps. The compat scope and the staleness check keep those methods in
   // scope under those names, since that is what `generate` wrote (#600).
-  const overlay = baseline && parsedSpec ? manifestOverlay(baseline, output, parsedSpec, lang) : undefined;
+  // `generate` builds its overlay from the full spec, so `verify` does the same.
+  const overlay = baseline && fullSpec ? manifestOverlay(baseline, output, fullSpec, lang) : undefined;
 
   if (apiSurface && baseline) {
     console.log(`\n${separator}`);
@@ -166,27 +199,32 @@ export async function verifyCommand(opts: {
     console.log(separator);
 
     const effectiveScope = scope ?? (spec ? 'spec-only' : 'full');
-    if (effectiveScope === 'spec-only' && !parsedSpec) {
+    if (effectiveScope === 'spec-only' && !emittedSpec) {
       throw new CommandError('error: --scope spec-only requires --spec <path>', '', 1);
     }
-    const scopeSpec = effectiveScope === 'spec-only' ? parsedSpec : undefined;
+    const scoped = effectiveScope === 'spec-only' ? parsed : undefined;
+    const scopeSpec = scoped?.emittedSpec;
 
     const compatFlow =
-      scopeSpec && maxRetries > 0
+      scoped && maxRetries > 0
         ? await runOverlayRetryLoop({
             baseline,
-            parsedSpec: scopeSpec,
+            parsedSpec: scoped.emittedSpec,
             outputDir: output,
             lang,
             maxRetries,
             namespace: opts.namespace,
-            operationHints: effectiveHints,
+            operationHints: scoped.emittedHints,
             mountRules,
             operationNaming,
             modelHints,
             emitterOptions,
             publicClient: opts.publicClient,
             publicClientOmitFields: opts.publicClientOmitFields,
+            // The retry gives `generate` what `generate` read before: the
+            // full spec and the hints of the config. Under `--public-client`,
+            // `generate` narrows them itself (#809).
+            generateFrom: { spec: scoped.fullSpec, operationHints },
             onRetry: (attemptNumber, retryLimit, patchableCount) => {
               console.log(`\nRetry ${attemptNumber}/${retryLimit}: patching ${patchableCount} violation(s)...`);
             },
@@ -275,13 +313,13 @@ export async function verifyCommand(opts: {
     stepNum++;
   }
 
-  if (oldSpec && parsedSpec && apiSurface && baseline) {
+  if (oldSpec && emittedSpec && apiSurface && baseline) {
     console.log(`\n${separator}`);
     console.log(`Step ${stepNum}: Staleness detection`);
     console.log(separator);
 
-    const oldParsedSpec = (await parseAsGenerate(oldSpec)).spec;
-    const stalenessResult = runStalenessCheck(baseline, oldParsedSpec, parsedSpec, lang, resolution, overlay);
+    const oldEmittedSpec = (await parseAsGenerate(oldSpec)).emittedSpec;
+    const stalenessResult = runStalenessCheck(baseline, oldEmittedSpec, emittedSpec, lang, resolution, overlay);
 
     if (stalenessResult.violations.length > 0) {
       console.log(`Found ${stalenessResult.violations.length} stale symbol(s):`);
@@ -319,7 +357,7 @@ export async function verifyCommand(opts: {
   // those of a bare parse (#567).
   const smokeResult = runSmokeCheck({
     spec,
-    parsedSpec,
+    parsedSpec: emittedSpec,
     lang,
     output,
     rawResults,
