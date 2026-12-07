@@ -97,7 +97,7 @@ import {
   schemaRefTarget,
   schemaRefTokens,
 } from './schema-refs.js';
-import { componentResponseBodySchema } from './operations.js';
+import { componentResponseBody } from './operations.js';
 import { readSchemaSites, type SiteDirection } from './schema-sites.js';
 import type { SiblingDocs } from './reference-objects.js';
 
@@ -1196,7 +1196,7 @@ export function markContestedTitles(document: unknown): void {
   // What a merged `allOf`'s `$ref` members resolve against: this document's
   // components only, none when it declares none.
   const componentSchemas = isRecord(schemas) ? (schemas as Record<string, SchemaObject>) : {};
-  for (const root of schemaRootsOf(document, components)) markContestedTitlesUnderRoot([root], componentSchemas);
+  for (const root of schemaRootsOf(document, components).roots) markContestedTitlesUnderRoot([root], componentSchemas);
 }
 
 /** A plain object: the only value that can be a schema or a container of them. */
@@ -1231,21 +1231,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * declared, with or without the `103` — and every other `components` entry
  * nothing that is read references (a parameter, request body, header, path
  * item or callback) is none.
+ *
+ * Each root comes with its holder (`holders`): the object that holds the
+ * root under the key `schema`. The holder is a Media Type Object, a
+ * Parameter Object or a Header Object. A root that two sites share has two
+ * holders.
  */
 function schemaRootsOf(
   document: Record<string, unknown>,
   components: Record<string, unknown> | undefined,
-): SchemaObject[] {
+): { roots: SchemaObject[]; holders: Set<object> } {
   const roots = new Set<SchemaObject>();
-  readSchemaSites(document, (schema) => roots.add(schema));
+  const holders = new Set<object>();
+  readSchemaSites(document, (schema, _direction, holder) => {
+    roots.add(schema);
+    holders.add(holder);
+  });
   const responses = components?.['responses'];
   if (document['paths'] && isRecord(responses)) {
     for (const name of Object.keys(responses)) {
-      const body = componentResponseBodySchema(name, responses as Record<string, Record<string, unknown>>);
-      if (isSchemaObject(body)) roots.add(body);
+      const body = componentResponseBody(name, responses as Record<string, Record<string, unknown>>);
+      if (!isSchemaObject(body.schema)) continue;
+      roots.add(body.schema);
+      if (body.holder !== undefined) holders.add(body.holder);
     }
   }
-  return [...roots];
+  return { roots: [...roots], holders };
 }
 
 /**
@@ -4895,7 +4906,7 @@ export function refSiblingsAsAllOf<T>(document: T, siblings: SiblingDocs): T {
     ),
   );
   if (read.size === 0) return document;
-  const { copy, sources } = copyOfDocument(document, written.components, written.roots);
+  const { copy, sources } = copyOfDocument(document, written.components, written.holders);
   // The answers come from the document. A reader keeps its answers by object,
   // so no reader reads a copy before its rewrite.
   for (const twin of schemasReadIn(copy).schemas) {
@@ -4927,20 +4938,23 @@ function heldUnderKeyword(keyword: string, held: unknown): 'schema' | 'schemas' 
 
 /**
  * The walk of `refSiblingsAsAllOf`: each schema of `document` that the
- * readers read, once. `roots` holds the schemas the walk starts from, and
- * `components` is the `components.schemas` map, or an empty map where the
- * document declares none. The walk reads where the schemas stand and asks
- * nothing of them, so it keeps no answer about a schema.
+ * readers read, once. `components` is the `components.schemas` map, or an
+ * empty map where the document declares none. The walk starts from each
+ * component and from the schema of each site (`schemaRootsOf`). `holders`
+ * holds each object that holds the schema of a site under the key
+ * `schema`. The walk reads where the schemas stand and asks nothing of
+ * them, so it keeps no answer about a schema.
  */
 function schemasReadIn(document: Record<string, unknown>): {
   components: Record<string, SchemaObject>;
-  roots: ReadonlySet<unknown>;
+  holders: ReadonlySet<object>;
   schemas: SchemaObject[];
 } {
   const components = isRecord(document['components']) ? document['components'] : undefined;
   const declared = components?.['schemas'];
   const schemas = (isRecord(declared) ? declared : {}) as Record<string, SchemaObject>;
-  const roots = new Set<unknown>([...Object.values(schemas), ...schemaRootsOf(document, components)]);
+  const sites = schemaRootsOf(document, components);
+  const roots = new Set<unknown>([...Object.values(schemas), ...sites.roots]);
   const seen = new Set<SchemaObject>();
   const pending: unknown[] = [...roots];
   while (pending.length > 0) {
@@ -4955,7 +4969,7 @@ function schemasReadIn(document: Record<string, unknown>): {
       else if (holds === 'schemas') for (const member of Object.values(held)) pending.push(member);
     }
   }
-  return { components: schemas, roots, schemas: [...seen] };
+  return { components: schemas, holders: sites.holders, schemas: [...seen] };
 }
 
 /**
@@ -4983,20 +4997,35 @@ type Standing = 'document' | 'schema' | 'schemas' | 'data';
  *
  * The place decides how the value stands:
  *
- * - Outside the schemas, `declared` (the `components.schemas` map) is a map
- *   of schemas. A value under the key `schema` is a schema where the walk
- *   starts from it (`roots`). The readers type a body, a parameter and a
- *   header from that key (`readSchemaSites`). Each other value stays
- *   outside the schemas, so an `example` that is the same object as a
- *   schema gets a copy of its own.
+ * - Outside the schemas, a place is an object and a key. Two kinds of
+ *   place hold schemas. The `components` object holds the map of the
+ *   schemas (`declared`) under the key `schemas`. A holder (`holders`)
+ *   holds the schema of a site under the key `schema`: the readers type a
+ *   body, a parameter and a header from that key (`readSchemaSites`). Each
+ *   other place stays outside the schemas. Thus an `example` that is the
+ *   same object as a schema gets a copy of its own. A value that an
+ *   `example` or an extension holds under a key `schema` also gets a copy
+ *   of its own, and so does the `schema` of a parameter that no operation
+ *   reads.
  * - A schema holds schemas under the keywords the walk follows, and data
  *   under each other keyword (`heldUnderKeyword`). A list holds no keyword.
  * - A map or a list of schemas holds schemas.
  * - Data holds data.
  *
- * One case stays shared. A value outside the schemas can hold, under a key
- * `schema`, the object that a site reads as its schema. Such a value is an
- * `example`, or a parameter that no operation reads.
+ * Before, the object decided outside the schemas, and not the place. A
+ * value under a key `schema` was a schema where a site read the same
+ * object. Thus the `example` `{ schema: X }` of a parameter held the
+ * `allOf` where `X` was also the schema of a body. The map of the schemas
+ * was a map of schemas in each place, so an extension that was the same
+ * object held the rewritten components (follow-up of #803).
+ *
+ * One case stays shared. The copy knows a place by its object and its key,
+ * and not by the path to the object. Thus a holder has one copy outside the
+ * schemas, and so does the `components` object. The document can hold such
+ * an object in a second place outside the schemas, which no reader reads.
+ * That place holds the rewritten schema too. An example is the `example`
+ * of a parameter that is the same object as the Media Type Object of a
+ * body.
  *
  * Anything else — a string, a number, an object of a class of its own — is
  * the copy's as it is the document's. Keys are written as own properties,
@@ -5005,14 +5034,15 @@ type Standing = 'document' | 'schema' | 'schemas' | 'data';
 function copyOfDocument<T>(
   document: T,
   declared: Record<string, SchemaObject>,
-  roots: ReadonlySet<unknown>,
+  holders: ReadonlySet<object>,
 ): { copy: T; sources: Map<object, object> } {
-  const standingUnder = (standing: Standing, key: string, held: unknown): Standing => {
+  const components: unknown = isRecord(document) ? document['components'] : undefined;
+  const standingUnder = (standing: Standing, holder: object, key: string, held: unknown): Standing => {
     if (standing === 'data') return 'data';
     if (standing === 'schemas') return 'schema';
     if (standing === 'schema') return heldUnderKeyword(key, held);
-    if (held === declared) return 'schemas';
-    return key === 'schema' && roots.has(held) ? 'schema' : 'document';
+    if (key === 'schemas' && holder === components && held === declared) return 'schemas';
+    return key === 'schema' && holders.has(holder) ? 'schema' : 'document';
   };
   const copies: Record<Standing, Map<object, object>> = {
     document: new Map(),
@@ -5043,13 +5073,13 @@ function copyOfDocument<T>(
     const [source, standing] = open.pop()!;
     const target = copies[standing].get(source)!;
     if (Array.isArray(source)) {
-      for (const item of source) (target as unknown[]).push(copyOf(item, standingUnder(standing, '', item)));
+      for (const item of source) (target as unknown[]).push(copyOf(item, standingUnder(standing, source, '', item)));
       continue;
     }
     for (const key of Object.keys(source)) {
       const held = (source as Record<string, unknown>)[key];
       Object.defineProperty(target, key, {
-        value: copyOf(held, standingUnder(standing, key, held)),
+        value: copyOf(held, standingUnder(standing, source, key, held)),
         writable: true,
         enumerable: true,
         configurable: true,
