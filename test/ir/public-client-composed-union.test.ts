@@ -1712,6 +1712,59 @@ describe('#g33: an IR built by hand', () => {
     }
   });
 
+  it('a chain in which each model extends the two models before it is read one time for each model', () => {
+    // `M1` extends `U`, and each next model extends the two models before it. The chain has more than a
+    // million paths from `M30` to `U`. The walk reads each model one time, so the run does not stall.
+    const u = model('U', { variants: [ref('Dog'), ref('Cat')], compositionKind: 'oneOf' });
+    const chain = [model('M1', { bases: [ref('U')] }), model('M2', { bases: [ref('M1'), ref('U')] })];
+    for (let i = 3; i <= 30; i++) chain.push(model(`M${i}`, { bases: [ref(`M${i - 1}`), ref(`M${i - 2}`)] }));
+    let reads = 0;
+    class Counted extends Map<string, Model> {
+      override get(key: string): Model | undefined {
+        reads += 1;
+        return super.get(key);
+      }
+    }
+    const models = new Counted([dog, cat, u, ...chain].map((m) => [m.name, m]));
+    const found = unionBehind('M30', models);
+    expect(found?.union).toBe(u);
+    expect(found?.aliases).toEqual([...chain].reverse());
+    // The walk reads the model that the caller names, and each base of each model: 60 reads here.
+    // A walk that reads a model again on each path reads more than a million.
+    expect(reads).toBeLessThanOrEqual(4 * chain.length);
+    const surface = narrow(specWith([dog, cat, u, ...chain], ref('M30')));
+    expect(modelLine(find(surface.spec, 'U'))).toBe('U {} variants (Dog)');
+  });
+
+  it('a chain of bases that comes back to itself gives the same models in each order of the bases', () => {
+    // `A` extends `B` and `U`, and `B` extends `A`. Each of the three models leads to `U`.
+    const u = model('U', { variants: [ref('Dog'), ref('Cat')], compositionKind: 'oneOf' });
+    const a = model('A', { bases: [ref('B'), ref('U')] });
+    const b = model('B', { bases: [ref('A')] });
+    for (const bases of [
+      [ref('A'), ref('B')],
+      [ref('B'), ref('A')],
+    ]) {
+      const w = model('W', { bases });
+      const models = new Map([dog, cat, u, a, b, w].map((m) => [m.name, m]));
+      const found = unionBehind('W', models);
+      expect(found?.union).toBe(u);
+      expect(new Set(found?.aliases)).toEqual(new Set([w, a, b]));
+      expect(found?.aliases[0]).toBe(w);
+      expect(new Set(unionBehind('B', models)?.aliases)).toEqual(new Set([b, a]));
+    }
+    // Two models with a mapping that extend each other lead to no union, and the walk ends.
+    const copy = mapping({ dog: 'Dog', cat: 'Cat' });
+    const loop = new Map(
+      [model('A', { bases: [ref('B')], ...copy }), model('B', { bases: [ref('A')], ...copy })].map((m) => [m.name, m]),
+    );
+    expect(unionBehind('A', loop)).toBeUndefined();
+    expect(unionBehind('B', loop)).toBeUndefined();
+    // A model that names itself as a base is a union by its own mapping.
+    const self = model('Self', { bases: [ref('Self')], ...copy });
+    expect(unionBehind('Self', new Map([[self.name, self]]))?.union).toBe(self);
+  });
+
   it('a base that composes two unions gives no union to the model above it, in each order of the bases', () => {
     const u = model('U', { variants: [ref('Dog'), ref('Cat')], compositionKind: 'oneOf' });
     const v = model('V', { variants: [ref('Dog'), ref('Cat')], compositionKind: 'oneOf' });

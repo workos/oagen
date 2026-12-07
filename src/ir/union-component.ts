@@ -53,9 +53,6 @@ export function unionVariantsOf(model: Model): TypeRef[] | undefined {
   return targets.length > 0 ? targets.map((name): TypeRef => ({ kind: 'model', name })) : undefined;
 }
 
-/** The answer of `walkBases` for a model that has two unions behind its bases. */
-const TWO_UNIONS = 'two unions';
-
 /**
  * The union that the model named `name` composes, read from the IR alone:
  * the model itself when it is a union by itself (`unionVariantsOf`), or the
@@ -88,12 +85,18 @@ const TWO_UNIONS = 'two unions';
  * extends `Pet`, and `W` is `allOf: [{ $ref: Pet }, { $ref: Hound }]`. `W`
  * leads to `Pet` through `Hound` too, in each order of its two bases.
  *
- * The walk does not read a model that is on its path again, so a chain
- * that comes back to itself ends. A model that two paths share is read on
- * each of them. A model with two bases that lead to two unions gives
- * `undefined`: the run does not read a model that composes two unions
- * through its bases. That holds at each depth, so a model that leads to
- * such a model gives `undefined` too.
+ * A model with two bases that lead to two unions gives `undefined`: the run
+ * does not read a model that composes two unions through its bases. That
+ * holds at each depth, so a model that leads to such a model gives
+ * `undefined` too.
+ *
+ * The walk reads each model one time, and a model that two paths share is
+ * a model of the two paths. So the work grows with the number of the models
+ * and of their bases, and not with the number of the paths: a chain in
+ * which each component extends the two components before it has more paths
+ * than a run can read. A chain of bases that comes back to itself ends for
+ * the same reason. In such a chain, a model with a mapping that leads to
+ * another model with a mapping is not a union by itself.
  *
  * The run reads the link from `Model.bases` only. The parser keeps the
  * base of an alias only while a variant of the union agrees with each field
@@ -113,39 +116,58 @@ const TWO_UNIONS = 'two unions';
  * that extends its own union too.
  */
 export function unionBehind(name: string, models: ReadonlyMap<string, Model>): UnionComponent | undefined {
-  const found = walkBases(name, models, new Set());
-  return found === TWO_UNIONS ? undefined : found;
-}
-
-/**
- * The walk of `unionBehind`. `path` holds the models from the model that
- * the caller named to this one. The answer `TWO_UNIONS` goes up to each
- * model on the path, so a base that composes two unions is not read as
- * "no union" by the model above it.
- */
-function walkBases(
-  name: string,
-  models: ReadonlyMap<string, Model>,
-  path: ReadonlySet<string>,
-): UnionComponent | typeof TWO_UNIONS | undefined {
-  const model = models.get(name);
-  if (!model) return undefined;
-  if (model.variants) return { union: model, variants: model.variants, aliases: [] };
-  if (path.has(name)) return undefined;
-  const on = new Set([...path, name]);
-  let behind: UnionComponent | undefined;
-  const aliases = new Set<Model>([model]);
-  for (const base of model.bases ?? []) {
-    const baseName = modelNameOf(base);
-    const found = baseName === undefined ? undefined : walkBases(baseName, models, on);
-    if (!found) continue;
-    if (found === TWO_UNIONS || (behind && behind.union !== found.union)) return TWO_UNIONS;
-    behind ??= found;
-    for (const alias of found.aliases) aliases.add(alias);
+  const start = models.get(name);
+  if (!start) return undefined;
+  if (start.variants) return { union: start, variants: start.variants, aliases: [] };
+  // The walk. `reached` holds each model without `variants` that the bases lead to, `start` first.
+  // A union component ends its path. `readers` gives, for a model, the models that name it as a base.
+  const reached: Model[] = [];
+  const components = new Set<Model>();
+  const readers = new Map<Model, Model[]>();
+  const read = new Set<Model>();
+  const next = [start];
+  while (next.length > 0) {
+    const model = next.pop() as Model;
+    if (read.has(model)) continue;
+    read.add(model);
+    reached.push(model);
+    const bases: Model[] = [];
+    for (const ref of model.bases ?? []) {
+      const baseName = modelNameOf(ref);
+      const base = baseName === undefined ? undefined : models.get(baseName);
+      if (base && base !== model) bases.push(base);
+    }
+    for (const base of bases) {
+      const above = readers.get(base);
+      if (above) above.push(model);
+      else readers.set(base, [model]);
+      if (base.variants) components.add(base);
+    }
+    // The first base is read first, so `reached` has the order of the bases.
+    for (let i = bases.length - 1; i >= 0; i--) if (!bases[i].variants) next.push(bases[i]);
   }
-  if (behind) return { ...behind, aliases: [...aliases] };
-  const variants = unionVariantsOf(model);
-  return variants ? { union: model, variants, aliases: [] } : undefined;
+  /** The models of the walk that lead to one of `targets`, through one base or more. */
+  const leadTo = (targets: Model[]): Set<Model> => {
+    const found = new Set<Model>();
+    const work = [...targets];
+    while (work.length > 0) {
+      for (const reader of readers.get(work.pop() as Model) ?? []) {
+        if (found.has(reader)) continue;
+        found.add(reader);
+        work.push(reader);
+      }
+    }
+    return found;
+  };
+  // A model with a mapping is a union by itself only when it leads to no other union: its mapping
+  // is else a copy of the mapping of that union.
+  const withMapping = reached.filter((model) => unionVariantsOf(model) !== undefined);
+  const extend = leadTo([...components, ...withMapping]);
+  const unions = [...components, ...withMapping.filter((model) => !extend.has(model))];
+  const variants = unions.length === 1 ? unionVariantsOf(unions[0]) : undefined;
+  if (!variants) return undefined;
+  const lead = leadTo(unions);
+  return { union: unions[0], variants, aliases: reached.filter((model) => lead.has(model)) };
 }
 
 /**
