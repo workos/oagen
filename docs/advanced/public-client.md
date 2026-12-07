@@ -268,13 +268,33 @@ export default {
 };
 ```
 
-They are removed from the kept operations' request-body models, in every media type, and from the bases those models extend; and from the hints' `defaults`, `inferFromClient`, `exposedParams` and `optionalParams`. The generated methods neither read them from the client configuration nor accept them as parameters.
+They are removed from each model that a request body of a kept operation reaches, in every media type; and from the hints' `defaults`, `inferFromClient`, `exposedParams` and `optionalParams`. The generated methods neither read them from the client configuration nor accept them as parameters.
 
-A member of a group of `x-mutually-exclusive-body-groups` with such a name leaves the group too, in each kept operation. The variant of the group stays with its other members, as a variant model stays without the field. A parameter of the operation with such a name is not a field of the body, and stays. So a group of `x-mutually-exclusive-parameter-groups` keeps such a member, and a body group that had the same `wrapperName` gets the name `<operation>_<group>` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)).
+A request body reaches a model through each reference, to each depth: a variant of a union, a base (`allOf`), the type of a field, the items of an array, the values of a map (`additionalProperties`), an entry of a discriminator mapping. So no model that a request body of the surface reaches has an omitted field. For example:
 
-A request-body model that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed, and every request reference, including a `split` hint's `targetVariant`, points at the copy. A model only a request uses is changed in place, so the public SDK keeps its type names.
+```yaml
+components:
+  schemas:
+    Holder: # the request body of a kept operation
+      type: object
+      properties:
+        pet: { $ref: "#/components/schemas/Pet" }
+    Pet:
+      type: object
+      properties:
+        name: { type: string }
+        client_secret: { type: string }
+```
 
-A narrowed body can read a copy of a variant, of a base or of a model in a field: `DogPublicClient`, `HomePublicClient` (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). Such a copy and its model lose the omitted fields together, when only request bodies read the model. A body that names one of the two is enough for the two. For example, an operation that carries the mark sends `Home`, and a narrowed body reaches `HomePublicClient` through a field of `Dog`. `Home` and `HomePublicClient` then have no `client_secret`. Thus a copy does not give an omitted field back to a body.
+With `publicClientOmitFields: ["client_secret"]`, `Pet` has the field `name` only. The same holds for a body that is an array (`Pet[]`) or a map of `Pet`, and for a model that the body reaches through `Pet`.
+
+The run reads each model without its omitted fields. So a body does not reach a model that only an omitted field refers to: with a field `client_secret: { $ref: Key }`, the field leaves, and the run does not change `Key` for it.
+
+A member of a group of `x-mutually-exclusive-body-groups` with such a name leaves the group too, in each kept operation. The variant of the group stays with its other members, as a variant model stays without the field. A parameter of the operation with such a name is not a field of the body, and stays. So a group of `x-mutually-exclusive-parameter-groups` keeps such a member, and a body group that had the same `wrapperName` gets the name `<operation>_<group>` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). A member that stays has the type of the field of the model without the omitted fields. When the run copies the model that the type names, the member refers to the copy, as the field does.
+
+A model that a request body reaches and that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed. Every reference that a request body reaches points at the copy: the body itself, a variant, a base, a field of another model, and a `split` hint's `targetVariant`. In the example above, when a response returns `Pet`, the run gives `PetPublicClient` with the field `name`, and `Holder.pet` refers to `PetPublicClient`. `Pet` keeps `client_secret` for the response. An error, a parameter and a response header read a model as a response does. A model only a request uses is changed in place, so the public SDK keeps its type names.
+
+A narrowed body can read a copy of a variant, of a base or of a model in a field: `DogPublicClient`, `HomePublicClient` (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). Such a copy is a model that a request body reaches, so it loses the omitted fields as each other model does. For example, an operation that carries the mark sends `Home`, and a narrowed body reaches `HomePublicClient` through a field of `Dog`. `Home` and `HomePublicClient` then have no `client_secret`. No response reads such a copy, so it changes in place and keeps its name.
 
 ### A `oneOf` component with two copies
 
@@ -327,7 +347,7 @@ The names follow one rule:
 
 - The copy with the public variants only is always `<Name>PublicClient`.
 - The copy without the omitted fields is `<Name>PublicClient` too. It is `<Name>PublicClientAllVariants` only when a request body of the surface sends the copy with the public variants of the same component.
-- The two rules are the same for a model that refers to the component (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). When `CodeGrant` has a field of type `Grant`, the narrowed body reads `CodeGrantPublicClient`, which refers to `GrantPublicClient`. The body that sends every variant then reads `CodeGrantPublicClientAllVariants`, which has the fields of `CodeGrant` without the omitted fields.
+- The two rules are the same for a model that refers to the component (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). When `CodeGrant` has a field of type `Grant`, the narrowed body reads `CodeGrantPublicClient`, which refers to `GrantPublicClient`. The body that sends every variant then reads `CodeGrantPublicClientAllVariants`, which has the fields of `CodeGrant` without the omitted fields, and which refers to `GrantPublicClientAllVariants`.
 
 Thus the name of a copy comes from the name of the component and from the copies that the surface needs of it. The order of the paths, the operations and the components does not change a name. Without `publicClientOmitFields`, the document above gives `Grant` for `POST /token` and `GrantPublicClient` for `POST /token/exchange`. When you add `publicClientOmitFields`, `POST /token/exchange` keeps `GrantPublicClient`.
 
@@ -391,11 +411,13 @@ The run finds the copies of an earlier run in the models. A model `<Name>PublicC
 - Only request bodies of operations kept through their variants read it, and one of them reaches it.
 - It has the content of `<Name>`, with every variant or with the public variants only. A reference in it can name a copy where `<Name>` names the model.
 
-The run then reads that model as the copy with the public variants. So the copy of `<Name>` without the omitted fields is `<Name>PublicClientAllVariants`, and the run does not stop on the name `<Name>PublicClient`. A model and such a copy also lose the omitted fields together, as in one run (see [Fields a public client never sends](#fields-a-public-client-never-sends)). Thus a later run does not leave an omitted field in a copy that an earlier run made.
+The run then reads that model as the copy with the public variants. So the copy of `<Name>` without the omitted fields is `<Name>PublicClientAllVariants`, and the run does not stop on the name `<Name>PublicClient`. Each model that a request body reaches loses the omitted fields in a later run too, a copy of an earlier run included (see [Fields a public client never sends](#fields-a-public-client-never-sends)). Thus a later run does not leave an omitted field in a copy that an earlier run made.
 
 A model of that name with other content is a model of the document. It stops the run when a copy needs its name, with the error of [A name that the document already has](#a-name-that-the-document-already-has).
 
 One property of a surface does not follow the rule. When a run drops the media type that owned a query parameter, the parameter goes back to `queryParams`, unless its name is in `publicClientOmitFields` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). A run without that name moves the parameter. A later run with the name cannot tell that parameter from a query parameter that no body owns, so the parameter stays in `queryParams`, and an emitter sends it in the URL. To keep such a parameter out of the URL, give each name of `publicClientOmitFields` to the run that narrows the full spec.
+
+One model can differ too, and no kept operation reads it. A body can reach a model only through a field that a later run omits: `Safe` has a field `client_secret` of type `Key`, and `Key` declares `note`. A run with `["note"]` reaches `Key` and removes `Key.note`. A later run with `["client_secret"]` removes the field of `Safe`, and no body reaches `Key` then. One run with the two names does not reach `Key`, and leaves it as written. The models that the kept operations reach are the same in the two results.
 
 ## A `modelHints` entry for a copy
 

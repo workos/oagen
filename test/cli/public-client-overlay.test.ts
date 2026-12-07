@@ -1613,6 +1613,13 @@ describe('generate and verify --public-client: the overlay maps the models of th
           copy: 'BaseGrantPublicClient',
           fields: ['tenant', 'region', 'next'],
         },
+        {
+          // Since follow-up G01, a copy behind a field loses the omitted field too.
+          label: 'a copy of a model in a field',
+          options: { fieldModel: true } as DocOptions,
+          copy: 'HomePublicClient',
+          fields: ['address', 'city', 'country', 'grant'],
+        },
       ])('gives the SDK type to $label, and not to the model that keeps the omitted field', async (row) => {
         const setup = await setUp(doc(row.options)(openapi), { publicClientOmitFields: SECRET });
         const component = row.copy.replace('PublicClient', '');
@@ -1669,11 +1676,14 @@ describe('generate and verify --public-client: the overlay maps the models of th
 
     describe('left as it is', () => {
       it('gives a baseline type that a model and its copy fit with the same fields to the model, as the full spec does', async () => {
-        // A response reads `Home`, so `Home` and its copy keep each field,
-        // and the two have the same field names. The existing SDK has one
-        // type, `HomeOptions`, and no `Home`. The match on the fields reads
-        // the names of the fields only, and the model is before its copy.
-        const setup = await setUp(doc({ fieldModel: true })(openapi), { publicClientOmitFields: SECRET });
+        // Without `publicClientOmitFields`, `Home` and its copy keep each
+        // field, and the two have the same field names. The existing SDK has
+        // one type, `HomeOptions`, and no `Home`. The match on the fields
+        // reads the names of the fields only, and the model is before its
+        // copy. With the option, the copy has no `client_secret` since
+        // follow-up G01, and the copy gets the type (see `each copy of a
+        // deeper reference`).
+        const setup = await setUp(doc({ fieldModel: true })(openapi));
         const fieldsOf = (sdk: Sdk, irName: string) => sdk.models.find((m) => m.irName === irName)?.fields;
         expect(fieldsOf(setup.plain, 'HomePublicClient')).toEqual(fieldsOf(setup.plain, 'Home'));
         const baseline = setup.baselines.shapes;
