@@ -2187,7 +2187,15 @@ export function unwrapCollapsedWrappers(schema: SchemaObject): SchemaObject {
  * the `null` it declared. A `$ref` the schema
  * is read as — the schema itself, or the member an `allOf` is read as —
  * is the component's to answer for and not followed here: the reference
- * carries the component's own wrapper (`componentTypeRef`).
+ * carries the component's own wrapper (`componentTypeRef`). No keyword
+ * beside that `$ref` is a wrapper either. `{ allOf: [{ $ref: Owner, type:
+ * ['object', 'null'] }] }` over an `Owner` that admits no `null` declares
+ * none, as the type builder types it `Owner`. Follow-up of
+ * workos/oagen#798: the `type` list beside the `$ref` member was read as a
+ * wrapper (`wrapsOwnType`). So that schema was `Owner | null` as a
+ * response body, a `$ref` to a component written so was `nullable`, and
+ * the walk to the one value that a declaration pins counted a `null`
+ * (`declarationPin`).
  * The one test for the places the response path builds a TypeRef itself —
  * an array, a merged model (`nullableIf`), each reading of an inline body
  * (`withBodyNull`) — which find the array through
@@ -2200,6 +2208,8 @@ export function unwrapCollapsedWrappers(schema: SchemaObject): SchemaObject {
  * here by the `type` it carries.
  */
 export function declaresNull(schema: SchemaObject): boolean {
+  // A `$ref` is the component's to answer for. No keyword beside it wraps the reference.
+  if (schema.$ref) return false;
   if (wrapsOwnType(schema)) return true;
   const bare = unwrapNullableSchema(schema);
   const member = allOfReadAsMember(bare);
@@ -5877,11 +5887,33 @@ function forbidsNull(schema: SchemaObject): boolean {
  * `null` and is not narrower than an own `enum: [cat, dog]`, which forbids
  * `null`. `undefined` for a declaration that pins none — a plain type, an
  * object, a `$ref` to anything but an enum.
+ *
+ * A declaration that writes a `$ref` is the reference, as it is to the
+ * type builder (`buildTypeRef`). It pins the values of its component, and
+ * no keyword beside the `$ref` adds a value or a `null`. So `{ $ref:
+ * PlainCat, type: ['string', 'null'] }` over a `PlainCat` that admits no
+ * `null` pins what `{ $ref: PlainCat }` pins. The same holds for `nullable:
+ * true`, for an `enum:` list that names `null` and for a `oneOf`/`anyOf`
+ * beside the `$ref`. Follow-up of workos/oagen#798: the reader asked such
+ * a declaration for its own word (`isNullableEnumSchema`), and the `type`
+ * list gave it a `null`. Then a variant that declares its property so did
+ * not narrow an own `{ type: 'string' }` (`narrowsDeclaration`), and an own
+ * declaration written so gave way to a variant `const` that repeats its
+ * value. The type builder typed the declaration `PlainCat` in each place.
+ *
+ * `component` says that `schema` is a component, which a `$ref` names by
+ * its key (`referencedPinnedValues`). A component that declares an enum
+ * beside a `$ref` is that enum to the readers of a component
+ * (`enumComponentDeclaration`), and a `$ref` to it is typed by its name.
+ * So such a component is read by its own keywords, as before.
  */
 function pinnedValues(
   schema: SchemaObject,
   seen: ReadonlySet<SchemaObject> = new Set(),
+  component = false,
 ): readonly unknown[] | undefined {
+  // A `$ref` is the reference. A component that declares an enum beside a `$ref` is that enum.
+  if (schema.$ref && !(component && isEnumComponentSchema(schema))) return referencedPinnedValues(schema, seen);
   const values = ownPinnedValues(schema) ?? referencedPinnedValues(schema, seen);
   if (values === undefined) return undefined;
   return isNullableEnumSchema(schema) && !values.includes(null) ? [...values, null] : values;
@@ -5937,7 +5969,9 @@ function referencedPinnedValues(schema: SchemaObject, seen: ReadonlySet<SchemaOb
           : undefined;
   const next = reached?.$ref ? componentSchemaOf(reached.$ref) : reached;
   if (next === undefined || seen.has(next)) return undefined;
-  const values = pinnedValues(next, new Set([...seen, next]));
+  // A `$ref` that names a component by its key reaches the component itself. A JSON pointer reaches a declaration.
+  const component = componentKeyOf(reached?.$ref) !== undefined;
+  const values = pinnedValues(next, new Set([...seen, next]), component);
   // Ask the `$ref` for the keywords beside it: the declaration itself, or the member that its `allOf` is read as.
   const reference = kind === 'union' ? undefined : reached;
   const vetoed =
