@@ -1029,6 +1029,65 @@ describe.each(VERSIONS)('#g27: the query parameters that a request body owns, Op
 });
 
 // ---------------------------------------------------------------------------
+// A body group
+// ---------------------------------------------------------------------------
+
+describe.each(VERSIONS)('#g27: a body group (`x-mutually-exclusive-body-groups`), OpenAPI %s', (version) => {
+  /** `createThing` with the group `who`: the variant `first` has the member `a`, and `second` has `b`. */
+  const grouped = async (schema: Schema): Promise<{ body: string; members: string[]; warnings: string[] }> => {
+    const { spec, warnings } = await parse(
+      docOf(
+        version,
+        post({
+          'x-mutually-exclusive-body-groups': {
+            who: { optional: false, variants: { first: ['a'], second: ['b'] } },
+          },
+          requestBody: content({ [JSON_TYPE]: schema }),
+        }),
+      ),
+    );
+    const op = opOf(spec);
+    const members = (op.parameterGroups ?? []).flatMap((group) =>
+      group.variants.flatMap((variant) => variant.parameters.map((p) => `${p.name}: ${shape(p.type, spec)}`)),
+    );
+    return { body: shape(op.requestBody, spec), members, warnings };
+  };
+
+  it('gives a member the type of a field that an `enum` or `items` types', async () => {
+    // The member has the type of the field, which is the reading of the type builder.
+    expect(await grouped(obj({ a: { properties: NOTE, enum: ['x', 'y'] }, b: str }))).toEqual({
+      body: `{ a?: ${ENUM}, b?: string }`,
+      members: [`a: ${ENUM}`, 'b: string'],
+      warnings: [],
+    });
+    expect(await grouped(obj({ a: { properties: NOTE, items: LABELLED }, b: str }))).toMatchObject({
+      members: [`a: ${ARRAY}`, 'b: string'],
+      warnings: [],
+    });
+  });
+
+  it('finds no field for a member when an `enum` or `items` types the body', async () => {
+    // Such a body has no field, so each member is a string, and the parser says so. On the base
+    // the body was the model of `a` and `b`, and the members had the types of those fields.
+    for (const [schema, body] of [
+      [{ properties: { a: str, b: str }, enum: ['x', 'y'] }, ENUM],
+      [{ properties: { a: str, b: str }, items: str }, 'string[]'],
+    ] as const) {
+      const read = await grouped(schema);
+      expect(read.body).toBe(body);
+      expect(read.members).toEqual(['a: string', 'b: string']);
+      expect(read.warnings).toHaveLength(2);
+      expect(read.warnings[0]).toContain(
+        'references "a" in createThing, but the request body has no field of that name',
+      );
+      expect(read.warnings[1]).toContain(
+        'references "b" in createThing, but the request body has no field of that name',
+      );
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The public-client surface
 // ---------------------------------------------------------------------------
 
