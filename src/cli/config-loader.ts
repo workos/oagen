@@ -147,9 +147,9 @@ export interface OagenConfig {
    * `defaults`, `inferFromClient`, `exposedParams` and `optionalParams` of
    * the hints. Thus the public surface has no method that reads a secret from
    * the client or sends one. `verify` reads that surface for its checks, and
-   * its retry gives the key to `generate`. Without `--public-client`,
-   * `generate` reads the key only to check a hint key that names a copy
-   * (`hintableModels`). See
+   * its retry gives the key to `generate`. Without `--public-client`, the
+   * three commands read the key only to find the copies that a hint can
+   * name (`publicClientSpecOf`). See
    * `PublicClientOptions.omitFields` and `docs/advanced/public-client.md`.
    */
   publicClientOmitFields?: string[];

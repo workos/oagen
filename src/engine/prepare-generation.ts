@@ -258,7 +258,7 @@ export function hintableModels(
  * in one way. A full run does not narrow, so it does not stop with the
  * error of the narrow step.
  *
- * The surface comes from the document, from `operationHints` and from
+ * The models of that spec come from the document and from
  * `publicClientOmitFields`. A full run reads `publicClientOmitFields` here,
  * and in no other step.
  */
