@@ -51,6 +51,7 @@ let configOperationNaming: import('../ir/operation-hints.js').OperationNaming | 
 let configModelHints: Record<string, string> | undefined;
 let configFieldHints: Record<string, Record<string, string>> | undefined;
 let configCollapseErrorBodies: boolean | undefined;
+let configSdkBehavior: import('./config-loader.js').OagenConfig['sdkBehavior'];
 let configEmitterOptions: Record<string, Record<string, unknown>> | undefined;
 let configCompat: import('../compat/config.js').CompatConfig | undefined;
 let configPublicClientOmitFields: string[] | undefined;
@@ -69,6 +70,7 @@ try {
     configModelHints = config.modelHints;
     configFieldHints = config.fieldHints;
     configCollapseErrorBodies = config.collapseErrorBodies;
+    configSdkBehavior = config.sdkBehavior;
     configEmitterOptions = config.emitterOptions;
     configPublicClientOmitFields = config.publicClientOmitFields;
     configCompat = config.compat;
@@ -81,6 +83,7 @@ try {
  * The settings `generate` parses a spec with, from the loaded config. Every
  * command that parses a spec parses with all of them, so each reads the models
  * and operation names the SDK `generate` writes has (#497, #546, #567).
+ * `sdkBehavior` is the runtime policy that the parser sets `ApiSpec.sdk` from.
  */
 const parseSettings = {
   operationIdTransform: configOperationIdTransform,
@@ -89,6 +92,7 @@ const parseSettings = {
   fieldHints: configFieldHints,
   operationHints: configOperationHints,
   collapseErrorBodies: configCollapseErrorBodies,
+  sdkBehavior: configSdkBehavior,
 };
 
 /**

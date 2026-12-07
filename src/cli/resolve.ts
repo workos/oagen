@@ -1,4 +1,4 @@
-import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
+import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
 import { resolveOperations, findResolvedMethodCollisions, validateSplitTargets } from '../ir/operation-hints.js';
 import { toPublicClientSurface } from '../ir/public-client.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
@@ -16,6 +16,7 @@ export async function resolveCommand(opts: {
   operationHints?: Record<string, OperationHint>;
   fieldHints?: Record<string, Record<string, string>>;
   collapseErrorBodies?: boolean;
+  sdkBehavior?: ParseOptions['sdkBehavior'];
   mountRules?: Record<string, string>;
   operationNaming?: OperationNaming;
   /** From `--public-client`: resolve the public-client surface only. */
@@ -30,6 +31,7 @@ export async function resolveCommand(opts: {
     fieldHints: opts.fieldHints,
     operationHints: opts.operationHints,
     collapseErrorBodies: opts.collapseErrorBodies,
+    sdkBehavior: opts.sdkBehavior,
   });
   if (opts.docUrl) {
     ir = expandDocUrls(ir, opts.docUrl);

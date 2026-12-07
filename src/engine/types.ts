@@ -61,13 +61,15 @@ export interface EmitterContext {
   /**
    * Public-client generation signal (`--public-client`). The spec and the
    * resolved operations the emitter sees are already narrowed to the
-   * operations marked `x-public-client: true`, with the request-body fields a
-   * public client never sends removed (`toPublicClientSurface`). Emitters need
-   * no gating of their own; the flag lets one adjust what it says about
-   * credentials in that surface, such as a test that asserts an API key.
+   * public-client surface: each operation that has `x-public-client: true`
+   * on it or on a variant of its union request body, with the request-body
+   * fields a public client never sends removed (`toPublicClientSurface`).
+   * Emitters need no gating of their own; the flag lets one adjust what it
+   * says about credentials in that surface, such as a test that asserts an
+   * API key.
    */
   publicClient?: boolean;
-  /** Absolute path to the integration target directory (when --target is used). */
+  /** The integration target directory, as `--target` gives it (when --target is used). */
   targetDir?: string;
   /**
    * Scoped-generation signal: the set of POST-MOUNT service names a `--services`

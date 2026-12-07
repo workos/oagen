@@ -52,9 +52,9 @@ The run reads the marks of a body only when the parser reads that body as a unio
 | a `oneOf` or an `anyOf` of two or more variants                                                          | a union                                                                                                      | the marked variants only                                                |
 | a `oneOf` or an `anyOf` with one variant: `oneOf: [{ $ref: Dog }]`                                       | a union with one variant                                                                                     | stays when that variant carries the mark                                |
 | a `null` variant or `nullable: true`, beside two or more variants                                        | a union under a `nullable` wrapper                                                                           | the marked variants, and `null`: `null` needs no mark                   |
-| one `$ref` variant beside a `null` variant or `nullable: true`, written in the media type itself         | that model under a `nullable` wrapper                                                                        | not a union                                                             |
+| one `$ref` variant beside a `null` variant or `nullable: true`, written in the media type itself         | with the mark: a union with one variant under a `nullable` wrapper. Without the mark: that model, nullable   | with the mark: stays, as `(Dog) \| null`. Without the mark: not a union |
 | the same schema as a component                                                                           | a union with one variant under a `nullable` wrapper                                                          | stays when that variant carries the mark                                |
-| one inline object variant beside a `null` variant                                                        | `oneOf`: a union with one variant under a `nullable` wrapper. `anyOf`: that model under a `nullable` wrapper | `oneOf`: stays when that variant carries the mark. `anyOf`: not a union |
+| one inline object variant beside a `null` variant                                                        | a union with one variant under a `nullable` wrapper. An `anyOf` without the mark: that model under a wrapper | stays when that variant carries the mark                                |
 | an `allOf` with one member that is a union, written in the media type itself                             | that union                                                                                                   | the marked variants only                                                |
 | an `allOf` with a second member beside the union (a base, an object), or one inline union in a component | an object model                                                                                              | not a union                                                             |
 | a component with `properties` beside the keyword                                                         | an object model                                                                                              | not a union                                                             |
@@ -69,11 +69,51 @@ A `discriminator` on the union does not change the rule. The `mapping` of a narr
 
 A `oneOf` that a body writes inline has a discriminator without the keyword too, when one property tells its variants apart (see [UnionType](../architecture/ir-types.md#uniontype)). The narrowed body keeps `compositionKind: "oneOf"`, and its `mapping` follows the same rule. For example, `Dog` pins `kind` to `dog`, and `Bird` pins it to `bird`. The body `oneOf [Dog, Bird]` then has the mapping `{ dog: "Dog", bird: "Bird" }` on `kind`. With the mark on `Dog` only, the body becomes `oneOf [Dog]` with the mapping `{ dog: "Dog" }`.
 
-One body with a `discriminator` is not a union: the inline `oneOf` that the parser makes one object of (see [A body with more than one media type](#a-body-with-more-than-one-media-type)). The parser does not do that to an `anyOf`. An `anyOf` of the same variants is a union in each media type, and a marked variant keeps the operation.
+One body with a `discriminator` is not a union: the inline `oneOf` that the parser makes one object of. The parser does that only when no variant of the `oneOf` carries the mark (see [An inline `oneOf` with a `discriminator`](#an-inline-oneof-with-a-discriminator)). The parser does not do that to an `anyOf`. An `anyOf` of the same variants is a union in each media type, and a marked variant keeps the operation.
 
 A `type` list of OAS 3.1 follows the same rule. `null` in the list beside a `oneOf` or an `anyOf` gives a `nullable` wrapper. A list of two or more other types (`type: [object, string]`) is a union with one variant for each type. Only the variant of the object type has a model, and that model carries the mark of the schema. Such a body thus stays with the object type only.
 
 The mark must be on the model of the variant. That is the component that a `$ref` variant names, or the inline object schema of the variant. The run does not read a mark beside the `$ref`, on an `allOf` around the `$ref`, or on the union schema itself. A component that extends a marked component with `allOf` does not get the mark. A variant that is a union itself is one variant. With the mark on that union component it stays as written, and the run does not read the marks of its own variants.
+
+### One variant beside `null`
+
+A request body can be one variant or `null`:
+
+```yaml
+/pets:
+  post:
+    operationId: createPet
+    requestBody:
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/Dog" # carries x-public-client: true
+              - type: "null"
+```
+
+`null` is not a variant. The body is a union with one variant, `Dog`, under a `nullable` wrapper, as `oneOf: [{ $ref: Dog }]` is a union with one variant. So the mark on `Dog` keeps `POST /pets`, and the body is `(Dog) | null`. The surface is the surface of the same document without `null`, with the wrapper around the body.
+
+The rule holds for `oneOf` and for `anyOf`, in each media type. The variant can be a `$ref` to a component, a `$ref` that is a pointer deeper into a component (`#/components/schemas/Holder/properties/pet`), an `allOf` of one `$ref`, or an inline object. The `null` can be a `null` variant (`type: "null"`, `enum: [null]`, `const: null`), or `nullable: true` of OAS 3.0. A `type` list with `null` beside the keyword gives the same body.
+
+The parser gives that union only when the model of the variant carries the mark:
+
+| The schema of the body                                           | The body in the IR                  | The body on the public-client surface |
+| ---------------------------------------------------------------- | ----------------------------------- | ------------------------------------- |
+| `oneOf: [{ $ref: Dog }, { type: "null" }]`, `Dog` with the mark  | `oneOf [Dog]`, under a wrapper      | `(Dog) \| null`                       |
+| the same schema, `Dog` without the mark                          | the model `Dog`, under a wrapper    | no operation: the body is not a union |
+| `oneOf: [{ $ref: Dog }]`, `Dog` with the mark                    | `oneOf [Dog]`                       | `(Dog)`                               |
+| `oneOf: [{ $ref: Dog }, { $ref: Cat }, { type: "null" }]`        | `oneOf [Dog, Cat]`, under a wrapper | `(Dog) \| null`                       |
+| `oneOf: [{ $ref: NewPet }, { type: "null" }]`, a union component | the model `NewPet`, under a wrapper | `NewPet (Dog) \| null`                |
+
+The parser reads the mark, not the `--public-client` option. So the body of the first row is that union in a run without the option too. A document with no mark has the IR that it had: the parser reads one variant without the mark beside `null` as the model under a wrapper, as it reads that schema in a field. The parser has one more rule of this kind: a variant with the mark keeps the union of an inline `oneOf` with a `discriminator` (see [An inline `oneOf` with a `discriminator`](#an-inline-oneof-with-a-discriminator)). In the two rules the parser keeps a union only when a variant has the mark. A body can be the two at a time: a `oneOf` with a `discriminator`, one inline object with the mark, and `null`. That body is a union with one variant under a wrapper too.
+
+Four rules do not change:
+
+- A body with no `oneOf` and no `anyOf` is not a union. A `$ref` to a marked model, an `allOf` of one marked model, and a marked object that admits `null` keep no operation. Put `x-public-client: true` on the operation.
+- Without the mark on the variant, the parser types the body as before. For a `$ref` variant, and for an inline object under `anyOf`, that type is the model under a wrapper, which is not a union. It keeps no operation, and it stays as written in an operation that another media type keeps. The same body without `null` is a union with no marked variant, and the run drops that media type. To make the run drop the body with `null` too, write the `null` in a `type` list (`type: [object, "null"]` beside the keyword), or write `type: object` with `nullable: true` in OAS 3.0.
+- A variant that is a pointer deeper into a component, with a `discriminator` keyword beside the union, is typed as before: the model under a wrapper. Write the variant as a `$ref` to a component, or write no `discriminator` beside a union with one variant.
+- One variant that refers to a union component, or to an alias of one, is that component under a wrapper when the component carries no mark. The run keeps the marked variants of the component, as it does for a body that refers to the component. With the mark on the component itself, the body is a union with that component as its one variant, and the component stays as written.
 
 ### An alias of a union component
 
@@ -115,7 +155,7 @@ An operation without the mark is kept when the `oneOf` body of at least one of i
 | The body of the media type                                                 | On the public-client surface         |
 | -------------------------------------------------------------------------- | ------------------------------------ |
 | a `oneOf` with a marked variant                                            | stays, with the marked variants only |
-| a `oneOf` with no marked variant (a `oneOf` component with no variant too) | dropped                              |
+| a `oneOf` with no marked variant (a `oneOf` of `null` variants alone, too) | dropped                              |
 | not a `oneOf`: an object, an array, a string, a binary body                | stays, with each variant             |
 
 ```yaml
@@ -139,6 +179,8 @@ An operation without the mark is kept when the `oneOf` body of at least one of i
 
 A body that is not a `oneOf` has no variant to mark, so the run removes nothing from it. When it refers to a `oneOf` component that another media type of the same operation sends, that reference reads the component with the public variants only (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)).
 
+An empty `oneOf` or `anyOf` (`oneOf: []`) is not a union. The parser reads such a body as `unknown`, inline and as a component. So it has no variant to mark: it keeps no operation, and in an operation that another media type keeps, it stays as written. Before, an inline `oneOf: []` and a `$ref` to a component with an empty `oneOf` or `anyOf` were unions with no marked variant, and the run dropped the media type.
+
 The parser reads `Operation.requestBody` from one media type of the document: `application/json`, then a `+json` type, then `multipart/form-data`, then `application/x-www-form-urlencoded`, then `application/octet-stream`, then `text/plain`. When that media type stays, `requestBody` does not move. When the run drops it, `requestBody`, `requestBodyEncoding` and `requestBodyContentType` are read from the media types that stay, in the same order. In the example they become the form body, `form-urlencoded` and `application/x-www-form-urlencoded`. When the parser reads none of the media types that stay (only `application/xml`, for example), the operation has no `requestBody`, and its body is in `requestBodyContents` only.
 
 A dropped media type leaves nothing on the surface: `requestBodyContentTypes` and `requestBodyContents` do not list it, a `oneOf` component that only it refers to keeps every variant, and the run makes no copy for it. The surface is the surface of the same document without that media type.
@@ -148,15 +190,52 @@ A dropped media type leaves nothing on the surface: `requestBodyContentTypes` an
 - `description` is the doc text that the body has when the document declares that media type alone. The `description` of the Request Body Object comes first, so that text stays. Without it, the text is the `description` on the schema of the media type. In the example, give the JSON schema `description: A cat or a bird.` and the form schema `description: A dog or a bird.`. Then `requestBodyDescription` of `POST /pets` is `A dog or a bird.`.
 - `untypedSchema` says that an entry of type `unknown` declares a schema. The parser reads a JSON entry or a form entry only when it declares a schema. So an `application/vnd.pet+json` entry with `schema: {}` becomes `requestBody` before the form body, and the same entry without a schema does not.
 
+The run writes each operation that it changes with its keys in the order of the parser. So a key that the run adds has the place that it has in the IR of the same document without the dropped media type. For example, `requestBodyDescription` is before `requestBodyContentTypes`, also when the operation of the full document had no such key.
+
 Some properties of an operation come from the media type that the parser read. The first two follow the body that `requestBody` is read from now (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). The run does not read the third one again:
 
 - A query parameter that the dropped body owned goes back to `queryParams` when the body that stays has no field of its name.
 - The `parameterGroups` of `x-mutually-exclusive-body-groups` have the members and the types of the narrowed body.
 - An inline `oneOf` that becomes `requestBody` keeps the names that the parser gives to its inline variants outside `requestBody` (`<Op><MediaType>Request`). The type is the type that the same schema has as `requestBody`, with those names.
 
-A request body can be an inline `oneOf` with a `discriminator`. When each variant is an inline object that pins the discriminator property to one string, the parser makes one object of the body, in each media type. Such a body has no variant, so a mark on a variant keeps nothing. To keep the union, write a variant as a `$ref` to a component. As an alternative, put `x-public-client: true` on the operation.
-
 A body that is a `$ref` to a component has one type in each place.
+
+### An inline `oneOf` with a `discriminator`
+
+A request body can be an inline `oneOf` with a `discriminator`. When each variant is an inline object that pins the discriminator property to one string, the parser makes one object of the body, in each media type. That object has the fields of each variant, and it has no place for the mark of one variant.
+
+So a variant that carries `x-public-client: true` stops that. The body is then the union, in each media type, as the same `oneOf` is without the keyword. Each variant is a model, and the model of a marked variant carries the mark. The run keeps the operation through the marked variants, and the body has those variants only:
+
+```yaml
+/auth/token:
+  post:
+    operationId: createToken
+    requestBody:
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - type: object # confidential: not marked
+                properties:
+                  grant_type: { const: password }
+              - type: object
+                x-public-client: true
+                properties:
+                  grant_type: { const: authorization_code }
+            discriminator:
+              propertyName: grant_type
+```
+
+| The document                     | The body in the IR                                                                    | The body on the public-client surface         |
+| -------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------- |
+| the document above               | `oneOf [PasswordCreateTokenRequest, AuthorizationCodeCreateTokenRequest]`             | `oneOf [AuthorizationCodeCreateTokenRequest]` |
+| the same document without a mark | `CreateTokenRequest`, one object with `grant_type` and the fields of the two variants | no operation: the body is not a union         |
+
+The parser reads the mark, not the `--public-client` option. So the body of the document above is the union in a run without the option too. Put the mark on an inline variant only when the SDK of each run can have the union for that body.
+
+A body of that kind without a marked variant is one object. It has no variant, so it keeps no operation. In an operation that another media type keeps, it stays as written, with the fields of each variant. To make the run narrow such a body, put the mark on the variants that a public client can send. When a public client can send none of them, write one variant as a `$ref` to a component. The body is then a union without a marked variant, and the run drops that media type.
+
+One rule of the parser holds for each inline variant, with or without the keyword. An inline schema and a component that have one name and the same fields are one model, and an extension is no part of that compare (see "Not shape" in [Extensions](../architecture/ir-types.md#extensions)). The model has the keys of the component. So an inline variant with the name and the fields of a component has the mark of that component, not its own. For the body above, that is a component with the name `AuthorizationCodeCreateTokenRequest` and the fields of the marked variant. To give the variant the mark that you want, put the mark on the component and write the variant as a `$ref` to it.
 
 ### A `oneOf` component with more than one reader
 
@@ -638,6 +717,47 @@ export default {
 
 `oagen generate --public-client` and the retry of `oagen verify --public-client` read `modelHints` in this way. `oagen resolve` does not read `modelHints`.
 
+## A `fieldHints` entry for a copy
+
+The parser applies `fieldHints` before the narrow step makes a copy. Thus a copy has the domain names of the model that it copies. With `--public-client`, a key of `fieldHints` can also name a copy that the run makes, and the copy then gets the domain names of its own key:
+
+```ts
+export default {
+  publicClientOmitFields: ["client_secret"],
+  fieldHints: {
+    CodeGrant: { grant_type: "grantType" },
+    CodeGrantPublicClient: { grant_type: "kind" },
+  },
+};
+```
+
+Take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies), where each variant also has a field `grant_type`. A response reads `CodeGrant`, so the request bodies send the copy `CodeGrantPublicClient`, which has no `client_secret`. The emitter gets `grant_type` with `domainName: "grantType"` on `CodeGrant`, and with `domainName: "kind"` on `CodeGrantPublicClient`.
+
+- A copy with no key of its own has the names of the model that it copies. With only the entry for `CodeGrant`, the two models have `grantType`.
+- An entry gives a name to one model. The key of a copy does not change the model that it copies, and it does not change a second copy of that model.
+- A key that names no model of the document and no copy of the run stops the run: `ConfigError: fieldHints: unknown model "CodeGrantPublicClient"`. The name of a copy that the run does not make is such a key. For example, the run makes `CodeGrantPublicClient` only with `publicClientOmitFields`, and a full run makes no copy.
+- A name below a key must be the wire name of a field of that model. A copy does not have the fields of `publicClientOmitFields`. Thus `CodeGrantPublicClient: { client_secret: "secret" }` stops the run, and the message gives the fields of the copy. The same entry for `CodeGrant` is valid.
+- A key for a model that the surface drops is valid, as in a full run. So is an entry for a field that the run removes from a model in place.
+
+A full run and a public-client run thus cannot share a `fieldHints` entry for a copy. Give each run its own config file, or give the entry to the public-client run only, as for [a `modelHints` entry](#a-modelhints-entry-for-a-copy). See [The check of `fieldHints`](../cli.md#the-check-of-fieldhints) for the rule of a full run.
+
+A new domain name can end a base relation, for a copy as for a model of the document. A field that the SDK shows with another name than the base does is another field (`Model.bases`). For example, each variant of `Grant` is an `allOf` of `BaseGrant` and its own fields. `BaseGrant` has `client_secret` and `grant_type`, and `CodeGrant` adds `code`. The run then makes `BaseGrantPublicClient`. `CodeGrantPublicClient` extends it, and takes `grant_type` from it.
+
+| The entries                                                          | `CodeGrantPublicClient`                                                   |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `CodeGrantPublicClient: { code: "authCode" }`: a field of its own    | Keeps the base. `code` has the name `authCode`.                           |
+| `CodeGrantPublicClient: { grant_type: "kind" }`: a field of the base | Drops the base. `grant_type` is a field of its own, with the name `kind`. |
+| `BaseGrantPublicClient: { grant_type: "kind" }`: the base only       | Drops the base. `grant_type` is a field of its own, with no domain name.  |
+| The two entries for `grant_type`, with one name                      | Keeps the base. The two fields have the name `kind`.                      |
+
+The parser gives a model of the document the same result for the same entries. In the third row, each copy that extended `BaseGrantPublicClient` drops it. No model extends it then, and no request body sends it, so the SDK does not hold it.
+
+A new name in a model below a field can end the relation too. The parser gives an inline object below a field of `BaseGrant` one model for each model that has the field: `BaseGrantMeta` and `CodeGrantMeta`. A run can copy the two. An entry for `CodeGrantMetaPublicClient` only then gives the field of `CodeGrantPublicClient` another type than the field of its base has, and the copy drops the base. Give the two copies the same entry to keep the relation.
+
+One case differs from the parser: a base that is a union (a `oneOf` component). The run drops such a base when a field of one of its variants has another domain name than the field of the model. The parser can keep the base when a second variant has the same name. A base that the run drops costs an emitter nothing: the model has each field itself.
+
+`oagen generate --public-client` and the retry of `oagen verify --public-client` read `fieldHints` in this way. `oagen resolve` shows no domain name: it does not read the key of a copy, and it does not check the entries.
+
 ## The `targetVariant` of a `split` wrapper
 
 `oagen generate`, `oagen resolve` and the retry of `oagen verify` stop on a `split` wrapper whose `targetVariant` names no variant of the request body of its operation. See [The `targetVariant` of a `split` wrapper](../cli.md#the-targetvariant-of-a-split-wrapper) for the rule of a full run. With `--public-client`, the check reads the variants of the full document for each operation. It also reads the variants of the surface, for an operation where the run keeps each wrapper as written.
@@ -651,7 +771,7 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 | `CodeGrantPublicClient`: the copy of a variant     | The wrapper stays. | The run stops.                                    |
 | `Grant`, `Token`, `Nope`: no variant of the body   | The run stops.     | The run stops.                                    |
 
-- **A name in another case.** A `targetVariant` that differs from one variant only in case names that variant in each run: in a full run, on an operation with the mark, and on an operation that the run narrows. The wrapper stays where the name of the document stays, and it keeps the name as written. Where the run points a wrapper at the copy of its variant, it does that for the two names: `CodeGrant` and `CODEGrant` each become `CodeGrantPublicClient` in the table.
+- **A name in another case.** One rule gives the model that a `targetVariant` names: a model with that name, or the one model that differs from it only in case. The check, the narrow step and the snippets use it, so the name is one model in each run: in a full run, on an operation with the mark, and on an operation that the run narrows. The wrapper stays where the name of the document stays, and it keeps the name as written. Where the run points a wrapper at the copy of its variant, it does that for the two names: `CodeGrant` and `CODEGrant` each become `CodeGrantPublicClient` in the table. A name that is the name of another model of the spec is that model: with a model `Codegrant` beside the variant `CodeGrant`, a wrapper that names `Codegrant` stops the run, because that model is no variant of the body.
 - **An operation that carries the mark.** The run keeps each wrapper of such an operation. Thus a wrapper can name a variant of the body in the surface: a copy. The run makes the copy `CodeGrantPublicClient` only with `publicClientOmitFields`. Without it, and in a full run, that name is no variant, and the run stops.
 - **An operation that the run keeps through its variants.** The run keeps a wrapper of such an operation when its `targetVariant` names a variant of the document with the mark. It then points the wrapper at the copy of that variant. The run does not keep a wrapper by the name of the copy: no variant of the document has that name. So it stops, and the message gives the names to write:
 
@@ -664,7 +784,7 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 
 So a config whose wrappers each name a variant of the document passes the full run and the public-client run, or stops the two. Each wrapper that the surface keeps names a variant of the body of its operation in the surface.
 
-Two wrappers pass the check and leave a narrowed operation with no message. One names a variant of an inner union: a variant of the body that is a `oneOf` itself. The other names the model of a media type that is not a union. The run keeps only the wrappers that name a marked variant that the union of the body lists itself.
+Two wrappers pass the check and leave a narrowed operation with no message. One names a variant of an inner union: a variant of the body that is a `oneOf` itself. The other is a wrapper of an operation with a media type that is one model and not a union: the check accepts each model there. The run keeps only the wrappers that name a marked variant that the union of the body lists itself.
 
 ## The names of an existing SDK
 
@@ -681,8 +801,8 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 
 The run writes each of the four models below the name of its type. The overlay finds a type in two ways, as in a full run:
 
-- the type of the body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run;
-- the name or the fields of a model with two fields or more. A type with another name must have three fields or more in common with the model, and 60 % or more of the fields of the two. When two models fit one such type, the model with the better score gets it. The score is the number of fields that the model and the type have in common, divided by the number of fields of the two.
+- the type of a request body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run;
+- the name of the model, with any number of fields, or the fields of a model with two fields or more. A type with another name must have three fields or more in common with the model, and 60 % or more of the fields of the two. When two models fit one such type, the model with the better score gets it. The score is the number of fields that the model and the type have in common, divided by the number of fields of the two.
 
 Three rules follow from the spec that the overlay reads:
 
@@ -710,8 +830,8 @@ A match on a name does not read the fields. A baseline type with the name of a m
 
 The overlay does not find a type for each model:
 
-- A model with fewer than two fields has no match on its name or on its fields, and a union copy has no field. The overlay finds its type only as the body or the response of an operation. Without a manifest, the overlay has no operation to read, so such a copy keeps its own name.
-- The overlay reads the body that `Operation.requestBody` holds. The copy of a second media type (`FormGrantPublicClient`) is not that body.
+- A model with fewer than two fields has no match on its fields, and a union copy has no field. Such a model gets the type that has its own name. The overlay finds a type with another name for it only as a body or as the response of an operation. Without a manifest, the overlay has no operation to read. A union copy then keeps its own name when the existing SDK has another name for its type.
+- The copy of the body of a second media type (`FormGrantPublicClient`) gets its type from the operation only when the SDK method has a parameter for that body. A method with one body type gives that type to one body. See [The request bodies of one operation](../cli.md#the-request-bodies-of-one-operation).
 - The match on the fields gives a type to the model that fits it best, and to the first model of the document when two models fit it equally. A model that the SDK does not hold takes part in the match. Thus it can take a type that a model of the SDK fits equally or less.
 
 A full run has the first two limits, and its match on the fields works in the same way.
@@ -728,6 +848,8 @@ The emitter gets the models and the enums of step 2, and no other. The emitter c
 `oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks, and for the compat overlay (see [The names of an existing SDK](#the-names-of-an-existing-sdk)). Its retry gives `generate` the full spec and the hints of the config with `--public-client` set, as `oagen generate --public-client` gets them. A patched SDK thus stays public, and a `modelHints` entry can place a model on a service the surface drops.
 
 The two checks hold the models and the enums of step 2, and no other. A baseline can hold more: the surface of the full SDK holds each type of a confidential operation. Such a type is out of scope, so `oagen verify --public-client` does not report it as removed. With `--old-spec`, a type is stale only when the public-client SDK of the old spec held it. See [`oagen verify`](../cli.md#oagen-verify).
+
+A stale symbol can still be in the spec: an operation that lost `x-public-client: true`, or a type that only such an operation reads. The message of the staleness check then says `is in the OpenAPI spec, but it is not on the public-client surface`. For a symbol that left the spec, the message is `is no longer defined in the OpenAPI spec`, as for a full SDK.
 
 `oagen resolve --public-client` prints the narrowed operation table, so the surface can be reviewed before an SDK is generated.
 

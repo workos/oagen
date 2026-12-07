@@ -393,6 +393,7 @@ describe.each(VERSIONS)('#810: the documents of the issue, OpenAPI %s', (openapi
         }),
       );
     expect(plain(surface)).toEqual(plain(expected));
+    expect(JSON.stringify(plain(surface))).toBe(JSON.stringify(plain(expected)));
   });
 });
 
@@ -455,10 +456,13 @@ const ORACLE_CASES: OracleCase[] = [
     primary: `${FORM_TYPE} (form-urlencoded)`,
   },
   {
-    name: 'the JSON body is an empty oneOf',
+    // #g25: the name of this row was 'the JSON body is an empty oneOf', and the run dropped the
+    // JSON media type: a component with an empty `oneOf` was a union with no variant. It is
+    // `unknown` now, so it is not a union. The JSON body stays, and `requestBody` is read from it.
+    name: 'the JSON body is an empty oneOf, which is not a union: it stays',
     content: { [JSON_TYPE]: schemaRef('Nothing'), [FORM_TYPE]: schemaRef('DogOrBird') },
-    dropped: [JSON_TYPE],
-    primary: `${FORM_TYPE} (form-urlencoded)`,
+    dropped: [],
+    primary: `${JSON_TYPE} (json)`,
   },
   {
     name: 'each variant of the form body carries the mark',
@@ -576,14 +580,19 @@ const ORACLE_CASES: OracleCase[] = [
     primary: `${JSON_TYPE} (json)`,
   },
   {
-    name: 'two media types are dropped, and the third keeps the operation',
+    // #g25: the name of this row was 'two media types are dropped, and the third keeps the
+    // operation', and the run dropped the multipart media type too. Its body is a component with
+    // an empty `oneOf`, which is `unknown` now and not a union: it stays. The row of two dropped
+    // media types is in `test/ir/public-client-empty-composition.test.ts`, with a union that has
+    // variants.
+    name: 'one media type is dropped, an empty oneOf stays, and the third keeps the operation',
     content: {
       [JSON_TYPE]: schemaRef('CatOrBird'),
       [MULTIPART_TYPE]: schemaRef('Nothing'),
       [FORM_TYPE]: schemaRef('DogOrBird'),
     },
-    dropped: [JSON_TYPE, MULTIPART_TYPE],
-    primary: `${FORM_TYPE} (form-urlencoded)`,
+    dropped: [JSON_TYPE],
+    primary: `${MULTIPART_TYPE} (form-data)`,
   },
   {
     name: 'a JSON body that is not a union stays, and stays the body `requestBody` is read from',
@@ -717,6 +726,7 @@ describe.each(VERSIONS)(
       expect(primary(kept)).toBe(expected);
       // The whole result: the operations, the models in order, and the hints.
       expect(surface).toEqual(byHand);
+      expect(JSON.stringify(surface)).toBe(JSON.stringify(byHand));
     });
   },
 );

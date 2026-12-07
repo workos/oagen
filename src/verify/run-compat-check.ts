@@ -17,6 +17,7 @@ import type { ApiSurface, LanguageHints, OverlayLookup } from '../compat/types.j
 import { buildOverlayLookup, type ManifestEntry } from '../compat/overlay.js';
 import { readManifestSync } from '../engine/manifest-reader.js';
 import { reachableSpecOf } from '../engine/generate-files.js';
+import { countPreservedSymbols, symbolCount } from './preserved-symbols.js';
 import type { CompatCheckResult } from './types.js';
 
 /**
@@ -69,7 +70,9 @@ export interface SdkMode {
  * Without `publicClient`, the result is `emittedSpec` itself, as before.
  */
 export function overlaySpec(emittedSpec: ApiSpec, mode: SdkMode): ApiSpec {
-  return compatScopeSpec(emittedSpec, mode);
+  // The overlay of a full run reads each model of the spec, as before. The
+  // compat scope of a full run holds only the types that the run writes.
+  return mode.publicClient ? compatScopeSpec(emittedSpec, mode) : emittedSpec;
 }
 
 /**
@@ -134,21 +137,39 @@ export function buildSdkOverlay(
  * each enum of the spec that it reads, so this spec must hold the types of
  * the SDK and no other.
  *
+ * One rule holds for the two kinds of SDK: the result holds the types that
+ * the engine gives the emitter, and no other. The function that the engine
+ * prunes with gives them (`reachableSpecOf`), so the scope and the SDK hold
+ * the same types.
+ *
+ * For a full SDK, `emittedSpec` is the spec that `generate` read. The engine
+ * writes a type when an operation or a webhook reaches it. It also writes
+ * each discriminated model and each model that a discriminator mapping
+ * names, with the types that those models read. Each other component is out
+ * of scope: no run of `generate` can write it, so `verify` does not report
+ * it as removed.
+ *
+ * With `--old-spec`, the staleness check of a full SDK reads the two specs
+ * in the same way. A type is stale when the SDK of the old spec held it and
+ * the SDK of the new spec does not hold it. Thus a type that lost its last
+ * reader is stale, also while the document still holds it.
+ *
  * For a public-client SDK, `emittedSpec` is the surface of
  * `toPublicClientSurface`. That surface leaves each model and each enum of
  * the document in place, and the engine gives the emitter only the ones
- * that a kept operation reaches. The result holds those types only: the
- * function that the engine prunes with gives them (`reachableSpecOf`).
- * Thus a model that only a confidential operation reaches is out of scope.
- * `verify` does not report it as removed, and it is not stale when the two
- * surfaces do not hold it. A model that the surface of `--old-spec` held
- * and the surface of `--spec` does not hold is stale.
+ * that a kept operation reaches. Thus a model that only a confidential
+ * operation reaches is out of scope. `verify` does not report it as
+ * removed, and it is not stale when the two surfaces do not hold it. A
+ * model that the surface of `--old-spec` held and the surface of `--spec`
+ * does not hold is stale.
  *
- * Without `publicClient`, the result is `emittedSpec` itself: each model
- * and each enum of the spec is in scope, as before.
+ * Give the function the spec of the run, and not a result of an earlier
+ * call. In a full run, a second call can remove a type (see
+ * `reachableSpecOf`). The result is `emittedSpec` itself when the run
+ * writes each type of it.
  */
 export function compatScopeSpec(emittedSpec: ApiSpec, mode: { publicClient?: boolean }): ApiSpec {
-  return mode.publicClient ? reachableSpecOf(emittedSpec, { publicClient: true }) : emittedSpec;
+  return reachableSpecOf(emittedSpec, { publicClient: mode.publicClient === true });
 }
 
 /**
@@ -169,13 +190,19 @@ export function compatScopeSpec(emittedSpec: ApiSpec, mode: { publicClient?: boo
  * reported and the retry can restore it.
  *
  * Each model and each enum of `spec` is in scope. Thus `spec` must hold the
- * types of the SDK and no other. For a public-client SDK, give the spec
- * that `compatScopeSpec` makes from the surface.
+ * types of the SDK and no other. `verify` gives the spec that
+ * `compatScopeSpec` makes from the spec of the run, for a full SDK and for a
+ * public-client SDK. This function does not prune: a caller that gives the
+ * spec as `generate` read it gets each type of that spec in scope.
  *
  * `failPolicy` says which changes fail the check (`applyCompatFailPolicy`):
  * the result is `passed` when no change is at the fail level without an
  * approval. Without `failPolicy`, each breaking change fails the check, as
  * before.
+ *
+ * `symbols` of the result counts the symbols of the compared baseline, and
+ * how many of them the SDK preserves (`countPreservedSymbols`). With a
+ * `spec`, `symbols.compared` is `scopedSymbolCount`.
  */
 export async function runCompatCheck(
   baseline: ApiSurface,
@@ -200,11 +227,7 @@ export async function runCompatCheck(
     const enumVals = specDerivedEnumValues(spec);
     scopedBaseline = filterSurface(baseline, allowed, { fieldPaths, methodPaths, enumValues: enumVals });
     scopedToSpec = true;
-    scopedSymbolCount =
-      Object.keys(scopedBaseline.interfaces).length +
-      Object.keys(scopedBaseline.classes).length +
-      Object.keys(scopedBaseline.typeAliases).length +
-      Object.keys(scopedBaseline.enums).length;
+    scopedSymbolCount = symbolCount(scopedBaseline);
   }
 
   const baseSnap = apiSurfaceToSnapshot(scopedBaseline);
@@ -224,6 +247,9 @@ export async function runCompatCheck(
     scopedToSpec ? { unscopedBaseline: apiSurfaceToSnapshot(baseline) } : undefined,
   );
   const verdict = applyCompatFailPolicy(diff.changes, failPolicy, lang);
+  // The symbols of the compared baseline, and how many of them the SDK
+  // preserves. The count reads the baseline that the diff reads.
+  const symbols = countPreservedSymbols(scopedBaseline, { baseline: baseSnap, candidate: candSnap }, diff.changes);
 
-  return { passed: verdict.failing.length === 0, ...verdict, diff, scopedToSpec, scopedSymbolCount };
+  return { passed: verdict.failing.length === 0, ...verdict, diff, scopedToSpec, scopedSymbolCount, symbols };
 }

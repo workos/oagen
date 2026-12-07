@@ -938,7 +938,8 @@ describe('#681 a base stays only while the model’s own declaration fits its fi
           Animal: { type: 'object', required: ['v'], properties: { v: { type: 'integer' } } },
           Pet: { allOf: [R('Animal')], properties: { v: R('Empty') } },
         });
-        expect(print(modelNamed(empty, 'Pet'))).toBe('Pet { v: Empty }');
+        // #g25: a component with an empty `oneOf` is no model. A `$ref` to it is `unknown`.
+        expect(print(modelNamed(empty, 'Pet'))).toBe('Pet { v: unknown }');
         if (openapi === '3.1.0') {
           const nothing = await parsed({
             Nothing: { oneOf: [{ type: 'null' }] },

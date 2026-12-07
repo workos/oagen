@@ -17,6 +17,7 @@ import { declaredBodyField, type DeclaredField } from './body-field.js';
 import { declaresField, unionComponentOf, type UnionComponent } from './union-component.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
+import { inOperationKeyOrder } from './operation-key-order.js';
 import { isBodyGroupMember, listedParameters } from './parameter-group-kind.js';
 import { matchSplitTarget } from './split-target.js';
 
@@ -26,7 +27,13 @@ import { matchSplitTarget } from './split-target.js';
  * no API key may call it. On a request-body `oneOf` or `anyOf` variant it means the
  * operation may be called that way with that variant only; the operation's
  * other variants stay confidential. The parser keeps the key in the node's
- * `extensions`; nothing else in oagen reads it.
+ * `extensions`. The parser reads the key for one purpose: a request body
+ * keeps its union when a variant carries the key, so that the variant has
+ * a model for the mark. Thus the parser does not fold a `oneOf` request
+ * body into one object (`flattenDiscriminatedUnionBody`), and it does not
+ * read one variant beside `null` as that variant under a nullable wrapper
+ * (`loneVariantBesideNull`, `keepMarkedPointerVariants`). Outside this
+ * module, nothing else in oagen reads it.
  */
 export const PUBLIC_CLIENT_EXTENSION = 'x-public-client';
 
@@ -130,7 +137,10 @@ export interface PublicClientSurface {
  * inline, or as a `$ref` to a union component, under a `nullable` wrapper
  * or not — and at least one variant model carries it. A `$ref` to an alias
  * of a union component is a `$ref` to that component (`unionComponentOf`):
- * `Alias: { $ref: NewPet }`, for example. An operation that
+ * `Alias: { $ref: NewPet }`, for example. `null` is not a variant: one
+ * marked variant beside `null` (`oneOf: [{ $ref: Dog }, { type: 'null' }]`)
+ * is a union of that variant under a `nullable` wrapper, because the parser
+ * does not collapse such a wrapper. An operation that
  * carries the mark itself keeps its body as written, with every variant, in
  * every media type.
  *
@@ -156,6 +166,11 @@ export interface PublicClientSurface {
  * carries the mark, becomes the form body `(Dog)`.
  * `requestBodyDescription` is then the doc text of that form body
  * (`RequestBodyContent.description`).
+ *
+ * The run writes each operation that it changes with its keys in the order
+ * of the parser (`inOperationKeyOrder`). So a key that the run adds has the
+ * place that the parser gives it: `requestBodyDescription` is before
+ * `requestBodyContentTypes`, for example.
  *
  * The parser reads two more properties of an operation from the body that
  * `requestBody` is read from. In an operation kept through its variants
@@ -353,6 +368,8 @@ export function toPublicClientSurface(
   // type: the one `requestBody` was read from, or another. The hint keeps
   // the wrappers that target a marked variant of any of its media types,
   // since each entry is narrowed by its own marks in pass 2.
+  // The names that the `targetVariant` of a `split` wrapper is read against (`matchSplitTarget`).
+  const modelNames = spec.models.map((m) => m.name);
   const keptByService: { service: Service; kept: KeptOperation[] }[] = [];
   for (const service of spec.services) {
     const kept: KeptOperation[] = [];
@@ -364,10 +381,7 @@ export function toPublicClientSurface(
         if (variantNames.size === 0) continue;
       }
       const hint = hints?.[key];
-      if (nextHints && hint) {
-        const targets = variantNames && hint.split ? splitTargetNamesOf(op, modelsByName) : [];
-        nextHints[key] = narrowHint(hint, variantNames, targets, omit);
-      }
+      if (nextHints && hint) nextHints[key] = narrowHint(hint, variantNames, modelNames, omit);
       kept.push({ op, variantNames });
     }
     if (kept.length > 0) keptByService.push({ service, kept });
@@ -408,6 +422,8 @@ export function toPublicClientSurface(
   // of the result are complete here, so the run reads each variant as the
   // narrowed bodies read it.
   const narrowedModels = new Map(models.map((m) => [m.name, m]));
+  // The names that a `targetVariant` is read against in this pass: the models of `spec` and the copies of this pass.
+  const namesWithCopies = [...new Set([...modelNames, ...narrowedModels.keys()])];
   const groupChanges: GroupChanges = new Map();
   // Each entry of each body kept through its variants, as the surface has it.
   const narrowedEntries: TypeRef[] = [];
@@ -417,9 +433,7 @@ export function toPublicClientSurface(
       if (!view) return op;
       const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
       const hint = nextHints?.[key];
-      if (nextHints && hint?.split) {
-        nextHints[key] = renameSplitTargets(hint, view.renames, splitTargetNamesOf(kept.op, modelsByName));
-      }
+      if (nextHints && hint) nextHints[key] = renameSplitTargets(hint, view.renames, namesWithCopies);
       const body = renameBodyRefs(op, (ref) => renameEntryRef(renameRef(ref, view.renames), view.sentAsWritten));
       narrowedEntries.push(...bodyTypeRefsOf(body));
       const narrowed = narrowBodyReaders(kept.op, body, modelsByName, narrowedModels, view.renames, groupChanges, omit);
@@ -454,7 +468,7 @@ export function toPublicClientSurface(
     const bodyNames = modelNamesIn(services.flatMap((s) => s.operations.flatMap(bodyTypeRefsOf)));
     let renames: ReadonlyMap<string, string> = NO_RENAMES;
     if (bodyNames.length > 0) {
-      // The models before this pass removes a field or makes a copy.
+      // The models before this pass makes a copy: a `targetVariant` names one of them.
       const beforeStrip = models;
       const stripped = stripOmittedFields(
         models,
@@ -467,15 +481,10 @@ export function toPublicClientSurface(
       models = stripped.models;
       renames = stripped.renames;
       if (renames.size > 0) {
-        // A wrapper names a variant of the body as it is before this rename.
-        // The hint of an operation that the surface drops is read against
-        // the body of the document.
         if (nextHints) {
-          const targetsByKey = new Map([
-            ...splitTargetNamesByKey(spec.services, modelsByName),
-            ...splitTargetNamesByKey(services, new Map(beforeStrip.map((m) => [m.name, m]))),
-          ]);
-          nextHints = renameHintTargets(nextHints, renames, targetsByKey);
+          // The names before the rename, and the names of the copies of this pass.
+          const names = [...new Set([...beforeStrip, ...models].map((m) => m.name))];
+          nextHints = renameHintTargets(nextHints, renames, names);
         }
         services = services.map((s) => ({
           ...s,
@@ -511,6 +520,20 @@ export function toPublicClientSurface(
       operations: s.operations.map((op) => renameBodyRefs(op, (ref) => withoutOmittedDiscriminators(ref, omit))),
     }));
   }
+
+  // The key order of each operation that the run made. A pass writes an
+  // operation as a copy of the one before, so a key that the pass adds is
+  // the last key of the copy: `requestBodyDescription`, when the run reads
+  // it again for an operation that had none. Each such operation gets the
+  // key order of the parser here, after the last pass
+  // (`inOperationKeyOrder`). So the JSON text of an operation is the text
+  // that the parser gives for the surface written by hand. An operation
+  // that the run did not change stays the object of the input.
+  const asWritten = new Set(keptByService.flatMap(({ kept }) => kept.map(({ op }) => op)));
+  services = services.map((service) => ({
+    ...service,
+    operations: service.operations.map((op) => (asWritten.has(op) ? op : inOperationKeyOrder(op))),
+  }));
 
   const { webhooks: _webhooks, ...rest } = spec;
   return { spec: { ...rest, services, models }, operationHints: nextHints };
@@ -548,7 +571,7 @@ function unwrapNullable(ref: TypeRef): TypeRef {
  * to a union component. A `$ref` to an alias of a union component is a
  * `$ref` to that component (`unionComponentOf`), and `named` is then the
  * component. A union with no variant is a union too: a
- * component that is `oneOf: []`, for example. The result is `undefined` for
+ * `oneOf` of `null` variants alone, for example. The result is `undefined` for
  * a body that is not a union: an object, an array, a primitive.
  */
 function bodyUnionOf(ref: TypeRef | undefined, modelsByName: ReadonlyMap<string, Model>): BodyUnion | undefined {
@@ -2011,15 +2034,36 @@ export function markedVariantNamesOf(
 }
 
 /**
- * The names that a `split` wrapper of `op` can give as its `targetVariant`:
- * the models that a request body of `op` sends as a variant.
+ * The models that a request body of `op` is, in a media type where the body
+ * is one model and not a union (`bodyUnionOf`).
+ *
+ * The IR does not hold the variants of such a body. The parser reads some
+ * unions as one object model: `allOf` with a `oneOf` member, `properties`
+ * beside `oneOf`, `oneOf` beside `allOf`. The variants are then in
+ * `discriminator.mapping` only, or the model holds their fields and no name
+ * of a variant. So no reader of the IR can tell a variant of such a body
+ * from another model. `validateSplitTargets` thus accepts each model of the
+ * spec as the `targetVariant` of a wrapper of an operation with such a body.
+ */
+export function wholeModelBodiesOf(op: Operation, modelsByName: ReadonlyMap<string, Model>): string[] {
+  return bodyTypeRefsOf(op).flatMap((ref) => {
+    if (bodyUnionOf(ref, modelsByName)) return [];
+    const name = variantModelName(ref);
+    return name === undefined ? [] : [name];
+  });
+}
+
+/**
+ * The models that a request body of `op` sends as a variant, by name, as the
+ * IR holds them. A `split` wrapper of `op` names one of them in its
+ * `targetVariant`.
  *
  * - A body that is a union (`bodyUnionOf`) gives the model of each variant.
  *   A variant that is a union too gives its name and the models of its own
  *   variants. The name of the union component that the body refers to is
  *   not a variant of the body.
- * - A body that is one model and not a union gives that model. Such a body
- *   has one form, and a wrapper can name it.
+ * - A body that is one model and not a union gives that model. The IR holds
+ *   no other variant of such a body (`wholeModelBodiesOf`).
  * - Each other body gives no name: an array, a primitive, a union with no
  *   variant that is a model.
  *
@@ -2059,23 +2103,31 @@ export function splitTargetNamesOf(op: Operation, modelsByName: ReadonlyMap<stri
  * The hint of a kept operation. `keptVariantNames` is absent for an
  * operation that carries the mark: it keeps each wrapper as written. Each
  * other operation keeps the wrappers whose `targetVariant` names one of
- * `keptVariantNames`. `targets` holds the names that a wrapper of the
- * operation can name (`splitTargetNamesOf`), and `matchSplitTarget` reads
- * the `targetVariant` against them. Thus a marked variant in another case
- * stays, as in a full run, and the wrapper keeps the name as written.
+ * `keptVariantNames`.
+ *
+ * `modelNames` holds the name of each model of the spec. `matchSplitTarget`
+ * reads the `targetVariant` against them, as the check of the wrappers and
+ * the snippets do: a model with that name, or the one model that differs
+ * from it only in case. Thus a marked variant in another case stays, as in
+ * a full run, and the wrapper keeps the name as written. A name that is
+ * the name of another model of the spec names that model, and not the
+ * variant: an exact name comes before a name in another case. The copies
+ * of the run have no name in this pass, so the function reads the models
+ * of the spec only: the check of the wrappers, which has the surface,
+ * stops a wrapper of such an operation that names a copy.
  */
 function narrowHint(
   hint: OperationHint,
   keptVariantNames: Set<string> | undefined,
-  targets: readonly string[],
+  modelNames: readonly string[],
   omit: Set<string>,
 ): OperationHint {
   const next: OperationHint = { ...hint };
   if (hint.split) {
     const stays = (s: SplitHint): boolean => {
       if (keptVariantNames === undefined) return true;
-      const variant = matchSplitTarget(s.targetVariant, targets);
-      return variant !== undefined && keptVariantNames.has(variant);
+      const model = matchSplitTarget(s.targetVariant, modelNames);
+      return model !== undefined && keptVariantNames.has(model);
     };
     next.split = hint.split.filter(stays).map((s) => narrowSplit(s, omit));
   }
@@ -2161,58 +2213,40 @@ function withoutKeys<T>(record: Record<string, T>, omit: Set<string>): Record<st
   return Object.fromEntries(Object.entries(record).filter(([key]) => !omit.has(key)));
 }
 
-/**
- * Each hint with its `split` wrappers on the copies of `renames`.
- * `targetsByKey` gives, for the key of an operation, the names that a
- * wrapper of that operation can name. A hint whose key names no operation
- * has no such list, and its wrappers are compared with `renames` as
- * written.
- */
+/** Each hint with its `split` wrappers on the copies of `renames` (`renameSplitTargets`). */
 function renameHintTargets(
   hints: Record<string, OperationHint>,
   renames: ReadonlyMap<string, string>,
-  targetsByKey: ReadonlyMap<string, readonly string[]>,
+  modelNames: readonly string[],
 ): Record<string, OperationHint> {
   return Object.fromEntries(
-    Object.entries(hints).map(([key, hint]) => [key, renameSplitTargets(hint, renames, targetsByKey.get(key) ?? [])]),
+    Object.entries(hints).map(([key, hint]) => [key, renameSplitTargets(hint, renames, modelNames)]),
   );
 }
 
 /**
  * The hint with each `split` wrapper on the copy of its target variant, when
- * `renames` has one. `targets` holds the names that a wrapper of the
- * operation can name, before the rename. `matchSplitTarget` reads the
- * `targetVariant` against them, so a wrapper that names its variant in
- * another case moves to the copy as the name of the document does. A
- * wrapper whose variant has no copy keeps its `targetVariant` as written.
+ * `renames` has one. `modelNames` holds the name of each model before the
+ * rename, and the name of each copy that the rename makes. `matchSplitTarget`
+ * reads the `targetVariant` against them. So a wrapper that names its
+ * variant in another case moves to the copy as the name of the document
+ * does, and a wrapper that names a copy keeps that name: the name of a model
+ * comes before a model that differs from it only in case. A wrapper whose
+ * variant has no copy keeps its `targetVariant` as written.
  */
 function renameSplitTargets(
   hint: OperationHint,
   renames: ReadonlyMap<string, string>,
-  targets: readonly string[],
+  modelNames: readonly string[],
 ): OperationHint {
   if (!hint.split) return hint;
   return {
     ...hint,
     split: hint.split.map((s) => {
-      const copy = renames.get(matchSplitTarget(s.targetVariant, targets) ?? s.targetVariant);
+      const copy = renames.get(matchSplitTarget(s.targetVariant, modelNames) ?? s.targetVariant);
       return copy === undefined ? s : { ...s, targetVariant: copy };
     }),
   };
-}
-
-/** For the key of each operation of `services`: the names that a `split` wrapper of the operation can name. */
-function splitTargetNamesByKey(
-  services: readonly Service[],
-  modelsByName: ReadonlyMap<string, Model>,
-): Map<string, string[]> {
-  const byKey = new Map<string, string[]>();
-  for (const service of services) {
-    for (const op of service.operations) {
-      byKey.set(`${op.httpMethod.toUpperCase()} ${op.path}`, splitTargetNamesOf(op, modelsByName));
-    }
-  }
-  return byKey;
 }
 
 // ---------------------------------------------------------------------------
