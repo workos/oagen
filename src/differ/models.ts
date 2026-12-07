@@ -1,6 +1,7 @@
 import type { Model, TypeRef, UnionType } from '../ir/types.js';
 import { assertNever } from '../ir/types.js';
-import type { Change, FieldChange, VariantChange } from './types.js';
+import type { Change, FieldChange, ModelModified, ModelRemoved, VariantChange } from './types.js';
+import { MODEL_MODIFIED, WHOLE, classified, flagParts, listParts } from './breaking-parts.js';
 import {
   classifyConstraintsChange,
   classifyFieldChange,
@@ -32,7 +33,7 @@ export function diffModels(oldModels: Model[], newModels: Model[], directions?: 
 
   for (const [name] of oldByName) {
     if (!newByName.has(name)) {
-      changes.push({ kind: 'model-removed', name, classification: 'breaking' });
+      changes.push(classified<ModelRemoved>({ kind: 'model-removed', name }, WHOLE));
     }
   }
 
@@ -56,21 +57,36 @@ export function diffModels(oldModels: Model[], newModels: Model[], directions?: 
     const limitsBreaking =
       limits !== undefined && classifyConstraintsChange(limits.tightened, direction) === 'breaking';
     if (fieldChanges.length > 0 || variantChanges.length > 0 || deprecation || extensions || limits) {
-      const hasBreaking =
-        limitsBreaking || [...fieldChanges, ...variantChanges].some((c) => c.classification === 'breaking');
-      changes.push({
-        kind: 'model-modified',
-        name,
-        fieldChanges,
-        ...(variantChanges.length > 0 ? { variantChanges } : {}),
-        deprecatedChanged: deprecation !== undefined,
-        ...deprecation,
-        ...(extensions ? { extensionsChanged: true, ...extensions } : {}),
-        ...(limits
-          ? { constraintsChanged: true, ...constraintsSides(limits), details: constraintsDetails(limits, direction) }
-          : {}),
-        classification: hasBreaking ? 'breaking' : 'additive',
-      });
+      // What makes the model breaking, part by part: its own limits, each
+      // field change and each variant change that breaks. The
+      // classification is read from this list (`classified`), and an
+      // approval names its entries (#754).
+      const parts = [
+        ...flagParts({ constraintsChanged: limitsBreaking }),
+        ...listParts(MODEL_MODIFIED, 'fieldChanges', fieldChanges),
+        ...listParts(MODEL_MODIFIED, 'variantChanges', variantChanges),
+      ];
+      changes.push(
+        classified<ModelModified>(
+          {
+            kind: 'model-modified',
+            name,
+            fieldChanges,
+            ...(variantChanges.length > 0 ? { variantChanges } : {}),
+            deprecatedChanged: deprecation !== undefined,
+            ...deprecation,
+            ...(extensions ? { extensionsChanged: true, ...extensions } : {}),
+            ...(limits
+              ? {
+                  constraintsChanged: true,
+                  ...constraintsSides(limits),
+                  details: constraintsDetails(limits, direction),
+                }
+              : {}),
+          },
+          parts,
+        ),
+      );
     }
   }
 

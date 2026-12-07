@@ -274,7 +274,11 @@ export interface OverlayLookup {
   typeAliasByName: Map<string, string>;
   /** Barrel file path → symbols that must be exported */
   requiredExports: Map<string, Set<string>>;
-  /** IR model name → SDK interface name (auto-inferred from field structure) */
+  /**
+   * IR model name → SDK interface name (auto-inferred from field structure).
+   * `buildOverlayLookup` gives an SDK name to one model at most, and no model
+   * gets the name of a second model or of an enum that the run writes.
+   */
   modelNameByIR: Map<string, string>;
   /** IR symbol name → relative file path in the live SDK */
   fileBySymbol: Map<string, string>;
