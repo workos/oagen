@@ -117,6 +117,41 @@ function nameOnDisk(dir: string, name: string): string {
 }
 
 /**
+ * `file` as an absolute path, read from the directory `from` as the disk
+ * reads a path: one name at a time. The disk follows a link to a directory
+ * before it reads the `..` that comes after the link. `path.resolve` does
+ * not look at the disk: it removes a `..` together with the name before it.
+ * For `alias/../hand.txt`, it thus gives the `hand.txt` beside `alias`. When
+ * `alias` is a link to a directory, the disk gives the `hand.txt` beside
+ * that directory.
+ *
+ * `from` is a directory with each symbolic link resolved. Without `from`, a
+ * relative path starts at the directory of the process. The names after the
+ * last `..` are as given.
+ *
+ * The disk gives an error for a `..` after a name that is not a directory,
+ * so no write goes through such a path, and its record changes nothing. The
+ * function does not throw for it.
+ */
+function resolveAsDisk(file: string, from?: string): string {
+  // `path.resolve` reads the directory of the process only for a relative path.
+  const absolute = (text: string): string => (from === undefined ? path.resolve(text) : path.resolve(from, text));
+  const names: string[] = [];
+  let start = file;
+  for (let parent = path.dirname(start); parent !== start; parent = path.dirname(start)) {
+    names.unshift(path.basename(start));
+    start = parent;
+  }
+  // Without a `..`, `path.resolve` and the disk give the same path.
+  if (!names.includes('..')) return absolute(file);
+  let current = absolute(start);
+  for (const name of names) {
+    current = name === '..' ? path.dirname(directoryOnDisk(current)) : path.join(current, name);
+  }
+  return current;
+}
+
+/**
  * The path of `file` as the disk has it: each symbolic link of the directory
  * part resolved, and the last part with the name that the disk has for it.
  * The journal reads this path one time for a record, and it puts the record
@@ -124,7 +159,7 @@ function nameOnDisk(dir: string, name: string): string {
  * record does not depend on a link that the step can change.
  */
 function pathOnDisk(file: string): string {
-  const resolved = path.resolve(file);
+  const resolved = resolveAsDisk(file);
   const dir = path.dirname(resolved);
   if (dir === resolved) return resolved;
   const onDisk = directoryOnDisk(dir);
@@ -302,6 +337,9 @@ function putBack(kept: Kept): 'done' | 'later' {
  *   spellings of one path are thus one record: `a/../b.ts`, a path through
  *   a link to a directory, or `pet.ts` for `Pet.ts` on a disk that ignores
  *   the case of a letter. `restore` gives the path that letter case again.
+ *   The journal reads a `..` as the disk does, after the link to a directory
+ *   that comes before it (`resolveAsDisk`). This is true for the path of a
+ *   call and for the text of a link.
  * - **A file with two names has one state.** A change through one hard
  *   link changes each name of the file. The record of a second name thus
  *   takes the bytes of the first record of that file, and `restore` makes
@@ -370,10 +408,11 @@ export class WriteJournal {
       // The record is the state before the step, and the step can have put
       // a link there after it: the case repair of the writer renames a link
       // to the path of the run. The text of a link is relative to the
-      // directory that holds the link.
+      // directory that holds the link, and the disk reads a `..` of the text
+      // after the link to a directory that comes before it.
       const to = linkAt(onDisk);
       if (to === undefined) return;
-      current = path.resolve(path.dirname(onDisk), to);
+      current = resolveAsDisk(to, path.dirname(onDisk));
     }
   }
 
@@ -384,7 +423,7 @@ export class WriteJournal {
   keepMissingDirectories(dir: string): void {
     const missing: string[] = [];
     try {
-      for (let current = path.resolve(dir); lstatOrNull(current) === null; current = path.dirname(current)) {
+      for (let current = resolveAsDisk(dir); lstatOrNull(current) === null; current = path.dirname(current)) {
         missing.push(current);
         if (path.dirname(current) === current) break;
       }
