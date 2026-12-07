@@ -654,6 +654,54 @@ describe('#786 a class that extends a different `TypedDict` class keeps its reco
     expect(record('Owner')).toEqual({ unknown: undefined, extends: [], optional: [false] });
   });
 
+  // `Generic` is the base of `typing` only when the SDK declares no class
+  // with that name. Here the SDK declares one, and it gives the key `id`.
+  describe('a base named `Generic` that the SDK declares', () => {
+    const GENERIC = cls('Generic', 'TypedDict', 'id: str');
+
+    it('keeps the unknown mark for a class that extends it beside `TypedDict`', async () => {
+      const files = sdk(TYPING, GENERIC, cls('OwnerWithCode', 'Generic, TypedDict', 'name: str'));
+      const surface = await surfaceOf(files);
+      expect(surface.interfaces.OwnerWithCode).toMatchObject({ fieldOptionalityUnknown: true, extends: [] });
+      // The class with the name `Generic` is a root class itself.
+      expect(surface.interfaces.Generic.fieldOptionalityUnknown).toBeUndefined();
+      const snapshot = apiSurfaceToSnapshot(surface);
+      expect(optionality(snapshot, 'Generic')).toEqual({ id: false });
+      expect(optionality(snapshot, 'OwnerWithCode')).toEqual({ name: undefined });
+      expect(listedMembers(declaredTypes(snapshot), 'OwnerWithCode')).toBeUndefined();
+    });
+
+    // A caller of the old SDK passes `{'name': 'Rex'}`, which has no `id`.
+    it.each<[string, string]>([
+      ['before `TypedDict`', 'Generic, TypedDict'],
+      ['after `TypedDict`', 'TypedDict, Generic'],
+      ['with a module prefix on `TypedDict`', 'Generic, typing.TypedDict'],
+    ])('keeps the fork breaking on a field callers supply: `Generic` %s', async (_name, bases) => {
+      const fork = `${GENERIC}\n\n\n${cls('OwnerWithCode', bases, 'name: str')}`;
+      const imports = `import typing\n${TYPING}`;
+      expect(await forked(fork, { imports })).toMatchObject({ lines: BREAKING, exit: 1 });
+    });
+
+    it('keeps the mark for `Generic[T]` too, because the source does not tell which `Generic` the base is', async () => {
+      const surface = await surfaceOf({
+        'pets/models.py': `from typing import TypedDict\n\n\n${GENERIC}\n`,
+        'pets/__init__.py': `from typing import Generic, TypedDict, TypeVar\n\nT = TypeVar("T")\n\n\n${cls('Box', 'TypedDict, Generic[T]', 'value: T')}\n`,
+      });
+      expect(surface.interfaces.Box).toMatchObject({ fieldOptionalityUnknown: true, extends: [] });
+    });
+
+    it('reads `Generic[T]` as the `typing` base when the SDK declares no such class', async () => {
+      const surface = await surfaceOf(
+        sdk(
+          'from typing import Generic, TypedDict, TypeVar\n\nT = TypeVar("T")',
+          cls('Box', 'TypedDict, Generic[T]', 'value: T'),
+        ),
+      );
+      expect(surface.interfaces.Box.fieldOptionalityUnknown).toBeUndefined();
+      expect(optionality(apiSurfaceToSnapshot(surface), 'Box')).toEqual({ value: false });
+    });
+  });
+
   // A type checker accepts the caller of the first row, and the same fork of
   // a Pydantic model is soft-risk (#776).
   it('keeps a fork that extends the old type breaking on a field callers supply', async () => {
