@@ -4,7 +4,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { diffCommand } from '../../src/cli/diff.js';
 import { diffSpecs } from '../../src/differ/diff.js';
-import { isContestedTitle, markContestedTitles, sentOnlyComponentNames } from '../../src/parser/inline-models.js';
+import {
+  isContestedTitle,
+  markContestedTitles,
+  refSiblingsAsAllOf,
+  sentOnlyComponentNames,
+} from '../../src/parser/inline-models.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { readSchemaSites, type SiteDirection } from '../../src/parser/schema-sites.js';
 import type { SchemaObject } from '../../src/parser/schemas.js';
@@ -1778,6 +1783,93 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
           visited: visits ?? (reading === 'unread' ? [] : [reading]),
         });
       });
+    });
+
+    it('gives each schema with the object that holds it under the key `schema`, at each site', () => {
+      let visits = 0;
+      for (const { label, build } of sites) {
+        readSchemaSites(complete(openapi, build(contesting(shapes('radius')))), (schema, _direction, holder) => {
+          visits += 1;
+          expect(holder['schema'], label).toBe(schema);
+        });
+      }
+      expect(visits).toBeGreaterThan(sites.length);
+    });
+  });
+
+  it('gives the holder of each schema: a Media Type Object, a Parameter Object or a Header Object', () => {
+    const schemas = Array.from({ length: 6 }, (_, index): SchemaObject => ({ type: 'string', title: `S${index}` }));
+    const [ofParameter, ofParameterContent, ofRequest, ofResponse, ofHeader, ofHeaderContent] = schemas;
+    const parameter = { name: 'a', in: 'query', schema: ofParameter };
+    const parameterMedia = { schema: ofParameterContent };
+    const requestMedia = { schema: ofRequest };
+    const responseMedia = { schema: ofResponse };
+    const headerObject = { schema: ofHeader };
+    const headerMedia = { schema: ofHeaderContent };
+    const doc = complete('3.1.0', {
+      paths: {
+        '/d': {
+          post: {
+            parameters: [parameter, { name: 'b', in: 'query', content: { 'application/json': parameterMedia } }],
+            requestBody: { content: { 'application/json': requestMedia } },
+            responses: {
+              '200': {
+                ...ok,
+                content: { 'application/json': responseMedia },
+                headers: { 'X-A': headerObject, 'X-B': { content: { 'application/json': headerMedia } } },
+              },
+            },
+          },
+        },
+      },
+    });
+    const holders = new Map<SchemaObject, unknown[]>();
+    readSchemaSites(doc, (schema, _direction, holder) => {
+      holders.set(schema, [...(holders.get(schema) ?? []), holder]);
+    });
+    expect(schemas.map((schema) => holders.get(schema))).toEqual([
+      [parameter],
+      [parameterMedia],
+      [requestMedia],
+      [responseMedia],
+      [headerObject],
+      [headerMedia],
+    ]);
+    // The holders are the objects of the document, and no copies of them.
+    const expected = [parameter, parameterMedia, requestMedia, responseMedia, headerObject, headerMedia];
+    schemas.forEach((schema, index) => expect(holders.get(schema)![0]).toBe(expected[index]));
+  });
+
+  describe('the `$ref` rewrite reads a schema exactly where a reader reads the site (`refSiblingsAsAllOf`)', () => {
+    // The object at the site is `{ $ref: When, type: 'string' }`, which an OAS 3.1 document reads as a typed schema.
+    // An extension holds the same object as data, under a key `schema` and under one other key.
+    const asWritten = { $ref: '#/components/schemas/When', type: 'string' };
+    const unshared = <T>(doc: T): T => JSON.parse(JSON.stringify(doc)) as T;
+
+    it.each(sites)('$label: $reading', ({ reading, build, reserved }) => {
+      const s = { ...asWritten };
+      const parts = build(s);
+      const components = (parts['components'] ?? {}) as Doc;
+      const doc = complete('3.1.0', {
+        ...parts,
+        components: {
+          ...components,
+          schemas: { ...(components['schemas'] as Doc | undefined), When: { format: 'date-time' } },
+        },
+        'x-data': { schema: s, other: s },
+      });
+      const before = unshared(doc);
+      const out = refSiblingsAsAllOf(doc, 'override');
+      // The pass rewrites the object where a reader types the site, or reserves names from it (`reserved`).
+      expect(out !== doc).toBe(reading !== 'unread' || reserved === true);
+      // The result is that of the same document with each place written out: the site holds the `allOf` there.
+      expect(out).toEqual(refSiblingsAsAllOf(unshared(doc), 'override'));
+      // The data stays as written. Before, its `schema` held the `allOf` at each site that is read.
+      expect(out['x-data']).toEqual({ schema: asWritten, other: asWritten });
+      // Each place that the walk reads in the copy holds the `allOf`: a second run finds no `$ref` to rewrite.
+      expect(refSiblingsAsAllOf(out, 'override')).toBe(out);
+      expect(doc).toEqual(before);
+      expect(s).toEqual(asWritten);
     });
   });
 

@@ -1277,6 +1277,252 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
         expect(propertiesOf(out)['b']!['default']).toBe(held);
         expect(Object.keys(held)).toEqual(['$ref', 'type']);
       });
+
+      describe('data outside the schemas that holds the schema of a site under a key `schema` (follow-up of #803)', () => {
+        // Such data has the shape of a Media Type Object. Before, the copy read its key `schema` as a schema.
+        /** A value that holds `s` under the key `schema`, and under one other key. */
+        const keyed = (s: Doc): Doc => ({ schema: s, other: s });
+        const keyedAsWritten = { schema: asWritten, other: asWritten };
+        /** `POST /things` (`createThing`), which sends `s` as its body. */
+        const createThing = (s: Doc): Doc => ({
+          '/things': {
+            post: { operationId: 'createThing', requestBody: { required: true, ...json(s) }, responses: noContent },
+          },
+        });
+        /** The Media Type Object of the body of `createThing`. */
+        const bodyOf = (doc: unknown): Doc =>
+          (doc as { paths: Record<string, { post: { requestBody: { content: Record<string, Doc> } } }> }).paths[
+            '/things'
+          ]!.post.requestBody.content['application/json']!;
+        const operationOf = (spec: ApiSpec, operationId: string) =>
+          spec.services.flatMap((service) => service.operations).find((o) => o.operationId === operationId);
+
+        it.each(VERSIONS)(
+          'keeps the `example` and the `examples` of a parameter as written, where a hook writes the schema of a body below them (OAS %s)',
+          async (openapi) => {
+            const file = await writeDoc(noteDoc(openapi, string));
+            const s = { ...When, type: 'string' };
+            const callerDoc = document(openapi, {}, createThing(s));
+            Object.assign(getOf(callerDoc).parameters[0]!, {
+              example: keyed(s),
+              examples: { one: { value: keyed(s) } },
+            });
+            const before = unshared(callerDoc);
+            const spec = await parseSpec(file, { transformSpec: () => callerDoc as OpenApiDocument });
+            const parameter = operationOf(spec, 'getNote')?.pathParams[0];
+            // Before, in an OAS 3.1 document: `schema` was `{ type: 'string', allOf: [{ $ref: When }] }`, the text of
+            // the rewrite, and `other` was as written.
+            expect(parameter?.example).toEqual(keyedAsWritten);
+            expect(parameter?.examples).toEqual([keyedAsWritten]);
+            // The parser reads the body as before.
+            expect(show(operationOf(spec, 'createThing')?.requestBody)).toBe(
+              openapi === '3.1.0' ? 'string(date-time)' : 'unknown',
+            );
+            expect(callerDoc).toEqual(before);
+            expect(s).toEqual(asWritten);
+          },
+        );
+
+        it.each(VERSIONS)(
+          'keeps the `example` and the `examples` of a parameter as written, where a YAML alias writes the schema of a body below them, with no hook (OAS %s)',
+          async (openapi) => {
+            const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'oagen-790-'));
+            dirs.push(dir);
+            const file = path.join(dir, 'spec.yaml');
+            await fs.writeFile(
+              file,
+              [
+                `openapi: ${openapi}`,
+                'info: { title: Repro, version: 1.0.0 }',
+                // The anchor comes before each alias of it.
+                'components:',
+                '  schemas:',
+                '    When: { format: date-time, description: When to remind. }',
+                "    Note: { type: object, properties: { a: &s { $ref: '#/components/schemas/When', type: string } } }",
+                'paths:',
+                '  /things:',
+                '    post:',
+                '      operationId: createThing',
+                '      parameters:',
+                '        - name: q',
+                '          in: query',
+                '          schema: { type: string }',
+                '          example: { schema: *s, other: *s }',
+                '          examples: { one: { value: { schema: *s, other: *s } } }',
+                '      requestBody:',
+                '        required: true',
+                '        content:',
+                '          application/json: { schema: *s }',
+                '      responses:',
+                "        '204': { description: No Content }",
+                '',
+              ].join('\n'),
+            );
+            const spec = await parseSpec(file);
+            const operation = operationOf(spec, 'createThing');
+            expect(operation?.queryParams[0]?.example).toEqual(keyedAsWritten);
+            expect(operation?.queryParams[0]?.examples).toEqual([keyedAsWritten]);
+            expect(show(operation?.requestBody)).toBe(openapi === '3.1.0' ? 'string(date-time)' : 'unknown');
+            expect(fieldLine(fieldOf(spec, 'Note', 'a'))).toBe(typed(openapi));
+          },
+        );
+
+        it('keeps each such value as written: the `example` and the `examples` of a parameter and of a media type, a component example and an extension', () => {
+          const s = { ...When, type: 'string' };
+          const doc = document('3.1.0', {}, createThing(s), { components: { examples: { One: { value: keyed(s) } } } });
+          Object.assign(getOf(doc).parameters[0]!, { example: keyed(s), examples: { one: { value: keyed(s) } } });
+          Object.assign(mediaOf(doc), { example: keyed(s), examples: { one: { value: keyed(s) } } });
+          getOf(doc)['x-thing'] = keyed(s);
+          doc['x-root'] = { nested: [keyed(s)] };
+          const before = unshared(doc);
+          const out = rewritten(doc);
+          // The pass rewrites the schema of the body. Nothing else differs from the document as written.
+          const expected = unshared(doc);
+          bodyOf(expected)['schema'] = asAllOf;
+          expect(out).toEqual(expected);
+          // Before, the `schema` of each of these values was the `allOf` text, and each `other` was as written.
+          const { example, examples } = getOf(out).parameters[0]! as {
+            example: Doc;
+            examples: { one: { value: Doc } };
+          };
+          const media = mediaOf(out) as { example: Doc; examples: { one: { value: Doc } } };
+          const component = (out as { components: { examples: { One: { value: Doc } } } }).components.examples.One;
+          const values: ReadonlyArray<readonly [string, unknown]> = [
+            ['the `example` of a parameter', example],
+            ['an `examples` value of a parameter', examples.one.value],
+            ['the `example` of a media type', media.example],
+            ['an `examples` value of a media type', media.examples.one.value],
+            ['a `components.examples` value', component.value],
+            ['an extension of an operation', getOf(out)['x-thing']],
+            ['an extension of the document', (out['x-root'] as { nested: Doc[] }).nested[0]],
+          ];
+          for (const [label, value] of values) expect(value, label).toEqual(keyedAsWritten);
+          expect(doc).toEqual(before);
+          expect(s).toEqual(asWritten);
+        });
+
+        it('reads a document that shares the object as the same document with each place written out, at each site', () => {
+          for (const [site, at] of SITES) {
+            const s = { ...When, type: 'string' };
+            const doc = placed('3.1.0', at, s);
+            getOf(doc).parameters[0]!['example'] = keyed(s);
+            getOf(doc)['x-thing'] = keyed(s);
+            const before = unshared(doc);
+            const out = rewritten(doc);
+            // The pass rewrites the schema at the site, as in the document that shares no object.
+            const expected = rewritten(unshared(doc));
+            expect(expected, site).not.toEqual(before);
+            expect(out, site).toEqual(expected);
+            expect(getOf(out).parameters[0]!['example'], site).toEqual(keyedAsWritten);
+            expect(getOf(out)['x-thing'], site).toEqual(keyedAsWritten);
+            // Each place that the walk reads holds the `allOf`: a second run finds no `$ref` to rewrite.
+            expect(rewritten(out), site).toBe(out);
+            expect(doc, site).toEqual(before);
+          }
+        });
+
+        it('rewrites a schema that two sites share at the two sites, and keeps one copy for the values that hold it as data', () => {
+          const s = { ...When, type: 'string' };
+          const doc = document('3.1.0', {}, createThing(s));
+          Object.assign(getOf(doc).parameters[0]!, { schema: s, example: keyed(s) });
+          getOf(doc)['x-thing'] = keyed(s);
+          const out = rewritten(doc);
+          const parameter = getOf(out).parameters[0]!;
+          expect(parameter['schema']).toEqual(asAllOf);
+          expect(bodyOf(out)['schema']).toBe(parameter['schema']);
+          const example = parameter['example'] as Doc;
+          expect(example).toEqual(keyedAsWritten);
+          expect(example['schema']).not.toBe(parameter['schema']);
+          // What the data places share stays shared.
+          expect(example['other']).toBe(example['schema']);
+          expect((getOf(out)['x-thing'] as Doc)['schema']).toBe(example['schema']);
+          expect(s).toEqual(asWritten);
+        });
+
+        it('keeps the `schema` of an object that no reader reads as written: a parameter component that no operation names, and a `103` response', () => {
+          const s = { ...When, type: 'string' };
+          const doc = document('3.1.0', {}, createThing(s), {
+            components: { parameters: { Unread: { name: 'unread', in: 'query', schema: s } } },
+          });
+          getOf(doc).responses['103'] = { description: 'Early Hints', ...json(s) } as never;
+          // The pass rewrites a `$ref` only where a reader reads a schema. Before, each of the two held the `allOf`.
+          const expected = unshared(doc);
+          bodyOf(expected)['schema'] = asAllOf;
+          expect(rewritten(doc)).toEqual(expected);
+          // The document that shares no object gives the same result.
+          expect(rewritten(unshared(doc))).toEqual(expected);
+          expect(s).toEqual(asWritten);
+        });
+
+        it('keeps such a value as written where the object is the body of a response component that no operation returns', () => {
+          // No site of the walk reads this body. The parser reads it to reserve its names, so the pass rewrites it.
+          const s = { ...When, type: 'string' };
+          const doc = document(
+            '3.1.0',
+            {},
+            {},
+            { components: { responses: { Unused: { description: 'Unused', ...json(s) } } } },
+          );
+          getOf(doc).parameters[0]!['example'] = keyed(s);
+          const expected = unshared(doc);
+          const unusedOf = (from: unknown): Doc =>
+            (from as { components: { responses: { Unused: { content: Record<string, Doc> } } } }).components.responses
+              .Unused.content['application/json']!;
+          unusedOf(expected)['schema'] = asAllOf;
+          expect(rewritten(doc)).toEqual(expected);
+          expect(s).toEqual(asWritten);
+        });
+
+        it('keeps an extension that is the same object as the `components.schemas` map as written', () => {
+          const doc = document('3.1.0', { Stamp: { ...When, type: 'string' } });
+          const { schemas } = shaped(doc).components;
+          doc['x-schemas'] = schemas;
+          getOf(doc)['x-thing'] = { schemas };
+          const before = unshared(doc);
+          const out = rewritten(doc);
+          // The pass rewrites the component. Before, the two extensions held the rewritten component too.
+          const expected = unshared(doc);
+          shaped(expected).components.schemas['Stamp'] = asAllOf as never;
+          expect(out).toEqual(expected);
+          expect((out['x-schemas'] as Doc)['Stamp']).toEqual(asWritten);
+          // The two extensions share one copy, as they share one object in the document.
+          expect((getOf(out)['x-thing'] as Doc)['schemas']).toBe(out['x-schemas']);
+          expect(doc).toEqual(before);
+          expect(shaped(doc).components.schemas).toBe(schemas);
+        });
+
+        it('stops on a value that holds itself and the schema of a site, where the schema holds that value', () => {
+          // `value` holds `s` and itself, and `s` holds `value` as data.
+          const s: Doc = { ...When, type: 'string' };
+          const value: Doc = { schema: s };
+          value['self'] = value;
+          s['x-back'] = value;
+          const doc = document('3.1.0', {}, createThing(s));
+          getOf(doc).parameters[0]!['example'] = value;
+          const out = rewritten(doc);
+          // The schema of the body.
+          const body = bodyOf(out)['schema'] as Doc;
+          expect(Object.keys(body)).toEqual(['type', 'x-back', 'allOf']);
+          expect(body['allOf']).toEqual([When]);
+          // The value outside the schemas holds itself, and the object as written.
+          const example = getOf(out).parameters[0]!['example'] as Doc;
+          expect(example['self']).toBe(example);
+          const held = example['schema'] as Doc;
+          expect(held).not.toBe(body);
+          expect(Object.keys(held)).toEqual(['$ref', 'type', 'x-back']);
+          expect(held['x-back']).toBe(example);
+          // The data of the schema holds itself too, and the object as written.
+          const back = body['x-back'] as Doc;
+          expect(back).not.toBe(example);
+          expect(back['self']).toBe(back);
+          expect(Object.keys(back['schema'] as Doc)).toEqual(['$ref', 'type', 'x-back']);
+          expect((back['schema'] as Doc)['x-back']).toBe(back);
+          // The document is as it was.
+          expect(value['self']).toBe(value);
+          expect(value['schema']).toBe(s);
+          expect(Object.keys(s)).toEqual(['$ref', 'type', 'x-back']);
+        });
+      });
     });
 
     it('leaves a `$ref` that leads to `false` the `false` it is, whatever stands beside it (#746)', async () => {

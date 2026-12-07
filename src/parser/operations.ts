@@ -8546,12 +8546,28 @@ export function componentResponseBodySchema(
   componentName: string,
   componentResponses: Record<string, Record<string, unknown>>,
 ): SchemaObject | undefined {
+  return componentResponseBody(componentName, componentResponses).schema;
+}
+
+/**
+ * The body of `componentResponseBodySchema`, with the Media Type Object
+ * that holds it under the key `schema` (`holder`). `primaryBodySchema`
+ * reads the body from the `content` entry that it names (`contentType`), so
+ * that entry is the holder. The walk over the sites does not visit the body
+ * of a component that no operation returns (`readSchemaSites`). Thus
+ * `schemaRootsOf` gets the holder of each body here, for the copy of
+ * `refSiblingsAsAllOf`.
+ */
+export function componentResponseBody(
+  componentName: string,
+  componentResponses: Record<string, Record<string, unknown>>,
+): { schema?: SchemaObject; holder?: Record<string, unknown> } {
   const component = componentResponses[componentName];
   // A component that is not an object (`Bad: "oops"`) declares no body, and
   // neither does one whose chain ends on such a component; a `$ref` to
   // either is reported by the operation that writes it, as the malformed
   // entry it is (#617).
-  if (!isResponseEntry(component)) return undefined;
+  if (!isResponseEntry(component)) return {};
   const resolved = resolveResponseRef<ResponseObject>(
     component as ResponseObject | ReferenceObject,
     componentResponses,
@@ -8559,7 +8575,11 @@ export function componentResponseBodySchema(
     'override',
     'silent',
   );
-  return resolved === undefined ? undefined : primaryBodySchema(resolved).schema;
+  if (resolved === undefined) return {};
+  const { contentType, schema } = primaryBodySchema(resolved);
+  if (schema === undefined || contentType === undefined) return { schema };
+  const media = mediaTypesOf<Record<string, unknown>>(resolved.content)?.[contentType];
+  return media?.['schema'] === schema ? { schema, holder: media } : { schema };
 }
 
 /**

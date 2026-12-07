@@ -156,10 +156,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * written as an array by its indexes (`paths: [{ get }]` reads an operation
  * at the path `0`, `components: { schemas: [{ … }] }` a model `0`); this
  * walk leaves such a map out, as both walks it replaces did.
+ *
+ * **The holder.** `visit` also gets the object that holds the schema under
+ * the key `schema`: a Media Type Object, a Parameter Object or a Header
+ * Object. A document can hold one schema object in two places. The holder
+ * tells a place that a reader reads from a place that holds the same object
+ * as data (`refSiblingsAsAllOf`).
  */
 export function readSchemaSites(
   document: Record<string, unknown>,
-  visit: (schema: SchemaObject, direction: SiteDirection) => void,
+  visit: (schema: SchemaObject, direction: SiteDirection, holder: Record<string, unknown>) => void,
 ): void {
   const components = isRecord(document['components']) ? document['components'] : {};
   /** What a Reference Object chain into `section` leads to; `undefined` for one that loops or leads nowhere. */
@@ -179,8 +185,9 @@ export function readSchemaSites(
     }
     return isRecord(current) ? current : undefined;
   };
-  const schema = (value: unknown, direction: SiteDirection): void => {
-    if (isRecord(value)) visit(value as SchemaObject, direction);
+  /** `holder` holds `value` under the key `schema`. */
+  const schema = (value: unknown, direction: SiteDirection, holder: Record<string, unknown>): void => {
+    if (isRecord(value)) visit(value as SchemaObject, direction, holder);
   };
   /**
    * A request body's `content` map — an operation's, sent, or a webhook's or
@@ -193,7 +200,7 @@ export function readSchemaSites(
    */
   const requestContent = (value: unknown, direction: SiteDirection): void => {
     for (const mediaType of Object.values(mediaTypesOf(value) ?? {})) {
-      if (isRecord(mediaType)) schema(mediaType['schema'], direction);
+      if (isRecord(mediaType)) schema(mediaType['schema'], direction, mediaType);
     }
   };
   /**
@@ -208,7 +215,7 @@ export function readSchemaSites(
   const responseContent = (value: unknown): void => {
     for (const [contentType, mediaType] of Object.entries(mediaTypesOf(value) ?? {})) {
       if (!isRecord(mediaType) || responseBodyReading(contentType) !== 'schema') continue;
-      schema(mediaType['schema'], 'received');
+      schema(mediaType['schema'], 'received', mediaType);
     }
   };
   /**
@@ -217,10 +224,13 @@ export function readSchemaSites(
    * entry `selectParameterContent` picks. One typed as a string — a
    * `content` map none of whose media types is read, a `content` that is
    * no map (`mediaTypesOf`, #710), or no schema at all — is no site, and a
-   * `content` map beside a `schema` is not consulted.
+   * `content` map beside a `schema` is not consulted. The holder of the
+   * schema is the Media Type Object of that entry (`media`), or the
+   * declaration where the schema is its own.
    */
   const typed = (declaration: Record<string, unknown>, direction: SiteDirection): void => {
-    schema(parameterTyping(declaration as SchemaOrContent).schema, direction);
+    const { schema: typedBy, media } = parameterTyping(declaration as SchemaOrContent);
+    schema(typedBy, direction, (media as Record<string, unknown> | undefined) ?? declaration);
   };
   /**
    * The parameters `operation` types, resolved as `buildOperation` and
