@@ -84,6 +84,8 @@ import {
   nullableUnionBranch,
   isDeclaredProperty,
   isEmptyComposition,
+  typedBeforeProperties,
+  allOfReadAsMember,
   fieldSettings,
   pinnedDeclarationAdmitsNull,
   pinnedDeclarationValue,
@@ -4984,11 +4986,25 @@ function collectParameterGroupMemberNames(op: OperationObject): Set<string> {
  * a property every non-null alternative declares counts — otherwise a caller
  * on another branch would have no slot for the value in either the body or
  * the query. Used to decide which `in: query` declarations are body-owned.
+ *
+ * A schema that a `const`, an `enum` or `items` types has no field
+ * (`typedBeforeProperties`), so it gives the body no name: `{ properties:
+ * { note }, enum: ['x', 'y'] }` is an enum, and a query parameter `note`
+ * stays a query parameter. The test applies to each schema that the type
+ * builder reads by its own keywords: the schema of the body, a component
+ * that the body or a variant refers to, the one branch of a nullable
+ * wrapper, and the one member that an `allOf` is read as
+ * (`allOfReadAsMember`). It does not apply to a `part`, because the type
+ * builder reads the `properties` of a part: an inline variant of a union
+ * is an inline object, and each member of a merged `allOf` gives its
+ * `properties` to the model, a `$ref` member too. Before, the walk read
+ * the `properties` of each schema.
  */
 function collectBodyPropertyNames(
   schema: SchemaObject | undefined,
   componentSchemas: Record<string, SchemaObject> | undefined,
   seen: ReadonlySet<string> = new Set(),
+  part = false,
 ): Set<string> {
   if (!schema) return new Set();
 
@@ -5001,19 +5017,32 @@ function collectBodyPropertyNames(
       resolveComponentSchemaRef(schema, componentSchemas),
       componentSchemas,
       new Set([...seen, ref]),
+      part,
     );
   }
 
+  if (!part && typedBeforeProperties(schema)) return new Set();
   const names = new Set(Object.keys(schema.properties ?? {}));
+  // An `allOf` that the type builder reads as one member is that member, so
+  // the member has the place of the schema. Each member of a merged `allOf`
+  // is a part.
+  const merged = part || !schema.allOf || allOfReadAsMember(unwrapNullableSchema(schema)) === undefined;
   for (const sub of schema.allOf ?? []) {
-    for (const name of collectBodyPropertyNames(sub, componentSchemas, seen)) names.add(name);
+    for (const name of collectBodyPropertyNames(sub, componentSchemas, seen, merged)) names.add(name);
   }
   for (const alternatives of [schema.oneOf, schema.anyOf]) {
     const branches = (alternatives ?? []).filter((alt) => !isNullSchema(alt));
     if (branches.length === 0) continue;
     let common: Set<string> | undefined;
+    // The one branch of a nullable wrapper is the schema itself: a `null`
+    // variant, or OAS 3.0 `nullable: true` for one, beside one other variant.
+    const wrapper = branches.length === 1 && (branches.length < alternatives!.length || unionFlaggedNullable(schema));
     for (const branch of branches) {
-      const branchNames = collectBodyPropertyNames(branch, componentSchemas, seen);
+      // A `$ref` variant is its component, which the type builder reads by
+      // its own keywords. An inline variant of a union is a part, and so is
+      // each variant below a part: the merge reads the `properties` of each.
+      const inline = (branch as { $ref?: string }).$ref === undefined;
+      const branchNames = collectBodyPropertyNames(branch, componentSchemas, seen, part || (inline && !wrapper));
       common = common ? new Set([...common].filter((name) => branchNames.has(name))) : branchNames;
     }
     for (const name of common ?? []) names.add(name);
@@ -5337,11 +5366,17 @@ function typeRequestBodySchema(
   // model. An empty `properties: {}` beside a composition that types the
   // body is not its object (`composedWithoutFields`): the `oneOf` branch or
   // the fall-through reads the composition, as for a response body.
+  // Nor is a body that a `const`, an `enum` or `items` types
+  // (`typedBeforeProperties`): the type builder reads those keywords
+  // before `properties`. Such a body goes to the end of the function, and
+  // is the literal, the enum or the array that the same schema is on a
+  // field. Before, the body was the object of its `properties`.
   if (
     !reference &&
     !flagged &&
     schema.properties &&
     !composedWithoutFields(schema) &&
+    !typedBeforeProperties(schema) &&
     (schema.type === 'object' || !schema.type)
   ) {
     const requiredSet = new Set(schema.required ?? []);
@@ -5450,12 +5485,17 @@ function typeRequestBodySchema(
   // each other site. A body that no other keyword types is `unknown`, and
   // the parser reports it. Before, such a body was a union of no variant,
   // with no warning, where the same `anyOf` and `allOf` were `unknown`.
+  // The one branch of a nullable wrapper is the schema of the body. So a
+  // branch that a `const`, an `enum` or `items` types is no inline object
+  // to build (`typedBeforeProperties`), and the body goes to the end of
+  // the function too: `oneOf: [{ properties, enum }, { type: 'null' }]` is
+  // the nullable enum.
   if (
     !reference &&
     schema.oneOf &&
     !isEmptyComposition(schema.oneOf) &&
     !constUnion &&
-    (!nullableWrapper || (branch !== undefined && isInlineObjectSchema(branch)))
+    (!nullableWrapper || (branch !== undefined && isInlineObjectSchema(branch) && !typedBeforeProperties(branch)))
   ) {
     const variants: TypeRef[] = [];
     // The inline object variants of this union and the names its const-less
