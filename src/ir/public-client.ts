@@ -887,7 +887,8 @@ class BodyViews {
     const changed = new Set<string>();
     const shared = new Set<string>();
     const placed = new Map<string, { first?: string; further: string[]; names: Map<string, string> }>();
-    for (const { name } of models) {
+    // Each name is read one time, so the run asks for each copy name one time.
+    for (const name of new Set(models.map((m) => m.name))) {
       const forms = formsOf.get(name);
       if (!forms) continue;
       const keys = [...forms.keys()];
@@ -1850,14 +1851,21 @@ function narrowedCopiesIn(
   const narrowed = new Set<string>();
   const byName = new Map(models.map((m) => [m.name, m]));
   // Each model with the name of a narrowed copy, beside the model that the name gives: the name
-  // without the suffix, or the model of a further copy.
+  // without the suffix, and the model of a further copy. One name can give the two: the name of a
+  // further copy ends with the suffix when the name of its last component does
+  // (`DenPublicClientForNewPetPublicClient`). So the two readings are tried, and the content decides.
   const candidates = models.flatMap((copy): [Model, Model][] => {
     if (readAsWritten.has(copy.name)) return [];
-    const origin = copy.name.endsWith(PUBLIC_CLIENT_COPY_SUFFIX)
-      ? copy.name.slice(0, -PUBLIC_CLIENT_COPY_SUFFIX.length)
-      : furtherCopyOrigin(copy.name, byName);
-    const model = origin === undefined ? undefined : byName.get(origin);
-    return model ? [[copy, model]] : [];
+    const origins = new Set<string>();
+    if (copy.name.endsWith(PUBLIC_CLIENT_COPY_SUFFIX)) {
+      origins.add(copy.name.slice(0, -PUBLIC_CLIENT_COPY_SUFFIX.length));
+    }
+    const further = furtherCopyOrigin(copy.name, byName);
+    if (further !== undefined) origins.add(further);
+    return [...origins].flatMap((origin): [Model, Model][] => {
+      const model = byName.get(origin);
+      return model ? [[copy, model]] : [];
+    });
   });
   if (candidates.length === 0) return narrowed;
 
@@ -1920,13 +1928,25 @@ function furtherCopyOrigin(name: string, byName: ReadonlyMap<string, Model>): st
 /**
  * Whether `text` is the names of one or more union components of `byName`,
  * with the word of `FURTHER_COPY_AND` between two names: `NewPetAndToy`.
+ * The walk reads each place of `text` where a name can start one time, so
+ * it ends for each text.
  */
 function namesComponents(text: string, byName: ReadonlyMap<string, Model>): boolean {
-  for (const [name, model] of byName) {
-    if (!model.variants || !text.startsWith(name)) continue;
-    const rest = text.slice(name.length);
-    if (rest === '') return true;
-    if (rest.startsWith(FURTHER_COPY_AND) && namesComponents(rest.slice(FURTHER_COPY_AND.length), byName)) return true;
+  const components = [...byName.values()].filter((model) => model.variants).map((model) => model.name);
+  const starts = [0];
+  const seen = new Set(starts);
+  while (starts.length > 0) {
+    const at = starts.pop()!;
+    for (const name of components) {
+      if (!text.startsWith(name, at)) continue;
+      const end = at + name.length;
+      if (end === text.length) return true;
+      const next = end + FURTHER_COPY_AND.length;
+      if (text.startsWith(FURTHER_COPY_AND, end) && !seen.has(next)) {
+        seen.add(next);
+        starts.push(next);
+      }
+    }
   }
   return false;
 }

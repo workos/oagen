@@ -1100,6 +1100,45 @@ describe('#g06: omitFields beside the further forms', () => {
     expect(operationsNotAlone(input, OMIT)).toEqual([]);
   });
 
+  it('finds a further copy whose last component has a name that ends with the copy suffix', () => {
+    // The two components are `NewPetPublicClient` and `ToyPublicClient`: names of the document. The
+    // further copies of `Den` are then `DenPublicClientForNewPetPublicClient` and
+    // `DenPublicClientForToyPublicClient`, which end with the suffix of a plain copy. Pass 3 must still
+    // read them as narrowed copies of `Den`, and give the copy of `Den` as written the second name.
+    const models = [
+      dogWith(field('home', ref('Den'))),
+      model('Cat', ['kind', 'secret']),
+      union('NewPetPublicClient', ['Dog', 'Cat']),
+      ballWith(field('home', ref('Den'))),
+      model('Bone', ['kind', 'secret']),
+      union('ToyPublicClient', ['Ball', 'Bone']),
+      model('Den', ['secret', field('pet', ref('NewPetPublicClient')), field('toy', ref('ToyPublicClient'))]),
+    ];
+    const operations = (): Operation[] => [
+      createPet({ requestBody: ref('NewPetPublicClient'), response: ref('Den') }),
+      sendToy({ requestBody: ref('ToyPublicClient') }),
+      importPet({ requestBody: ref('Den') }),
+    ];
+    const input = api([svc('Pets', operations())], models);
+    const { spec } = narrow(input, undefined, OMIT);
+    expect(spec.models.filter((m) => m.name.startsWith('Den')).map((m) => m.name)).toEqual([
+      'Den',
+      'DenPublicClientAllVariants',
+      'DenPublicClientForNewPetPublicClient',
+      'DenPublicClientForToyPublicClient',
+    ]);
+    expect(opAt(spec, 'POST /pets/import').requestBody).toEqual(ref('DenPublicClientAllVariants'));
+    expect(operationsNotAlone(input, OMIT)).toEqual([]);
+    // The run does not need the name `DenPublicClient`, so a model of the document can have it.
+    const taken = api([svc('Pets', operations())], [...models, model('DenPublicClient', ['taken'])]);
+    const withTaken = narrow(taken, undefined, OMIT);
+    expect(find(withTaken.spec, 'DenPublicClient')).toBe(taken.models[taken.models.length - 1]);
+    expect(withTaken.spec.models.map((m) => m.name)).toContain('DenPublicClientAllVariants');
+    // A later run with the option over the surface of a run without it gives the same result.
+    const first = narrow(input);
+    expect(toPublicClientSurface(first.spec, first.operationHints, OMIT)).toEqual(narrow(input, undefined, OMIT));
+  });
+
   it('reads a reference to a further copy as a reference to its model, so pass 3 gives no name two times', () => {
     // `adoptPet` has a third media type that sends `Holder { secret, pet: NewPet }`. Its copy
     // `HolderPublicClient` refers to the further copy of `NewPet`. A response reads `Holder`, and an
