@@ -1,5 +1,15 @@
-import type { ApiSpec, Extensions, Model, Operation, Service, TypeRef, UnionType } from './types.js';
+import type {
+  ApiSpec,
+  Extensions,
+  Model,
+  Operation,
+  RequestBodyContent,
+  Service,
+  TypeRef,
+  UnionType,
+} from './types.js';
 import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
+import { pickRequestBodyMediaType } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
 
 /**
@@ -82,12 +92,30 @@ export interface PublicClientSurface {
  * Narrow a spec and its operation hints to the public-client surface.
  *
  * An operation is kept when it carries `x-public-client: true`, or when its
- * request body is a `oneOf` — written inline, or as a `$ref` to a union
- * component, under a `nullable` wrapper or not — and at least one variant
- * model carries it. In the second case the union keeps only those variants,
- * and a `split` hint keeps only the wrappers that target them. An operation
- * that carries the mark itself keeps its body as written, with every
- * variant, in every media type.
+ * request body is a `oneOf` in at least one of its media types — written
+ * inline, or as a `$ref` to a union component, under a `nullable` wrapper
+ * or not — and at least one variant model carries it. An operation that
+ * carries the mark itself keeps its body as written, with every variant, in
+ * every media type.
+ *
+ * An operation kept through its variants gets each media type narrowed by
+ * its own marks (`narrowBodies`). The media type that `requestBody` was
+ * read from follows the same rule as each other media type:
+ *
+ * - A union keeps only the variants that carry the mark, and a `split` hint
+ *   keeps only the wrappers that target them.
+ * - A media type whose union keeps no variant is dropped. The run does not
+ *   narrow or copy the component of a dropped media type.
+ * - A media type whose body is not a union stays as written.
+ *
+ * When the run drops the media type that `requestBody` was read from,
+ * `requestBody`, `requestBodyEncoding` and `requestBodyContentType` are
+ * read from the media types that stay. The pick is the one that the parser
+ * makes for a document that declares only those media types
+ * (`pickRequestBodyMediaType`). For example, a body with
+ * `application/json: oneOf [Cat, Bird]` and
+ * `application/x-www-form-urlencoded: oneOf [Dog, Bird]`, where only `Dog`
+ * carries the mark, becomes the form body `(Dog)`.
  *
  * A union component can have a reader that takes no narrowing
  * (`namesReadAsWritten`): the body of an operation that carries the mark
@@ -126,9 +154,10 @@ export function toPublicClientSurface(
   let nextHints: Record<string, OperationHint> | undefined = hints ? { ...hints } : undefined;
 
   // Pass 1: which operations are kept. An unmarked operation is kept when
-  // the union its primary body is has a marked variant. The hint keeps the
-  // wrappers that target a marked variant of ANY of its media types, since
-  // each entry is narrowed by its own marks in pass 2.
+  // the union that its body is has a marked variant in at least one media
+  // type: the one `requestBody` was read from, or another. The hint keeps
+  // the wrappers that target a marked variant of any of its media types,
+  // since each entry is narrowed by its own marks in pass 2.
   const markedVariantsOf = (ref: TypeRef | undefined): string[] => {
     const union = bodyUnionOf(ref, modelsByName);
     return union ? modelNamesOf(union.variants).filter((name) => publicModels.has(name)) : [];
@@ -140,8 +169,8 @@ export function toPublicClientSurface(
       const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
       let variantNames: Set<string> | undefined;
       if (!isPublicClient(op)) {
-        if (markedVariantsOf(op.requestBody).length === 0) continue;
         variantNames = new Set(bodyTypeRefsOf(op).flatMap(markedVariantsOf));
+        if (variantNames.size === 0) continue;
       }
       const hint = hints?.[key];
       if (nextHints && hint) nextHints[key] = narrowHint(hint, variantNames, omit);
@@ -151,8 +180,9 @@ export function toPublicClientSurface(
   }
 
   // Pass 2: narrow the unions, in every media type of every body kept
-  // through its variants. The body of an operation marked as a whole is
-  // not narrowed. A union component that a reader of the kept surface reads
+  // through its variants, and drop each media type that keeps no variant
+  // (`narrowBodies`). The body of an operation marked as a whole is not
+  // narrowed. A union component that a reader of the kept surface reads
   // as written (`namesReadAsWritten`) is copied and the copy narrowed: the
   // narrowed bodies refer to the copy, and that reader keeps every variant.
   // A component that only narrowed bodies read is narrowed in place.
@@ -230,14 +260,19 @@ function unwrapNullable(ref: TypeRef): TypeRef {
   return ref.kind === 'nullable' ? unwrapNullable(ref.inner) : ref;
 }
 
-/** The `oneOf` a request body is, through a `nullable` wrapper and a `$ref` to a union component. */
+/**
+ * The `oneOf` a request body is, through a `nullable` wrapper and a `$ref`
+ * to a union component. A union with no variant is a union too: a
+ * component that is `oneOf: []`, for example. The result is `undefined` for
+ * a body that is not a union: an object, an array, a primitive.
+ */
 function bodyUnionOf(ref: TypeRef | undefined, modelsByName: Map<string, Model>): BodyUnion | undefined {
   if (!ref) return undefined;
   const inner = unwrapNullable(ref);
   if (inner.kind === 'union') return { variants: inner.variants, inline: inner };
   if (inner.kind === 'model') {
     const model = modelsByName.get(inner.name);
-    if (model?.variants && model.variants.length > 0) return { variants: model.variants, named: model };
+    if (model?.variants) return { variants: model.variants, named: model };
   }
   return undefined;
 }
@@ -284,12 +319,12 @@ function bodyModelNamesOf(op: Operation, modelsByName: Map<string, Model>): stri
  * - The stripped copy of a model loses the omitted fields only, so a union
  *   component keeps every variant. It is `<Name>PublicClient` too. It is
  *   `<Name>PublicClientAllVariants` when a body of the surface sends the
- *   narrowed copy of the same component (`bodySends`).
+ *   narrowed copy of the same component.
  *
  * Thus the second name is used only when the surface needs the two copies.
- * A narrowed copy that no body sends has no reader: the run made it for a
- * media type that it then dropped. The stripped copy takes its name, and
- * `stripOmittedFields` leaves that narrowed copy out of the models.
+ * A body of the surface sends each narrowed copy: pass 2 makes a copy only
+ * for a body entry that stays (`narrowBodies`). A media type that the run
+ * drops gets no copy, so it does not change the name of a stripped copy.
  *
  * Each name comes from the name of the component and from the copies that
  * the surface needs of it. The order of the paths, the components and the
@@ -302,15 +337,14 @@ function bodyModelNamesOf(op: Operation, modelsByName: Map<string, Model>): stri
  * models and enums into one namespace. The first name is checked against
  * the models only.
  *
- * Two models of the result never have the same name: the two suffixes end
- * differently, so equal names mean the two copies of one component, and
- * then no body sends the narrowed one and the stripped one replaces it.
+ * Two models of the result never have the same name. The two suffixes end
+ * differently, so only the two copies of one component can get one name,
+ * and the stripped copy of a component that has a narrowed copy takes the
+ * second name.
  */
 class CopyNames {
-  /** The component of each narrowed copy that this run made, by the name of the copy. */
-  private readonly narrowedCopies = new Map<string, string>();
-  /** The components of which a body of the surface sends the narrowed copy. */
-  private readonly sentNarrowed = new Set<string>();
+  /** The components of which this run made a narrowed copy. A body of the surface sends each of those copies. */
+  private readonly narrowed = new Set<string>();
 
   /** `modelNames` and `enumNames` hold the models and the enums of the input, before the run adds a copy. */
   constructor(
@@ -326,19 +360,13 @@ class CopyNames {
       `${name} is sent with its public variants only by one operation and read with every variant by another reader,`,
       false,
     );
-    this.narrowedCopies.set(copy, name);
+    this.narrowed.add(name);
     return copy;
-  }
-
-  /** Record that a body of the surface refers to the model `modelName`. A narrowed copy of that name then has a reader. */
-  bodySends(modelName: string): void {
-    const component = this.narrowedCopies.get(modelName);
-    if (component !== undefined) this.sentNarrowed.add(component);
   }
 
   /** The name of the copy of model `name` that loses the omitted fields only. */
   strippedCopyOf(name: string): string {
-    const second = this.sentNarrowed.has(name);
+    const second = this.narrowed.has(name);
     const copy = `${name}${second ? PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX : PUBLIC_CLIENT_COPY_SUFFIX}`;
     this.refuseDocumentName(copy, `${name} is both request and response surface`, second);
     return copy;
@@ -368,8 +396,11 @@ class CopyNames {
  *
  * The narrowed copy keeps the name `<Name>PublicClient` in every run. When
  * `omitFields` also needs a copy of the same component with every variant,
- * that copy takes the other name (`CopyNames.strippedCopyOf`). For that
- * question the narrower reports each body entry that stays (`sends`).
+ * that copy takes the other name (`CopyNames.strippedCopyOf`).
+ *
+ * `narrowBodies` asks the narrower only for a body entry that stays on the
+ * surface. Thus a component that only a dropped media type sends is not
+ * narrowed and gets no copy.
  */
 class UnionNarrower {
   private readonly inPlace = new Map<string, Model>();
@@ -398,24 +429,16 @@ class UnionNarrower {
     return name;
   }
 
-  /** Record that a narrowed body keeps the entry `ref`: a copy that `ref` names has a reader (`CopyNames.bodySends`). */
-  sends(ref: TypeRef): void {
-    const inner = unwrapNullable(ref);
-    if (inner.kind === 'model') this.copyNames.bodySends(inner.name);
-  }
-
-  /** How many variants a narrowed entry keeps: a component's, an inline union's, or one for anything else. */
-  variantCount(ref: TypeRef): number {
-    const inner = unwrapNullable(ref);
-    if (inner.kind === 'union') return inner.variants.length;
-    if (inner.kind === 'model') {
-      const narrowed =
-        [...this.copies.values()].find((m) => m.name === inner.name) ??
-        this.inPlace.get(inner.name) ??
-        this.byName.get(inner.name);
-      if (narrowed?.variants) return narrowed.variants.length;
-    }
-    return 1;
+  /**
+   * Whether a request-body entry of an operation kept through its variants
+   * stays on the surface. A union stays when at least one of its variants
+   * carries the mark. A union left with no variant is dropped, and so is a
+   * union that has none. An entry that is not a union has no variant to
+   * mark, and stays as written.
+   */
+  keepsEntry(ref: TypeRef): boolean {
+    const union = bodyUnionOf(ref, this.byName);
+    return union === undefined || markedVariants(union.variants, this.publicModels).length > 0;
   }
 
   /** The model list with the in-place narrowings applied and each copy after its original. */
@@ -431,47 +454,93 @@ class UnionNarrower {
 }
 
 /**
- * The operation with every request-body entry narrowed to its marked
- * variants, the primary entry still shared by identity. An alternate entry
- * left with no variant is dropped: the public client has no way to send it.
+ * The operation with each media type of its request body narrowed to its
+ * marked variants. One rule decides each entry (`UnionNarrower.keepsEntry`),
+ * and the entry that `requestBody` was read from follows it as each other
+ * entry does:
+ *
+ * - A union keeps the variants that carry the mark.
+ * - A union left with no variant is dropped: the public client has no way
+ *   to send it. The run does not narrow or copy its component, so the
+ *   surface is the surface of the document without that media type.
+ * - An entry that is not a union stays as written.
+ *
  * `requestBodyContentTypes` lists one media type per `requestBodyContents`
- * entry in the same order, so the two are filtered together; the primary
- * entry is never dropped, so `requestBodyContentType` still names it.
- * Each entry that stays is reported to `unions` (`UnionNarrower.sends`): a
- * copy made for a dropped entry has no reader.
+ * entry in the same order, so the two are filtered together.
+ *
+ * `requestBody` stays the entry it was read from while that entry stays,
+ * and the two share one TypeRef. When that entry is dropped, `requestBody`,
+ * `requestBodyEncoding` and `requestBodyContentType` are read from the
+ * entries that stay (`primaryOf`). An operation of which the parser read
+ * no media type as `requestBody` has none after the run either: the run
+ * only removes media types.
  */
 function narrowBodies(op: Operation, unions: UnionNarrower): Operation {
-  if (!op.requestBody) return op;
-  const primary = narrowEntry(op.requestBody, unions);
-  const next: Operation = { ...op, requestBody: primary };
+  const narrow = (ref: TypeRef): TypeRef | undefined => (unions.keepsEntry(ref) ? narrowEntry(ref, unions) : undefined);
+  const primary = op.requestBody && narrow(op.requestBody);
+  const next: Operation = { ...op };
   // The media-type entries may carry the same union. The one `requestBody`
   // was read from must keep sharing its TypeRef, since the walkers tell it
   // apart from an alternate content by identity; an alternate is narrowed
   // by its own marks, whether it is written inline or refers to a component.
   if (op.requestBodyContents) {
-    const narrowed = op.requestBodyContents.map((content) =>
-      content.type === op.requestBody
-        ? { ...content, type: primary }
-        : { ...content, type: narrowEntry(content.type, unions) },
-    );
-    const keptIndexes = narrowed.flatMap((content, i) =>
-      content.type === primary || unions.variantCount(content.type) > 0 ? [i] : [],
-    );
-    next.requestBodyContents = keptIndexes.map((i) => narrowed[i]);
+    const kept = op.requestBodyContents.flatMap((content, index) => {
+      const type = content.type === op.requestBody ? primary : narrow(content.type);
+      return type === undefined ? [] : [{ index, content: { ...content, type } }];
+    });
+    next.requestBodyContents = kept.map(({ content }) => content);
     if (op.requestBodyContentTypes) {
       const types = op.requestBodyContentTypes;
-      next.requestBodyContentTypes = keptIndexes.map((i) => types[i]);
+      next.requestBodyContentTypes = kept.map(({ index }) => types[index]);
     }
   }
-  for (const ref of bodyTypeRefsOf(next)) unions.sends(ref);
+  if (primary !== undefined) return { ...next, requestBody: primary };
+  if (op.requestBody === undefined) return next;
+  // The entry that `requestBody` was read from is dropped.
+  const picked = primaryOf(next.requestBodyContents ?? []);
+  if (picked) return { ...next, ...picked };
+  delete next.requestBody;
+  delete next.requestBodyEncoding;
+  delete next.requestBodyContentType;
   return next;
 }
 
 /**
- * One request-body entry narrowed through its `nullable` layers: a union,
- * inline or a component, keeps exactly the variants whose model carries
- * the mark, so a bare string or an unmarked object is dropped; a non-union
- * entry is left as it was.
+ * The fields that say which media type the body of an operation is read
+ * from, when its media types are `contents`: `requestBody`,
+ * `requestBodyEncoding` and `requestBodyContentType`. The pick is the one
+ * that the parser makes for a document that declares only those media
+ * types (`pickRequestBodyMediaType`), and `requestBody` shares the TypeRef
+ * of the picked entry. The result is `undefined` when the parser reads none
+ * of the media types: the body is then carried in `requestBodyContents`
+ * only, and the operation has none of the three fields.
+ *
+ * The parser reads a JSON entry or a form entry only when it declares a
+ * schema. The IR does not keep that fact: an entry without a schema has the
+ * type `unknown`, and so has an entry whose schema says nothing (`{}`).
+ * This pick reads an entry of type `unknown` as an entry without a schema.
+ */
+function primaryOf(
+  contents: readonly RequestBodyContent[],
+): Required<Pick<Operation, 'requestBody' | 'requestBodyEncoding' | 'requestBodyContentType'>> | undefined {
+  const picked = pickRequestBodyMediaType(
+    contents,
+    (content) => content.contentType,
+    (content) => !(content.type.kind === 'primitive' && content.type.type === 'unknown'),
+  );
+  if (!picked) return undefined;
+  return {
+    requestBody: picked.entry.type,
+    requestBodyEncoding: picked.encoding,
+    requestBodyContentType: picked.essence,
+  };
+}
+
+/**
+ * One request-body entry that stays (`UnionNarrower.keepsEntry`), narrowed
+ * through its `nullable` layers: a union, inline or a component, keeps
+ * exactly the variants whose model carries the mark, so a bare string or
+ * an unmarked object is dropped; a non-union entry is left as it was.
  */
 function narrowEntry(ref: TypeRef, unions: UnionNarrower): TypeRef {
   if (ref.kind === 'nullable') return { ...ref, inner: narrowEntry(ref.inner, unions) };
@@ -656,8 +725,7 @@ function namesReadAsWritten(kept: readonly KeptOperation[], models: Model[]): Se
  * is named `<Name>PublicClientAllVariants` (`CopyNames.strippedCopyOf`).
  * No response uses the narrowed copy, so it loses its fields in place and
  * keeps its name. The two copies refer to one stripped model for each
- * variant that they share. A narrowed copy that no body sends gives its
- * name to the copy made here, and is left out of the result.
+ * variant that they share.
  */
 function stripOmittedFields(
   models: Model[],
@@ -719,14 +787,11 @@ function stripOmittedFields(
       : {}),
   });
 
-  // A copy made here can have the name of a model of `models`: a narrowed
-  // copy that no body sends (`CopyNames`). The copy made here replaces it.
-  // No other model has such a name: `CopyNames` stops the run when a model
-  // of the document has the name of a copy.
-  const copyNamesTaken = new Set(renames.values());
+  // No model of `models` has the name of a copy made here: `CopyNames`
+  // stops the run when a model of the document has it, and gives the
+  // second name when pass 2 made a narrowed copy of the same component.
   const out: Model[] = [];
   for (const model of models) {
-    if (copyNamesTaken.has(model.name)) continue;
     if (!needs.has(model.name)) {
       out.push(model);
       continue;
@@ -764,20 +829,24 @@ function renameMapping(mapping: Record<string, string>, renames: Map<string, str
   return Object.fromEntries(Object.entries(mapping).map(([value, name]) => [value, renames.get(name) ?? name]));
 }
 
-/** The operation with its request references pointed at the copies, the primary media-type entry still shared by identity. */
+/**
+ * The operation with its request references pointed at the copies, in
+ * every media type. The entry that `requestBody` was read from still shares
+ * its TypeRef. An operation of which no media type is read as `requestBody`
+ * carries its body in `requestBodyContents` only, and those entries follow
+ * the copies too.
+ */
 function renameBodyRefs(op: Operation, renames: Map<string, string>): Operation {
-  if (!op.requestBody) return op;
-  const body = renameRef(op.requestBody, renames);
-  const contents = op.requestBodyContents?.map((content) =>
-    content.type === op.requestBody
-      ? { ...content, type: body }
-      : { ...content, type: renameRef(content.type, renames) },
-  );
+  const body = op.requestBody && renameRef(op.requestBody, renames);
+  const contents = op.requestBodyContents?.map((content) => {
+    const type = body !== undefined && content.type === op.requestBody ? body : renameRef(content.type, renames);
+    return type === content.type ? content : { ...content, type };
+  });
   const unchanged =
-    body === op.requestBody &&
-    (contents === undefined || contents.every((c, i) => c.type === op.requestBodyContents![i].type));
+    body === op.requestBody && (contents === undefined || contents.every((c, i) => c === op.requestBodyContents![i]));
   if (unchanged) return op;
-  const next: Operation = { ...op, requestBody: body };
+  const next: Operation = { ...op };
+  if (body !== undefined) next.requestBody = body;
   if (contents) next.requestBodyContents = contents;
   return next;
 }
