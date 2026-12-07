@@ -14,6 +14,7 @@ import { ExtractorError } from '../../errors.js';
 import type { Extractor, ApiSurface, LanguageHints } from '../types.js';
 import type { CompatSnapshot } from '../ir.js';
 import { apiSurfaceToSnapshot } from '../ir.js';
+import { canonicalizePythonType } from '../classify.js';
 import {
   NAMED_TYPE_RE,
   typeExistsInSurface,
@@ -53,20 +54,17 @@ const pythonHints: LanguageHints = {
     return defaultIsNullableOnlyDifference(this, a, b);
   },
 
+  // Two texts that differ are a reorder where the classifier reads them as one
+  // type: the one canonical text of an annotation decides both. So for what
+  // the surface differ asks this hint about, a field and a type alias, it and
+  // `compat-diff` give one answer. That covers the order of a union's members
+  // at any depth (`list[str | int]`), a repeated member, and the spellings the
+  // classifier reads as one (`Optional[str]` and `None | str`). The surface
+  // differ compares a method's signature and a class's property by their
+  // texts, and `isNullableOnlyDifference` above compares the two texts
+  // without `None` as they are written: neither asks the canonical text.
   isUnionReorder(a: string, b: string): boolean {
-    const parseUnion = (t: string) => {
-      const unionMatch = t.match(/^Union\[(.+)\]$/);
-      if (unionMatch)
-        return unionMatch[1]
-          .split(',')
-          .map((s) => s.trim())
-          .sort();
-      return t
-        .split('|')
-        .map((s) => s.trim())
-        .sort();
-    };
-    return a !== b && parseUnion(a).join(',') === parseUnion(b).join(',');
+    return a !== b && canonicalizePythonType(a) === canonicalizePythonType(b);
   },
 
   isGenericTypeParam(type: string): boolean {
