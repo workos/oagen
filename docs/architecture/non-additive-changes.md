@@ -51,7 +51,7 @@ specDerivedNames(oldSpec, hints, resolution, oldOverlay) − specDerivedNames(ne
 specDerivedFieldPaths(oldSpec, hints, oldOverlay) − specDerivedFieldPaths(newSpec, hints, overlay)
 ```
 
-`verify` builds `overlay` from the new spec and `oldOverlay` from the old spec, with the same baseline and the same manifest. For example, the existing SDK names the type of the body `CreateUser` `UserOptions`. A live `UserOptions.locale` is stale when `CreateUser` lost the field `locale`. A live `UserOptions` is stale when the new spec has no `CreateUser`, and no model of the new spec gets the name `UserOptions`. A caller of `detectStaleSymbols` that gives one overlay gets the names of that overlay for the two specs. A model that only the old spec holds has no entry there, so its type is then found stale by the name of the model only.
+`verify` builds `overlay` from the new spec and `oldOverlay` from the old spec, with the same baseline and the same manifest. It reads the manifest one time, before the compat step: a retry of that step writes the manifest again, without the routes that only the old spec declares. For example, the existing SDK names the type of the body `CreateUser` `UserOptions`. A live `UserOptions.locale` is stale when `CreateUser` lost the field `locale`. A live `UserOptions` is stale when the new spec has no `CreateUser`, and no model of the new spec gets the name `UserOptions`. A caller of `detectStaleSymbols` that gives one overlay gets the names of that overlay for the two specs. A model that only the old spec holds has no entry there, so its type is then found stale by the name of the model only.
 
 ### Public-client SDKs
 

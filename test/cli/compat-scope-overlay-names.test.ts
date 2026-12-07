@@ -135,12 +135,15 @@ const emitterOf = (language: string, readsOverlay: boolean): Emitter => {
     },
     generateErrors: () => [],
     generateTests: () => [],
+    // The manifest records the name that the method has in the SDK: the
+    // name of the overlay, or the resolved name.
     buildOperationsMap: (_spec, ctx) =>
       Object.fromEntries(
-        (ctx.resolvedOperations ?? []).map((r) => [
-          `${r.operation.httpMethod.toUpperCase()} ${r.operation.path}`,
-          { sdkMethod: r.methodName, service: r.mountOn },
-        ]),
+        (ctx.resolvedOperations ?? []).map((r) => {
+          const key = `${r.operation.httpMethod.toUpperCase()} ${r.operation.path}`;
+          const sdkMethod = ctx.overlayLookup?.methodByOperation.get(key)?.methodName ?? r.methodName;
+          return [key, { sdkMethod, service: r.mountOn }];
+        }),
       ),
   };
 };
@@ -274,10 +277,18 @@ const inOrder = <T>(entries: Record<string, T>, order: Order): Record<string, T>
  * `POST /users` sends `CreateUser` and returns `User`. `body` gives the
  * fields of `CreateUser`. With `invites`, `POST /invites` sends
  * `CreateInvite`. With `profile`, `User` has a field of the model `Profile`.
+ * With `legacy`, `GET /users/legacy` returns a list of `User`.
  */
 const usersDoc = (
   openapi: string,
-  options: { order?: Order; body?: string[]; bodyName?: string; invites?: boolean; profile?: boolean } = {},
+  options: {
+    order?: Order;
+    body?: string[];
+    bodyName?: string;
+    invites?: boolean;
+    profile?: boolean;
+    legacy?: boolean;
+  } = {},
 ) => {
   const bodyName = options.bodyName ?? 'CreateUser';
   return {
@@ -292,6 +303,9 @@ const usersDoc = (
           responses: ok(ref('User')),
         },
       },
+      ...(options.legacy
+        ? { '/users/legacy': { get: { operationId: 'listLegacy', tags: ['Users'], responses: ok(list('User')) } } }
+        : {}),
       ...(options.invites
         ? {
             '/invites': {
@@ -831,6 +845,49 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(verified.error).toBeUndefined();
           expect(verified.found.filter((line) => line.includes('stale'))).toEqual(['No stale symbols detected.']);
         }
+      });
+
+      it.each([
+        { name: 'with no retry', lose: [] as string[] },
+        { name: 'after a retry that writes the manifest again', lose: ['models/UserOptions.ts'] },
+      ])('reads the manifest of before the compat step for the overlay of the old spec, $name', async ({ lose }) => {
+        // The old document has `GET /users/legacy`. The existing SDK names that
+        // method `fetchLegacy`, and the manifest of the SDK in `--output`
+        // maps the route to it. The new document has no such route.
+        const old = await plainSdk(usersDoc(openapi, { legacy: true }));
+        const baseline = rename(await extract(old.dir), { CreateUser: 'UserOptions' });
+        const { list_legacy: legacy, ...methods } = baseline.classes.Users.methods;
+        baseline.classes.Users.methods = {
+          ...methods,
+          fetchLegacy: legacy.map((m) => ({ ...m, name: 'fetchLegacy' })),
+        };
+        const manifestFile = join(old.dir, '.oagen-manifest.json');
+        const manifest = JSON.parse(readFileSync(manifestFile, 'utf-8')) as {
+          operations: Record<string, { sdkMethod: string }>;
+        };
+        manifest.operations['GET /users/legacy'].sdkMethod = 'fetchLegacy';
+        writeFileSync(manifestFile, JSON.stringify(manifest));
+        // The SDK of the old document, with the names of the existing SDK.
+        const sdk = await generateWith(old, baseline);
+        expect(sdk.sdk.methods.sort()).toEqual(['Users.create_user(UserOptions): User', 'Users.fetchLegacy(): User[]']);
+        const operationsOf = (dir: string) =>
+          (JSON.parse(readFileSync(join(dir, '.oagen-manifest.json'), 'utf-8')) as { operations: object }).operations;
+        expect(operationsOf(sdk.dir)).toMatchObject({ 'GET /users/legacy': { sdkMethod: 'fetchLegacy' } });
+
+        // `verify` with the new document. When the SDK lost a type, the
+        // compat step makes a retry, and the retry writes the manifest
+        // again from the new document: it has no `GET /users/legacy`. The overlay
+        // of the old spec still comes from the manifest of before, so the
+        // method of the route is stale in the two runs.
+        const next = write(`next-${count++}.json`, usersDoc(openapi));
+        const verified = await verifyWith({ ...sdk, spec: next }, { oldSpec: old.spec, lose });
+        expect(verified.error).toBeUndefined();
+        expect(verified.found.some((line) => line.startsWith('Retry 1/3'))).toBe(lose.length > 0);
+        expect(Object.keys(operationsOf(verified.dir)).includes('GET /users/legacy')).toBe(lose.length === 0);
+        expect(verified.found.filter((line) => line.includes('stale'))).toEqual([
+          'Found 1 stale symbol(s):',
+          stale('Method', 'Users.fetchLegacy'),
+        ]);
       });
     });
 

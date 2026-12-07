@@ -37,7 +37,31 @@ export function manifestOverlay(
   lang: string,
   mode: SdkMode,
 ): OverlayLookup {
-  return buildSdkOverlay(baseline, readManifestSync(outputDir), emittedSpec, getExtractor(lang).hints, mode);
+  return manifestOverlays(baseline, outputDir, lang)(emittedSpec, mode);
+}
+
+/**
+ * `manifestOverlay` for more than one spec, with one read of the manifest.
+ * The result builds the overlay of each spec that it gets, from the
+ * manifest that `outputDir` holds at the time of this call.
+ *
+ * `verify` needs two overlays: the overlay of `--spec` before the compat
+ * step, and the overlay of `--old-spec` for the staleness check after it.
+ * A retry of the compat step writes the manifest again, from the new spec.
+ * That manifest has no method for a route that only the old spec declares.
+ * An overlay of the old spec that reads it does not hold the baseline
+ * method of such a route, and the staleness check then does not find that
+ * method stale. Thus `verify` calls this function one time, before the
+ * compat step, and the two overlays read one manifest.
+ */
+export function manifestOverlays(
+  baseline: ApiSurface,
+  outputDir: string,
+  lang: string,
+): (emittedSpec: ApiSpec, mode: SdkMode) => OverlayLookup {
+  const manifest = readManifestSync(outputDir);
+  const hints = getExtractor(lang).hints;
+  return (emittedSpec, mode) => buildSdkOverlay(baseline, manifest, emittedSpec, hints, mode);
 }
 
 /**
