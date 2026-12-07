@@ -322,6 +322,33 @@ function bodyReach(spec: ApiSpec, o: Operation): Model[] {
   return spec.models.filter((m) => seen.has(m.name));
 }
 
+/** Each union that `type` writes inline, at each depth of a wrapper and of a variant. */
+function unionsIn(type: TypeRef | undefined, out: UnionType[] = []): UnionType[] {
+  if (!type) return out;
+  if (type.kind === 'nullable') unionsIn(type.inner, out);
+  else if (type.kind === 'array') unionsIn(type.items, out);
+  else if (type.kind === 'map') unionsIn(type.valueType, out);
+  else if (type.kind === 'union') {
+    out.push(type);
+    for (const v of type.variants) unionsIn(v, out);
+  }
+  return out;
+}
+
+/**
+ * The discriminator property of each union that a request body of `o`
+ * reaches: a union that a body entry writes inline, a union that a field or
+ * a variant of a reached model writes inline, and a reached union component.
+ */
+function bodyDiscriminators(spec: ApiSpec, o: Operation): string[] {
+  const reached = bodyReach(spec, o);
+  const types = [...bodyRefs(o), ...reached.flatMap((m) => [...m.fields.map((f) => f.type), ...(m.variants ?? [])])];
+  return [
+    ...types.flatMap((type) => unionsIn(type)).flatMap((u) => (u.discriminator ? [u.discriminator.property] : [])),
+    ...reached.flatMap((m) => (m.variants && m.discriminator ? [m.discriminator.property] : [])),
+  ];
+}
+
 /**
  * The names of the fields that a value of `type` can have: the fields of a
  * model, and for a union the fields of each of its variants. A union
@@ -1236,6 +1263,118 @@ describe('#g03: the mapping of a union that a field or a body writes inline is a
   });
 });
 
+// The other side (decision 7): a reader as written names a model only in the mapping of a union
+// that it writes inline. That reader reads the model as written, so the model must not lose an
+// omitted field in place.
+describe('#g03: the mapping of a union that a response writes inline is a reference', () => {
+  /** A union of `A` and `B`. Its mapping names `Leaf`, which is no variant. */
+  const mapped = (more: TypeRef[] = []): UnionType =>
+    inline([ref('A'), ref('B'), ...more], { a: 'A', b: 'B', leaf: 'Leaf' });
+  const models = (): Model[] => [
+    model('Holder', ['name', field('leaf', ref('Leaf'))]),
+    model('Leaf', ['kind', SECRET]),
+    model('A', ['kind']),
+    model('B', ['kind']),
+  ];
+  const send = (requestBody: TypeRef, extra: Partial<Operation>): Operation =>
+    op('post', '/holders', { requestBody, ...PUBLIC, ...extra });
+  const COPIED = ['Leaf { kind, secret }', 'LeafPublicClient { kind }'];
+
+  it.each([
+    ['the body has a field of the model', ref('Holder'), mapped(), 'Holder', 'Holder { name, leaf: LeafPublicClient }'],
+    ['the body is the model', ref('Leaf'), mapped(), 'LeafPublicClient', 'Holder { name, leaf: Leaf }'],
+    [
+      'the union has the model as a variant too',
+      ref('Holder'),
+      mapped([ref('Leaf')]),
+      'Holder',
+      'Holder { name, leaf: LeafPublicClient }',
+    ],
+  ])('copies a model that the response names in the mapping: %s', (_name, requestBody, response, body, holder) => {
+    const input = api([svc('Holders', [send(requestBody, { response })])], models());
+    const { spec } = narrow(input, undefined, OMIT);
+    // Before the fix, in the first two rows: `Leaf { kind }` in place, so the response lost the field.
+    expect(spec.models.map(line)).toEqual([holder, ...COPIED, 'A { kind }', 'B { kind }']);
+    expect(find(spec, 'Leaf')).toBe(find(input, 'Leaf'));
+    const kept = opAt(spec, 'POST /holders');
+    expect(show(kept.requestBody)).toBe(body);
+    // The response is the response of the document: its mapping names the model as written.
+    expect(kept.response).toEqual(response);
+    expect(bodyReach(spec, kept).filter((m) => fieldNames(m).includes(SECRET))).toEqual([]);
+  });
+
+  it.each([
+    ['a nullable response', (u: UnionType): Partial<Operation> => ({ response: nullable(u) })],
+    ['the items of an array response', (u: UnionType): Partial<Operation> => ({ response: array(u) })],
+    ['the values of a map response', (u: UnionType): Partial<Operation> => ({ response: mapOf(u) })],
+    ['a variant of a union response', (u: UnionType): Partial<Operation> => ({ response: inline([u, STRING]) })],
+    ['an error', (u: UnionType): Partial<Operation> => ({ errors: [{ statusCode: 400, type: u }] })],
+    [
+      'a query parameter',
+      (u: UnionType): Partial<Operation> => ({ queryParams: [{ name: 'filter', type: u, required: false }] }),
+    ],
+  ])('reads the mapping of each reader as written, at each depth: %s', (_name, reader) => {
+    const input = api([svc('Holders', [send(ref('Holder'), reader(mapped()))])], models());
+    const { spec } = narrow(input, undefined, OMIT);
+    expect(lines(spec, 'Holder', 'Leaf', 'LeafPublicClient')).toEqual([
+      'Holder { name, leaf: LeafPublicClient }',
+      ...COPIED,
+    ]);
+    expect(find(spec, 'Leaf')).toBe(find(input, 'Leaf'));
+  });
+
+  it('reads the mapping of a union in a field or a variant of a model that the response reads', () => {
+    const page = model('Page', [field('item', mapped())]);
+    const result = model('Result', [], { variants: [mapped(), ref('A')], compositionKind: 'oneOf' });
+    for (const read of [page, result]) {
+      const operation = send(ref('Holder'), { response: ref(read.name) });
+      const input = api([svc('Holders', [operation])], [...models(), read]);
+      const { spec } = narrow(input, undefined, OMIT);
+      expect(lines(spec, 'Holder', 'Leaf', 'LeafPublicClient')).toEqual([
+        'Holder { name, leaf: LeafPublicClient }',
+        ...COPIED,
+      ]);
+      // The model that the response reads is the object of the document.
+      expect(find(spec, read.name)).toBe(find(input, read.name));
+    }
+  });
+
+  it('changes the model in place when no reader as written names it, and changes nothing without omitFields', () => {
+    const alone = api([svc('Holders', [send(ref('Holder'), {})])], models());
+    expect(lines(narrow(alone, undefined, OMIT).spec, 'Holder', 'Leaf')).toEqual([
+      'Holder { name, leaf: Leaf }',
+      'Leaf { kind }',
+    ]);
+    const input = api([svc('Holders', [send(ref('Holder'), { response: mapped() })])], models());
+    expect(narrow(input).spec.models).toEqual(input.models);
+  });
+
+  it.each(VERSIONS)('reads the mapping of a response that a document writes, OpenAPI %s', async (openapi) => {
+    const target = (name: string): string => `#/components/schemas/${name}`;
+    const either = {
+      oneOf: [schemaRef('A'), schemaRef('B')],
+      discriminator: { propertyName: 'kind', mapping: { a: target('A'), b: target('B'), leaf: target('Leaf') } },
+    };
+    const schemas = {
+      Holder: object({ name: STR, leaf: schemaRef('Leaf') }),
+      Leaf: object({ kind: STR, [SECRET]: STR }),
+      A: object({ kind: STR }),
+      B: object({ kind: STR }),
+    };
+    const responses = { 200: { description: 'Done', content: { [JSON_TYPE]: { schema: either } } } };
+    const input = await parse(
+      petsDoc({ openapi, schemas, content: { [JSON_TYPE]: schemaRef('Holder') }, operation: { ...MARK, responses } }),
+    );
+    expect(show(opAt(input).response)).toBe('(A | B) by kind [a: A, b: B, leaf: Leaf]');
+    const { spec } = narrow(input, undefined, OMIT);
+    expect(lines(spec, 'Holder', 'Leaf', 'LeafPublicClient')).toEqual([
+      'Holder { name, leaf: LeafPublicClient }',
+      ...COPIED,
+    ]);
+    expect(show(opAt(spec).response)).toBe('(A | B) by kind [a: A, b: B, leaf: Leaf]');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // 4. A discriminator on an omitted field (decision 6)
 // ---------------------------------------------------------------------------
@@ -1378,6 +1517,52 @@ describe.each(VERSIONS)('#g03: a union loses a discriminator on an omitted field
     ]);
   });
 
+  // Decision 8: one rule for each place of a union that a request body reaches.
+  const pets = oneOf('Dog', 'Bird');
+  const holder = (property: Schema): Schemas => ({ Holder: object({ pet: property }) });
+  it.each([
+    ['the body is the union', pets, {}, '(Dog | Bird)', []],
+    [
+      'a field of the body model is the union',
+      schemaRef('Holder'),
+      holder(pets),
+      'Holder',
+      ['Holder { pet: (Dog | Bird) }'],
+    ],
+    ['the body is an array of the union', { type: 'array', items: pets }, {}, '(Dog | Bird)[]', []],
+    ['the body is a union component', schemaRef('AnyPet'), {}, 'AnyPet', ['AnyPet = Dog | Bird']],
+    [
+      'the items of an array field are the union',
+      schemaRef('Holder'),
+      holder({ type: 'array', items: pets }),
+      'Holder',
+      ['Holder { pet: (Dog | Bird)[] }'],
+    ],
+    [
+      'the values of a map field are the union',
+      schemaRef('Holder'),
+      holder({ type: 'object', additionalProperties: pets }),
+      'Holder',
+      ['Holder { pet: map of (Dog | Bird) }'],
+    ],
+  ] as [string, Schema, Schemas, string, string[]][])(
+    'removes it at each place of a union that the body reaches: %s',
+    async (_name, body, more, sent, expected) => {
+      const all = { ...schemas(), ...more };
+      const input = await parse(petsDoc({ openapi, schemas: all, content: { [JSON_TYPE]: body }, operation: MARK }));
+      expect(bodyDiscriminators(input, opAt(input))).toContain('kind');
+      const { spec } = narrow(input, undefined, KIND);
+      // Before the fix: each union but the union of the body root kept `by kind [dog: Dog, bird: Bird]`.
+      expect(bodyDiscriminators(spec, opAt(spec))).toEqual([]);
+      expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: ${sent}`]);
+      const names = expected.map((text) => text.split(' ')[0]);
+      expect(lines(spec, ...names, 'Dog', 'Bird')).toEqual([...expected, 'Dog { name }', 'Bird { name }']);
+      // With another name each union keeps its discriminator.
+      const other = narrow(input, undefined, { omitFields: ['name'] }).spec;
+      expect(bodyDiscriminators(other, opAt(other))).toEqual(bodyDiscriminators(input, opAt(input)));
+    },
+  );
+
   it('keeps a discriminator on a field that is not omitted', async () => {
     const input = await parse(petsDoc({ openapi, schemas: schemas(), content, operation: MARK }));
     const { spec } = narrow(input, undefined, { omitFields: ['name'] });
@@ -1422,6 +1607,39 @@ describe('#g03: a union loses a discriminator on an omitted field, in an IR', ()
       const kept = narrow(input, undefined, options).spec;
       expect(opAt(kept, 'POST /pets/import').requestBody).toBe(opAt(input, 'POST /pets/import').requestBody);
     }
+  });
+
+  it.each([
+    ['the type of the field', (u: TypeRef): TypeRef => u],
+    ['a nullable field', (u: TypeRef): TypeRef => nullable(u)],
+    ['the items of an array field', (u: TypeRef): TypeRef => array(u)],
+    ['the values of a map field', (u: TypeRef): TypeRef => mapOf(u)],
+    ['a variant of the union of the field', (u: TypeRef): TypeRef => inline([u, STRING])],
+    ['the items of an array in the values of a map field', (u: TypeRef): TypeRef => mapOf(array(u))],
+  ])('removes it from a union that a field of a reached model writes inline (decision 8): %s', (_name, wrap) => {
+    // The body is `Outer`. It reaches `Holder` through a field, and `Holder.pet` has the union.
+    const models = (): Model[] => [
+      model('Outer', [field('holder', ref('Holder'))]),
+      model('Holder', [field('pet', wrap(union())), 'id']),
+      ...pets(),
+    ];
+    const input = api([svc('Pets', [importPet(ref('Outer'))])], models());
+    expect(bodyDiscriminators(input, opAt(input, 'POST /pets/import'))).toEqual(['kind']);
+    const { spec } = narrow(input, undefined, KIND);
+    // Before the fix: `Dog { name }` and `Cat { name }`, and the union of the field kept `kind`.
+    expect(find(spec, 'Holder').fields[0].type).toEqual(wrap(bare()));
+    expect(bodyDiscriminators(spec, opAt(spec, 'POST /pets/import'))).toEqual([]);
+    expect(lines(spec, 'Dog', 'Cat')).toEqual(['Dog { name }', 'Cat { name }']);
+    // A response reads `Holder`: the field of the copy loses the discriminator, and `Holder` keeps it.
+    const returned = api([svc('Pets', [importPet(ref('Outer'), { response: ref('Holder') })])], models());
+    const copied = narrow(returned, undefined, KIND).spec;
+    expect(find(copied, 'Holder')).toBe(find(returned, 'Holder'));
+    expect(find(copied, 'HolderPublicClient').fields.map((f) => f.name)).toEqual(['pet', 'id']);
+    expect(bodyDiscriminators(copied, opAt(copied, 'POST /pets/import'))).toEqual([]);
+    // Without the option the model is the object of the document. With another name the union stays.
+    expect(find(narrow(input).spec, 'Holder')).toBe(find(input, 'Holder'));
+    const other = narrow(input, undefined, { omitFields: ['name'] }).spec;
+    expect(find(other, 'Holder').fields[0].type).toEqual(wrap(union()));
   });
 
   it('removes it in each media type, and the entry that requestBody is read from still shares its type', () => {
