@@ -598,6 +598,36 @@ describe('#g21 the check of the split targets', () => {
         expect(kept(spec, 'Codegrant')).toEqual(['Codegrant']);
       });
 
+      it('reads the name of a copy as that copy, when a model of the document differs from it only in case', async () => {
+        // With `client_secret` omitted, the run makes the copy
+        // `CodeGrantPublicClient`. `CodegrantPublicClient` is another model of
+        // the document. The check reads the models of the two specs as one
+        // list, so the name of the copy is the copy. Before, it read the
+        // models of the document first, found the other model by its case,
+        // and stopped a wrapper that the run keeps.
+        const spec = await parse(doc({ schemas: { CodegrantPublicClient: object({ serial: str }) } }), openapi);
+        const surface = toPublicClientSurface(spec, undefined, SECRET_FIELDS).spec;
+        const onMarked = (target: string) => ({ [TOKEN]: split(['create_copy', target]) });
+        const check = (hints: Record<string, OperationHint>) =>
+          errorOf(() => validateSplitTargets(hints, spec, surface));
+
+        expect(surface.models.map((m) => m.name)).toContain('CodeGrantPublicClient');
+        expect(check(onMarked('CodeGrantPublicClient'))).toBe('no error');
+        // The narrow step keeps that wrapper on the copy too.
+        const kept = toPublicClientSurface(spec, onMarked('CodeGrantPublicClient'), SECRET_FIELDS);
+        expect(kept.operationHints?.[TOKEN].split?.map((s) => s.targetVariant)).toEqual(['CodeGrantPublicClient']);
+        // The model of the document is no variant of the body.
+        expect(check(onMarked('CodegrantPublicClient'))).toContain(
+          'unknown targetVariant "CodegrantPublicClient" for the split wrapper "create_copy" of "POST /token".',
+        );
+        // Two models differ from this name only in case: it names none.
+        expect(check(onMarked('CODEGRANTPUBLICCLIENT'))).toContain('unknown targetVariant "CODEGRANTPUBLICCLIENT"');
+        // On the narrowed operation, the name of the copy stops with its own message.
+        expect(check({ [EXCHANGE]: split(['exchange_copy', 'CodeGrantPublicClient']) })).toContain(
+          'names "CodeGrantPublicClient", a variant of the request body in this run only.',
+        );
+      });
+
       it('gives the check, the narrow step and the snippets one model for each name', async () => {
         for (const build of [other, doc()]) {
           const spec = await parse(build, openapi);

@@ -330,6 +330,8 @@ export function toPublicClientSurface(
   // of the result are complete here, so the run reads each variant as the
   // narrowed bodies read it.
   const narrowedModels = new Map(models.map((m) => [m.name, m]));
+  // The names that a `targetVariant` is read against in this pass: the models of `spec` and the copies of this pass.
+  const namesWithCopies = [...new Set([...modelNames, ...narrowedModels.keys()])];
   const groupChanges: GroupChanges = new Map();
   // Each entry of each body kept through its variants, as the surface has it.
   const narrowedEntries: TypeRef[] = [];
@@ -339,7 +341,7 @@ export function toPublicClientSurface(
       if (!view) return op;
       const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
       const hint = nextHints?.[key];
-      if (nextHints && hint) nextHints[key] = renameSplitTargets(hint, view.renames, modelNames);
+      if (nextHints && hint) nextHints[key] = renameSplitTargets(hint, view.renames, namesWithCopies);
       const body = renameBodyRefs(op, (ref) => renameEntryRef(renameRef(ref, view.renames), view.sentAsWritten));
       narrowedEntries.push(...bodyTypeRefsOf(body));
       return narrowBodyReaders(kept.op, body, modelsByName, narrowedModels, view.renames, groupChanges, omit);
@@ -374,11 +376,9 @@ export function toPublicClientSurface(
       renames = stripped.renames;
       if (renames.size > 0) {
         if (nextHints) {
-          nextHints = renameHintTargets(
-            nextHints,
-            renames,
-            beforeStrip.map((m) => m.name),
-          );
+          // The names before the rename, and the names of the copies of this pass.
+          const names = [...new Set([...beforeStrip, ...models].map((m) => m.name))];
+          nextHints = renameHintTargets(nextHints, renames, names);
         }
         services = services.map((s) => ({
           ...s,
@@ -1716,7 +1716,10 @@ export function splitTargetNamesOf(op: Operation, modelsByName: ReadonlyMap<stri
  * from it only in case. Thus a marked variant in another case stays, as in
  * a full run, and the wrapper keeps the name as written. A name that is
  * the name of another model of the spec names that model, and not the
- * variant: an exact name comes before a name in another case.
+ * variant: an exact name comes before a name in another case. The copies
+ * of the run have no name in this pass, so the function reads the models
+ * of the spec only: the check of the wrappers, which has the surface,
+ * stops a wrapper of such an operation that names a copy.
  */
 function narrowHint(
   hint: OperationHint,
@@ -1765,10 +1768,12 @@ function renameHintTargets(
 /**
  * The hint with each `split` wrapper on the copy of its target variant, when
  * `renames` has one. `modelNames` holds the name of each model before the
- * rename. `matchSplitTarget` reads the `targetVariant` against them, so a
- * wrapper that names its variant in another case moves to the copy as the
- * name of the document does. A wrapper whose variant has no copy keeps its
- * `targetVariant` as written.
+ * rename, and the name of each copy that the rename makes. `matchSplitTarget`
+ * reads the `targetVariant` against them. So a wrapper that names its
+ * variant in another case moves to the copy as the name of the document
+ * does, and a wrapper that names a copy keeps that name: the name of a model
+ * comes before a model that differs from it only in case. A wrapper whose
+ * variant has no copy keeps its `targetVariant` as written.
  */
 function renameSplitTargets(
   hint: OperationHint,

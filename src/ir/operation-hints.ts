@@ -584,8 +584,8 @@ function resolveResponseModelName(op: Operation): string | null {
  *    (`collectWrapperArgs`) ask the same function. So a name has one meaning
  *    in a full run and in a public-client run, on an operation with the mark
  *    and on a narrowed operation. The check reads the models of `fullSpec`
- *    first, and those of `emittedSpec` only for a name that names none of
- *    them (a copy).
+ *    and of `emittedSpec` as one list. Thus the name of a copy is that copy,
+ *    and not a model of the document that differs from it only in case.
  * 2. Is that model a variant of a request body of the operation of the hint
  *    (`splitTargetNamesOf`)?
  *    - A variant of the body in `fullSpec` is valid in each run. Thus a hint
@@ -628,8 +628,14 @@ export function validateSplitTargets(
   const keys = new Set(split.map(([key]) => key));
   const written = splitTargetsByKey(fullSpec, keys);
   const emitted = emittedSpec === fullSpec ? undefined : splitTargetsByKey(emittedSpec, keys);
-  const documentModels = fullSpec.models.map((m) => m.name);
-  const runModels = emitted ? emittedSpec.models.map((m) => m.name) : [];
+  // The models that a `targetVariant` is read against: each model of the two
+  // specs, in one list. The surface holds the models of the document and the
+  // copies. With one list, a model with the name comes before a model that
+  // differs from it only in case, in whichever spec it is.
+  const documentModels = new Set(fullSpec.models.map((m) => m.name));
+  const models = emitted
+    ? [...new Set([...documentModels, ...emittedSpec.models.map((m) => m.name)])]
+    : [...documentModels];
   for (const [key, hint] of split) {
     const document = written.get(key);
     if (!document) continue;
@@ -640,13 +646,13 @@ export function validateSplitTargets(
     const narrowed = run !== undefined && !run.publicClient ? run : undefined;
     for (const wrapper of hint.split ?? []) {
       const target = wrapper.targetVariant;
-      const inDocument = matchSplitTarget(target, documentModels);
-      if (inDocument !== undefined && isTarget(document, inDocument)) continue;
-      // A model that only the spec of the emitter has: a copy.
-      const inRun = inDocument === undefined ? matchSplitTarget(target, runModels) : undefined;
-      if (inRun !== undefined && marked && isTarget(marked, inRun)) continue;
+      const model = matchSplitTarget(target, models);
+      // A model that only the spec of the emitter has is a copy.
+      const copy = model !== undefined && !documentModels.has(model) ? model : undefined;
+      if (model !== undefined && copy === undefined && isTarget(document, model)) continue;
+      if (copy !== undefined && marked && isTarget(marked, copy)) continue;
       const of = `the split wrapper "${wrapper.name}" of "${key}"`;
-      if (inRun !== undefined && narrowed && isTarget(narrowed, inRun)) {
+      if (copy !== undefined && narrowed && isTarget(narrowed, copy)) {
         throw configError(
           `operationHints: ${of} names "${target}", a variant of the request body in this run only. ` +
             `This run keeps "${key}" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: ${document.marked.join(', ')}.`,

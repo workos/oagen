@@ -496,6 +496,33 @@ describe('#g21 generate checks the split targets before the emitter runs', () =>
       }
     });
 
+    it('reads the name of a copy as that copy, when a model of the document differs from it only in case', async () => {
+      // The run makes the copy `CodeGrantPublicClient`, and the document has
+      // another model `CodegrantPublicClient`, with other fields.
+      const spec = await parse(doc({ schemas: { CodegrantPublicClient: object({ serial: str }) } }), openapi);
+      const operationHints = {
+        [TOKEN]: {
+          split: [{ name: 'create_copy', targetVariant: 'CodeGrantPublicClient', exposedParams: ['grant_type'] }],
+        },
+      };
+
+      // The wrapper stays on the copy, and the snippets read the fields of the copy.
+      expect(await run(spec, { operationHints, publicClient: true, publicClientOmitFields: SECRET })).toMatchObject({
+        [TOKEN]: ['create_copy -> CodeGrantPublicClient'],
+      });
+      expect(snippets).toEqual({ create_copy: 'grant_type' });
+      // A full run makes no copy. The name is then the model of the document
+      // that differs from it only in case, and that model is no variant.
+      expect(await run(spec, { operationHints })).toBe(
+        unknownTarget(
+          'CodeGrantPublicClient',
+          'create_copy',
+          TOKEN,
+          'The request body of "POST /token" has the variants: PasswordGrant, CodeGrant.',
+        ),
+      );
+    });
+
     it('passes a wrapper for a variant of a union that the parser reads as one object model', async () => {
       // `Pet` is `allOf: [Base, { oneOf: [Cat, Dog] }]` with a discriminator.
       // The IR holds `Pet` as one model, and the two variants in its mapping only.
