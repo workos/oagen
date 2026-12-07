@@ -923,8 +923,19 @@ const UNION_ROWS: ShapeRow[] = [
     schemas: (k) => ({ One: union(k, 'Dog') }),
     shown: 'One (Dog)',
   },
+  // One marked variant beside `null`, written in the media type itself, is a union of that variant
+  // under a wrapper (follow-up G05): these two rows were `not a union` rows, with `Dog | null`.
   {
-    // The same schema written in the media type itself is not a union: see `NOT_A_UNION_ROWS`.
+    name: 'one $ref variant beside a null variant',
+    schema: (k) => union(k, 'Dog', NULL),
+    shown: 'inline (Dog) | null',
+  },
+  {
+    name: 'one $ref variant with nullable: true',
+    schema: (k) => ({ ...union(k, 'Dog'), nullable: true }),
+    shown: 'inline (Dog) | null',
+  },
+  {
     name: 'one $ref variant beside a null variant, as a component',
     schema: () => schemaRef('One'),
     schemas: (k) => ({ One: union(k, 'Dog', NULL) }),
@@ -1042,11 +1053,16 @@ const ALIAS_ROWS: ShapeRow[] = [
 
 /** A body that is not a union: it keeps no operation, and stays as written beside a body that keeps one. */
 const NOT_A_UNION_ROWS: ShapeRow[] = [
-  { name: 'one $ref variant beside a null variant', schema: (k) => union(k, 'Dog', NULL), shown: 'Dog | null' },
+  // Without the mark on the variant, the parser reads the wrapper as the model under a wrapper (follow-up G05).
   {
-    name: 'one $ref variant with nullable: true',
-    schema: (k) => ({ ...union(k, 'Dog'), nullable: true }),
-    shown: 'Dog | null',
+    name: 'one $ref variant without the mark beside a null variant',
+    schema: (k) => union(k, 'Cat', NULL),
+    shown: 'Cat | null',
+  },
+  {
+    name: 'one $ref variant without the mark, with nullable: true',
+    schema: (k) => ({ ...union(k, 'Cat'), nullable: true }),
+    shown: 'Cat | null',
   },
   {
     // The parser reads the `$ref` and not the keyword beside it (#815).
@@ -1447,16 +1463,24 @@ describe.each(VERSIONS)('#f12: the bodies that the parser reads by the keyword, 
       expect(bodies(narrow(beside).spec)).toEqual([`POST /pets: ${besideAt}: Other (Puppy)`]);
     });
 
-    it('reads one inline object beside null as a union for oneOf, and as a nullable model for anyOf', async () => {
-      const schema = (keyword: Keyword) => union(keyword, object({ a: STRING }, MARK), NULL);
+    // Follow-up G05: with the mark, `anyOf` gives the union too. This test was `reads one inline
+    // object beside null as a union for oneOf, and as a nullable model for anyOf`.
+    it('reads one inline object with the mark beside null as a union, for oneOf and for anyOf', async () => {
+      const schema = (keyword: Keyword, extra: Record<string, unknown> = MARK) =>
+        union(keyword, object({ a: STRING }, extra), NULL);
       const withOneOf = await parse(petsDoc({ openapi, content: { [at]: schema('oneOf') } }));
       expect(entryOf(opAt(withOneOf), at)?.kind).toBe('nullable');
       expect(unionOf(entryOf(opAt(withOneOf), at), withOneOf)?.variants).toHaveLength(1);
       expect(allOps(narrow(withOneOf).spec).map(keyOf)).toEqual(['POST /pets']);
       const withAnyOf = await parse(petsDoc({ openapi, content: { [at]: schema('anyOf') } }));
       expect(entryOf(opAt(withAnyOf), at)?.kind).toBe('nullable');
-      expect(unionOf(entryOf(opAt(withAnyOf), at), withAnyOf)).toBeUndefined();
-      expect(narrow(withAnyOf).spec.services).toEqual([]);
+      expect(unionOf(entryOf(opAt(withAnyOf), at), withAnyOf)?.variants).toHaveLength(1);
+      expect(allOps(narrow(withAnyOf).spec).map(keyOf)).toEqual(['POST /pets']);
+      // Without the mark, the parser reads the `anyOf` as before: a nullable model, and no union.
+      const unmarked = await parse(petsDoc({ openapi, content: { [at]: schema('anyOf', {}) } }));
+      expect(entryOf(opAt(unmarked), at)?.kind).toBe('nullable');
+      expect(unionOf(entryOf(opAt(unmarked), at), unmarked)).toBeUndefined();
+      expect(narrow(unmarked).spec.services).toEqual([]);
     });
   });
 });

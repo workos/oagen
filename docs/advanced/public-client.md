@@ -52,9 +52,9 @@ The run reads the marks of a body only when the parser reads that body as a unio
 | a `oneOf` or an `anyOf` of two or more variants                                                          | a union                                                                                                      | the marked variants only                                                |
 | a `oneOf` or an `anyOf` with one variant: `oneOf: [{ $ref: Dog }]`                                       | a union with one variant                                                                                     | stays when that variant carries the mark                                |
 | a `null` variant or `nullable: true`, beside two or more variants                                        | a union under a `nullable` wrapper                                                                           | the marked variants, and `null`: `null` needs no mark                   |
-| one `$ref` variant beside a `null` variant or `nullable: true`, written in the media type itself         | that model under a `nullable` wrapper                                                                        | not a union                                                             |
+| one `$ref` variant beside a `null` variant or `nullable: true`, written in the media type itself         | with the mark: a union with one variant under a `nullable` wrapper. Without the mark: that model, nullable   | with the mark: stays, as `(Dog) \| null`. Without the mark: not a union |
 | the same schema as a component                                                                           | a union with one variant under a `nullable` wrapper                                                          | stays when that variant carries the mark                                |
-| one inline object variant beside a `null` variant                                                        | `oneOf`: a union with one variant under a `nullable` wrapper. `anyOf`: that model under a `nullable` wrapper | `oneOf`: stays when that variant carries the mark. `anyOf`: not a union |
+| one inline object variant beside a `null` variant                                                        | a union with one variant under a `nullable` wrapper. An `anyOf` without the mark: that model under a wrapper | stays when that variant carries the mark                                |
 | an `allOf` with one member that is a union, written in the media type itself                             | that union                                                                                                   | the marked variants only                                                |
 | an `allOf` with a second member beside the union (a base, an object), or one inline union in a component | an object model                                                                                              | not a union                                                             |
 | a component with `properties` beside the keyword                                                         | an object model                                                                                              | not a union                                                             |
@@ -74,6 +74,46 @@ One body with a `discriminator` is not a union: the inline `oneOf` that the pars
 A `type` list of OAS 3.1 follows the same rule. `null` in the list beside a `oneOf` or an `anyOf` gives a `nullable` wrapper. A list of two or more other types (`type: [object, string]`) is a union with one variant for each type. Only the variant of the object type has a model, and that model carries the mark of the schema. Such a body thus stays with the object type only.
 
 The mark must be on the model of the variant. That is the component that a `$ref` variant names, or the inline object schema of the variant. The run does not read a mark beside the `$ref`, on an `allOf` around the `$ref`, or on the union schema itself. A component that extends a marked component with `allOf` does not get the mark. A variant that is a union itself is one variant. With the mark on that union component it stays as written, and the run does not read the marks of its own variants.
+
+### One variant beside `null`
+
+A request body can be one variant or `null`:
+
+```yaml
+/pets:
+  post:
+    operationId: createPet
+    requestBody:
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/Dog" # carries x-public-client: true
+              - type: "null"
+```
+
+`null` is not a variant. The body is a union with one variant, `Dog`, under a `nullable` wrapper, as `oneOf: [{ $ref: Dog }]` is a union with one variant. So the mark on `Dog` keeps `POST /pets`, and the body is `(Dog) | null`. The surface is the surface of the same document without `null`, with the wrapper around the body.
+
+The rule holds for `oneOf` and for `anyOf`, in each media type. The variant can be a `$ref` to a component, a `$ref` that is a pointer deeper into a component (`#/components/schemas/Holder/properties/pet`), an `allOf` of one `$ref`, or an inline object. The `null` can be a `null` variant (`type: "null"`, `enum: [null]`, `const: null`), or `nullable: true` of OAS 3.0. A `type` list with `null` beside the keyword gives the same body.
+
+The parser gives that union only when the model of the variant carries the mark:
+
+| The schema of the body                                           | The body in the IR                  | The body on the public-client surface |
+| ---------------------------------------------------------------- | ----------------------------------- | ------------------------------------- |
+| `oneOf: [{ $ref: Dog }, { type: "null" }]`, `Dog` with the mark  | `oneOf [Dog]`, under a wrapper      | `(Dog) \| null`                       |
+| the same schema, `Dog` without the mark                          | the model `Dog`, under a wrapper    | no operation: the body is not a union |
+| `oneOf: [{ $ref: Dog }]`, `Dog` with the mark                    | `oneOf [Dog]`                       | `(Dog)`                               |
+| `oneOf: [{ $ref: Dog }, { $ref: Cat }, { type: "null" }]`        | `oneOf [Dog, Cat]`, under a wrapper | `(Dog) \| null`                       |
+| `oneOf: [{ $ref: NewPet }, { type: "null" }]`, a union component | the model `NewPet`, under a wrapper | `NewPet (Dog) \| null`                |
+
+The parser reads the mark, not the `--public-client` option. So the body of the first row is that union in a run without the option too. A document with no mark has the IR that it had: the parser reads one variant without the mark beside `null` as the model under a wrapper, as it reads that schema in a field. The parser has one more rule of this kind: a variant with the mark keeps the union of an inline `oneOf` with a `discriminator` (see [An inline `oneOf` with a `discriminator`](#an-inline-oneof-with-a-discriminator)). In the two rules the parser keeps a union only when a variant has the mark. A body can be the two at a time: a `oneOf` with a `discriminator`, one inline object with the mark, and `null`. That body is a union with one variant under a wrapper too.
+
+Four rules do not change:
+
+- A body with no `oneOf` and no `anyOf` is not a union. A `$ref` to a marked model, an `allOf` of one marked model, and a marked object that admits `null` keep no operation. Put `x-public-client: true` on the operation.
+- Without the mark on the variant, the parser types the body as before. For a `$ref` variant, and for an inline object under `anyOf`, that type is the model under a wrapper, which is not a union. It keeps no operation, and it stays as written in an operation that another media type keeps. The same body without `null` is a union with no marked variant, and the run drops that media type. To make the run drop the body with `null` too, write the `null` in a `type` list (`type: [object, "null"]` beside the keyword), or write `type: object` with `nullable: true` in OAS 3.0.
+- A variant that is a pointer deeper into a component, with a `discriminator` keyword beside the union, is typed as before: the model under a wrapper. Write the variant as a `$ref` to a component, or write no `discriminator` beside a union with one variant.
+- One variant that refers to a union component, or to an alias of one, is that component under a wrapper when the component carries no mark. The run keeps the marked variants of the component, as it does for a body that refers to the component. With the mark on the component itself, the body is a union with that component as its one variant, and the component stays as written.
 
 ### An alias of a union component
 

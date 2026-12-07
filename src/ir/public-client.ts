@@ -32,10 +32,13 @@ import { matchSplitTarget } from './split-target.js';
  * no API key may call it. On a request-body `oneOf` or `anyOf` variant it means the
  * operation may be called that way with that variant only; the operation's
  * other variants stay confidential. The parser keeps the key in the node's
- * `extensions`. The parser reads the key in one place: it does not fold a
- * `oneOf` request body into one object when a variant carries the key
- * (`flattenDiscriminatedUnionBody`), so that the variant has a model for
- * the mark. Outside this module, nothing else in oagen reads it.
+ * `extensions`. The parser reads the key for one purpose: a request body
+ * keeps its union when a variant carries the key, so that the variant has
+ * a model for the mark. Thus the parser does not fold a `oneOf` request
+ * body into one object (`flattenDiscriminatedUnionBody`), and it does not
+ * read one variant beside `null` as that variant under a nullable wrapper
+ * (`loneVariantBesideNull`, `keepMarkedPointerVariants`). Outside this
+ * module, nothing else in oagen reads it.
  */
 export const PUBLIC_CLIENT_EXTENSION = 'x-public-client';
 
@@ -138,7 +141,10 @@ export interface PublicClientSurface {
  * inline, or as a `$ref` to a union component, under a `nullable` wrapper
  * or not — and at least one variant model carries it. A `$ref` to an alias
  * of a union component is a `$ref` to that component (`unionComponentOf`):
- * `Alias: { $ref: NewPet }`, for example. An operation that
+ * `Alias: { $ref: NewPet }`, for example. `null` is not a variant: one
+ * marked variant beside `null` (`oneOf: [{ $ref: Dog }, { type: 'null' }]`)
+ * is a union of that variant under a `nullable` wrapper, because the parser
+ * does not collapse such a wrapper. An operation that
  * carries the mark itself keeps its body as written, with every variant, in
  * every media type.
  *
