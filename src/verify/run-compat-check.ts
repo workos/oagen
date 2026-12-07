@@ -9,8 +9,8 @@ import {
 } from '../compat/differ.js';
 import { apiSurfaceToSnapshot } from '../compat/ir.js';
 import type { LanguageId } from '../compat/ir.js';
-import { getDefaultPolicy, mergePolicy } from '../compat/policy.js';
-import type { CompatPolicyHints } from '../compat/policy.js';
+import { applyCompatFailPolicy, getDefaultPolicy, mergePolicy, resolveCompatFailPolicy } from '../compat/policy.js';
+import type { CompatFailPolicy, CompatPolicyHints } from '../compat/policy.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationResolution } from '../ir/operation-hints.js';
 import type { ApiSurface, LanguageHints, OverlayLookup } from '../compat/types.js';
@@ -72,9 +72,11 @@ export interface SdkMode {
  * writes, and no other. The function that the engine prunes with gives them
  * (`reachableSpecOf`).
  *
- * For a public-client run, the result holds the types of the compat scope
- * (`compatScopeSpec`): one function gives the two, so the scope and the
- * overlay hold one set of names. It holds each copy that the narrow step
+ * The result is the spec of the compat scope (`compatScopeSpec`): one
+ * function gives the two, so the scope and the overlay hold one set of
+ * types, for a full SDK and for a public-client SDK.
+ *
+ * For a public-client run, it holds each copy that the narrow step
  * made (`<Name>PublicClient`), a request body without the fields of
  * `publicClientOmitFields`, and no model that only a confidential operation
  * reaches. The full spec is wrong for a copy and for a narrowed body. It has
@@ -89,10 +91,7 @@ export interface SdkMode {
  * The result is `emittedSpec` itself when the run writes each type of it.
  */
 export function overlaySpec(emittedSpec: ApiSpec, mode: SdkMode): ApiSpec {
-  const written = reachableSpecOf(emittedSpec, { publicClient: mode.publicClient === true });
-  const eachType =
-    written.models.length === emittedSpec.models.length && written.enums.length === emittedSpec.enums.length;
-  return eachType ? emittedSpec : written;
+  return compatScopeSpec(emittedSpec, mode);
 }
 
 /**
@@ -187,21 +186,39 @@ export function buildSdkOverlay(
  * each enum of the spec that it reads, so this spec must hold the types of
  * the SDK and no other.
  *
+ * One rule holds for the two kinds of SDK: the result holds the types that
+ * the engine gives the emitter, and no other. The function that the engine
+ * prunes with gives them (`reachableSpecOf`), so the scope and the SDK hold
+ * the same types.
+ *
+ * For a full SDK, `emittedSpec` is the spec that `generate` read. The engine
+ * writes a type when an operation or a webhook reaches it. It also writes
+ * each discriminated model and each model that a discriminator mapping
+ * names, with the types that those models read. Each other component is out
+ * of scope: no run of `generate` can write it, so `verify` does not report
+ * it as removed.
+ *
+ * With `--old-spec`, the staleness check of a full SDK reads the two specs
+ * in the same way. A type is stale when the SDK of the old spec held it and
+ * the SDK of the new spec does not hold it. Thus a type that lost its last
+ * reader is stale, also while the document still holds it.
+ *
  * For a public-client SDK, `emittedSpec` is the surface of
  * `toPublicClientSurface`. That surface leaves each model and each enum of
  * the document in place, and the engine gives the emitter only the ones
- * that a kept operation reaches. The result holds those types only: the
- * function that the engine prunes with gives them (`reachableSpecOf`).
- * Thus a model that only a confidential operation reaches is out of scope.
- * `verify` does not report it as removed, and it is not stale when the two
- * surfaces do not hold it. A model that the surface of `--old-spec` held
- * and the surface of `--spec` does not hold is stale.
+ * that a kept operation reaches. Thus a model that only a confidential
+ * operation reaches is out of scope. `verify` does not report it as
+ * removed, and it is not stale when the two surfaces do not hold it. A
+ * model that the surface of `--old-spec` held and the surface of `--spec`
+ * does not hold is stale.
  *
- * Without `publicClient`, the result is `emittedSpec` itself: each model
- * and each enum of the spec is in scope, as before.
+ * Give the function the spec of the run, and not a result of an earlier
+ * call. In a full run, a second call can remove a type (see
+ * `reachableSpecOf`). The result is `emittedSpec` itself when the run
+ * writes each type of it.
  */
 export function compatScopeSpec(emittedSpec: ApiSpec, mode: { publicClient?: boolean }): ApiSpec {
-  return mode.publicClient ? reachableSpecOf(emittedSpec, { publicClient: true }) : emittedSpec;
+  return reachableSpecOf(emittedSpec, { publicClient: mode.publicClient === true });
 }
 
 /**
@@ -230,8 +247,15 @@ export function compatScopeSpec(emittedSpec: ApiSpec, mode: { publicClient?: boo
  * that holds the methods only adds no such name.
  *
  * Each model and each enum of `spec` is in scope. Thus `spec` must hold the
- * types of the SDK and no other. For a public-client SDK, give the spec
- * that `compatScopeSpec` makes from the surface.
+ * types of the SDK and no other. `verify` gives the spec that
+ * `compatScopeSpec` makes from the spec of the run, for a full SDK and for a
+ * public-client SDK. This function does not prune: a caller that gives the
+ * spec as `generate` read it gets each type of that spec in scope.
+ *
+ * `failPolicy` says which changes fail the check (`applyCompatFailPolicy`):
+ * the result is `passed` when no change is at the fail level without an
+ * approval. Without `failPolicy`, each breaking change fails the check, as
+ * before.
  */
 export async function runCompatCheck(
   baseline: ApiSurface,
@@ -241,6 +265,7 @@ export async function runCompatCheck(
   policyOverrides?: Partial<CompatPolicyHints>,
   resolution?: OperationResolution,
   overlay?: ScopeOverlay,
+  failPolicy: CompatFailPolicy = resolveCompatFailPolicy(),
 ): Promise<CompatCheckResult> {
   const extractor = getExtractor(lang);
   const candidate = await extractor.extract(outputDir);
@@ -278,7 +303,7 @@ export async function runCompatCheck(
     policy,
     scopedToSpec ? { unscopedBaseline: apiSurfaceToSnapshot(baseline) } : undefined,
   );
-  const passed = diff.changes.every((c) => c.severity !== 'breaking');
+  const verdict = applyCompatFailPolicy(diff.changes, failPolicy, lang);
 
-  return { passed, diff, scopedToSpec, scopedSymbolCount };
+  return { passed: verdict.failing.length === 0, ...verdict, diff, scopedToSpec, scopedSymbolCount };
 }

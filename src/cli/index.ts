@@ -155,7 +155,7 @@ program
   .option('--services <list>', 'Comma-separated post-mount service names to generate (default: all)')
   .option(
     '--public-client',
-    'Generate only the operations marked x-public-client: true, without the request fields a public client never sends',
+    'Generate the public-client surface only: each operation that has x-public-client: true on it or on a variant of its union request body, without the request fields a public client never sends',
   )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
@@ -271,7 +271,7 @@ program
   .option('--format <format>', 'Output format: table or json', 'table')
   .option(
     '--public-client',
-    'Resolve only the operations marked x-public-client: true, as generate --public-client would',
+    'Resolve the public-client surface only: the operations that generate --public-client keeps',
   )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
