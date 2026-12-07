@@ -261,7 +261,7 @@ oagen compat-diff \
 | `--fail-on <level>`  | No       | `breaking` | Fail threshold: `none`, `breaking`, or `soft-risk` |
 | `--explain`          | No       | `false`    | Include provenance explanations in terminal output |
 
-**Exit codes:** 0 = no changes exceed threshold, 1 = changes exceed threshold.
+**Exit codes:** 0 = no changes exceed threshold, 1 = changes exceed threshold. A `--fail-on` level that is not one of the three stops the command with exit code 1.
 
 ## `oagen compat-summary`
 
@@ -324,7 +324,7 @@ oagen verify --lang node --output ./sdk --spec openapi.yml \
 | `--diagnostics`         | No       | `false`                         | Output `verify-diagnostics.json` with structured violation breakdown                                                                                                                                                                                                           |
 | `--max-retries <n>`     | No       | `3`                             | Max retry iterations for self-correcting overlay loop (set to 0 for single-pass)                                                                                                                                                                                               |
 | `--compat-report <path>` | No      |                                 | Write the classified compat report as JSON to this path. The flag overrides `compat.reportPath` of the config. See [Verify Compat](core/verify-compat.md#report-outputs).                                                                                                      |
-| `--compat-fail-on <level>` | No    | `breaking`                      | Fail threshold for the compat changes that are not approved: `none`, `breaking` or `soft-risk`. The flag overrides `compat.failOn` of the config. See [Failure Thresholds](core/verify-compat.md#failure-thresholds).                                                          |
+| `--compat-fail-on <level>` | No    | `breaking`                      | Fail threshold of the compat step: `none`, `breaking` or `soft-risk`. A change at the threshold that `compat.allow` does not approve gives exit code 1. The flag overrides `compat.failOn` of the config. See [Failure Thresholds](core/verify-compat.md#failure-thresholds).  |
 | `--compat-baseline <path>` | No    |                                 | Path to the baseline compatibility snapshot. The key of the config is `compat.baselinePath`.                                                                                                                                                                                   |
 | `--compat-explain`      | No       | `false`                         | Print the summary of the classified compat changes with the provenance of each change. The key of the config is `compat.explain`. See [Verify Compat](core/verify-compat.md#report-outputs).                                                                                   |
 | `--public-client`       | No       | off                             | Verify an SDK that `generate --public-client` wrote: the checks read the public-client surface, and the retry regenerates it. See [`--public-client`](./advanced/public-client.md).                                                                                            |
@@ -361,6 +361,8 @@ A write that stops comes after other writes, and the retry does not undo those. 
 | 0    | Clean — all checks passed                                               |                             |
 | 1    | Findings — CRITICAL smoke mismatches, compat violations, or missing ops | `smoke-diff-findings.json`  |
 | 2    | Compile error — SDK failed type check                                   | `smoke-compile-errors.json` |
+
+The compat step gives exit code 1 when a change fails the run by the fail policy of the config. A change fails the run when its severity is at the threshold and `compat.allow` does not approve it. The threshold comes from `--compat-fail-on`, then from `compat.failOn`, and it is `breaking` without the two. With the threshold `none`, no compat change fails the run, and `verify` makes no retry. A failure of the smoke step keeps its exit code. See [Failure Thresholds](core/verify-compat.md#failure-thresholds).
 
 ### One SDK type for one model
 

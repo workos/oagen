@@ -9,8 +9,8 @@ import {
 } from '../compat/differ.js';
 import { apiSurfaceToSnapshot } from '../compat/ir.js';
 import type { LanguageId } from '../compat/ir.js';
-import { getDefaultPolicy, mergePolicy } from '../compat/policy.js';
-import type { CompatPolicyHints } from '../compat/policy.js';
+import { applyCompatFailPolicy, getDefaultPolicy, mergePolicy, resolveCompatFailPolicy } from '../compat/policy.js';
+import type { CompatFailPolicy, CompatPolicyHints } from '../compat/policy.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationResolution } from '../ir/operation-hints.js';
 import type { ApiSurface, LanguageHints, OverlayLookup } from '../compat/types.js';
@@ -171,6 +171,11 @@ export function compatScopeSpec(emittedSpec: ApiSpec, mode: { publicClient?: boo
  * Each model and each enum of `spec` is in scope. Thus `spec` must hold the
  * types of the SDK and no other. For a public-client SDK, give the spec
  * that `compatScopeSpec` makes from the surface.
+ *
+ * `failPolicy` says which changes fail the check (`applyCompatFailPolicy`):
+ * the result is `passed` when no change is at the fail level without an
+ * approval. Without `failPolicy`, each breaking change fails the check, as
+ * before.
  */
 export async function runCompatCheck(
   baseline: ApiSurface,
@@ -180,6 +185,7 @@ export async function runCompatCheck(
   policyOverrides?: Partial<CompatPolicyHints>,
   resolution?: OperationResolution,
   overlay?: Pick<OverlayLookup, 'methodByOperation'>,
+  failPolicy: CompatFailPolicy = resolveCompatFailPolicy(),
 ): Promise<CompatCheckResult> {
   const extractor = getExtractor(lang);
   const candidate = await extractor.extract(outputDir);
@@ -217,7 +223,7 @@ export async function runCompatCheck(
     policy,
     scopedToSpec ? { unscopedBaseline: apiSurfaceToSnapshot(baseline) } : undefined,
   );
-  const passed = diff.changes.every((c) => c.severity !== 'breaking');
+  const verdict = applyCompatFailPolicy(diff.changes, failPolicy, lang);
 
-  return { passed, diff, scopedToSpec, scopedSymbolCount };
+  return { passed: verdict.failing.length === 0, ...verdict, diff, scopedToSpec, scopedSymbolCount };
 }
