@@ -198,6 +198,9 @@ function show(type: TypeRef | undefined, models: Model[]): string {
   return type.kind;
 }
 
+/** The TypeRef of a `$ref` to component `name`. */
+const modelRef = (name: string): TypeRef => ({ kind: 'model', name });
+
 const allOps = (spec: ApiSpec): Operation[] => spec.services.flatMap((s) => s.operations);
 const keyOf = (o: Operation): string => `${o.httpMethod.toUpperCase()} ${o.path}`;
 const opAt = (spec: ApiSpec, key = 'POST /pets'): Operation => {
@@ -920,8 +923,19 @@ const UNION_ROWS: ShapeRow[] = [
     schemas: (k) => ({ One: union(k, 'Dog') }),
     shown: 'One (Dog)',
   },
+  // One marked variant beside `null`, written in the media type itself, is a union of that variant
+  // under a wrapper (follow-up G05): these two rows were `not a union` rows, with `Dog | null`.
   {
-    // The same schema written in the media type itself is not a union: see `NOT_A_UNION_ROWS`.
+    name: 'one $ref variant beside a null variant',
+    schema: (k) => union(k, 'Dog', NULL),
+    shown: 'inline (Dog) | null',
+  },
+  {
+    name: 'one $ref variant with nullable: true',
+    schema: (k) => ({ ...union(k, 'Dog'), nullable: true }),
+    shown: 'inline (Dog) | null',
+  },
+  {
     name: 'one $ref variant beside a null variant, as a component',
     schema: () => schemaRef('One'),
     schemas: (k) => ({ One: union(k, 'Dog', NULL) }),
@@ -1017,13 +1031,38 @@ const UNION_ROWS: ShapeRow[] = [
   },
 ];
 
+/**
+ * An alias of a union component. The parser gives the alias a model of its own, with the
+ * component as its base. The run reads the body as the union (follow-up G04): these two rows
+ * were `not a union` rows.
+ */
+const ALIAS_ROWS: ShapeRow[] = [
+  {
+    name: 'a component that is a $ref to a union component',
+    schema: () => schemaRef('Alias'),
+    schemas: (k) => ({ Alias: schemaRef('U'), U: union(k, 'Dog', 'Cat') }),
+    shown: 'Alias',
+  },
+  {
+    name: 'a component that is an allOf of one union component',
+    schema: () => schemaRef('Alias'),
+    schemas: (k) => ({ Alias: { allOf: [schemaRef('U')] }, U: union(k, 'Dog', 'Cat') }),
+    shown: 'Alias',
+  },
+];
+
 /** A body that is not a union: it keeps no operation, and stays as written beside a body that keeps one. */
 const NOT_A_UNION_ROWS: ShapeRow[] = [
-  { name: 'one $ref variant beside a null variant', schema: (k) => union(k, 'Dog', NULL), shown: 'Dog | null' },
+  // Without the mark on the variant, the parser reads the wrapper as the model under a wrapper (follow-up G05).
   {
-    name: 'one $ref variant with nullable: true',
-    schema: (k) => ({ ...union(k, 'Dog'), nullable: true }),
-    shown: 'Dog | null',
+    name: 'one $ref variant without the mark beside a null variant',
+    schema: (k) => union(k, 'Cat', NULL),
+    shown: 'Cat | null',
+  },
+  {
+    name: 'one $ref variant without the mark, with nullable: true',
+    schema: (k) => ({ ...union(k, 'Cat'), nullable: true }),
+    shown: 'Cat | null',
   },
   {
     // The parser reads the `$ref` and not the keyword beside it (#815).
@@ -1096,18 +1135,6 @@ const NOT_A_UNION_ROWS: ShapeRow[] = [
       Tabby: { allOf: [schemaRef('Animal'), object({ purr: { type: 'boolean' } })] },
     }),
     shown: 'Animal',
-  },
-  {
-    name: 'a component that is a $ref to a union component',
-    schema: () => schemaRef('Alias'),
-    schemas: (k) => ({ Alias: schemaRef('U'), U: union(k, 'Dog', 'Cat') }),
-    shown: 'Alias',
-  },
-  {
-    name: 'a component that is an allOf of one union component',
-    schema: () => schemaRef('Alias'),
-    schemas: (k) => ({ Alias: { allOf: [schemaRef('U')] }, U: union(k, 'Dog', 'Cat') }),
-    shown: 'Alias',
   },
   {
     name: 'an array of a union component',
@@ -1211,6 +1238,29 @@ describe.each(VERSIONS)('#f12: the bodies that the parser reads as a union, Open
         expect(show(entryOf(opAt(spec), besideAt), spec.models)).toBe('Other (Puppy)');
         if (row.shown) expect(show(entryOf(opAt(spec), at), spec.models)).toBe(row.shown);
         expect(lessOther(spec)).toEqual(lessOther(input));
+      });
+
+      it.each(ALIAS_ROWS)('a union: $name', async (row) => {
+        // The marked variant of `U` keeps the operation, alone and beside a body with another component.
+        for (const beside of [undefined, schemaRef('Other')]) {
+          const input = await parse(docOf(row, k, beside));
+          // The body names the alias, which has no variants of its own.
+          expect(unionOf(entryOf(opAt(input), at), input)).toBeUndefined();
+          const { spec } = narrow(input);
+          expect(entryOf(opAt(spec), at)).toEqual(entryOf(opAt(input), at));
+          expect(show(entryOf(opAt(spec), at), spec.models)).toBe(row.shown);
+          if (beside) expect(show(entryOf(opAt(spec), besideAt), spec.models)).toBe('Other (Puppy)');
+          // The component and its alias lose the unmarked variant. No other model changes.
+          expect(show(modelRef('U'), spec.models)).toBe('U (Dog)');
+          expect(find(spec, 'Alias')).toEqual({
+            ...find(input, 'Alias'),
+            discriminator: { property: 'kind', mapping: { dog: 'Dog' } },
+          });
+          const narrowed = new Set(beside ? ['Alias', 'U', 'Other'] : ['Alias', 'U']);
+          expect(spec.models.filter((m) => !narrowed.has(m.name))).toEqual(
+            input.models.filter((m) => !narrowed.has(m.name)),
+          );
+        }
       });
 
       it.each(UNMARKED_UNION_ROWS)('a union with no marked variant: $name', async (row) => {
@@ -1421,16 +1471,24 @@ describe.each(VERSIONS)('#f12: the bodies that the parser reads by the keyword, 
       expect(bodies(narrow(beside).spec)).toEqual([`POST /pets: ${besideAt}: Other (Puppy)`]);
     });
 
-    it('reads one inline object beside null as a union for oneOf, and as a nullable model for anyOf', async () => {
-      const schema = (keyword: Keyword) => union(keyword, object({ a: STRING }, MARK), NULL);
+    // Follow-up G05: with the mark, `anyOf` gives the union too. This test was `reads one inline
+    // object beside null as a union for oneOf, and as a nullable model for anyOf`.
+    it('reads one inline object with the mark beside null as a union, for oneOf and for anyOf', async () => {
+      const schema = (keyword: Keyword, extra: Record<string, unknown> = MARK) =>
+        union(keyword, object({ a: STRING }, extra), NULL);
       const withOneOf = await parse(petsDoc({ openapi, content: { [at]: schema('oneOf') } }));
       expect(entryOf(opAt(withOneOf), at)?.kind).toBe('nullable');
       expect(unionOf(entryOf(opAt(withOneOf), at), withOneOf)?.variants).toHaveLength(1);
       expect(allOps(narrow(withOneOf).spec).map(keyOf)).toEqual(['POST /pets']);
       const withAnyOf = await parse(petsDoc({ openapi, content: { [at]: schema('anyOf') } }));
       expect(entryOf(opAt(withAnyOf), at)?.kind).toBe('nullable');
-      expect(unionOf(entryOf(opAt(withAnyOf), at), withAnyOf)).toBeUndefined();
-      expect(narrow(withAnyOf).spec.services).toEqual([]);
+      expect(unionOf(entryOf(opAt(withAnyOf), at), withAnyOf)?.variants).toHaveLength(1);
+      expect(allOps(narrow(withAnyOf).spec).map(keyOf)).toEqual(['POST /pets']);
+      // Without the mark, the parser reads the `anyOf` as before: a nullable model, and no union.
+      const unmarked = await parse(petsDoc({ openapi, content: { [at]: schema('anyOf', {}) } }));
+      expect(entryOf(opAt(unmarked), at)?.kind).toBe('nullable');
+      expect(unionOf(entryOf(opAt(unmarked), at), unmarked)).toBeUndefined();
+      expect(narrow(unmarked).spec.services).toEqual([]);
     });
   });
 });

@@ -10,6 +10,79 @@ import {
 } from './spec-filter.js';
 
 /**
+ * The new document as a whole, for a check whose `newSpec` holds only the
+ * part of the document that a run writes. With it, the message of a stale
+ * symbol says why the symbol is stale:
+ *
+ * - The document does not have the symbol: `is no longer defined in the
+ *   OpenAPI spec`.
+ * - The document has the symbol, and `newSpec` does not: the symbol left the
+ *   SDK, and it did not leave the spec. The message says so, with the cause
+ *   (see `publicClient`).
+ */
+export interface StalenessDocument {
+  /** The new spec as `generate` reads it without `--public-client`. */
+  spec: ApiSpec;
+  /**
+   * The settings that resolve the operations of `spec`: the `operationHints`
+   * of the config, and not the hints that a surface narrowed.
+   */
+  resolution?: OperationResolution;
+  /**
+   * `newSpec` comes from the public-client surface of `spec`. A symbol that
+   * `spec` has and `newSpec` does not have is then not on that surface: a
+   * class, a method, a type or a field.
+   *
+   * Without it, `newSpec` holds each operation of `spec`, and only a model
+   * or an enum can be absent: a type that no operation reads. The check then
+   * asks `spec` for its models, their fields and its enums only.
+   */
+  publicClient?: boolean;
+}
+
+/** Why a stale symbol is not in the new spec. */
+interface StaleCause {
+  /** The `candidate` of the violation. */
+  candidate: string;
+  /** The text of the message after the symbol. */
+  state: string;
+}
+
+const LEFT_THE_SPEC: StaleCause = {
+  candidate: '(removed from spec)',
+  state: 'is no longer defined in the OpenAPI spec',
+};
+const LEFT_THE_PUBLIC_CLIENT_SURFACE: StaleCause = {
+  candidate: '(not on the public-client surface)',
+  state: 'is in the OpenAPI spec, but it is not on the public-client surface',
+};
+const LOST_ITS_READERS: StaleCause = {
+  candidate: '(no operation reads it)',
+  state: 'is in the OpenAPI spec, but no operation reads it',
+};
+
+/**
+ * The symbols that a document has, as the three sets that the check reads
+ * from a spec, and the cause for a symbol that is in one of them.
+ */
+function documentSymbols(
+  document: StalenessDocument,
+  hints: LanguageHints,
+  overlay: Pick<OverlayLookup, 'methodByOperation'> | undefined,
+) {
+  // A run without `publicClient` keeps each operation of the document. The
+  // service classes and the methods of the document are thus in `newSpec`,
+  // and the document is asked for its types only.
+  const spec = document.publicClient ? document.spec : { ...document.spec, services: [] };
+  return {
+    names: specDerivedNames(spec, hints, document.resolution),
+    fieldPaths: specDerivedFieldPaths(spec, hints),
+    members: memberKeysByClass(specDerivedMethodPaths(spec, document.resolution, overlay)),
+    cause: document.publicClient ? LEFT_THE_PUBLIC_CLIENT_SURFACE : LOST_ITS_READERS,
+  };
+}
+
+/**
  * Detect symbols that exist in the live SDK surface but are no longer defined
  * in the current OpenAPI spec. These are "stale" — they compile and run but
  * represent dead code from a previous spec version.
@@ -33,6 +106,15 @@ import {
  * (`.oagen-manifest.json`: `GET /pets` → `Animals.fetchAll`) is keyed under
  * that name too, so it is stale once the new spec drops the route (see
  * `specDerivedMethodPaths`).
+ *
+ * `newSpec` can hold less than the new document: the types that a
+ * public-client SDK holds (`compatScopeSpec`). A symbol is then stale when
+ * the SDK lost it, and the document can still have it. Give the document as
+ * `document`, and each message says which of the two cases it is (see
+ * `StalenessDocument`). Without `document`, each message says that the
+ * symbol is no longer defined in the spec, as before. `document` changes the
+ * `message` and the `candidate` of a violation only, and not the list of the
+ * stale symbols.
  */
 export function detectStaleSymbols(
   liveSurface: ApiSurface,
@@ -41,8 +123,23 @@ export function detectStaleSymbols(
   hints: LanguageHints,
   resolution?: OperationResolution,
   overlay?: Pick<OverlayLookup, 'methodByOperation'>,
+  document?: StalenessDocument,
 ): Violation[] {
   const violations: Violation[] = [];
+  const inDocument = document ? documentSymbols(document, hints, overlay) : undefined;
+  // One function writes each violation, so each kind of symbol gets its
+  // cause in the same way.
+  const report = (symbolPath: string, baseline: string, subject: string, stillInDocument: boolean): void => {
+    const cause = stillInDocument && inDocument ? inDocument.cause : LEFT_THE_SPEC;
+    violations.push({
+      category: 'staleness',
+      severity: 'warning',
+      symbolPath,
+      baseline,
+      candidate: cause.candidate,
+      message: `${subject} ${cause.state}`,
+    });
+  };
 
   // Step 1-3: Name-set difference for top-level symbols
   const oldNames = specDerivedNames(oldSpec, hints, resolution);
@@ -54,46 +151,11 @@ export function detectStaleSymbols(
   }
 
   for (const name of removedNames) {
-    if (liveSurface.classes[name]) {
-      violations.push({
-        category: 'staleness',
-        severity: 'warning',
-        symbolPath: name,
-        baseline: name,
-        candidate: '(removed from spec)',
-        message: `Class "${name}" is no longer defined in the OpenAPI spec`,
-      });
-    }
-    if (liveSurface.interfaces[name]) {
-      violations.push({
-        category: 'staleness',
-        severity: 'warning',
-        symbolPath: name,
-        baseline: name,
-        candidate: '(removed from spec)',
-        message: `Interface "${name}" is no longer defined in the OpenAPI spec`,
-      });
-    }
-    if (liveSurface.typeAliases[name]) {
-      violations.push({
-        category: 'staleness',
-        severity: 'warning',
-        symbolPath: name,
-        baseline: name,
-        candidate: '(removed from spec)',
-        message: `Type alias "${name}" is no longer defined in the OpenAPI spec`,
-      });
-    }
-    if (liveSurface.enums[name]) {
-      violations.push({
-        category: 'staleness',
-        severity: 'warning',
-        symbolPath: name,
-        baseline: name,
-        candidate: '(removed from spec)',
-        message: `Enum "${name}" is no longer defined in the OpenAPI spec`,
-      });
-    }
+    const stillInDocument = inDocument?.names.has(name) ?? false;
+    if (liveSurface.classes[name]) report(name, name, `Class "${name}"`, stillInDocument);
+    if (liveSurface.interfaces[name]) report(name, name, `Interface "${name}"`, stillInDocument);
+    if (liveSurface.typeAliases[name]) report(name, name, `Type alias "${name}"`, stillInDocument);
+    if (liveSurface.enums[name]) report(name, name, `Enum "${name}"`, stillInDocument);
   }
 
   // Step 4-6: Field-level staleness for models that still exist in new spec
@@ -110,14 +172,7 @@ export function detectStaleSymbols(
 
     const iface = liveSurface.interfaces[modelName];
     if (iface?.fields[fieldName]) {
-      violations.push({
-        category: 'staleness',
-        severity: 'warning',
-        symbolPath: fieldPath,
-        baseline: fieldName,
-        candidate: '(removed from spec)',
-        message: `Field "${fieldPath}" is no longer defined in the OpenAPI spec`,
-      });
+      report(fieldPath, fieldName, `Field "${fieldPath}"`, inDocument?.fieldPaths.has(fieldPath) ?? false);
     }
   }
 
@@ -140,14 +195,12 @@ export function detectStaleSymbols(
     for (const methodName of Object.keys(cls.methods)) {
       const key = normalizeMemberName(methodName);
       if (!members.has(key) || surviving?.has(key)) continue;
-      violations.push({
-        category: 'staleness',
-        severity: 'warning',
-        symbolPath: `${className}.${methodName}`,
-        baseline: methodName,
-        candidate: '(removed from spec)',
-        message: `Method "${className}.${methodName}" is no longer defined in the OpenAPI spec`,
-      });
+      report(
+        `${className}.${methodName}`,
+        methodName,
+        `Method "${className}.${methodName}"`,
+        inDocument?.members.get(className)?.has(key) ?? false,
+      );
     }
   }
 

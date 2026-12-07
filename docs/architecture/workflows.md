@@ -45,7 +45,8 @@ language-appropriate.
 2. Diff generated output against baseline `<output>/sdk-{language}-surface.json` (hints from extractor)
 3. If violations found, `patchOverlay()` adjusts the overlay
 4. Regenerate with the patched overlay, with the config settings `generate` reads
-   (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `emitterOptions`,
+   (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `fieldHints`,
+   `emitterOptions`, `publicClientOmitFields` in a `--public-client` run,
    and the IR `docUrl` expanded), so the retry rewrites the SDK `generate` wrote
    rather than another one
 5. Repeat
@@ -68,6 +69,11 @@ writes. The staleness check reads the same resolution and overlay.
   stops early (the remaining violations can't be fixed by overlay patching)
 - Only `public-api` and `export-structure` violations are patchable; `signature`
   and `behavioral` violations require emitter code changes
+- The fail policy of the run says which changes are violations: the threshold
+  (`--compat-fail-on`, then `compat.failOn`, then `breaking`) and the approvals of
+  `compat.allow`. The loop starts only when a change fails the run, and it gives no
+  patch to an approved change. See
+  [Failure Thresholds](../core/verify-compat.md#failure-thresholds)
 
 **Guard rails:** The retry loop only activates when BOTH `--api-surface` AND
 `--spec` are provided (the spec is needed to regenerate). Without both,
