@@ -203,7 +203,7 @@ Three more limits come from the IR:
 
 - A component can compose two unions. The run reads one of them: the union component among the bases, or else the union of the mapping. The properties of the variants of the other union stay as fields, and the marks of those variants do not count.
 - A model without a mapping has the properties of the variants as fields. The IR does not tell such a field from a property that the component declares itself. So a property of the component with the name of a property of a variant that left leaves too. A query parameter of that name, which the body owned, then goes back to the URL.
-- A variant can extend its own union: `Dog: { allOf: [{ $ref: Pet }, …] }` under `Pet` with `mapping: { dog: Dog, cat: Cat }`. The mapping names `Dog`, so `Dog` is one variant. A body that refers to `Dog` is not the union, and the mark on `Cat` does not keep its operation.
+- A variant can extend its own union: `Dog: { allOf: [{ $ref: Pet }, …] }` under `Pet` with `mapping: { dog: Dog, cat: Cat }`. The mapping names `Dog`, so `Dog` is one variant. A body that refers to `Dog` is not the union, and the mark on `Cat` does not keep its operation. Without a mapping, the IR does not tell such a variant from an alias of the union, and the run reads the body as the union.
 
 ### A body with more than one media type
 

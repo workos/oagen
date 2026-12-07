@@ -900,6 +900,23 @@ describe.each(VERSIONS)('#g33: a variant that extends its own union is one varia
     });
   });
 
+  it('without a mapping, the IR does not tell such a variant from an alias: the body is read as the union (#837)', async () => {
+    // `Pet` has no discriminator. The parser gives `Hound` and `Tabby` the properties of each variant, as it
+    // gives an alias of `Pet`. So the run reads the body `Hound` as `Pet`, as #837 does for an alias that its
+    // union names. This is a limit of the pull request.
+    const schemas = {
+      Pet: oneOf('Hound', 'Tabby'),
+      Hound: { allOf: [schemaRef('Pet'), object({ bark: STRING })] },
+      Tabby: { allOf: [schemaRef('Pet'), object({ purr: STRING })], ...MARK },
+    };
+    const input = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Hound') }, schemas }));
+    expect(modelLine(find(input, 'Hound'))).toBe('Hound {purr, bark} bases (Pet)');
+    expect(modelLine(find(input, 'Tabby'))).toBe('Tabby* {purr, bark} bases (Pet)');
+    const { spec } = narrow(input);
+    expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: Hound`]);
+    expect(modelLine(find(spec, 'Pet'))).toBe('Pet {} variants (Tabby)');
+  });
+
   it('a model whose own mapping names the model itself is not a union', async () => {
     // The variants only pin the property. The parser removes the base of `Hound`, and `Hound` keeps the mapping.
     const pin = (value: string, extra: Doc = {}) => ({
