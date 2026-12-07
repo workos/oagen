@@ -1,4 +1,5 @@
 import type { Field, Model, TypeRef } from './types.js';
+import { unionComponentOf } from './union-component.js';
 
 /**
  * Which field of a request body a name refers to. A group of
@@ -30,6 +31,11 @@ export interface DeclaredField {
  *   and not the field of the variant model.
  * - A union component that has no field of that name itself is read by its
  *   variants. That is each union component whose variants are `$ref`s.
+ * - An alias of a union component that has no field of that name itself is
+ *   read by the variants of that component (`unionComponentOf`). For
+ *   example, the body is `Alias: { $ref: NewPet }`, and `NewPet` is
+ *   `oneOf: [Dog, Cat]` with a discriminator mapping. The parser gives such
+ *   an alias no field, so `breed` is the field of `Dog`.
  * - A body that is an inline union is read by its variants: a `oneOf`, an
  *   `anyOf`, a `type` list. No model has the fields of the body then.
  * - When two or more variants of a union declare the field, the result is
@@ -39,7 +45,8 @@ export interface DeclaredField {
  * - Each other body has no field: an array, a map, a primitive, an enum.
  *   An operation without `requestBody` has none.
  *
- * A model on `path` is not read again, so a union that names itself ends.
+ * A model on `path` is not read again, so a union that names itself ends,
+ * with or without an alias on the way.
  *
  * Example: the body is `oneOf: [Dog, Cat]`, and the two models declare
  * `size`. The result for `size` is the field of `Cat`, with the owner
@@ -65,5 +72,8 @@ export function declaredBodyField(
   if (!model) return undefined;
   const field = model.fields.find((f) => f.name === name);
   if (field) return { owner: model.name, field };
-  return model.variants ? lastOf(model.variants, new Set([...path, model.name])) : undefined;
+  const component = unionComponentOf(model.name, models);
+  if (!component || path.has(component.union.name)) return undefined;
+  const names = [...component.aliases.map((alias) => alias.name), component.union.name];
+  return lastOf(component.variants, new Set([...path, ...names]));
 }

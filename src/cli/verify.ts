@@ -7,17 +7,16 @@ import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
 import type { FieldHintTargets } from '../ir/field-hints.js';
 import type { ApiSurface } from '../compat/types.js';
-import type { CompatConfig, CompatFailLevel } from '../compat/config.js';
-import { severityMeetsThreshold } from '../compat/config.js';
+import type { CompatConfig } from '../compat/config.js';
+import { resolveCompatFailPolicy } from '../compat/policy.js';
+import type { CompatFailPolicy } from '../compat/policy.js';
 import { generateReport, formatHumanSummary } from '../compat/report.js';
-import { unapprovedChanges } from '../compat/approvals.js';
-import type { LanguageId } from '../compat/ir.js';
 import { runCompatCheck, manifestOverlay, compatScopeSpec } from '../verify/run-compat-check.js';
 import { runOverlayRetryLoop } from '../verify/run-overlay-retry-loop.js';
 import { runStalenessCheck } from '../verify/run-staleness-check.js';
 import { runSmokeCheck } from '../verify/run-smoke-check.js';
 import { summarizeCompatCheck, setRetryDiagnostics, writeDiagnostics } from '../verify/write-diagnostics.js';
-import type { VerifyDiagnostics } from '../verify/types.js';
+import type { CompatCheckResult, VerifyDiagnostics } from '../verify/types.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 
 export type { VerifyDiagnostics } from '../verify/types.js';
@@ -25,8 +24,8 @@ export type { VerifyDiagnostics } from '../verify/types.js';
 const separator = '='.repeat(60);
 
 /**
- * The two specs that `verify` gets from one spec file. Without
- * `--public-client` they are the same object.
+ * The two specs that `verify` gets from one spec file, and the spec of the
+ * compat scope. Without `--public-client` the first two are the same object.
  */
 interface ParsedSpec {
   /**
@@ -54,6 +53,8 @@ interface ParsedSpec {
    * the surface leaves each type of the document in place, and the engine
    * gives the emitter only the ones that a kept operation reaches. Thus a
    * model that only a confidential operation reaches is not in this spec.
+   * Without `--public-client`, a type that the full run does not write is
+   * not in this spec: a component that no operation reads, for example.
    */
   scopeSpec: ApiSpec;
   /**
@@ -83,6 +84,21 @@ function printCompatResult(result: ReturnType<typeof summarizeCompatCheck>, base
   console.log(
     `compat: ${result.preservationScore}% (${result.preservedSymbols}/${result.totalBaselineSymbols} symbols preserved)`,
   );
+}
+
+/**
+ * The line that says how the fail policy decided the compat step, or nothing
+ * when the policy decided as the default policy does: each breaking change
+ * fails the step, and no other change does. A run without a compat setting
+ * thus prints no such line.
+ */
+function failPolicyLine(policy: CompatFailPolicy, result: CompatCheckResult): string | undefined {
+  const { failing, approved, diff } = result;
+  const asDefault = failing.length === diff.summary.breaking && failing.every((c) => c.severity === 'breaking');
+  if (asDefault) return undefined;
+  if (policy.failOn === 'none') return "Fail threshold 'none': compat changes do not fail the run";
+  const approvedPart = approved.length > 0 ? `, ${approved.length} approved` : '';
+  return `${failing.length} unapproved change(s) at or above '${policy.failOn}' threshold${approvedPart}`;
 }
 
 export async function verifyCommand(opts: {
@@ -119,8 +135,15 @@ export async function verifyCommand(opts: {
   publicClient?: boolean;
   /** Config `publicClientOmitFields`. */
   publicClientOmitFields?: string[];
+  /**
+   * Config `compat`. With `compatFailOn`, it gives the fail policy of the
+   * compat step (`resolveCompatFailPolicy`): the step fails, with exit code
+   * 1, when a change is at the fail level and `compat.allow` does not
+   * approve it.
+   */
   compatConfig?: CompatConfig;
   compatReport?: string;
+  /** From `--compat-fail-on`: the fail level. It comes before `compat.failOn`. */
   compatFailOn?: string;
   compatBaseline?: string;
   compatExplain?: boolean;
@@ -215,8 +238,6 @@ export async function verifyCommand(opts: {
   const resolution: OperationResolution = { operationHints: emittedHints, mountRules, operationNaming };
 
   // Resolve compat options: CLI flags take precedence over config
-  const effectiveFailOn: CompatFailLevel =
-    (opts.compatFailOn as CompatFailLevel | undefined) ?? compatConfig?.failOn ?? 'breaking';
   const effectiveReportPath = compatReport ?? compatConfig?.reportPath;
   const effectiveExplain = compatExplain ?? compatConfig?.explain ?? false;
 
@@ -242,6 +263,16 @@ export async function verifyCommand(opts: {
     console.log(`\n${separator}`);
     console.log(`Step ${stepNum}: Compat verification`);
     console.log(separator);
+
+    // The fail policy decides the exit code of this step: the fail level
+    // (`--compat-fail-on`, then `compat.failOn`, then `breaking`) and the
+    // approvals of `compat.allow`. A level or an approval that is not valid
+    // stops the run here, before the first check and before a retry. Each
+    // check below gets the policy, so the retry and the exit code agree.
+    const failPolicy = resolveCompatFailPolicy({
+      flag: { name: '--compat-fail-on', value: opts.compatFailOn },
+      config: compatConfig,
+    });
 
     const effectiveScope = scope ?? (spec ? 'spec-only' : 'full');
     if (effectiveScope === 'spec-only' && !emittedSpec) {
@@ -272,6 +303,7 @@ export async function verifyCommand(opts: {
             // full spec and the hints of the config. Under `--public-client`,
             // `generate` narrows them itself (#809).
             generateFrom: { spec: scoped.fullSpec, operationHints },
+            failPolicy,
             onRetry: (attemptNumber, retryLimit, patchableCount) => {
               console.log(`\nRetry ${attemptNumber}/${retryLimit}: patching ${patchableCount} violation(s)...`);
             },
@@ -280,15 +312,28 @@ export async function verifyCommand(opts: {
             status: 'passed' as const,
             attempts: 0,
             patchedPerIteration: [],
-            compatResult: await runCompatCheck(baseline, output, lang, scopeSpec, undefined, resolution, overlay),
+            compatResult: await runCompatCheck(
+              baseline,
+              output,
+              lang,
+              scopeSpec,
+              undefined,
+              resolution,
+              overlay,
+              failPolicy,
+            ),
           };
 
     const compatSummary = summarizeCompatCheck(compatFlow.compatResult);
     printCompatResult(compatSummary, baseline);
     const classifiedDiff = compatFlow.compatResult.diff;
+    // A change that `compat.allow` approves does not fail the step. Its line
+    // says so.
+    const approved = new Set(compatFlow.compatResult.approved);
     for (const c of classifiedDiff.changes) {
       if (c.severity !== 'additive') {
-        console.log(`  [${c.category}] ${c.severity}: ${c.symbol} — ${c.message}`);
+        const mark = approved.has(c) ? ' (approved)' : '';
+        console.log(`  [${c.category}] ${c.severity}: ${c.symbol} — ${c.message}${mark}`);
       }
     }
     const additiveCount = classifiedDiff.summary.additive;
@@ -309,13 +354,33 @@ export async function verifyCommand(opts: {
       }
     }
 
-    if (compatFlow.status === 'passed' && compatFlow.compatResult.passed) {
+    const policyLine = failPolicyLine(failPolicy, compatFlow.compatResult);
+    if (policyLine) console.log(policyLine);
+
+    const compatPassed = compatFlow.status === 'passed' && compatFlow.compatResult.passed;
+    if (compatPassed) {
       if (compatFlow.attempts > 0) {
         console.log(`Compat: converged after ${compatFlow.attempts} retry iteration(s)`);
       } else {
         console.log('Compat: passed');
       }
-    } else {
+    }
+
+    // The explanation and the report tell about each change of the last
+    // check. They come before the exit of a step that fails, as `compat-diff`
+    // writes its report before it sets its exit code.
+    if (effectiveExplain) {
+      console.log('');
+      console.log(formatHumanSummary(classifiedDiff, { explain: true }));
+    }
+
+    if (effectiveReportPath) {
+      const report = generateReport(classifiedDiff);
+      writeFileSync(effectiveReportPath, JSON.stringify(report, null, 2) + '\n');
+      console.log(`Compat report written to ${effectiveReportPath}`);
+    }
+
+    if (!compatPassed) {
       if (diagnostics) {
         writeDiagnostics(diagData);
         console.log('Diagnostics written to verify-diagnostics.json');
@@ -330,31 +395,6 @@ export async function verifyCommand(opts: {
       }
 
       throw new CommandError('\nCompat violations found — fix the emitter and re-run `oagen verify`.', '', 1);
-    }
-
-    // Classified compat analysis — approvals, reports, and explanations
-    // The diff is already classified from runCompatCheck/runOverlayRetryLoop
-    if (effectiveReportPath || effectiveExplain || (compatConfig?.allow?.length ?? 0) > 0) {
-      const langId = lang as LanguageId;
-      const approvals = compatConfig?.allow ?? [];
-      const remaining = unapprovedChanges(classifiedDiff.changes, approvals, langId);
-      const hasFailure = remaining.some((c) => severityMeetsThreshold(c.severity, effectiveFailOn));
-
-      if (effectiveExplain) {
-        console.log('');
-        console.log(formatHumanSummary(classifiedDiff, { explain: true }));
-      }
-
-      if (effectiveReportPath) {
-        const report = generateReport(classifiedDiff);
-        writeFileSync(effectiveReportPath, JSON.stringify(report, null, 2) + '\n');
-        console.log(`Compat report written to ${effectiveReportPath}`);
-      }
-
-      if (hasFailure && effectiveFailOn !== 'none') {
-        const unapprovedBreaking = remaining.filter((c) => severityMeetsThreshold(c.severity, effectiveFailOn));
-        console.log(`\n${unapprovedBreaking.length} unapproved change(s) at or above '${effectiveFailOn}' threshold`);
-      }
     }
 
     stepNum++;

@@ -60,11 +60,13 @@ import type { BodyNameYields } from './contested-body-names.js';
  * What settles an array body's or list envelope's item models against the
  * names already decided (see `typeInlineItems`): the spec-wide registry of
  * model shapes the operations fill as they are read, and the operation to
- * record this body's models under.
+ * record this body's models under. A body that a `components/responses`
+ * entry declares outside a 2xx has no operation: its models are the
+ * models of the component (`registryOwner`).
  */
 export interface ItemSettlement {
   registry: InlineModelRegistry;
-  operation: string;
+  operation?: string;
   /** The names the operation gives up to another operation (`MaterializeInlineOptions.yields`, #683). */
   yields?: BodyNameYields;
   /**
@@ -74,7 +76,8 @@ export interface ItemSettlement {
    * it, so the items of a later body that repeat an earlier body's but for
    * the model's own `deprecated` share that body's model and are folded
    * onto it. Absent — a rehearsal that reads one body's names — nothing is
-   * folded.
+   * folded. An array body of a secondary media type gets the map of the
+   * secondary bodies of its operation (`DeferredInlineType.kept`).
    */
   kept?: Map<string, KeptDefinition>;
 }
@@ -1191,6 +1194,37 @@ function directResourceTypesAsUnknown(schema: SchemaObject, componentSchemas?: R
   if (reading.kind === 'unwrapped') return directResourceTypesAsUnknown(reading.member, componentSchemas);
   if (reading.kind === 'reference') return referenceTypesAsUnknown(schema);
   return reading.kind === 'typeRef' && typesAsUnknown(schema);
+}
+
+/**
+ * Whether classification reads a body as an array with `items`: the
+ * `array` reading of `extractDirectResource`, found as
+ * `bodyTypesAsUnknown` finds a reading, without the read itself. A `$ref`
+ * is a reference. The body is folded as classification folds it. A list
+ * envelope and a single-resource wrapper are objects. A lone `allOf`
+ * member is read as the member. This is the one test for each response
+ * body that the parser does not read as a success body: a body of another
+ * media type, of an error, of `default` and of a range
+ * (`deferredArrayBody`). Such a body gets its type from
+ * `classifyAndExtractResponse` when this test holds. Thus the items of an
+ * inline array body have one name rule in each place: the name of the
+ * body, with `Item` in the place of a last `Response`
+ * (`ListPetsApplicationXNdjsonItem` for `ListPetsApplicationXNdjsonResponse`,
+ * as `ListPetsItem` for `ListPetsResponse`). Before, each of those places
+ * typed the array as a field, and the items had the name of the body.
+ */
+export function bodyReadsAsArray(schema: SchemaObject, componentSchemas?: Record<string, SchemaObject>): boolean {
+  if (schema.$ref) return false;
+  const folded = foldSiblingProperties(schema);
+  if (detectListEnvelope(folded, componentSchemas).isEnvelope || isSingleResourceWrapper(folded)) return false;
+  return directResourceReadsAsArray(folded, componentSchemas);
+}
+
+/** `bodyReadsAsArray` from the dispatch of `extractDirectResource` on, where its recursion into a lone `allOf` member lands. */
+function directResourceReadsAsArray(schema: SchemaObject, componentSchemas?: Record<string, SchemaObject>): boolean {
+  const reading = directResourceReading(schema, componentSchemas);
+  if (reading.kind === 'unwrapped') return directResourceReadsAsArray(reading.member, componentSchemas);
+  return reading.kind === 'array';
 }
 
 /**

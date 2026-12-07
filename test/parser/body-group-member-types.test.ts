@@ -1040,6 +1040,7 @@ describe.each(VERSIONS)('#g28: what does not change, OpenAPI %s', (openapi) => {
     expect(opNamed(spec).parameterGroups).toEqual([
       {
         name: 'pet',
+        kind: 'body',
         optional: true,
         wrapperName: 'pet',
         variants: [

@@ -87,7 +87,10 @@ const errorText = (err: unknown): string => (err instanceof Error ? `${err.name}
 const unknownModel = (name: string, hint = 'modelHints'): string =>
   `ConfigError: ${hint}: unknown model "${name}". Hint keys must match an IR model name (post-cleanSchemaName/schemaNameTransform).`;
 const unknownService = (service: string, model: string): string =>
-  `ConfigError: modelHints: unknown service "${service}" for model "${model}". Hint values must match an IR service name (PascalCase, derived from the operation's first tag).`;
+  `ConfigError: modelHints: unknown service "${service}" for model "${model}". Hint values must match an IR service name (PascalCase). ` +
+  'The parser names a service from the first tag of its operations or from their path. ' +
+  'One tag can give more than one service: the parser splits a tag by the first path segment of its operations. ' +
+  '`oagen resolve` prints the service of each operation.';
 const unknownField = (name: string, of: string, fields: string[]): string =>
   `ConfigError: fieldHints: unknown field "${name}" for model "${of}". Field keys must match the wire name of a field of the model. ` +
   (fields.length > 0 ? `The model "${of}" has the fields: ${fields.join(', ')}.` : `The model "${of}" has no field.`);
