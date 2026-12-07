@@ -3977,15 +3977,24 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
     // several parts is rebuilt as the conjunction when the conjunction
     // admits `null`, its `type` naming it, so the admission and the
     // keywords both declarations write are the same in either member order
-    // (the #653 review's round 6). And a first that declares a `null` of
-    // its own (`declaresNull`: a type list naming it, or a bare `allOf` of
-    // nullable `$ref`s, which the readers type as the nullable merge it is;
-    // #676) is rebuilt when the conjunction admits none, because the second
-    // declaration rejects it: `{ allOf: [{ $ref: A }, { $ref: B }] }`
-    // beside `{ type: 'object', allOf: [{ $ref: A }] }` is the conjunction
-    // typed `object`, as it is with the two declarations swapped.
+    // (the #653 review's round 6). And a first that admits `null` is
+    // rebuilt when the conjunction admits none, because the second
+    // declaration rejects it. `{ allOf: [{ $ref: A }, { $ref: B }] }` beside
+    // `{ type: 'object', allOf: [{ $ref: A }] }` is the conjunction typed
+    // `object`, as it is with the two declarations swapped.
+    //
+    // The first admits `null` when it declares one (`declaresNull`), or when
+    // the vote says so (`schemaAdmitsNull`). The vote follows a `$ref` to a
+    // nullable component, which the readers type under `nullable`, and
+    // `declaresNull` follows no `$ref` the schema is read as. `{ $ref: Owner
+    // }` over a nullable `Owner` beside `{ type: 'object', allOf: [{ $ref:
+    // Owner }] }` is `Owner` in either member order. workos/oagen#785: the
+    // first was asked through `declaresNull` only. So the `$ref` declared
+    // first was kept as written, with its `null`, where the same pair in the
+    // other order keeps the declaration that rejects `null`.
     const addsNothing = members.length === held.members.length && required.length === held.required.length;
-    const settlesNull = held.members.length > 1 ? nullable || declaresNull(first) : !nullable && declaresNull(first);
+    const firstAdmits = declaresNull(first) || schemaAdmitsNull(first);
+    const settlesNull = held.members.length > 1 ? nullable || firstAdmits : !nullable && firstAdmits;
     if (addsNothing && !settlesNull) return first;
     // The readers read a member that is a `$ref` or an inline object member
     // (`isInlineAllOfMember`), one that names a component through a union
