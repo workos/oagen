@@ -29,6 +29,7 @@ import {
   isDeclaredProperty,
   nullableAxisBranch,
   referenceTypesAsUnknown,
+  typedBeforeProperties,
   typesAsUnknown,
   unionAxesOf,
   unionFlaggedNullable,
@@ -60,11 +61,13 @@ import type { BodyNameYields } from './contested-body-names.js';
  * What settles an array body's or list envelope's item models against the
  * names already decided (see `typeInlineItems`): the spec-wide registry of
  * model shapes the operations fill as they are read, and the operation to
- * record this body's models under.
+ * record this body's models under. A body that a `components/responses`
+ * entry declares outside a 2xx has no operation: its models are the
+ * models of the component (`registryOwner`).
  */
 export interface ItemSettlement {
   registry: InlineModelRegistry;
-  operation: string;
+  operation?: string;
   /** The names the operation gives up to another operation (`MaterializeInlineOptions.yields`, #683). */
   yields?: BodyNameYields;
   /**
@@ -74,7 +77,8 @@ export interface ItemSettlement {
    * it, so the items of a later body that repeat an earlier body's but for
    * the model's own `deprecated` share that body's model and are folded
    * onto it. Absent — a rehearsal that reads one body's names — nothing is
-   * folded.
+   * folded. An array body of a secondary media type gets the map of the
+   * secondary bodies of its operation (`DeferredInlineType.kept`).
    */
   kept?: Map<string, KeptDefinition>;
 }
@@ -350,7 +354,45 @@ function classifyBody(
   warnOnUncarriedProperties(schema, contextName, undefined);
   warnOnUnreadUnion(schema, contextName);
   schema = foldSiblingProperties(schema);
+  return withBodyNull(schema, readInlineBody(schema, contextName, componentSchemas, options));
+}
 
+/**
+ * `body`, with a `response` that admits `null` when the schema of the body
+ * does (`declaresNull`, the test by which `schemaToTypeRef` wraps a type).
+ * This is the one place that gives a reading the `null` of its body, for
+ * each reading of an inline body (`readInlineBody`). A reading that makes
+ * its own type does not ask the type builder. Thus these readings kept no
+ * `null`: the model of `{ type: 'object', nullable: true, properties }`,
+ * the member of an `allOf` beside a `type` that admits `null`, the
+ * resource of a single-resource wrapper, and the list of a list envelope.
+ * The same schema in another media type, in a `default` body or on a
+ * field was nullable. A `response` that is `nullable` stays as it is: the
+ * type builder, the array and the merge wrap their own type
+ * (`nullableIf`).
+ *
+ * An unwrapped list envelope gives its `response` as its `itemType` when
+ * `data` is a pending pointer (`extractListResponse`; #609). The settle
+ * reads the item type again only when the two are one object. Thus the
+ * wrapper goes to the two.
+ */
+function withBodyNull(schema: SchemaObject, body: ResponseExtractionResult): ResponseExtractionResult {
+  if (body.response.kind === 'nullable' || !declaresNull(schema)) return body;
+  const response: TypeRef = { kind: 'nullable', inner: body.response };
+  return { ...body, response, ...(body.itemType === body.response && { itemType: response }) };
+}
+
+/**
+ * Read an inline body, folded (`foldSiblingProperties`), as a list
+ * envelope, a single-resource wrapper or a direct resource. The `null` of
+ * the body is not read here (`withBodyNull`).
+ */
+function readInlineBody(
+  schema: SchemaObject,
+  contextName: string,
+  componentSchemas: Record<string, SchemaObject> | undefined,
+  options: ResponseClassificationOptions,
+): ResponseExtractionResult {
   // 2. Check for list envelope (structural detection: array prop + non-array companion)
   const envelope = detectListEnvelope(schema, componentSchemas);
   if (envelope.isEnvelope) {
@@ -457,6 +499,12 @@ const KNOWN_DATA_PATHS = new Set(['data', 'items', 'results', 'records', 'entrie
  * member, unread.
  */
 function detectListEnvelope(schema: SchemaObject, componentSchemas?: Record<string, SchemaObject>): ListEnvelopeResult {
+  // A body that a `const`, an `enum` or `items` types has no field
+  // (`typedBeforeProperties`), so its `properties` make no envelope: `{
+  // properties: { data, has_more }, enum: [...] }` is the enum, as on a
+  // field. Before, such a body was the list of its `data`.
+  if (typedBeforeProperties(schema)) return { isEnvelope: false, dataPath: null };
+
   // Collect all property sources (allOf sub-schemas or flat schema), and
   // what the variants of a union among the members declare, for an `allOf`
   // the parser merges into one model.
@@ -932,6 +980,11 @@ function hasDiscriminantConstField(schema: SchemaObject): { property: string; va
 function isSingleResourceWrapper(schema: SchemaObject): boolean {
   if (schema.type !== 'object') return false;
   if (!schema.properties) return false;
+  // A body that a `const` or an `enum` types is no object, so it wraps no
+  // resource (`typedBeforeProperties`). The same test applies to the
+  // property below: the type builder reads the resource `{ type: 'object',
+  // properties, enum }` as the enum.
+  if (typedBeforeProperties(schema)) return false;
 
   // Find the wrapper property: use required[0] if available, or the single property key
   let wrapperKey: string | undefined;
@@ -946,7 +999,7 @@ function isSingleResourceWrapper(schema: SchemaObject): boolean {
   if (!wrapperKey) return false;
 
   const propSchema = schema.properties[wrapperKey];
-  if (!propSchema) return false;
+  if (!propSchema || typedBeforeProperties(propSchema)) return false;
 
   // A `oneOf`/`anyOf` with more than one variant once every `null` one is
   // set aside (`isNullSchema`), any of which adds a shape the property does
@@ -1035,7 +1088,13 @@ function extractWrappedResource(
 
       const modelRef: TypeRef = { kind: 'model', name: modelName };
       return {
-        response: hasNullVariant ? { kind: 'nullable', inner: modelRef } : modelRef,
+        // Or by the `null` that the property or the variant declares for
+        // its own type (`declaresNull`): OAS 3.0 `nullable: true` beside
+        // `type: 'object'`, on the property or on the variant.
+        response:
+          hasNullVariant || declaresNull(propSchema) || declaresNull(objectVariant)
+            ? { kind: 'nullable', inner: modelRef }
+            : modelRef,
         inlineModels,
         isPaginated: false,
       };
@@ -1047,7 +1106,10 @@ function extractWrappedResource(
   inlineModels.push(...extractInlineModel(modelName, propSchema, componentSchemas));
 
   return {
-    response: { kind: 'model', name: modelName },
+    // The resource is the response, so the `null` that the property admits
+    // is the `null` of the response (`nullableIf`), as for the `oneOf`
+    // above. The `null` of the wrapper itself comes from `withBodyNull`.
+    response: nullableIf(propSchema, { kind: 'model', name: modelName }),
     inlineModels,
     isPaginated: false,
   };
@@ -1059,7 +1121,9 @@ function extractWrappedResource(
  * `bodyTypesAsUnknown` predicts by, so a shape is read one way by both:
  * an object declaring properties of its own (`type: 'object'` or none;
  * `composedWithoutFields` leaves an empty `properties: {}` beside a
- * composition to the composition); a type list naming several types,
+ * composition to the composition, and `typedBeforeProperties` leaves a
+ * body that a `const`, an `enum` or `items` types to the `array` or the
+ * `typeRef` reading); a type list naming several types,
  * `typeRef` whatever sits beside it, so an `allOf` beside the list types
  * its `object` copy and the other types stay (`namesSeveralTypes`; #616);
  * an `allOf` that types the schema
@@ -1083,7 +1147,16 @@ function directResourceReading(
   schema: SchemaObject,
   componentSchemas?: Record<string, SchemaObject>,
 ): DirectResourceReading {
-  if (schema.properties && !composedWithoutFields(schema) && (schema.type === 'object' || !schema.type)) {
+  // A body that a `const`, an `enum` or `items` types is not the object of
+  // its `properties` (`typedBeforeProperties`). It gets the `array` or the
+  // `typeRef` reading below, as the same schema does on a field. Before, a
+  // success body was the object, and each other response body was not.
+  if (
+    schema.properties &&
+    !composedWithoutFields(schema) &&
+    !typedBeforeProperties(schema) &&
+    (schema.type === 'object' || !schema.type)
+  ) {
     return { kind: 'object' };
   }
   // A type list naming several types is the union of its per-type copies
@@ -1144,6 +1217,37 @@ function directResourceTypesAsUnknown(schema: SchemaObject, componentSchemas?: R
   if (reading.kind === 'unwrapped') return directResourceTypesAsUnknown(reading.member, componentSchemas);
   if (reading.kind === 'reference') return referenceTypesAsUnknown(schema);
   return reading.kind === 'typeRef' && typesAsUnknown(schema);
+}
+
+/**
+ * Whether classification reads a body as an array with `items`: the
+ * `array` reading of `extractDirectResource`, found as
+ * `bodyTypesAsUnknown` finds a reading, without the read itself. A `$ref`
+ * is a reference. The body is folded as classification folds it. A list
+ * envelope and a single-resource wrapper are objects. A lone `allOf`
+ * member is read as the member. This is the one test for each response
+ * body that the parser does not read as a success body: a body of another
+ * media type, of an error, of `default` and of a range
+ * (`deferredArrayBody`). Such a body gets its type from
+ * `classifyAndExtractResponse` when this test holds. Thus the items of an
+ * inline array body have one name rule in each place: the name of the
+ * body, with `Item` in the place of a last `Response`
+ * (`ListPetsApplicationXNdjsonItem` for `ListPetsApplicationXNdjsonResponse`,
+ * as `ListPetsItem` for `ListPetsResponse`). Before, each of those places
+ * typed the array as a field, and the items had the name of the body.
+ */
+export function bodyReadsAsArray(schema: SchemaObject, componentSchemas?: Record<string, SchemaObject>): boolean {
+  if (schema.$ref) return false;
+  const folded = foldSiblingProperties(schema);
+  if (detectListEnvelope(folded, componentSchemas).isEnvelope || isSingleResourceWrapper(folded)) return false;
+  return directResourceReadsAsArray(folded, componentSchemas);
+}
+
+/** `bodyReadsAsArray` from the dispatch of `extractDirectResource` on, where its recursion into a lone `allOf` member lands. */
+function directResourceReadsAsArray(schema: SchemaObject, componentSchemas?: Record<string, SchemaObject>): boolean {
+  const reading = directResourceReading(schema, componentSchemas);
+  if (reading.kind === 'unwrapped') return directResourceReadsAsArray(reading.member, componentSchemas);
+  return reading.kind === 'array';
 }
 
 /**
@@ -1370,7 +1474,9 @@ export function composedWithoutFields(schema: SchemaObject): boolean {
  * Wrap `ref` in `nullable` when `schemaToTypeRef` would wrap the schema's
  * own type (`declaresNull`). For the places the response path builds a
  * TypeRef itself instead of delegating: an array, and the model an `allOf`
- * merges into (#676).
+ * merges into (#676), and the resource of a single-resource wrapper. Each
+ * reading of an inline body gets the `null` of the body itself from
+ * `withBodyNull`.
  */
 function nullableIf(schema: SchemaObject, ref: TypeRef): TypeRef {
   return declaresNull(schema) ? { kind: 'nullable', inner: ref } : ref;

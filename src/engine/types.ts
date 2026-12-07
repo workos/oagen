@@ -16,6 +16,24 @@ export interface GeneratedFile {
 export interface EmitterContext {
   namespace: string;
   namespacePascal: string;
+  /**
+   * The spec of the run, with the models and the enums that the run writes,
+   * and no other (`reachableSpecOf`). A run writes a type when an operation
+   * or a webhook of the run reaches it, and a full run also writes each
+   * discriminated model. Thus the spec of a public-client run holds no type
+   * that only a confidential operation reaches. The spec of a full run does
+   * not hold a component that has no reader and is not a discriminated
+   * model. In a run with no `--services` selection, a name that an emitter
+   * takes from `spec.models` or from `spec.enums` is thus the name of a type
+   * that the run writes.
+   *
+   * The spec of `generateClient`, `generateTypeSignatures`, `generateTests`
+   * and `buildOperationsMap` holds the same types.
+   *
+   * A `--services` run gets the spec of the run with no selection: each
+   * service, and the types that such a run writes. The lists of
+   * `generateModels` and `generateEnums` hold a part of those types then.
+   */
   spec: ApiSpec;
   outputDir?: string;
   apiSurface?: ApiSurface;
@@ -26,6 +44,17 @@ export interface EmitterContext {
    * Model-placement pins from `OagenConfig.modelHints`. Emitters that call
    * `assignModelsToServices` should pass this through so hinted models land in
    * the configured service instead of the default first-reference winner.
+   *
+   * In a public-client run, a key can name a copy of the surface
+   * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`,
+   * `<Name>PublicClientFor<A>And<B>`). `spec.models`
+   * holds that copy, so the same call places it. A copy takes no hint from
+   * the model that it copies.
+   *
+   * The hints are the hints of the config. A key can name a model that
+   * `spec.models` does not hold, because the run does not write that model.
+   * `assignModelsToServices` places a model of its list only, so such a key
+   * places nothing.
    */
   modelHints?: Record<string, string>;
   /** Language-specific emitter options from config for the active emitter. */
@@ -33,13 +62,15 @@ export interface EmitterContext {
   /**
    * Public-client generation signal (`--public-client`). The spec and the
    * resolved operations the emitter sees are already narrowed to the
-   * operations marked `x-public-client: true`, with the request-body fields a
-   * public client never sends removed (`toPublicClientSurface`). Emitters need
-   * no gating of their own; the flag lets one adjust what it says about
-   * credentials in that surface, such as a test that asserts an API key.
+   * public-client surface: each operation that has `x-public-client: true`
+   * on it or on a variant of its union request body, with the request-body
+   * fields a public client never sends removed (`toPublicClientSurface`).
+   * Emitters need no gating of their own; the flag lets one adjust what it
+   * says about credentials in that surface, such as a test that asserts an
+   * API key.
    */
   publicClient?: boolean;
-  /** Absolute path to the integration target directory (when --target is used). */
+  /** The integration target directory, as `--target` gives it (when --target is used). */
   targetDir?: string;
   /**
    * Scoped-generation signal: the set of POST-MOUNT service names a `--services`

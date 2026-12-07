@@ -10,8 +10,10 @@ const MINIMAL_SPEC = resolve(FIXTURES, 'minimal.yml');
 const PUBLIC_SPEC = resolve(FIXTURES, 'public-client.yml');
 const PUBLIC_SHARED_SPEC = resolve(FIXTURES, 'public-client-shared.yml');
 
-// Mock child_process.execFileSync to avoid launching real smoke scripts
-vi.mock('node:child_process', () => ({
+// Mock child_process.execFileSync to avoid launching real smoke scripts. The
+// rest of the module stays real: the engine imports `execFile` from it.
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
   execFileSync: vi.fn(),
 }));
 
@@ -53,8 +55,36 @@ vi.mock('../../src/engine/registry.js', () => ({
 }));
 
 import { verifyCommand } from '../../src/cli/verify.js';
+import type { Emitter, EmitterContext } from '../../src/engine/types.js';
 import type { ApiSpec } from '../../src/ir/types.js';
 import type { OpenApiDocument } from '../../src/parser/parse.js';
+
+/**
+ * What the emitter gets from one call the retry made to the mocked
+ * `generate`: the same arguments go through the real `generate`, as a dry run.
+ */
+async function emitterContextOf(call: unknown[]): Promise<EmitterContext> {
+  const { generate } = await vi.importActual<typeof import('../../src/engine/orchestrator.js')>(
+    '../../src/engine/orchestrator.js',
+  );
+  let seen: EmitterContext | undefined;
+  const emitter: Emitter = {
+    language: 'test-lang',
+    generateModels: () => [],
+    generateEnums: () => [],
+    generateResources: (_services, ctx) => {
+      seen = ctx;
+      return [];
+    },
+    generateClient: () => [],
+    generateErrors: () => [],
+    generateTests: () => [],
+    fileHeader: () => '',
+  };
+  const [spec, , options] = call as [ApiSpec, unknown, Parameters<typeof generate>[2]];
+  await generate(spec, emitter, { ...options, dryRun: true });
+  return seen!;
+}
 
 /**
  * Minimal ApiSurface with one class and one interface.
@@ -599,9 +629,17 @@ describe('verifyCommand', () => {
       expect.anything(),
       expect.objectContaining({ publicClient: true, publicClientOmitFields: ['client_secret'] }),
     );
-    // The retry regenerates the narrowed surface, not the full spec.
+    // The retry hands `generate` the full spec, as `generate --public-client`
+    // gets it (#809). `generate` narrows it, so the emitter still gets the
+    // narrowed surface.
     const regenerated = mockGenerate.mock.calls[0][0] as { services: { operations: { path: string }[] }[] };
     expect(regenerated.services.flatMap((s) => s.operations.map((o) => o.path)).sort()).toEqual([
+      '/auth/token',
+      '/sso/jwks',
+      '/sso/secret',
+    ]);
+    const ctx = await emitterContextOf(mockGenerate.mock.calls[0]);
+    expect(ctx.spec.services.flatMap((s) => s.operations.map((o) => o.path)).sort()).toEqual([
       '/auth/token',
       '/sso/jwks',
     ]);
@@ -647,11 +685,15 @@ describe('verifyCommand', () => {
       unknown,
       { operationHints?: Record<string, { split?: { targetVariant: string }[] }> },
     ];
-    // CodeGrant is also the response, so the request got a stripped copy and the wrapper follows it.
-    expect(regenerated.models.map((m) => m.name)).toContain('CodeGrantPublicClient');
-    expect(options.operationHints?.['POST /auth/token']?.split?.map((s) => s.targetVariant)).toEqual([
-      'CodeGrantPublicClient',
-    ]);
+    // The retry gives `generate` the spec and the hints as the config has them (#809).
+    expect(regenerated.models.map((m) => m.name)).not.toContain('CodeGrantPublicClient');
+    expect(options.operationHints?.['POST /auth/token']?.split?.map((s) => s.targetVariant)).toEqual(['CodeGrant']);
+    // CodeGrant is also the response, so the request gets a stripped copy and the wrapper follows it.
+    const ctx = await emitterContextOf(mockGenerate.mock.calls[0]);
+    expect(ctx.spec.models.map((m) => m.name)).toContain('CodeGrantPublicClient');
+    const token = ctx.resolvedOperations?.find((r) => r.operation.path === '/auth/token');
+    expect(token?.wrappers?.map((w) => w.targetVariant)).toEqual(['CodeGrantPublicClient']);
+    expect(token?.wrappers?.[0].inferFromClient).toEqual(['client_id']);
   });
 
   it('exits 1 after exhausting max retries without convergence', async () => {
@@ -961,18 +1003,24 @@ describe('#567', () => {
     // The new spec dropped GET /pets, so the SDK's two envelope models are
     // stale. They are found only when the old spec is parsed with the hint
     // that made generation write them; the new spec, parsed either way,
-    // names `Pet` alone.
+    // names `Pet` alone, and no operation reads it. `generate` writes no
+    // `Pet` from the new spec, so `Pet` is stale in the two runs: the SDK of
+    // the old spec held it. Before, `Pet` was not stale, because the new
+    // document still holds the component.
     const oldSpec = write('old.json', listDoc);
     const spec = write('new.json', doc({}));
     const apiSurface = write('baseline.json', makeSurface({ classes: {}, interfaces: petInterfaces }));
     mockExtract.mockResolvedValue(makeSurface({ classes: {}, interfaces: petInterfaces }));
     const opts = { spec, oldSpec, lang: 'test-lang', output: tmpDir, apiSurface, rawResults: write('raw.json', []) };
 
+    const stalePet = '  [staleness] warning: Pet — Interface "Pet" is in the OpenAPI spec, but no operation reads it';
     await verifyCommand(opts);
-    expect(consoleSpy).toHaveBeenCalledWith('No stale symbols detected.');
+    expect(consoleSpy).toHaveBeenCalledWith('Found 1 stale symbol(s):');
+    expect(consoleSpy).toHaveBeenCalledWith(stalePet);
+    expect(consoleSpy).not.toHaveBeenCalledWith(expect.stringContaining('ListPetsResponse'));
 
     await verifyCommand({ ...opts, operationHints: noPagination });
-    expect(consoleSpy).toHaveBeenCalledWith('Found 2 stale symbol(s):');
+    expect(consoleSpy).toHaveBeenCalledWith('Found 3 stale symbol(s):');
     expect(consoleSpy).toHaveBeenCalledWith(
       '  [staleness] warning: ListPetsResponse — Interface "ListPetsResponse" is no longer defined in the OpenAPI spec',
     );
@@ -1326,5 +1374,249 @@ describe('#600', () => {
       expect.objectContaining({ services: expect.any(Array) }),
       expect.objectContaining({ derivedModelNames: expect.any(Function) }),
     );
+  });
+});
+
+describe('#809', () => {
+  // `generate --public-client` checks `modelHints` against the full spec,
+  // builds the compat overlay from it, and then narrows it. The overlay retry
+  // must give `generate` that spec and the hints of the config. If not, it
+  // stops on a config that `generate --public-client` accepts. The compat
+  // scope and the staleness check still read the narrowed surface.
+  let tmpDir: string;
+  let consoleSpy: ReturnType<typeof vi.spyOn>;
+  let dummyOverlay: Record<string, Map<string, unknown>>;
+
+  const list = (name: string) => ({
+    '200': {
+      description: 'ok',
+      content: { 'application/json': { schema: { type: 'array', items: { $ref: `#/components/schemas/${name}` } } } },
+    },
+  });
+  const object = { type: 'object', properties: { id: { type: 'string' } } };
+  // The issue's `repro.json`: `Admin` is confidential, `Pets` is public.
+  const doc = (openapi: string, more: { paths?: Record<string, unknown>; schemas?: Record<string, unknown> } = {}) => ({
+    openapi,
+    info: { title: 'Repro', version: '1.0.0' },
+    paths: {
+      '/admin/owners': { get: { operationId: 'listOwners', tags: ['Admin'], responses: list('Owner') } },
+      '/pets': { get: { operationId: 'listPets', tags: ['Pets'], 'x-public-client': true, responses: list('Pet') } },
+      ...more.paths,
+    },
+    components: { schemas: { Owner: object, Pet: object, ...more.schemas } },
+  });
+  const cls = (name: string, ...methods: string[]) => ({
+    name,
+    methods: Object.fromEntries(methods.map((m) => [m, [{ name: m, params: [], returnType: 'void', async: true }]])),
+    properties: {},
+    constructorParams: [],
+  });
+  const iface = (name: string) => ({
+    name,
+    fields: { id: { name: 'id', type: 'string', optional: true } },
+    extends: [],
+  });
+  // What a public-client SDK of the document holds.
+  const publicSdk = { classes: { Pets: cls('Pets', 'listPets') }, interfaces: { Pet: iface('Pet') } };
+  const write = (name: string, content: unknown) => {
+    const file = resolve(tmpDir, name);
+    writeFileSync(file, JSON.stringify(content));
+    return file;
+  };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    tmpDir = resolve(os.tmpdir(), `oagen-verify-809-${process.pid}`);
+    mkdirSync(tmpDir, { recursive: true });
+    consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    dummyOverlay = {
+      methodByOperation: new Map(),
+      httpKeyByMethod: new Map(),
+      interfaceByName: new Map(),
+      typeAliasByName: new Map(),
+      requiredExports: new Map(),
+      modelNameByIR: new Map(),
+      fileBySymbol: new Map(),
+    };
+    mockBuildOverlayLookup.mockReturnValue(dummyOverlay);
+    mockPatchOverlay.mockReturnValue(dummyOverlay);
+    mockGenerate.mockResolvedValue([]);
+    mockGetEmitter.mockReturnValue({ language: 'test-lang' });
+    const { execFileSync } = await import('node:child_process');
+    (execFileSync as ReturnType<typeof vi.fn>).mockImplementation(() => '');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+    it('hands the retry the full spec and the hints of the config, as generate --public-client gets them', async () => {
+      const spec = write('repro.json', doc(openapi));
+      const apiSurface = write('baseline.json', makeSurface(publicSdk));
+      // The SDK lost `Pet`: a patchable change, so the loop retries.
+      mockExtract
+        .mockResolvedValueOnce(makeSurface({ ...publicSdk, interfaces: {} }))
+        .mockResolvedValue(makeSurface(publicSdk));
+      const operationHints = { 'GET /pets': { name: 'list_pets' }, 'GET /admin/owners': { name: 'list_everyone' } };
+      const modelHints = { Owner: 'Admin' };
+
+      await verifyCommand({
+        spec,
+        lang: 'test-lang',
+        output: tmpDir,
+        apiSurface,
+        rawResults: write('raw.json', []),
+        maxRetries: 3,
+        publicClient: true,
+        publicClientOmitFields: ['client_secret'],
+        operationHints,
+        modelHints,
+      });
+
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('converged after 1 retry'));
+      expect(mockGenerate).toHaveBeenCalledTimes(1);
+      const [ir, , options] = mockGenerate.mock.calls[0] as [ApiSpec, unknown, Record<string, unknown>];
+      // The full spec: the service the surface drops is there, so the check
+      // of `modelHints` in `generate` finds `Admin`.
+      expect(ir.services.map((s) => s.name)).toEqual(['Admin', 'Pets']);
+      expect(options.operationHints).toBe(operationHints);
+      expect(options.modelHints).toBe(modelHints);
+      expect(options).toMatchObject({ publicClient: true, publicClientOmitFields: ['client_secret'] });
+      // `verify` builds the overlay of the compat scope and the overlay of the
+      // retry from the spec that the emitter gets, as `generate --api-surface`
+      // builds its overlay: the surface. Only the models that the SDK holds
+      // get an entry (`written`), each of them gets a name of its own, and a
+      // model that keeps `client_secret` gets no type that does not have it.
+      expect(mockBuildOverlayLookup).toHaveBeenCalledTimes(2);
+      for (const call of mockBuildOverlayLookup.mock.calls) {
+        const surface = call[2] as ApiSpec;
+        expect(surface.services.map((s) => s.name)).toEqual(['Pets']);
+        expect(surface.models.map((m) => m.name)).toEqual(['Owner', 'Pet']);
+        const options = call[4] as { written: ApiSpec };
+        expect(options).toEqual({
+          written: expect.objectContaining({ services: surface.services }),
+          omittedFields: ['client_secret'],
+        });
+        expect(options.written.models.map((m) => m.name)).toEqual(['Pet']);
+      }
+
+      // `generate` accepts those arguments and narrows them itself.
+      const ctx = await emitterContextOf(mockGenerate.mock.calls[0]);
+      expect(ctx.spec.services.map((s) => s.name)).toEqual(['Pets']);
+      expect(ctx.resolvedOperations?.map((r) => `${r.mountOn}.${r.methodName}`)).toEqual(['Pets.list_pets']);
+      expect(ctx.modelHints).toBe(modelHints);
+      expect(ctx.publicClient).toBe(true);
+    });
+
+    it('keeps the compat scope and the staleness check on the narrowed surface', async () => {
+      // The baseline also holds `Admin`, a class only a full SDK has. It
+      // holds the classes of two operations the old spec had: `Toys` is
+      // public and `Keys` is confidential. Only `Pets` and `Pet` are in
+      // scope, and only `Toys` is stale. With the full spec, `Admin` is in
+      // scope (`3/5`) and `Keys` is stale too.
+      const spec = write('repro.json', doc(openapi));
+      const oldSpec = write(
+        'old.json',
+        doc(openapi, {
+          paths: {
+            '/toys': {
+              get: { operationId: 'listToys', tags: ['Toys'], 'x-public-client': true, responses: list('Pet') },
+            },
+            '/keys': { get: { operationId: 'listKeys', tags: ['Keys'], responses: list('Owner') } },
+          },
+        }),
+      );
+      const apiSurface = write(
+        'baseline.json',
+        makeSurface({
+          classes: {
+            ...publicSdk.classes,
+            Admin: cls('Admin', 'listOwners'),
+            Keys: cls('Keys', 'listKeys'),
+            Toys: cls('Toys', 'listToys'),
+          },
+          interfaces: publicSdk.interfaces,
+        }),
+      );
+      mockExtract.mockResolvedValue(makeSurface(publicSdk));
+
+      await verifyCommand({
+        spec,
+        oldSpec,
+        lang: 'test-lang',
+        output: tmpDir,
+        apiSurface,
+        rawResults: write('raw.json', []),
+        maxRetries: 3,
+        publicClient: true,
+        modelHints: { Owner: 'Admin' },
+      });
+
+      expect(consoleSpy).toHaveBeenCalledWith('(scoped to spec: 2/5 baseline symbols in scope)');
+      expect(consoleSpy).toHaveBeenCalledWith('Compat: passed');
+      expect(consoleSpy).toHaveBeenCalledWith('Found 1 stale symbol(s):');
+      expect(consoleSpy).toHaveBeenCalledWith(
+        '  [staleness] warning: Toys — Class "Toys" is no longer defined in the OpenAPI spec',
+      );
+      expect(mockGenerate).not.toHaveBeenCalled();
+    });
+
+    it('without --public-client, calls generate with the arguments it got before', async () => {
+      const fullSdk = {
+        classes: { ...publicSdk.classes, Admin: cls('Admin', 'listOwners') },
+        interfaces: { ...publicSdk.interfaces, Owner: iface('Owner') },
+      };
+      const spec = write('repro.json', doc(openapi));
+      const apiSurface = write('baseline.json', makeSurface(fullSdk));
+      mockExtract
+        .mockResolvedValueOnce(makeSurface({ ...fullSdk, interfaces: {} }))
+        .mockResolvedValue(makeSurface(fullSdk));
+      const settings = {
+        operationHints: { 'GET /pets': { name: 'list_pets' } },
+        mountRules: { Admin: 'Staff' },
+        operationNaming: 'path' as const,
+        modelHints: { Owner: 'Admin' },
+        // `generate` checks the entries, so the retry gives it the map too.
+        fieldHints: { Owner: { id: 'ownerId' } },
+        emitterOptions: { flavor: 'retry' },
+      };
+
+      await verifyCommand({
+        spec,
+        lang: 'test-lang',
+        output: tmpDir,
+        apiSurface,
+        rawResults: write('raw.json', []),
+        maxRetries: 3,
+        // The config's value reaches every run; without the flag nothing reads it.
+        publicClientOmitFields: ['client_secret'],
+        ...settings,
+      });
+
+      expect(mockGenerate).toHaveBeenCalledTimes(1);
+      const [ir, emitter, options] = mockGenerate.mock.calls[0] as [ApiSpec, unknown, Record<string, unknown>];
+      // One spec serves the overlays, the compat scope and the regeneration.
+      expect(ir.services.map((s) => s.name)).toEqual(['Admin', 'Pets']);
+      expect(mockBuildOverlayLookup).toHaveBeenCalledTimes(2);
+      for (const call of mockBuildOverlayLookup.mock.calls) expect(call[2]).toBe(ir);
+      expect(emitter).toEqual({ language: 'test-lang' });
+      // Exactly these keys, and the config's own objects.
+      expect(options).toStrictEqual({
+        namespace: ir.name,
+        outputDir: tmpDir,
+        overlayLookup: dummyOverlay,
+        apiSurface: makeSurface(fullSdk),
+        ...settings,
+        // The models that the parser read `fieldHints` for.
+        fieldHintTargets: { Owner: ['id'] },
+        publicClient: undefined,
+        publicClientOmitFields: ['client_secret'],
+      });
+      expect(options.operationHints).toBe(settings.operationHints);
+      expect(options.fieldHints).toBe(settings.fieldHints);
+      expect(options.overlayLookup).toBe(dummyOverlay);
+    });
   });
 });

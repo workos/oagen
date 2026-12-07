@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import type { Emitter } from '../engine/types.js';
 import type { OperationHint, OperationNaming } from '../ir/operation-hints.js';
+import type { DeepPartial, SdkBehavior } from '../ir/sdk-behavior.js';
 import type { Extractor } from '../compat/types.js';
 import type { CompatConfig } from '../compat/config.js';
 import type { DiffConfig } from '../differ/types.js';
@@ -83,6 +84,9 @@ export interface OagenConfig {
    * and among wildcards the longest prefix wins. All operations in the source
    * service are mounted on the target. Per-operation mountOn in operationHints
    * takes priority.
+   *
+   * A key that matches no service has no effect. For the name of a service,
+   * see `modelHints`.
    */
   mountRules?: Record<string, string>;
   /**
@@ -112,6 +116,21 @@ export interface OagenConfig {
    * Both names must exist in the parsed spec; unknown names throw at generation
    * time so typos fail loud. Note that keys are post-cleanSchemaName /
    * post-schemaNameTransform model names (e.g. `User`, not `UserlandUser`).
+   *
+   * The parser names a service from the first tag of its operations or from
+   * their path. One tag can give more than one service: the parser splits a
+   * tag by the first path segment of its operations. `oagen resolve` prints
+   * the service of each operation. See "Service & Operation" in
+   * `docs/architecture/ir-types.md`.
+   *
+   * With `--public-client`, a key can also name a copy that the run makes:
+   * `<Name>PublicClient`, `<Name>PublicClientAllVariants` or
+   * `<Name>PublicClientFor<A>And<B>`. The hint places
+   * the copy. A copy with no hint of its own is placed by the default
+   * assignment: it does not take the hint of the model that it copies.
+   * Without `--public-client`, such a key is valid too, and it places no
+   * model. Thus one config serves the two runs. See
+   * `docs/advanced/public-client.md`.
    */
   modelHints?: Record<string, string>;
   /**
@@ -119,6 +138,14 @@ export interface OagenConfig {
    * name: `{ Connection: { connection_type: 'type' } }`. Sets `Field.domainName`
    * so every emitter can expose the field under a friendlier domain name while
    * keeping the wire key unchanged.
+   *
+   * `generate` and the retry of `verify` stop on a key that names no IR model,
+   * and on a field name that its model does not have. With `--public-client`,
+   * a key can also name a copy that the run makes (`<Name>PublicClient`,
+   * `<Name>PublicClientAllVariants`, `<Name>PublicClientFor<A>And<B>`), and
+   * the copy gets domain names of its own. A copy with no key of its own has the names of the model that it
+   * copies. Without `--public-client`, the key of a copy is valid too, and
+   * it gives no name. See "The check of `fieldHints`" in `docs/cli.md`.
    */
   fieldHints?: Record<string, Record<string, string>>;
   /**
@@ -128,17 +155,41 @@ export interface OagenConfig {
    */
   collapseErrorBodies?: boolean;
   /**
+   * Overrides of the runtime policy of the SDK (`SdkBehavior`): retry, errors,
+   * telemetry, pagination, idempotency, logging, User-Agent, request guards
+   * and timeout. Each command that parses a spec gives the key to the parser.
+   * The parser merges it over `defaultSdkBehavior()` and sets `ApiSpec.sdk`,
+   * which an emitter reads as `ctx.spec.sdk`. An object merges key by key. An
+   * array, a string, a number or a boolean replaces the default:
+   * `{ retry: { retryableStatusCodes: [429] } }` keeps the other keys of
+   * `retry` and has one status code.
+   *
+   * An override that is not valid stops the command with a `ConfigError`
+   * that names the key: a key that no policy has (`retry: { maxRetry: 5 }`),
+   * or a value that does not have the type of the key (`timeout: 30`). See
+   * `ParseOptions.sdkBehavior`.
+   */
+  sdkBehavior?: DeepPartial<SdkBehavior>;
+  /**
    * Language-specific emitter options. The CLI passes only the active
    * language's option bag to that emitter.
    */
   emitterOptions?: Record<string, Record<string, unknown>>;
   /**
-   * Wire names of request-body fields a public client must never send, for
-   * `generate --public-client` and `resolve --public-client`: `['client_secret']`
-   * for an OAuth-style API. They are removed from the kept operations' request
-   * bodies and from the hints' `inferFromClient`, so the public surface has no
-   * method that reads a secret from the client or sends one. See
-   * `docs/advanced/public-client.md`.
+   * Wire names of the request-body fields that a public client must never
+   * send: `['client_secret']` for an OAuth-style API. `generate`, `resolve`
+   * and `verify` read the key with `--public-client`. They remove
+   * the fields from the request bodies of the kept operations, and from the
+   * `defaults`, `inferFromClient`, `exposedParams` and `optionalParams` of
+   * the hints. They also remove each query, header and cookie parameter of
+   * such a name from the kept operations. A path parameter stays. Thus the
+   * public surface has no method that reads a secret from the client or
+   * sends one in a body, in the query, in a header or in a cookie. `verify`
+   * reads that surface for its checks, and
+   * its retry gives the key to `generate`. Without `--public-client`, the
+   * three commands read the key only to find the copies that a hint can
+   * name (`publicClientSpecOf`). See
+   * `PublicClientOptions.omitFields` and `docs/advanced/public-client.md`.
    */
   publicClientOmitFields?: string[];
 }

@@ -21,6 +21,17 @@ interface Emitter {
   generateTests(spec: ApiSpec, ctx: EmitterContext): GeneratedFile[];
   buildOperationsMap?(spec: ApiSpec, ctx: EmitterContext): OperationsMap;
   fileHeader(): string;
+  formatCommand?(targetDir: string): FormatCommand | null;
+}
+```
+
+`formatCommand` is optional. The engine calls it after it writes the files of a run: one time with the `--output` directory, and one time with the `--target` directory when the run has one. The engine then runs the returned command on each file that the run wrote or merged in that directory, with the absolute paths of the files after `args`. In `--target`, it also runs the command on each generated file that did not change. When a directory has no such file, the engine does not call the method for it. Return `null` for no format step. A dry run has no format step.
+
+```typescript
+interface FormatCommand {
+  cmd: string; // The executable to run ("npx", "gofmt", "bundle")
+  args: string[]; // The arguments before the file list
+  batchSize?: number; // Max files for each call (default: 100)
 }
 ```
 
@@ -33,8 +44,30 @@ interface GeneratedFile {
   skipIfExists?: boolean; // Don't overwrite if file already exists on disk (defaults to false)
   headerPlacement?: "prepend" | "skip"; // How to handle the file header (default: 'prepend')
   integrateTarget?: boolean; // When false, exclude from --target integration (default: true)
+  overwriteExisting?: boolean; // When true, overwrite an existing file instead of merging (default: false)
 }
 ```
+
+### One file for each path
+
+Return one entry for each path. The writer applies each entry to the file that the entry before it made. Thus the second entry of a path meets the file of the first entry, and the writer treats that file as a file of an earlier run. For two entries with one path and two contents, the file is not always the first entry:
+
+- With no write option, in a language with no grammar, the file is the first entry.
+- With `overwriteExisting`, the file is the last entry.
+- A `.json` file is a deep merge of the entries.
+- In a language with a grammar, the file is an AST merge: it holds the symbols of each entry.
+- With `skipIfExists` on the second entry, the file is the first entry.
+
+The engine checks the list of a run before a write. `oagen generate`, `oagen generate --dry-run` and the retry of `oagen verify` get the same check. It compares the paths as the writer resolves them, so `types/Pet.ts`, `./types/Pet.ts` and `types/x/../Pet.ts` are one path. With `--target`, it also checks the list of the target pass, which removes the `<language>/` prefix of a path.
+
+- **Entries that are the same file.** They have one path, the same content with its header, and the same write options (`skipIfExists`, `overwriteExisting`, `integrateTarget`). The engine keeps the first entry, and it gives no message. An emitter can thus return a shared fixture one time for each test that reads it. When such entries spell the path differently (`a.json` and `./a.json`), the engine keeps the first entry of each spelling, because the manifest records the spelling. With `--target`, the engine also keeps each entry of a path of the target whose entries are not the same file, because the writer of the target applies each of them in turn.
+- **Entries that are not the same file.** The engine prints one warning for the path. The warning names the path, the first entry and the first entry that differs from it. Each entry has the name of the method that returned it and its place in the result of that method. The run does not stop, and the writer gets each entry, as before.
+
+```
+[oagen] Warning: generateModels[0] and generateClient[0] return one path, "types/Pet.ts", with different content. 2 files of the run have this path. The writer applies each one in turn, thus the file on the disk can be the first, the last or a merge of them. Return one file for each path.
+```
+
+The check does not ask the disk. Two names that differ only in the case of a letter are two paths for the check, also on a disk that makes one file of them.
 
 ## EmitterContext
 
@@ -44,12 +77,26 @@ Every generator method receives an `EmitterContext`:
 interface EmitterContext {
   namespace: string; // snake_case namespace for file paths
   namespacePascal: string; // PascalCase namespace for code identifiers
-  spec: ApiSpec; // The full parsed IR spec
+  spec: ApiSpec; // The IR spec of the run, with the models and the enums that the run writes
   outputDir?: string; // Output directory path
   apiSurface?: ApiSurface; // Baseline API surface (when --api-surface is provided)
   overlayLookup?: OverlayLookup; // Name preservation overlay (when --api-surface is provided)
+  resolvedOperations?: ResolvedOperation[]; // Method name and mount target of each operation
+  modelHints?: Record<string, string>; // `modelHints` of the config: IR model name → IR service name
+  emitterOptions?: Record<string, unknown>; // `emitterOptions` of the config for the language of this emitter
+  publicClient?: boolean; // `true` in a --public-client run
+  targetDir?: string; // The --target directory, as given (when --target is provided)
+  scopedServices?: Set<string>; // The selection of a --services run: service names after `mountRules`
+  presentServiceKeys?: Set<string>; // --services run: keys of the services that the previous manifest lists
+  scopedModelNames?: Set<string>; // --services run: the models that the selected services reach
+  scopedEnumNames?: Set<string>; // --services run: the enums that the selected services reach
+  priorTargetManifestPaths?: Set<string>; // Paths of the files that the previous run wrote
 }
 ```
+
+`spec` holds the models and the enums that the run writes, and no other. The engine writes a type when an operation or a webhook of the run reaches it. A full run also writes each discriminated model. Without `--services`, `spec.models` and `spec.enums` are the lists that `generateModels` and `generateEnums` get. The spec of `generateClient`, `generateTypeSignatures`, `generateTests` and `buildOperationsMap` holds the same types. A `--services` run gets the spec of the run with no selection, and the two lists hold a part of its types.
+
+For example, `GET /pets` returns `Pet`, and no operation reads the component `Orphan`: `spec.models` holds `Pet` only. In a `--public-client` run, `spec` holds no type that only a confidential operation reaches. Thus an emitter can read `spec.models` and `spec.enums` to name a type or to write an index. In a run with no `--services` selection, each type that the emitter finds there is in the list of `generateModels` or of `generateEnums`.
 
 ## Overlay Integration
 
@@ -86,6 +133,26 @@ When a user passes `--api-surface` to `oagen generate`, the engine builds an `Ov
 | `fileBySymbol`      | `Map<string, string>`        | IR symbol name → relative file path in the live SDK                     |
 
 The `httpKeyByMethod` reverse map is only populated when an `operations` map is present in `.oagen-manifest.json`. Without it, method-level violations cannot be auto-patched in the self-correcting loop. Emitters that support compat verification should implement `buildOperationsMap`.
+
+## Optional Context Fields
+
+`namespace`, `namespacePascal` and `spec` are always there. Each other field of `EmitterContext` is optional. The engine sets it from the options of the run and from the config. A caller that builds a context itself, such as a test, can omit each of them. The table shows when the engine sets a field.
+
+| Field                      | Set                                                          | Value                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `outputDir`                | In each run                                                  | The value of `--output`, as given.                                                                                                                                                                                                                                                                                                                                                                  |
+| `apiSurface`               | With `--api-surface`, unless the run has `--no-compat-check` | The API surface of the existing SDK, from the file of `--api-surface`.                                                                                                                                                                                                                                                                                                                              |
+| `overlayLookup`            | With `--api-surface`, unless the run has `--no-compat-check` | The names that the existing SDK has. See [Overlay Integration](#overlay-integration).                                                                                                                                                                                                                                                                                                               |
+| `resolvedOperations`       | In each run                                                  | One entry for each operation of `spec`: the operation, its service, the method name in snake_case (`methodName`), the mount target (`mountOn`), the wrappers of a `split` hint, and the `defaults`, `inferFromClient` and `urlBuilder` values of its hint. Take each method name from this list, so that each SDK has the same names. See [Operation Resolution](ir-types.md#operation-resolution). |
+| `modelHints`               | When the config has `modelHints`                             | The `modelHints` of the config. Give them to `assignModelsToServices`, so that each model with a hint goes to its service.                                                                                                                                                                                                                                                                          |
+| `emitterOptions`           | When the config has `emitterOptions` for the language        | The options of the language of this emitter, and no other.                                                                                                                                                                                                                                                                                                                                          |
+| `publicClient`             | In a `--public-client` run                                   | `true`. In each other run, the field is `false` or absent. The emitter gets the public-client surface and needs no filter of its own. With this field, an emitter can change what it says about credentials, such as a test that asserts an API key. See [Public-Client Generation](../advanced/public-client.md).                                                                                  |
+| `targetDir`                | With `--target`                                              | The value of `--target`, as given.                                                                                                                                                                                                                                                                                                                                                                  |
+| `scopedServices`           | In a `--services` run                                        | The selected services, by their names after `mountRules`. Write the resource file and the test file of a service only when this set holds its mount target. Write the shared files, such as the client and the index files, for each service that the method gets.                                                                                                                                  |
+| `presentServiceKeys`       | In a `--services` run                                        | The services that the manifest of the previous run lists, as keys in lower case with no separator (`multifactorauth`). The engine reads this set to find the services that the SDK has already.                                                                                                                                                                                                     |
+| `scopedModelNames`         | In a `--services` run                                        | The names of the models that the selected services reach. Write the file of a model only when this set holds its name. Keep each model that `generateModels` gets in the index files.                                                                                                                                                                                                               |
+| `scopedEnumNames`          | In a `--services` run                                        | The names of the enums that the selected services reach. Write the file of an enum only when this set holds its name. Keep each enum that `generateEnums` gets in the index files.                                                                                                                                                                                                                  |
+| `priorTargetManifestPaths` | When the previous run left a manifest                        | The paths of the files that the previous run wrote, relative to its directory. They come from the `.oagen-manifest.json` of `--target`, or from that of `--output` when `--target` has none. The emitter can overwrite a file of this set. A file that is not in the set can be the work of a person. A `--no-prune` run without `--services` does not read the manifest.                           |
 
 ## Rules
 
@@ -127,6 +194,7 @@ Emitters should handle these additional variants introduced for open-source read
 - **Request body required:** Optional `requestBodyRequired: boolean` on `Operation`, present exactly when `requestBodyContentTypes` is — a body carried in `requestBodyContents` alone has it too, so it does not imply `requestBody`; `false` when the spec omits the flag (the OpenAPI default)
 - **Request body description:** Optional `requestBodyDescription: string` on `Operation` and `Webhook` — the Request Body Object's own `description` (after a `components/requestBodies` `$ref` is resolved), else the `description` written on the schema `requestBody` was read from (a `$ref` not followed) — present only when one of the two has non-whitespace content, e.g. for the body argument's doc tag; an inline object body's model carries its schema's `description` as any other inline model does
 - **Request body content types:** Optional `requestBodyContentType: string` on `Operation` and `Webhook` — the essence of the media type `requestBody` was read from (`application/merge-patch+json`; `application/json` for `application/json; charset=utf-8`), set exactly when `requestBody` is: send it as the `Content-Type`, producing parameters such as a multipart boundary yourself — and optional `requestBodyContentTypes: string[]` / `requestBodyContents: RequestBodyContent[]` on both (every media type the body declares, verbatim and in document order, with a type per media type; the entry for the picked media type shares `requestBody`'s type), present only when the body declares at least one media type; `requestBody` is the fixed-order pick
+- **Request body content entries:** Optional `description: string` on each `RequestBodyContent` — the doc text that the body has when the document declares that media type alone: the Request Body Object's own `description`, else the `description` on the schema of that media type, read as `requestBodyDescription` is, and only for a media type the parser reads as `requestBody`; the entry for the picked media type has the text of `requestBodyDescription`. Print it for a body argument of one media type. Optional `untypedSchema: true` on an entry that declares a schema whose type is `unknown` (`{}`): an entry without a schema is `unknown` too, and the pick reads a JSON or form entry only with a schema
 - **Deprecation:** Optional `deprecated: boolean` on `Operation`, `Parameter`, `ResponseHeader`, `Field`, `Model` and `Enum`, each read from its own source: `Operation` from the Operation Object's own keyword; `Parameter` from any of the Parameter Object (after a `components.parameters` `$ref` is resolved), its inline `schema` and the component schema its `schema.$ref` points at — deprecated when any of the three says `deprecated: true`, so a `false` on one level does not stop a `true` on another; `ResponseHeader` from either of the Header Object (after a `components/headers` `$ref` is resolved) and the schema that types it, a keyword written beside a `$ref` included, while the model or enum a bare `$ref` names keeps its own; `Field` from the property schema itself, a keyword written beside a `$ref` included, while the referenced model keeps its own and an `allOf` member's is not read — except that a bare `$ref` to an array or primitive component, which has no model to keep the flag, deprecates the field when the component, or an alias the reference passes, says `deprecated: true` (and one to an alias of an enum component when an alias says so, the enum keeping its own flag), as the field takes that component's `description`, `externalDocs`, `extensions`, `example`, limits, `readOnly`, `writeOnly` and `default`; `Model` from the schema the model was built from — a component's own top-level keyword, or the inline schema an inline model is materialized from — never an `allOf` member's; `Enum` from the component enum schema's own top-level keyword, while an inline enum lifted into `spec.enums` carries no flag of its own: the field, parameter or header that declares it carries `deprecated`. At every site the parser tests `=== true`: a `false`, absent or non-boolean keyword (`"yes"`, `1`) leaves the key absent, so the IR never carries anything but a literal `true` and `if (node.deprecated)` is the whole check. Emit the language's deprecation marker on the generated symbol (a `@deprecated` doc tag, `[Obsolete]`, `#[deprecated]`, a runtime warning where the language has no annotation). `EnumValue.deprecated` is present, and `true`, when the enum is declared as a `oneOf`/`anyOf` of `const` schemas and the value's own member says `deprecated: true` — the OAS 3.1 spelling for deprecating one value; a plain `enum:` list has no per-value keyword, so its values never carry it. Emit the same deprecation marker on that member alone
 - **Response content types:** Optional `responseContentTypes: string[]` and `responseContents: ResponseContent[]` on `Operation` (the primary response's media types, verbatim and in document order, with a type per media type) and `contentTypes` / `contents` on each `SuccessResponse` / `ErrorResponse`, present only when the response declares at least one media type (an error carries them only when they add to its `type`); `response` is the fixed-order pick
 - **Fallback responses:** Optional `defaultResponse: DefaultResponse` (the `default` response) and `rangeResponses: RangeResponse[]` (`1XX`–`5XX`) on `Operation`, present only when the spec declares them, each with its own `type`, `headers`, `description` and — in the shape a `SuccessResponse` carries them — `contentTypes` / `contents`; resolve a status as the explicit entry, then its range, then `defaultResponse`. Neither feeds `response` or `errors`: `defaultResponse.type` types the errors an operation does not list, and the `2XX` range's `type`, then `defaultResponse.type`, is the success body of an operation that declares no explicit 2xx (`response` is `unknown` there)
@@ -148,8 +216,11 @@ interface OperationPlan {
   pathParamsInOptions: boolean;
   isPaginated: boolean;
   responseModelName: string | null; // null = void/primitive
+  paginatedItemModelName: string | null; // The model of one item of a paginated list, else null
   isModelResponse: boolean;
+  isArrayResponse: boolean; // The response is an unpaginated array of models
   hasQueryParams: boolean;
+  isAsync: boolean; // `op.async`, or `true` when the operation has no such value
 }
 
 function planOperation(op: Operation): OperationPlan;
