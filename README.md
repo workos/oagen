@@ -134,7 +134,7 @@ Start with:
 
 ## SDK Behavior
 
-`ApiSpec.sdk` contains language-agnostic runtime policies — retry logic, error mapping, telemetry, pagination delays, User-Agent construction, and more. It is always populated (via `defaultSdkBehavior()` during parsing).
+`ApiSpec.sdk` contains language-agnostic runtime policies — retry logic, error mapping, telemetry, pagination delays, User-Agent construction, and more. The parser always sets it: `defaultSdkBehavior()`, with the `sdkBehavior` key of `oagen.config.ts` merged over it.
 
 Emitters read policy from `ctx.spec.sdk` instead of hardcoding values:
 
@@ -163,6 +163,10 @@ export default {
   },
 };
 ```
+
+The parser merges the key over the defaults. An object merges key by key: the example keeps the `multiplier` and the `jitterFactor` of `retry.backoff`. An array, a string, a number or a boolean replaces the default. Each command that parses a spec reads the key. An override that is not valid stops the command with a `ConfigError` that names the key: a key that no policy has (`retry: { maxRetry: 5 }`), or a value that does not have the type of the key (`timeout: 30`).
+
+One config gives one policy. For a different policy in each language, use one config file for each language (`--config`).
 
 See [`src/ir/sdk-behavior.ts`](src/ir/sdk-behavior.ts) for all interfaces and default values.
 

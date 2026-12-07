@@ -495,6 +495,8 @@ describe('response content types', () => {
       ]);
     });
 
+    // The items of the array have the name of the body with `Item` in the place of `Response`, as the
+    // items of `response` have. The union has the names that `schemaToTypeRef` gives.
     it('types an inline array and union under a secondary media type as schemaToTypeRef names them', () => {
       const { operation, inlineModels } = singleOperation(
         getWithContent({
@@ -519,7 +521,7 @@ describe('response content types', () => {
             "type": {
               "items": {
                 "kind": "model",
-                "name": "ListThingsApplicationVndListJsonResponse",
+                "name": "ListThingsApplicationVndListJsonItem",
               },
               "kind": "array",
             },
@@ -546,7 +548,7 @@ describe('response content types', () => {
       expect(inlineModels.map((m) => [m.name, m.fields.map((f) => f.name)])).toMatchInlineSnapshot(`
         [
           [
-            "ListThingsApplicationVndListJsonResponse",
+            "ListThingsApplicationVndListJsonItem",
             [
               "id",
             ],
@@ -1076,6 +1078,7 @@ describe('response content types', () => {
       },
     );
 
+    // The items of an array body are `…Item`. Each other form has the name of the body.
     it('types every array, map, nullable and composition form schemaToTypeRef accepts, materializing each inline object', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const item = obj({ id: str });
@@ -1125,7 +1128,7 @@ describe('response content types', () => {
             {
               "items": {
                 "kind": "model",
-                "name": "ListThingsApplicationVndItemsNoTypeJsonResponse",
+                "name": "ListThingsApplicationVndItemsNoTypeJsonItem",
               },
               "kind": "array",
             },
@@ -1136,7 +1139,7 @@ describe('response content types', () => {
               "inner": {
                 "items": {
                   "kind": "model",
-                  "name": "ListThingsApplicationVndNullableArrayJsonResponse",
+                  "name": "ListThingsApplicationVndNullableArrayJsonItem",
                 },
                 "kind": "array",
               },
@@ -1149,7 +1152,7 @@ describe('response content types', () => {
               "inner": {
                 "items": {
                   "kind": "model",
-                  "name": "ListThingsApplicationVndNullableFlagArrayJsonResponse",
+                  "name": "ListThingsApplicationVndNullableFlagArrayJsonItem",
                 },
                 "kind": "array",
               },
@@ -1251,19 +1254,19 @@ describe('response content types', () => {
       ).toMatchInlineSnapshot(`
         [
           [
-            "ListThingsApplicationVndItemsNoTypeJsonResponse",
+            "ListThingsApplicationVndItemsNoTypeJsonItem",
             [
               "id",
             ],
           ],
           [
-            "ListThingsApplicationVndNullableArrayJsonResponse",
+            "ListThingsApplicationVndNullableArrayJsonItem",
             [
               "id",
             ],
           ],
           [
-            "ListThingsApplicationVndNullableFlagArrayJsonResponse",
+            "ListThingsApplicationVndNullableFlagArrayJsonItem",
             [
               "id",
             ],
@@ -1583,12 +1586,14 @@ describe('response content types', () => {
       });
       expect(fieldsOf(spec, 'ListThingsApplicationVndItemsOneofJsonResponse')).toEqual(['a']);
       expect(fieldsOf(spec, 'ListThingsApplicationVndItemsOneofJsonResponseWithB')).toEqual(['b']);
-      // `items` wins over `properties`.
+      // `items` wins over `properties`. #g27: `bodyReadsAsArray` has that reading too, so the
+      // items have the name rule of #839, `Item` for the last `Response`. Before, the items had
+      // the name of the body, `ListThingsApplicationVndItemsPropertiesJsonResponse`.
       expect(typeOf(op, 'application/vnd.items-properties+json')).toEqual({
         kind: 'array',
-        items: { kind: 'model', name: 'ListThingsApplicationVndItemsPropertiesJsonResponse' },
+        items: { kind: 'model', name: 'ListThingsApplicationVndItemsPropertiesJsonItem' },
       });
-      expect(fieldsOf(spec, 'ListThingsApplicationVndItemsPropertiesJsonResponse')).toEqual(['id']);
+      expect(fieldsOf(spec, 'ListThingsApplicationVndItemsPropertiesJsonItem')).toEqual(['id']);
       // `properties` wins over `additionalProperties`.
       expect(typeOf(op, 'application/vnd.properties-additional+json')).toEqual({
         kind: 'model',
