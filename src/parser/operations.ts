@@ -47,6 +47,7 @@ import {
 } from '../utils/media-type.js';
 import { pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
 import type { RequestBodyEncoding } from '../ir/media-type.js';
+import { inOperationKeyOrder } from '../ir/operation-key-order.js';
 import { isPublicClient } from '../ir/public-client.js';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
@@ -142,6 +143,7 @@ import {
 import {
   BODY_READINGS,
   bodyEndOfIterationProblem,
+  bodyReadsAsArray,
   bodyTypesAsUnknown,
   classifyAndExtractResponse,
   composedWithoutFields,
@@ -189,7 +191,7 @@ import {
 } from './contested-body-names.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { resolvePathItemRef } from './path-item-refs.js';
-import { componentKeyOf } from './schema-refs.js';
+import { bodyGroupMember, recordBodyGroup, settleBodyGroupMembers } from './body-group-members.js';
 import {
   endsOnNonObject,
   followReference,
@@ -1505,6 +1507,12 @@ export function extractOperations(
       operations,
     };
   });
+
+  // Each member of a body group gets the type of the field of the request
+  // body that it names (`settleBodyGroupMembers`). Each operation has its
+  // models now. `parseSpec` asks again after the merge passes, which can
+  // rename a model or an enum, and prints the warnings then.
+  settleBodyGroupMembers(services, [...registeredModels, ...inlineModels], { report: false });
 
   // What the passes read after the operations ask of a name they would
   // take (`ownBodyNamesOf`): the operations that mint it from their stem —
@@ -3530,6 +3538,9 @@ function inferDeeperContext(path: string, apiRootLength = 0, singularItem = true
  * operation extension. Cross-references grouped parameter names against the already-extracted
  * IR parameter arrays so emitters get object-identity references.
  *
+ * Each group gets `kind: 'parameter'` (`ParameterGroup.kind`): its members
+ * are parameters of the operation.
+ *
  * `ignoredHeaders` are the case-folded names of the `Accept`, `Content-Type`
  * and `Authorization` headers the operation declared and the parser dropped
  * (`isIgnoredHeaderParameter`, #414). A variant member naming one is in
@@ -3630,6 +3641,7 @@ function extractParameterGroups(
 
     groups.push({
       name: groupName,
+      kind: 'parameter',
       optional: groupDef.optional,
       variants,
     });
@@ -3641,28 +3653,22 @@ function extractParameterGroups(
 /**
  * Extract mutually-exclusive body parameter groups from the
  * `x-mutually-exclusive-body-groups` operation extension. Unlike query
- * parameter groups (whose parameters live in operation.queryParams), body
- * group parameters are synthetic — built from the oneOf variant schemas in
- * the request body. Emitters use the group's presence to generate sum-type
+ * parameter groups (whose parameters live in operation.queryParams), a
+ * member of a body group is an object of its own: it names a field of the
+ * request body. Emitters use the group's presence to generate sum-type
  * interfaces and custom JSON marshalling instead of flat optional fields.
+ * Each group gets `kind: 'body'` (`ParameterGroup.kind`), which tells it
+ * from a group of parameters.
+ *
+ * This function reads the names only. Each member gets the type and the doc
+ * text of the field that it names from `settleBodyGroupMembers`, which reads
+ * `Operation.requestBody` and the models. So a member has the `TypeRef` of
+ * the field of the model that declares it, and the body that `requestBody`
+ * is read from (`selectRequestBodyContent`) is the body of the members too.
  */
-function extractBodyParameterGroups(
-  op: OperationObject,
-  requestBody: RequestBodyObject | undefined,
-  operationContext: string,
-  componentSchemas?: Record<string, SchemaObject>,
-): ParameterGroup[] | undefined {
+function extractBodyParameterGroups(op: OperationObject, operationContext: string): ParameterGroup[] | undefined {
   const raw = op['x-mutually-exclusive-body-groups'];
   if (!raw || typeof raw !== 'object') return undefined;
-
-  // Collect the body schema's oneOf variant fields so we can resolve types.
-  // The body schema has been structurally rewritten to allOf: [base, { oneOf: [...] }]
-  // by the spec generator; the variant properties live inside oneOf branches.
-  // Read from the same pick `requestBody` is typed from, so a body under
-  // `application/json; charset=utf-8` or a `+json` media type resolves its
-  // members like one under plain `application/json`.
-  const bodySchema = selectRequestBodyContent(requestBody)?.schema;
-  const variantFieldSchemas = collectVariantFieldSchemas(bodySchema, componentSchemas);
 
   const groups: ParameterGroup[] = [];
 
@@ -3678,30 +3684,7 @@ function extractBodyParameterGroups(
           `Malformed x-mutually-exclusive-body-groups.${groupName}.variants.${variantName} in ${operationContext}: expected a non-empty array of parameter names.`,
         );
       }
-      const parameters: Parameter[] = paramNames.map((pName) => {
-        const entry = variantFieldSchemas.get(pName);
-        const fieldSchema = entry?.schema;
-        // No schema found means the body's oneOf branches don't declare this
-        // member. Falling back to `string` silently produces an SDK that
-        // type-checks against itself but misrepresents the wire contract
-        // (object-valued members become plain strings), so say so loudly.
-        if (!fieldSchema) {
-          console.warn(
-            `[oagen] Warning: x-mutually-exclusive-body-groups.${groupName}.variants.${variantName} ` +
-              `references "${pName}" in ${operationContext}, but no oneOf branch of the request body ` +
-              `declares that property. Falling back to type: string.`,
-          );
-        }
-        const fieldType: TypeRef = fieldSchema
-          ? schemaToTypeRef(fieldSchema, toPascalCase(pName), entry?.owner)
-          : { kind: 'primitive', type: 'string' };
-        return {
-          name: pName,
-          type: fieldType,
-          required: false, // group variant fields are always optional at the struct level
-          description: fieldSchema?.description,
-        };
-      });
+      const parameters: Parameter[] = paramNames.map((pName) => bodyGroupMember(pName));
 
       // Optional variant membership: fields the caller may omit when using
       // this variant. Only names that actually belong to the variant count —
@@ -3721,11 +3704,14 @@ function extractBodyParameterGroups(
       };
     });
 
-    groups.push({
+    const group: ParameterGroup = {
       name: groupName,
+      kind: 'body',
       optional: groupDef.optional,
       variants,
-    });
+    };
+    recordBodyGroup(group, operationContext);
+    groups.push(group);
   }
 
   return groups.length > 0 ? groups : undefined;
@@ -4118,7 +4104,7 @@ function buildOperation(
   const queryParamGroups = extractParameterGroups(op, allIRParams, opLabel, ignoredHeaders);
 
   // Extract mutually-exclusive body parameter groups
-  const bodyParamGroups = extractBodyParameterGroups(op, requestBodyObject, opLabel, componentSchemas);
+  const bodyParamGroups = extractBodyParameterGroups(op, opLabel);
 
   // Merge both sources into a single parameterGroups array
   const parameterGroups =
@@ -4130,7 +4116,9 @@ function buildOperation(
   // gets no field and never hides the Path Item's.
   const { summary, description } = resolveOperationDocs(op, pathItemDocs);
 
-  const operation: Operation = {
+  // `OPERATION_KEY_ORDER` decides the order of the keys in the JSON text of
+  // the IR (`inOperationKeyOrder`). Keep the keys below in that order.
+  const operation: Operation = inOperationKeyOrder({
     name: operationName,
     // The document's operationId as written; the key is omitted when it
     // declares none, so `name` alone says the operation is path-named.
@@ -4193,7 +4181,7 @@ function buildOperation(
     // The Operation Object's own `x-*` keys, less the ones read into typed
     // fields above (`OPERATION_CONSUMED_EXTENSIONS`); absent when none remain.
     ...operationExtensionsEntry(op),
-  };
+  });
 
   // Where the models came from, so a merge pass that must rename one — a
   // deprecated response named like a live one, say — can qualify it by this
@@ -4766,71 +4754,6 @@ function resolveExampleRef(
     return undefined;
   }
   return followed.value;
-}
-
-/**
- * Collect the property schemas of every `oneOf` branch reachable from a request
- * body schema, keyed by property name. These are the candidate members of a
- * mutually-exclusive body group.
- *
- * The bundler runs with `dereference: false`, so the body schema is very often
- * a bare `{ $ref: '#/components/schemas/XDto' }` and the `allOf`/`oneOf`
- * composition that actually declares the variant properties lives on the
- * component. Walking without resolving refs finds nothing, and every group
- * member then falls back to `string` — an SDK that compiles but types
- * object-valued members (e.g. a connection's `saml_options`) as plain strings.
- *
- * Composition keywords nest and may themselves be refs, so resolve and recurse
- * at each level. `seen` guards against a schema that (directly or transitively)
- * refs itself.
- */
-function collectVariantFieldSchemas(
-  schema: SchemaObject | undefined,
-  componentSchemas: Record<string, SchemaObject> | undefined,
-  owner: string | undefined = undefined,
-  out: Map<string, VariantFieldSchema> = new Map(),
-  seen: Set<string> = new Set(),
-): Map<string, VariantFieldSchema> {
-  if (!schema) return out;
-
-  const ref = (schema as { $ref?: string }).$ref;
-  if (ref) {
-    if (seen.has(ref)) return out;
-    seen.add(ref);
-    const target = resolveComponentSchemaRef(schema, componentSchemas);
-    // Descending into a component makes it the owner of everything below, so
-    // inline members get the same synthesized names the model emitter gives
-    // them (`CreateUser` + `password_hash_type` -> CreateUserPasswordHashType).
-    // A pointer deeper into a component names a schema and no model (#539),
-    // so what it lands on stays under the owner at hand.
-    const key = componentKeyOf(ref);
-    const nextOwner = key !== undefined ? resolveSchemaName(key) : owner;
-    return collectVariantFieldSchemas(target, componentSchemas, nextOwner, out, seen);
-  }
-
-  // A `oneOf` branch is the group-variant carrier: its properties are the
-  // members. Record them, then keep descending — branches nest in real specs.
-  for (const variant of schema.oneOf ?? []) {
-    const variantKey = componentKeyOf((variant as { $ref?: string }).$ref);
-    const resolved = resolveComponentSchemaRef(variant, componentSchemas) ?? variant;
-    const variantOwner = variantKey !== undefined ? resolveSchemaName(variantKey) : owner;
-    for (const [name, fieldSchema] of Object.entries(resolved.properties ?? {})) {
-      if (isDeclaredProperty(fieldSchema, componentSchemas))
-        out.set(name, { schema: fieldSchema, owner: variantOwner });
-    }
-    collectVariantFieldSchemas(variant, componentSchemas, owner, out, seen);
-  }
-
-  for (const sub of schema.allOf ?? []) collectVariantFieldSchemas(sub, componentSchemas, owner, out, seen);
-  for (const sub of schema.anyOf ?? []) collectVariantFieldSchemas(sub, componentSchemas, owner, out, seen);
-
-  return out;
-}
-
-/** A group member's schema plus the component that owns it, for inline naming. */
-interface VariantFieldSchema {
-  schema: SchemaObject;
-  owner: string | undefined;
 }
 
 export type { RequestBodyEncoding };
@@ -6486,6 +6409,11 @@ export function attachSharedRefs(
  * extractor, whose names come from the same `qualifyInlineModelName(name,
  * parent)` rule `schemaToTypeRef` applies — the trick the inline request-body
  * path uses.
+ *
+ * A response body that the parser reads as an array does not go through
+ * this loop (`deferredArrayBody`). The body mints no model of its own, so
+ * it has no name to step. Its items settle as the items of a success body
+ * settle, against the same registry (`classifyDeferredArrayBody`).
  */
 function materializeDeferredType(
   item: DeferredInlineType,
@@ -6495,6 +6423,16 @@ function materializeDeferredType(
   /** The names a component response's site gives up with its component (`ResponseTypingContext.componentYields`); none for an operation's own site, which steps past every body's name instead. */
   yields?: BodyNameYields,
 ): TypeRef {
+  if (deferredArrayBody(item)) {
+    const body = classifyDeferredArrayBody(item, {
+      registry,
+      operation: registryOwner(item),
+      ...(yields && { yields }),
+      ...(item.kept && { kept: item.kept }),
+    });
+    models.push(...body.inlineModels);
+    return body.response;
+  }
   const typer = deferredSiteTyper(item);
   return materializeInlineSchema(item.schema, {
     stem: deferredNamingStem(item),
@@ -6540,6 +6478,43 @@ function deferredSiteTyper(item: DeferredInlineType): InlineSchemaTyper | undefi
   };
 }
 
+/**
+ * Whether a deferred site is a response body that the parser reads as an
+ * array (`bodyReadsAsArray`): the body of a secondary media type, of an
+ * error, of `default` or of a range, inline or from `components/responses`.
+ * Such a site gets its type from the function that types a success body
+ * (`classifyDeferredArrayBody`), and not from the loop that types a field.
+ * Each reader of the type of a deferred site asks here: the pass that
+ * names the site (`materializeDeferredType`) and the rehearsal that reads
+ * its enum names (`deferredEnumNames`).
+ */
+function deferredArrayBody(item: DeferredInlineType): boolean {
+  const body = item.kind === 'content' || item.kind === 'fallback' || item.kind === 'error';
+  return body && bodyReadsAsArray(item.schema, item.componentSchemas);
+}
+
+/**
+ * The array that a deferred response body is (`deferredArrayBody`), from
+ * the function that types a success body (`classifyAndExtractResponse`).
+ * So the items have the name that the items of a success body have: the
+ * name of the body, with `Item` in the place of a last `Response`. The
+ * body of `application/x-ndjson` beside the JSON body of `listPets` is
+ * `ListPetsApplicationXNdjsonItem[]`, as the JSON body is `ListPetsItem[]`.
+ * A `default` body is `ListPetsDefaultItem[]`, and a `404` body is
+ * `ListPetsError404Item[]` before the error bodies collapse. The body of a
+ * component `Card` is `CardItem[]` at a `404` as at a `200`, so each
+ * operation that returns the component has one model of the item.
+ *
+ * The name of the body is the bare name of the site. A later 2xx has no
+ * status code in the name of its items, as the items of its JSON body have
+ * none. With `settle`, the items step as the items of a success body step
+ * (`typeInlineItems`): `…Item`, `…ResponseItem`, `…Item2`. Items of one
+ * shape share one model. Without `settle`, the items have the first name.
+ */
+function classifyDeferredArrayBody(item: DeferredInlineType, settle?: ItemSettlement): ResponseExtractionResult {
+  return classifyAndExtractResponse(item.schema, toPascalCase(item.name), item.componentSchemas, settle && { settle });
+}
+
 /** Whether a deferred schema is one the SDK sends — a secondary request body or a parameter — rather than receives. */
 function isSentSite(item: DeferredInlineType): boolean {
   return item.kind === 'request' || item.kind === 'param';
@@ -6567,7 +6542,9 @@ function registryOwner(item: DeferredInlineType): string | undefined {
  * header's does. Read off a silent rehearsal of the site's first trial
  * (`rehearse`) — the extractor for the models and `schemaToTypeRef` for the
  * type, as `materializeInlineSchema` runs them, or the typer of a site that
- * has one (`deferredSiteTyper`: a secondary request body) — so the names are the ones
+ * has one (`deferredSiteTyper`: a secondary request body), or the reading
+ * of an array response body (`classifyDeferredArrayBody`: the enum of its
+ * items is `<Op>DefaultItem`) — so the names are the ones
  * the site lifts, with no second copy of the naming rules to keep in step. A
  * name one of the site's own models takes too (an `a.b` enum beside an `aB`
  * object, both `GetPetError404AB`) is left to the merge passes, which move
@@ -6584,7 +6561,11 @@ function deferredEnumNames(item: DeferredInlineType): string[] {
   return rehearse(() => {
     const models: Model[] = [];
     let type: TypeRef;
-    if (typer) {
+    if (deferredArrayBody(item)) {
+      const body = classifyDeferredArrayBody(item);
+      type = body.response;
+      models.push(...body.inlineModels);
+    } else if (typer) {
       const typed = typer(item.schema, stem, undefined);
       type = typed.type;
       models.push(...typed.models);
@@ -8599,7 +8580,9 @@ function extractResponseContents(
  * nothing else tells them apart (`mediaTypeNameFragment`). That naming
  * waits for every primary model
  * (`resolveDeferredInlineTypes`), so a schema is deferred and `target.type`
- * — returned here as a placeholder — filled in then.
+ * — returned here as a placeholder — filled in then. A body that the parser
+ * reads as an array is typed then as the array of a success body is: its
+ * items are `RenderPetCardTextHtmlItem` (`classifyDeferredArrayBody`).
  */
 function typeSecondaryContent(
   contentType: string,
@@ -8853,7 +8836,10 @@ function fillFallbackResponse(
  * (`<Component>Response`) and shares the model of every other site that
  * returns the component, whatever its kind. List envelope and
  * resource-wrapper detection are skipped on purpose: a fallback body is not
- * what the SDK method returns, so it must not drive pagination. Returns the
+ * what the SDK method returns, so it must not drive pagination. One body is
+ * not typed as a field: a body that the parser reads as an array is the
+ * array of a success body, with items named `<Op>DefaultItem`
+ * (`classifyDeferredArrayBody`). Returns the
  * placeholder the resolution replaces on `target`.
  */
 function typeFallbackBody(
@@ -8910,7 +8896,10 @@ function typeFallbackBody(
  * qualified exactly as a 404's body is; and so does an error entry's body
  * under a secondary media type (`typeSecondaryContent`), under
  * `<Op>Error<code><MediaType>`. List envelope and resource-wrapper
- * detection are skipped on purpose, as for a fallback body. Returns the
+ * detection are skipped on purpose, as for a fallback body. As for a
+ * fallback body too, a body that the parser reads as an array is the array
+ * of a success body, with items named `<Op>Error<code>Item`
+ * (`classifyDeferredArrayBody`). Returns the
  * placeholder the resolution replaces on every target.
  */
 function typeErrorBody(

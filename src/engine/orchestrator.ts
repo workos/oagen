@@ -30,8 +30,8 @@ export async function generate(
      * The compat overlay of `--api-surface`: the names that the existing SDK
      * has for the operations and the models of this run. It maps the models
      * that the emitter writes. Thus, for a public-client run, build it from
-     * the public-client surface (`toPublicClientSurface`) with the option
-     * `distinctModelNames` of `buildOverlayLookup`, and not from the full
+     * the public-client surface (`toPublicClientSurface`) with the options
+     * `written` and `omittedFields` of `buildOverlayLookup`, not from the full
      * spec. The surface holds the copies (`<Name>PublicClient`), and the
      * full spec gives the SDK type of a narrowed body to the model that the
      * copy replaces. `oagen generate` and `oagen verify` read the surface
@@ -56,9 +56,10 @@ export async function generate(
     services?: string[];
     /**
      * Public-client generation (`--public-client`): narrow the spec and the
-     * hints to the operations marked `x-public-client: true` before anything
-     * else runs, so the emitter writes only what a client without an API key
-     * may call. See `toPublicClientSurface`.
+     * hints to the public-client surface before anything else runs, so the
+     * emitter writes only what a client without an API key may call. The
+     * surface keeps each operation that has `x-public-client: true` on it or
+     * on a variant of its union request body. See `toPublicClientSurface`.
      *
      * Give `generate` the full spec and the hints of the config, not a
      * surface that the caller narrowed. `generate` checks `modelHints`

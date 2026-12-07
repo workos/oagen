@@ -393,6 +393,7 @@ describe.each(VERSIONS)('#810: the documents of the issue, OpenAPI %s', (openapi
         }),
       );
     expect(plain(surface)).toEqual(plain(expected));
+    expect(JSON.stringify(plain(surface))).toBe(JSON.stringify(plain(expected)));
   });
 });
 
@@ -717,6 +718,7 @@ describe.each(VERSIONS)(
       expect(primary(kept)).toBe(expected);
       // The whole result: the operations, the models in order, and the hints.
       expect(surface).toEqual(byHand);
+      expect(JSON.stringify(surface)).toBe(JSON.stringify(byHand));
     });
   },
 );

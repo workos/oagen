@@ -92,7 +92,7 @@ const enumValues = (ir: ApiSpec, name: string): Array<string | number> | undefin
   ir.enums.find((e) => e.name === name)?.values.map((v) => v.value);
 const inlineEnum = (name: string, values: string[]) => ({ kind: 'enum', name, values });
 
-/** The issue's rendering of a type: `enum GetPetKindResponse`, `array<enum GetPetError410>`, `primitive string`. */
+/** The issue's rendering of a type: `enum GetPetKindResponse`, `array<enum GetPetError410Item>`, `primitive string`. */
 const ref = (type: TypeRef | undefined): string | undefined => {
   if (!type) return undefined;
   if (type.kind === 'array') return `array<${ref(type.items)}>`;
@@ -245,7 +245,7 @@ describe("the issue's repro: an inline enum as the response's own body (#281)", 
     expect(enumNames(ir)).toEqual([
       'GetPetError422Kind',
       'GetPetError409',
-      'GetPetError410',
+      'GetPetError410Item',
       'GetPetKindResponse',
       'SetMoodRequest',
     ]);
@@ -255,7 +255,7 @@ describe("the issue's repro: an inline enum as the response's own body (#281)", 
       response: ref(op.response),
     });
     expect(describe(operation(ir, 'getPet'))).toEqual({
-      errors: ['409: enum GetPetError409', '410: array<enum GetPetError410>', '422: model GetPetError422'],
+      errors: ['409: enum GetPetError409', '410: array<enum GetPetError410Item>', '422: model GetPetError422'],
       requestBody: undefined,
       response: 'primitive string',
     });

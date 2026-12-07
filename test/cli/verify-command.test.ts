@@ -1003,18 +1003,24 @@ describe('#567', () => {
     // The new spec dropped GET /pets, so the SDK's two envelope models are
     // stale. They are found only when the old spec is parsed with the hint
     // that made generation write them; the new spec, parsed either way,
-    // names `Pet` alone.
+    // names `Pet` alone, and no operation reads it. `generate` writes no
+    // `Pet` from the new spec, so `Pet` is stale in the two runs: the SDK of
+    // the old spec held it. Before, `Pet` was not stale, because the new
+    // document still holds the component.
     const oldSpec = write('old.json', listDoc);
     const spec = write('new.json', doc({}));
     const apiSurface = write('baseline.json', makeSurface({ classes: {}, interfaces: petInterfaces }));
     mockExtract.mockResolvedValue(makeSurface({ classes: {}, interfaces: petInterfaces }));
     const opts = { spec, oldSpec, lang: 'test-lang', output: tmpDir, apiSurface, rawResults: write('raw.json', []) };
 
+    const stalePet = '  [staleness] warning: Pet — Interface "Pet" is no longer defined in the OpenAPI spec';
     await verifyCommand(opts);
-    expect(consoleSpy).toHaveBeenCalledWith('No stale symbols detected.');
+    expect(consoleSpy).toHaveBeenCalledWith('Found 1 stale symbol(s):');
+    expect(consoleSpy).toHaveBeenCalledWith(stalePet);
+    expect(consoleSpy).not.toHaveBeenCalledWith(expect.stringContaining('ListPetsResponse'));
 
     await verifyCommand({ ...opts, operationHints: noPagination });
-    expect(consoleSpy).toHaveBeenCalledWith('Found 2 stale symbol(s):');
+    expect(consoleSpy).toHaveBeenCalledWith('Found 3 stale symbol(s):');
     expect(consoleSpy).toHaveBeenCalledWith(
       '  [staleness] warning: ListPetsResponse — Interface "ListPetsResponse" is no longer defined in the OpenAPI spec',
     );
@@ -1490,7 +1496,6 @@ describe('#809', () => {
         expect(surface.models.map((m) => m.name)).toEqual(['Owner', 'Pet']);
         const options = call[4] as { written: ApiSpec };
         expect(options).toEqual({
-          distinctModelNames: true,
           written: expect.objectContaining({ services: surface.services }),
           omittedFields: ['client_secret'],
         });

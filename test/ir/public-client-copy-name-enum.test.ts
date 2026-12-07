@@ -864,8 +864,10 @@ describe('follow-up of #813: one check serves each copy name', () => {
     expect(() => toPublicClientSurface(withModel, undefined)).toThrow(
       'would be copied as GrantPublicClient, but a model of that name already exists',
     );
-    // The reason: the run leaves the enums of the document in place, and an emitter gets them. The
-    // engine prunes the list for `generateEnums` only; `generateClient` gets the list as it is.
+    // The run leaves the enums of the document in place: the surface holds each of them. The
+    // engine gives the emitter the enums that a kept operation reads, and no other, in the list
+    // of `generateEnums` and in the spec of `generateClient`. Before, `generateClient` got the
+    // list of the surface as it is: `['GrantMode']`.
     const free = documentWith('GrantMode');
     expect(narrow(free).spec.enums).toBe(free.enums);
     const seen: Record<string, string[]> = {};
@@ -878,7 +880,7 @@ describe('follow-up of #813: one check serves each copy name', () => {
       },
       { namespace: 'Tokens', outputDir: '/nonexistent', dryRun: true, publicClient: true },
     );
-    expect(seen).toEqual({ generateEnums: [], generateClient: ['GrantMode'] });
+    expect(seen).toEqual({ generateEnums: [], generateClient: [] });
   });
 
   it('stops on an enum with the name of the copy of a base', () => {
