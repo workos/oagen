@@ -1139,6 +1139,57 @@ describe('#g06: omitFields beside the further forms', () => {
     expect(toPublicClientSurface(first.spec, first.operationHints, OMIT)).toEqual(narrow(input, undefined, OMIT));
   });
 
+  it('finds such a copy when it refers to itself, and a model of the document has its name without the suffix', () => {
+    // `Den` has a field `self: Den`, so each copy of `Den` refers to itself. The document also has the
+    // models `DenPublicClientForNewPet` and `DenPublicClientForToy`, which are no copies. The name
+    // `DenPublicClientForNewPetPublicClient` then has two readings: the plain copy of that model, and
+    // the further copy of `Den`. The reference of the copy to itself must be read as a reference to
+    // `Den`, or pass 3 does not find the narrowed copies of `Den` and asks for the name `DenPublicClient`.
+    const models = [
+      dogWith(field('home', ref('Den'))),
+      model('Cat', ['kind', 'secret']),
+      union('NewPetPublicClient', ['Dog', 'Cat']),
+      ballWith(field('home', ref('Den'))),
+      model('Bone', ['kind', 'secret']),
+      union('ToyPublicClient', ['Ball', 'Bone']),
+      model('Den', [
+        'secret',
+        field('self', ref('Den')),
+        field('pet', ref('NewPetPublicClient')),
+        field('toy', ref('ToyPublicClient')),
+      ]),
+      model('DenPublicClientForNewPet', ['taken']),
+      model('DenPublicClientForToy', ['taken']),
+      model('DenPublicClient', ['taken']),
+    ];
+    const input = api(
+      [
+        svc('Pets', [
+          createPet({ requestBody: ref('NewPetPublicClient'), response: ref('Den') }),
+          sendToy({ requestBody: ref('ToyPublicClient') }),
+          importPet({ requestBody: ref('Den') }),
+        ]),
+      ],
+      models,
+    );
+    const { spec } = narrow(input, undefined, OMIT);
+    expect(spec.models.filter((m) => m.name.startsWith('Den')).map(line)).toEqual([
+      'Den { secret, self: Den, pet: NewPetPublicClient, toy: ToyPublicClient }',
+      'DenPublicClientAllVariants { self: DenPublicClientAllVariants, pet: NewPetPublicClientPublicClientAllVariants, toy: ToyPublicClientPublicClientAllVariants }',
+      'DenPublicClientForNewPetPublicClient { self: DenPublicClientForNewPetPublicClient, pet: NewPetPublicClientPublicClientForNewPetPublicClient, toy: ToyPublicClientPublicClientForNewPetPublicClient }',
+      'DenPublicClientForToyPublicClient { self: DenPublicClientForToyPublicClient, pet: NewPetPublicClientPublicClientForToyPublicClient, toy: ToyPublicClientPublicClientForToyPublicClient }',
+      'DenPublicClientForNewPet { taken }',
+      'DenPublicClientForToy { taken }',
+      'DenPublicClient { taken }',
+    ]);
+    // The three models of the document with those names are the objects of the document.
+    for (const name of ['DenPublicClientForNewPet', 'DenPublicClientForToy', 'DenPublicClient'])
+      expect(find(spec, name)).toBe(find(input, name));
+    expect(operationsNotAlone(input, OMIT)).toEqual([]);
+    const first = narrow(input);
+    expect(toPublicClientSurface(first.spec, first.operationHints, OMIT)).toEqual({ spec, operationHints: undefined });
+  });
+
   it('reads a reference to a further copy as a reference to its model, so pass 3 gives no name two times', () => {
     // `adoptPet` has a third media type that sends `Holder { secret, pet: NewPet }`. Its copy
     // `HolderPublicClient` refers to the further copy of `NewPet`. A response reads `Holder`, and an

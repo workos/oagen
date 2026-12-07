@@ -2828,7 +2828,7 @@ function omitParameters(op: Operation, omit: ReadonlySet<string>): Operation {
  * (`CopyNames.furtherCopyOf`), and the models can hold such copies without
  * the copy `<Name>PublicClient`: the model has no first form then
  * (`BodyViews`). So a model with the name of a further copy of `<Name>` is
- * read in the same way, by the same three statements (`furtherCopyOrigin`).
+ * read in the same way, by the same three statements (`copyOrigins`).
  * A reference to a further copy is read as a reference to its model
  * (`writtenNames`).
  *
@@ -2846,22 +2846,13 @@ function narrowedCopiesIn(
 ): Set<string> {
   const narrowed = new Set<string>();
   const byName = new Map(models.map((m) => [m.name, m]));
-  // Each model with the name of a narrowed copy, beside the model that the name gives: the name
-  // without the suffix, and the model of a further copy. One name can give the two: the name of a
-  // further copy ends with the suffix when the name of its last component does
-  // (`DenPublicClientForNewPetPublicClient`). So the two readings are tried, and the content decides.
+  // Each model with the name of a narrowed copy, beside each model that the name gives
+  // (`copyOrigins`). One name can give two models: the name of a further copy ends with the suffix
+  // when the name of its last component does (`DenPublicClientForNewPetPublicClient`). So each
+  // reading is tried, and the content decides.
   const candidates = models.flatMap((copy): [Model, Model][] => {
     if (readAsWritten.has(copy.name)) return [];
-    const origins = new Set<string>();
-    if (copy.name.endsWith(PUBLIC_CLIENT_COPY_SUFFIX)) {
-      origins.add(copy.name.slice(0, -PUBLIC_CLIENT_COPY_SUFFIX.length));
-    }
-    const further = furtherCopyOrigin(copy.name, byName);
-    if (further !== undefined) origins.add(further);
-    return [...origins].flatMap((origin): [Model, Model][] => {
-      const model = byName.get(origin);
-      return model ? [[copy, model]] : [];
-    });
+    return copyOrigins(copy.name, byName, [PUBLIC_CLIENT_COPY_SUFFIX]).map((origin) => [copy, byName.get(origin)!]);
   });
   if (candidates.length === 0) return narrowed;
 
@@ -2902,48 +2893,79 @@ function narrowedCopiesIn(
 }
 
 /**
- * Each model name that is the name of a copy, with the name of the model
- * that the copy was made from: the name without its copy suffixes
- * (`PUBLIC_CLIENT_COPY_SUFFIX`, `PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX`),
- * while `byName` has a model of the shorter name. For example,
- * `DogPublicClient` and `DogPublicClientAllVariants` give `Dog` when the
- * models hold `Dog`. Two references name the same model, the copies aside,
- * when the two names give one name here.
+ * Each model name that is the name of a copy, with the name that stands
+ * for the model that the copy was made from. For example,
+ * `DogPublicClient`, `DogPublicClientAllVariants` and
+ * `DogPublicClientForNewPetAndToy` give `Dog` when the models hold `Dog`.
+ * Two references name the same model, the copies aside, when the two names
+ * give one name here.
  *
- * The name of a further narrowed copy gives its model too
- * (`furtherCopyOrigin`): `DogPublicClientForNewPetAndToy` gives `Dog`.
+ * A name can have more readings than one (`copyOrigins`), and each reading
+ * can be the name of a copy again. So the function does not follow one
+ * reading: it puts a name and each model that one of its readings gives
+ * into one group. Each name of a group gets the shortest name of the
+ * group, and then the first one in the order of the names. That is the
+ * model that each copy name of the group starts with. Thus a name that a
+ * model of the document has by chance does not hide the model that a copy
+ * was made from. For example, the document has the component
+ * `NewPetPublicClient` and a model `DenPublicClientForNewPet`. The further
+ * copy `DenPublicClientForNewPetPublicClient` then gives `Den`, as each
+ * reference of that copy to itself does.
  */
 function writtenNames(byName: ReadonlyMap<string, Model>): Map<string, string> {
   const suffixes = [PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX, PUBLIC_CLIENT_COPY_SUFFIX];
-  const written = new Map<string, string>();
+  const links = new Map<string, string[]>();
+  const link = (from: string, to: string): void => void links.set(from, [...(links.get(from) ?? []), to]);
   for (const name of byName.keys()) {
-    let origin = name;
-    for (;;) {
-      const at = origin;
-      const suffix = suffixes.find((s) => at.endsWith(s) && byName.has(at.slice(0, -s.length)));
-      const shorter = suffix === undefined ? furtherCopyOrigin(at, byName) : at.slice(0, -suffix.length);
-      if (shorter === undefined) break;
-      origin = shorter;
+    for (const origin of copyOrigins(name, byName, suffixes)) {
+      link(name, origin);
+      link(origin, name);
     }
-    if (origin !== name) written.set(name, origin);
+  }
+  const written = new Map<string, string>();
+  const grouped = new Set<string>();
+  for (const start of links.keys()) {
+    if (grouped.has(start)) continue;
+    const group = [start];
+    grouped.add(start);
+    for (let at = 0; at < group.length; at++) {
+      for (const other of links.get(group[at]) ?? []) {
+        if (grouped.has(other)) continue;
+        grouped.add(other);
+        group.push(other);
+      }
+    }
+    const first = group.reduce((a, b) => (b.length < a.length || (b.length === a.length && b < a) ? b : a));
+    for (const name of group) if (name !== first) written.set(name, first);
   }
   return written;
 }
 
 /**
- * The name of the model that the further narrowed copy `name` was made
- * from, or `undefined` when `name` is not the name of such a copy
- * (`CopyNames.furtherCopyOf`). `<Name>PublicClientFor<A>And<B>` gives
- * `<Name>` when `byName` has the model `<Name>`, and `<A>` and `<B>` are
- * union components of `byName`. The longest such `<Name>` is the result.
+ * Each model of `byName` that the name `name` can be a copy of, by one
+ * reading of the name:
+ *
+ * - the name without one of `suffixes` (`PUBLIC_CLIENT_COPY_SUFFIX`,
+ *   `PUBLIC_CLIENT_ALL_VARIANTS_COPY_SUFFIX`);
+ * - each model that the name gives as a further narrowed copy
+ *   (`CopyNames.furtherCopyOf`): `<Name>PublicClientFor<A>And<B>` gives
+ *   `<Name>` when `byName` has the model `<Name>`, and `<A>` and `<B>` are
+ *   union components of `byName` (`namesComponents`).
+ *
+ * The names of the document decide how many readings a name has. The
+ * callers read each of them.
  */
-function furtherCopyOrigin(name: string, byName: ReadonlyMap<string, Model>): string | undefined {
-  const words = `${PUBLIC_CLIENT_COPY_SUFFIX}${FURTHER_COPY_FOR}`;
-  for (let at = name.lastIndexOf(words); at > 0; at = name.lastIndexOf(words, at - 1)) {
-    const origin = name.slice(0, at);
-    if (byName.has(origin) && namesComponents(name.slice(at + words.length), byName)) return origin;
+function copyOrigins(name: string, byName: ReadonlyMap<string, Model>, suffixes: readonly string[]): string[] {
+  const origins = new Set<string>();
+  for (const suffix of suffixes) {
+    if (name.endsWith(suffix) && byName.has(name.slice(0, -suffix.length))) origins.add(name.slice(0, -suffix.length));
   }
-  return undefined;
+  const words = `${PUBLIC_CLIENT_COPY_SUFFIX}${FURTHER_COPY_FOR}`;
+  for (let at = name.indexOf(words); at > 0; at = name.indexOf(words, at + 1)) {
+    const origin = name.slice(0, at);
+    if (byName.has(origin) && namesComponents(name.slice(at + words.length), byName)) origins.add(origin);
+  }
+  return [...origins];
 }
 
 /**
