@@ -2082,6 +2082,47 @@ export function allOfReadAsMember(schema: SchemaObject): SchemaObject | undefine
 }
 
 /**
+ * Whether a keyword that the type builder reads before `properties` types
+ * `schema`: a `const`, an `enum`, or `items` with `type: 'array'` or no
+ * `type` (`classifyInlineSchema`: `'const'`, `'enum'`, `'array'`). Such a
+ * schema is the literal, the enum or the array, and its `properties` give
+ * it no field. `{ properties: { note }, enum: ['x', 'y'] }` is the enum of
+ * `x` and `y`, and `{ properties: { note }, items }` is an array. The test
+ * looks through each wrapper that the type builder removes first, as
+ * `arraySchemaOf` and `mapSchemaOf` do: a nullable wrapper of each spelling
+ * (`unwrapNullableSchema`), and an `allOf` that the type builder reads as
+ * one member (`allOfReadAsMember`). A composition that types the schema
+ * comes before the three keywords. So `{ properties, enum, oneOf: [...] }`
+ * is the union, and the result is `false`.
+ *
+ * An `enum` that is not a list (`enum: 'x'`) is a mistake of the document.
+ * The type builder cannot read it, and stops the parse. So such a keyword
+ * types nothing here, and a body that writes it keeps the reading of its
+ * `properties`, as before.
+ *
+ * This is the one test for each reader that reads a schema by its
+ * `properties` and does not ask the type builder. Those readers are the
+ * object of a request body and of the branch of its nullable wrapper
+ * (`typeRequestBodySchema`), the names that a request body owns
+ * (`collectBodyPropertyNames`), the object of a response body
+ * (`directResourceReading`), a list envelope (`detectListEnvelope`), a
+ * single-resource wrapper (`isSingleResourceWrapper`), and the branch of
+ * the nullable wrapper of a component field (`extractNestedSchema`).
+ * Before, each of them read `properties` first. Then such a schema was an
+ * object as `requestBody` and as the primary response body. It was the
+ * enum, the literal or the array at each other site: a field, a
+ * parameter, a header, a webhook payload, a component, a response body of
+ * another media type.
+ */
+export function typedBeforeProperties(schema: SchemaObject): boolean {
+  const bare = unwrapNullableSchema(schema);
+  const kind = classifyInlineSchema(bare);
+  if (kind === 'const' || kind === 'array' || (kind === 'enum' && Array.isArray(bare.enum))) return true;
+  const member = allOfReadAsMember(bare);
+  return member !== undefined && typedBeforeProperties(member);
+}
+
+/**
  * `schema` with every wrapper the type builder collapses stripped — a
  * nullable wrapper of any spelling (`unwrapNullableSchema`) and a
  * single-member `allOf` read as its member (`unwrappedAllOfMember`) — and
@@ -4007,6 +4048,14 @@ function extractNestedSchema(
     // union, nullable or not, is not collapsed: every variant is built as
     // written.
     const branch = collapsedNullableBranch(schema);
+    // A branch that a `const`, an `enum` or `items` types is no inline
+    // object (`typedBeforeProperties`): the type of the field is the
+    // literal, the enum or the array. The field extractor builds the models
+    // of that type, as for the same wrapper without `properties`. Before,
+    // this function built a model of the `properties` under the name of the
+    // items of `oneOf: [{ properties, items }, { type: 'null' }]`. Then the
+    // items had a numbered name, and the parser gave a warning.
+    if (branch !== undefined && typedBeforeProperties(branch)) return models;
 
     for (const variant of schema.oneOf) {
       const variantName = variantNames.get(variant);

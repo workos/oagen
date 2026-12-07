@@ -1429,17 +1429,24 @@ describe.each(VERSIONS)('#f04: what the pick lost, and each media type reads now
 // ---------------------------------------------------------------------------
 
 describe('#f04: left as it is', () => {
-  it('reads `properties` before an `enum`, a `const` or `items` beside it when the body has no `type`', async () => {
-    // Two keywords type such a schema. `requestBody` is the object of `properties`. Before the fix
-    // a media type outside the pick was the enum, the literal or the array. It follows the pick now.
+  // This row changed in #g27. F04 left such a body as the type of the pick: the object of
+  // `properties`, in each media type. Before F04 a media type outside the pick was the enum, the
+  // literal or the array. Now each media type has that reading, the reading of a field: the type
+  // builder reads an `enum`, a `const` and `items` before `properties`.
+  it('reads an `enum`, a `const` or `items` before `properties` beside it when the body has no `type` (#g27)', async () => {
     const second = async (schema: Schema): Promise<string[]> => {
       const { spec } = await parse(petsDoc({ [JSON_TYPE]: schema, [CSV_TYPE]: schema }));
       return [show(opOf(spec).requestBody), show(entryOf(opOf(spec), CSV_TYPE))];
     };
-    const object = ['CreatePetRequest', 'CreatePetTextCsvRequest'];
-    expect(await second({ properties: { note: str }, enum: ['x', 'y'] })).toEqual(object);
-    expect(await second({ properties: { note: str }, const: 'x' })).toEqual(object);
-    expect(await second({ properties: { note: str }, items: obj({ label: str }) })).toEqual(object);
+    expect(await second({ properties: { note: str }, enum: ['x', 'y'] })).toEqual([
+      'enum CreatePetRequest',
+      'enum CreatePetTextCsvRequest',
+    ]);
+    expect(await second({ properties: { note: str }, const: 'x' })).toEqual(['"x"', '"x"']);
+    expect(await second({ properties: { note: str }, items: obj({ label: str }) })).toEqual([
+      'CreatePetRequest[]',
+      'CreatePetTextCsvRequest[]',
+    ]);
   });
 
   // This row changed in #g25. F04 left a `oneOf` with no variant as the type of the pick: a union
