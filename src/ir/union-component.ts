@@ -22,7 +22,7 @@ export interface UnionComponent {
   union: Model;
   /** The variants of `union`. */
   variants: TypeRef[];
-  /** The models that lead to `union` through their bases, from the model that the caller named. Empty when that model is `union`. */
+  /** The models that lead to `union` through their bases, from the model that the caller named: the models of each path, each one time. Empty when that model is `union`. */
   aliases: Model[];
 }
 
@@ -53,6 +53,9 @@ export function unionVariantsOf(model: Model): TypeRef[] | undefined {
   return targets.length > 0 ? targets.map((name): TypeRef => ({ kind: 'model', name })) : undefined;
 }
 
+/** The answer of `walkBases` for a model that has two unions behind its bases. */
+const TWO_UNIONS = 'two unions';
+
 /**
  * The union that the model named `name` composes, read from the IR alone:
  * the model itself when it is a union by itself (`unionVariantsOf`), or the
@@ -79,11 +82,18 @@ export function unionVariantsOf(model: Model): TypeRef[] | undefined {
  *
  * A base that leads to a union comes before the mapping of the model
  * itself: the mapping of such a model is a copy of the mapping of that
- * union. The walk follows each base, and a model can lead to an alias. It
- * does not read a model two times, so a chain that comes back to itself
- * gives `undefined`. A model with two bases that lead to two unions gives
- * `undefined` too: the run does not read a model that composes two unions
- * through its bases.
+ * union. The walk follows each base, and a model can lead to an alias.
+ * `aliases` holds the models of each path to the union, each one time. So
+ * the order of the bases does not change the result. For example, `Hound`
+ * extends `Pet`, and `W` is `allOf: [{ $ref: Pet }, { $ref: Hound }]`. `W`
+ * leads to `Pet` through `Hound` too, in each order of its two bases.
+ *
+ * The walk does not read a model that is on its path again, so a chain
+ * that comes back to itself ends. A model that two paths share is read on
+ * each of them. A model with two bases that lead to two unions gives
+ * `undefined`: the run does not read a model that composes two unions
+ * through its bases. That holds at each depth, so a model that leads to
+ * such a model gives `undefined` too.
  *
  * The run reads the link from `Model.bases` only. The parser keeps the
  * base of an alias only while a variant of the union agrees with each field
@@ -102,25 +112,38 @@ export function unionVariantsOf(model: Model): TypeRef[] | undefined {
  * model that extends a narrowed union loses what the union loses, a variant
  * that extends its own union too.
  */
-export function unionBehind(
+export function unionBehind(name: string, models: ReadonlyMap<string, Model>): UnionComponent | undefined {
+  const found = walkBases(name, models, new Set());
+  return found === TWO_UNIONS ? undefined : found;
+}
+
+/**
+ * The walk of `unionBehind`. `path` holds the models from the model that
+ * the caller named to this one. The answer `TWO_UNIONS` goes up to each
+ * model on the path, so a base that composes two unions is not read as
+ * "no union" by the model above it.
+ */
+function walkBases(
   name: string,
   models: ReadonlyMap<string, Model>,
-  read: Set<string> = new Set(),
-): UnionComponent | undefined {
+  path: ReadonlySet<string>,
+): UnionComponent | typeof TWO_UNIONS | undefined {
   const model = models.get(name);
   if (!model) return undefined;
   if (model.variants) return { union: model, variants: model.variants, aliases: [] };
-  if (read.has(name)) return undefined;
-  read.add(name);
+  if (path.has(name)) return undefined;
+  const on = new Set([...path, name]);
   let behind: UnionComponent | undefined;
+  const aliases = new Set<Model>([model]);
   for (const base of model.bases ?? []) {
     const baseName = modelNameOf(base);
-    const found = baseName === undefined ? undefined : unionBehind(baseName, models, read);
+    const found = baseName === undefined ? undefined : walkBases(baseName, models, on);
     if (!found) continue;
-    if (behind && behind.union !== found.union) return undefined;
+    if (found === TWO_UNIONS || (behind && behind.union !== found.union)) return TWO_UNIONS;
     behind ??= found;
+    for (const alias of found.aliases) aliases.add(alias);
   }
-  if (behind) return { ...behind, aliases: [model, ...behind.aliases] };
+  if (behind) return { ...behind, aliases: [...aliases] };
   const variants = unionVariantsOf(model);
   return variants ? { union: model, variants, aliases: [] } : undefined;
 }
@@ -153,8 +176,9 @@ export function unionBehind(
  * `Dog` the base `Pet` and a copy of the mapping. A body `$ref: Dog` sends
  * a `Dog`, and never a `Cat`: it is not the union, and the mark of `Cat`
  * does not keep its operation. The same holds for a model that extends
- * such a variant, and for an object model whose own mapping names the
- * model itself. A union component (a model with `variants`) is always a
+ * such a variant, also when the union is one of its bases too (`allOf: [{
+ * $ref: Pet }, { $ref: Dog }]`, in each order). And it holds for an object
+ * model whose own mapping names the model itself. A union component (a model with `variants`) is always a
  * union.
  *
  * The IR does not tell a property that the component declares from a
