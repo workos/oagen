@@ -333,7 +333,7 @@ Thus the name of a copy comes from the name of the component and from the copies
 
 ## A name that the document already has
 
-The run stops when the document already has a model or an enum with the name that a copy needs. Models and enums are one namespace of types: an emitter can write the two into one directory or one module. Thus a copy does not take the name of a model, and it does not take the name of an enum. The error gives the model that needs the copy, the name, and the kind of the type that has the name. A copy that the same run made is not such a type.
+The run stops when the document already has a model or an enum with the name that a copy needs. Models and enums are one namespace of types: an emitter can write the two into one directory or one module. Thus a copy does not take the name of a model, and it does not take the name of an enum. The error gives the model that needs the copy, the name, and the kind of the type that has the name. A copy that the same run made is not such a type. A copy that an earlier run made does not stop a later run either (see [A run over a narrowed surface](#a-run-over-a-narrowed-surface)).
 
 The rule is the same for each copy name: `<Name>PublicClient` for the copy with the public variants only and for the copy of a model that refers to it, `<Name>PublicClient` for the copy without the omitted fields, and `<Name>PublicClientAllVariants`. The run reads each model and each enum of the document. A type that no kept operation reads stops the run too.
 
@@ -370,6 +370,32 @@ export default {
     name === "AppPublicClient" ? "AppClientKind" : name,
 };
 ```
+
+## A run over a narrowed surface
+
+The input of a run can be the surface of an earlier run. A caller of the `generate` API does that when it narrows a spec with `toPublicClientSurface`, and then gives the result to `generate` with `publicClient: true`. The commands of the CLI narrow the full spec one time.
+
+A later run with the same options changes nothing. A later run can also have more names in `publicClientOmitFields` than the run before it. The result is then the result of one run over the full spec with the names of all the runs: the same models in the same order, the same bodies and the same hints.
+
+For example, take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies):
+
+| Run                                                         | Models for `Grant`                                           |
+| ----------------------------------------------------------- | ------------------------------------------------------------ |
+| the first run, without `publicClientOmitFields`             | `Grant`, `GrantPublicClient`                                 |
+| the second run, over that surface, with `["client_secret"]` | `Grant`, `GrantPublicClientAllVariants`, `GrantPublicClient` |
+| one run over the full spec, with `["client_secret"]`        | the same three models                                        |
+
+The run finds the copies of an earlier run in the models. A model `<Name>PublicClient` is such a copy when these three statements are true:
+
+- The models hold `<Name>`.
+- Only request bodies of operations kept through their variants read it, and one of them reaches it.
+- It has the content of `<Name>`, with every variant or with the public variants only. A reference in it can name a copy where `<Name>` names the model.
+
+The run then reads that model as the copy with the public variants. So the copy of `<Name>` without the omitted fields is `<Name>PublicClientAllVariants`, and the run does not stop on the name `<Name>PublicClient`. A model and such a copy also lose the omitted fields together, as in one run (see [Fields a public client never sends](#fields-a-public-client-never-sends)). Thus a later run does not leave an omitted field in a copy that an earlier run made.
+
+A model of that name with other content is a model of the document. It stops the run when a copy needs its name, with the error of [A name that the document already has](#a-name-that-the-document-already-has).
+
+One property of a surface does not follow the rule. When a run drops the media type that owned a query parameter, the parameter goes back to `queryParams`, unless its name is in `publicClientOmitFields` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). A run without that name moves the parameter. A later run with the name cannot tell that parameter from a query parameter that no body owns, so the parameter stays in `queryParams`, and an emitter sends it in the URL. To keep such a parameter out of the URL, give each name of `publicClientOmitFields` to the run that narrows the full spec.
 
 ## A `modelHints` entry for a copy
 

@@ -1671,12 +1671,17 @@ describe('#808: left as it is', () => {
     }
   });
 
-  it('stops, as before, when a surface narrowed without omitFields is narrowed again with it', () => {
-    // The stability of the result is for the same options. The first run made `GrantPublicClient`;
-    // for the second run it is a model of the document, and the name is the one the stripped copy needs.
+  it('gives the surface of one run when a surface narrowed without omitFields is narrowed again with it, since follow-up F09', () => {
+    // The first run made `GrantPublicClient`. The second run reads it as the narrowed copy of `Grant`,
+    // so the stripped copy of `Grant` gets the second name, as in one run with omitFields. Before, the
+    // second run stopped: `Grant is both request and response surface and would be copied as
+    // GrantPublicClient, but a model of that name already exists`.
     const once = toPublicClientSurface(issue(), undefined);
-    expect(() => toPublicClientSurface(once.spec, once.operationHints, OMIT)).toThrow(
-      'public-client: Grant is both request and response surface and would be copied as GrantPublicClient, but a model of that name already exists',
-    );
+    const twice = toPublicClientSurface(once.spec, once.operationHints, OMIT);
+    expect(twice).toEqual(toPublicClientSurface(issue(), undefined, OMIT));
+    expect(bodies(twice.spec)).toEqual([
+      'POST /token: GrantPublicClientAllVariants (PasswordGrantPublicClient | CodeGrantPublicClient)',
+      'POST /token/exchange: GrantPublicClient (CodeGrantPublicClient)',
+    ]);
   });
 });
