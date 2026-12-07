@@ -176,7 +176,13 @@ function giveNameOfRecord(file: string): void {
   // nothing on such a disk, so the rename goes through a temporary name.
   const temp = path.join(dir, `.oagen-case-${process.pid}-${Date.now()}-${name}`);
   renameSync(path.join(dir, stored), temp);
-  renameSync(temp, file);
+  try {
+    renameSync(temp, file);
+  } catch (error) {
+    // Do not leave the path at the temporary name.
+    renameSync(temp, path.join(dir, stored));
+    throw error;
+  }
 }
 
 /**
@@ -314,6 +320,10 @@ function putBack(kept: Kept): 'done' | 'later' {
  *   that, it removes the directories that the step made. It renames a path
  *   back only when the path still holds what the step moved there.
  *
+ * No function of the journal throws. A step thus stops only with the error
+ * of one of its own changes, and `restore` puts back each path that it can
+ * when it cannot look at another one.
+ *
  * The journal reads and writes with the synchronous calls of `fs`. A record
  * is thus complete before the change starts, and the retry of `verify`,
  * which is synchronous, uses the same class. The journal holds the bytes in
@@ -403,7 +413,14 @@ export class WriteJournal {
    * when `to` still holds what this rename moved.
    */
   renamed(source: string, to: string): void {
-    const moved = lstatOrNull(to);
+    let moved: Stats | null;
+    try {
+      moved = lstatOrNull(to);
+    } catch {
+      // The journal cannot look at the new name. The records of the two
+      // names put a file or a link back with no rename.
+      return;
+    }
     if (moved === null) return;
     this.records.push({ path: pathOnDisk(to), shown: to, was: 'renamed', from: source, id: identityOf(moved) });
   }
@@ -419,7 +436,8 @@ export class WriteJournal {
   }
 
   /**
-   * Put each path back, the last record first, and empty the journal.
+   * Put each path back, the last record first, and empty the journal. The
+   * function does not throw.
    *
    * A path that cannot be put back does not stop the others. One warning
    * then names each such path, and the function returns them. `what` gives
@@ -429,58 +447,60 @@ export class WriteJournal {
    */
   restore(what: { stopped: string; paths: string }): string[] {
     const lost = new Set<string>();
+    // No error of this function reaches the caller: each step for a record
+    // goes through `attempt`, which puts the record in `lost`.
+    const attempt = (record: Kept, step: () => void): void => {
+      try {
+        step();
+      } catch {
+        lost.add(record.shown);
+      }
+    };
     const madeDirectories: Kept[] = [];
     // First, each directory whose path holds a file or a link now: the step
     // removed the directory and wrote there. A record of a path below it
     // needs the directory, and that record can come after this one.
     for (const record of this.records) {
-      try {
+      attempt(record, () => {
         if (record.was === 'directory' && lstatOrNull(record.path)?.isDirectory() === false) putBack(record);
-      } catch {
-        lost.add(record.shown);
-      }
+      });
     }
     for (const record of [...this.records].reverse()) {
-      try {
+      attempt(record, () => {
         if (putBack(record) === 'later') madeDirectories.push(record);
-      } catch {
-        lost.add(record.shown);
-      }
+      });
     }
     // The names of one file. A name that the step removed is a file of its
     // own now, with the bytes of the record: make the paths names of one
     // file again.
     for (const [id, names] of this.namesOfOneFile()) {
-      const holdsTheFile = (record: Kept): boolean => {
-        const now = lstatOrNull(record.path);
-        return now !== null && now.isFile() && identityOf(now) === id;
-      };
-      // A path that still holds the file, so that a name without a record stays a name of it too.
-      const kept = names.find(holdsTheFile) ?? names[0];
-      for (const record of names) {
-        if (record === kept || lost.has(record.shown)) continue;
-        try {
-          linkAgain(kept.path, record.path);
-        } catch {
-          lost.add(record.shown);
+      attempt(names[0], () => {
+        const holdsTheFile = (record: Kept): boolean => {
+          const now = lstatOrNull(record.path);
+          return now !== null && now.isFile() && identityOf(now) === id;
+        };
+        // A path that still holds the file, so that a name without a record
+        // stays a name of it too. A path that the journal cannot look at is
+        // not that path.
+        const kept = names.find((record) => !lost.has(record.shown) && holdsTheFile(record)) ?? names[0];
+        for (const record of names) {
+          if (record !== kept && !lost.has(record.shown)) attempt(record, () => linkAgain(kept.path, record.path));
         }
-      }
-      // The file must have as many names as before. It has fewer when it
-      // had a name that the journal has no record for, and the step removed
-      // each name that it has a record for. Those paths are back with their
-      // bytes, and they are not names of that file now.
-      const first = names[0];
-      const now = lstatOrNull(kept.path);
-      if (first.was === 'file' && !(now?.isFile() && now.nlink === first.names)) lost.add(first.shown);
+        // The file must have as many names as before. It has fewer when it
+        // had a name that the journal has no record for, and the step
+        // removed each name that it has a record for. Those paths are back
+        // with their bytes, and they are not names of that file now.
+        const first = names[0];
+        const now = lstatOrNull(kept.path);
+        if (first.was === 'file' && !(now?.isFile() && now.nlink === first.names)) lost.add(first.shown);
+      });
     }
     // The directories that the step made, the longest path first: a
     // directory below another one goes first.
     for (const record of madeDirectories.sort((a, b) => b.path.length - a.path.length)) {
-      try {
+      attempt(record, () => {
         if (lstatOrNull(record.path)?.isDirectory()) removeEmptyDirectories(record.path);
-      } catch {
-        lost.add(record.shown);
-      }
+      });
     }
     const total = this.size;
     this.records = [];

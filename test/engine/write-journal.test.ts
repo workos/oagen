@@ -748,6 +748,68 @@ describe('WriteJournal (follow-up of #818)', () => {
       ]);
     });
 
+    it('does not throw, and puts the other paths back, when it cannot look at a path', async () => {
+      // An administrator can look at each path, so this case does not occur for that user.
+      if (process.getuid?.() === 0 || process.platform === 'win32') return;
+      // Two names of one file, and one of them is in a directory that the
+      // journal cannot look into at the time of `restore`.
+      mkdirSync(join(dir, 'locked'));
+      writeFileSync(join(dir, 'locked', 'a.ts'), 'old\n');
+      linkSync(join(dir, 'locked', 'a.ts'), join(dir, 'b.ts'));
+      writeFileSync(join(dir, 'c.ts'), 'old c\n');
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+
+      await disk.unlink(join(dir, 'locked', 'a.ts'));
+      await disk.writeFile(join(dir, 'b.ts'), 'new\n');
+      await disk.writeFile(join(dir, 'c.ts'), 'new\n');
+      await disk.mkdir(join(dir, 'made', 'deep'));
+      await disk.writeFile(join(dir, 'made', 'deep', 'added.ts'), 'new\n');
+      chmodSync(join(dir, 'locked'), 0o000);
+
+      let lost: string[] = [];
+      try {
+        // Before: `restore` threw `EACCES` here. The caller then lost the error of its step.
+        lost = journal.restore(WHAT);
+      } finally {
+        chmodSync(join(dir, 'locked'), 0o755);
+      }
+
+      expect(lost).toEqual([join(dir, 'locked', 'a.ts')]);
+      // Each other path is back, and the directories that the step made are gone.
+      expect(readFileSync(join(dir, 'b.ts'), 'utf-8')).toBe('old\n');
+      expect(readFileSync(join(dir, 'c.ts'), 'utf-8')).toBe('old c\n');
+      expect(existsSync(join(dir, 'made'))).toBe(false);
+      expect(warn.mock.calls).toEqual([
+        [
+          `[oagen] The step stopped, and 1 of the 6 paths of the test could not be written back:\n  ${join(dir, 'locked', 'a.ts')}`,
+        ],
+      ]);
+    });
+
+    it('gives a step the error of its own change when the journal cannot look at the path', async () => {
+      if (process.getuid?.() === 0 || process.platform === 'win32') return;
+      mkdirSync(join(dir, 'locked'));
+      writeFileSync(join(dir, 'locked', 'a.ts'), 'old\n');
+      chmodSync(join(dir, 'locked'), 0o000);
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+
+      try {
+        // Each call of the journal comes back, and the change stops with its own error.
+        expect(journal.keep(join(dir, 'locked', 'a.ts'))).toBe(true);
+        await expect(disk.writeFile(join(dir, 'locked', 'a.ts'), 'new\n')).rejects.toThrow(/EACCES/);
+        await expect(disk.unlink(join(dir, 'locked', 'a.ts'))).rejects.toThrow(/EACCES/);
+        await expect(disk.mkdir(join(dir, 'locked', 'below'))).rejects.toThrow(/EACCES/);
+        await expect(disk.rename(join(dir, 'locked', 'a.ts'), join(dir, 'b.ts'))).rejects.toThrow(/EACCES/);
+        expect(journal.restore(WHAT)).toEqual([]);
+      } finally {
+        chmodSync(join(dir, 'locked'), 0o755);
+      }
+      expect(readFileSync(join(dir, 'locked', 'a.ts'), 'utf-8')).toBe('old\n');
+      expect(warn).not.toHaveBeenCalled();
+    });
+
     it('empties the journal', async () => {
       writeFileSync(join(dir, 'a.ts'), 'old\n');
       const journal = new WriteJournal();
