@@ -17,7 +17,14 @@ import type { ApiSpec, Model } from '../../src/ir/types.js';
  * meant to be different shapes, and neither has a name to change. The
  * fold now says nothing of a group it leaves when the group that holds
  * the name differs from it only in the components the bodies extend. The
- * models are what they were; only the warning goes.
+ * models were what they were; only the warning went.
+ *
+ * Issue #792: such a group is still one shape, so it folds. It takes the
+ * shared name with the components its bodies extend after the stem
+ * (`ErrorBodyOnValidationError`), where it kept the models the parser
+ * gave it (`CreatePetError400`). #778 asks for either name. Each test
+ * below that pinned the parser's name now pins the spelled one, and still
+ * asserts that nothing is printed.
  */
 
 const dirs: string[] = [];
@@ -207,12 +214,12 @@ describe('#778 two error bodies that extend different components', () => {
     const statuses = (bodies: unknown[], more: Doc = {}) => read(document(openapi, createPet(bodies), more));
 
     describe('the issue’s documents', () => {
-      it('parses `two-bases.json` without a warning, each body a model that names its base, as before', async () => {
+      it('parses `two-bases.json` without a warning, each body a model that names its base', async () => {
         const { warnings, errors } = await statuses([onValidation, onPet]);
         expect(warnings).toEqual([]);
-        // The issue's script's two lines, as it quotes them.
+        // The issue's script's two lines. The `400` body spells its component since #792.
         expect(errors).toEqual([
-          'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code? }',
+          'createPet 400: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code? }',
           'createPet 422: ErrorBody bases [PetError] { message, code? }',
         ]);
       });
@@ -221,7 +228,7 @@ describe('#778 two error bodies that extend different components', () => {
         const { warnings, errors } = await statuses([onValidation, based(['PetError'], obj({ reason: string }))]);
         expect(warnings).toEqual([]);
         expect(errors).toEqual([
-          'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code? }',
+          'createPet 400: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code? }',
           'createPet 422: ErrorBody bases [PetError] { message, reason? }',
         ]);
       });
@@ -240,7 +247,7 @@ describe('#778 two error bodies that extend different components', () => {
         const { warnings, errors } = await read(document(openapi, paths));
         expect(warnings).toEqual([]);
         expect(errors).toEqual([
-          'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code? }',
+          'createPet 400: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code? }',
           'deletePet 409: ErrorBody bases [PetError] { message, code? }',
         ]);
       });
@@ -271,15 +278,15 @@ describe('#778 two error bodies that extend different components', () => {
       });
     });
 
-    describe('where the two differ only in the components they extend: no warning, the models as before', () => {
+    describe('where the two differ only in the components they extend: no warning, each group one model', () => {
       // Each row: the bodies, under `400`, `422` and `409`, and the models they are.
       const rows: Array<[string, unknown[], string[]]> = [
         [
           'three bases',
           [onValidation, based(['AuthError']), onPet],
           [
-            'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code? }',
-            'createPet 409: CreatePetError409 bases [PetError] { message, code? }',
+            'createPet 400: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code? }',
+            'createPet 409: ErrorBodyOnPetError bases [PetError] { message, code? }',
             'createPet 422: ErrorBody bases [AuthError] { message, realm?, code? }',
           ],
         ],
@@ -287,16 +294,16 @@ describe('#778 two error bodies that extend different components', () => {
           'two bodies on one base beside one on another',
           [onValidation, based(['ValidationError'], obj({ hint: string })), onPet],
           [
-            'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code? }',
+            'createPet 400: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code?, hint? }',
             'createPet 409: ErrorBody bases [PetError] { message, code? }',
-            'createPet 422: CreatePetError422 bases [ValidationError] { message, fields?, hint? }',
+            'createPet 422: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code?, hint? }',
           ],
         ],
         [
           'one base beside the same and one more',
           [onPet, based(['PetError', 'Retryable'])],
           [
-            'createPet 400: CreatePetError400 bases [PetError] { message, code? }',
+            'createPet 400: ErrorBodyOnPetError bases [PetError] { message, code? }',
             'createPet 422: ErrorBody bases [PetError, Retryable] { message, retryAfter?, code? }',
           ],
         ],
@@ -305,7 +312,7 @@ describe('#778 two error bodies that extend different components', () => {
           [onPet, based(['ValidationError', 'Retryable'])],
           [
             'createPet 400: ErrorBody bases [PetError] { message, code? }',
-            'createPet 422: CreatePetError422 bases [ValidationError, Retryable] { message, fields?, retryAfter?, code? }',
+            'createPet 422: ErrorBodyOnValidationErrorAndRetryable bases [ValidationError, Retryable] { message, fields?, retryAfter?, code? }',
           ],
         ],
         [
@@ -313,14 +320,14 @@ describe('#778 two error bodies that extend different components', () => {
           [based(['PetError', 'Retryable']), based(['Retryable', 'PetError', 'Limited'])],
           [
             'createPet 400: ErrorBody bases [PetError, Retryable] { message, retryAfter?, code? }',
-            'createPet 422: CreatePetError422 bases [Retryable, PetError, Limited] { retryAfter?, message, code? }',
+            'createPet 422: ErrorBodyOnRetryableAndPetErrorAndLimited bases [Retryable, PetError, Limited] { retryAfter?, message, code? }',
           ],
         ],
         [
           'a base beside its own alias',
           [onPet, based(['Hop'])],
           [
-            'createPet 400: CreatePetError400 bases [PetError] { message, code? }',
+            'createPet 400: ErrorBodyOnPetError bases [PetError] { message, code? }',
             'createPet 422: ErrorBody bases [Hop] { message, code? }',
           ],
         ],
@@ -328,7 +335,7 @@ describe('#778 two error bodies that extend different components', () => {
           'a base beside the one it is an `allOf` of',
           [based(['DerivedError']), based(['BaseError'])],
           [
-            'createPet 400: CreatePetError400 bases [DerivedError] { hint?, message, code? }',
+            'createPet 400: ErrorBodyOnDerivedError bases [DerivedError] { hint?, message, code? }',
             'createPet 422: ErrorBody bases [BaseError] { message, code? }',
           ],
         ],
@@ -336,7 +343,7 @@ describe('#778 two error bodies that extend different components', () => {
           'a base beside itself and the one it is an `allOf` of',
           [based(['DerivedError']), based(['DerivedError', 'BaseError'])],
           [
-            'createPet 400: CreatePetError400 bases [DerivedError] { hint?, message, code? }',
+            'createPet 400: ErrorBodyOnDerivedError bases [DerivedError] { hint?, message, code? }',
             'createPet 422: ErrorBody bases [DerivedError, BaseError] { hint?, message, code? }',
           ],
         ],
@@ -347,7 +354,7 @@ describe('#778 two error bodies that extend different components', () => {
             based(['PetError'], code, { description: 'The pet refused.' }),
           ],
           [
-            'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code? }',
+            'createPet 400: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code? }',
             'createPet 422: ErrorBody bases [PetError] { message, code? }',
           ],
         ],
@@ -358,7 +365,7 @@ describe('#778 two error bodies that extend different components', () => {
             based(['PetError'], obj({ code: { type: 'string', enum: ['c', 'd'] } })),
           ],
           [
-            'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code? }',
+            'createPet 400: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code? }',
             'createPet 422: ErrorBody bases [PetError] { message, code? }',
           ],
         ],
@@ -369,7 +376,7 @@ describe('#778 two error bodies that extend different components', () => {
             based(['PetError'], obj({ code: { type: 'string', enum: ['c', 'd'] } }, ['code'])),
           ],
           [
-            'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code }',
+            'createPet 400: ErrorBodyOnValidationErrorWithCode bases [ValidationError] { message, fields?, code }',
             'createPet 422: ErrorBodyWithCode bases [PetError] { message, code }',
           ],
         ],
@@ -380,7 +387,7 @@ describe('#778 two error bodies that extend different components', () => {
             based(['PetError'], obj({ code: { type: 'string', const: 'pet_error' } }, ['code'])),
           ],
           [
-            'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code }',
+            'createPet 400: PetErrorErrorBodyOnValidationError bases [ValidationError] { message, fields?, code }',
             'createPet 422: PetErrorErrorBody bases [PetError] { message, code }',
           ],
         ],
@@ -391,7 +398,7 @@ describe('#778 two error bodies that extend different components', () => {
             based(['PetError'], obj({ reason: { type: 'string', const: 'gone' } }, ['reason'])),
           ],
           [
-            'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, reason }',
+            'createPet 400: GoneReasonErrorBodyOnValidationError bases [ValidationError] { message, fields?, reason }',
             'createPet 422: GoneReasonErrorBody bases [PetError] { message, reason }',
           ],
         ],
@@ -400,14 +407,13 @@ describe('#778 two error bodies that extend different components', () => {
         const { warnings, errors } = await statuses(bodies);
         expect(warnings).toEqual([]);
         expect([...errors].sort()).toEqual([...expected].sort());
-        // The other order of the bodies: no warning either, and the same shared model.
+        // The other order of the bodies: no warning either, and the same models under the same names (#792).
         const reversed = await statuses([...bodies].reverse());
         expect(reversed.warnings).toEqual([]);
-        const sharedModel = (lines: string[]): string[] =>
-          lines
-            .map((line) => line.replace(/^createPet \d+: /, ''))
-            .filter((line) => line.startsWith('ErrorBody') || !line.startsWith('CreatePet'));
-        expect(sharedModel(reversed.errors)).toEqual(sharedModel(errors));
+        const sharedModels = (lines: string[]): string[] =>
+          lines.map((line) => line.replace(/^createPet \d+: /, '')).sort();
+        expect(sharedModels(reversed.errors)).toEqual(sharedModels(errors));
+        expect(sharedModels(errors).some((line) => line.startsWith('CreatePet'))).toBe(false);
       });
 
       it('reads the components at any depth: an error body nested under the two', async () => {
@@ -417,21 +423,24 @@ describe('#778 two error bodies that extend different components', () => {
         expect(await statuses([parent(based(['Retryable'])), parent(based(['Limited']))])).toMatchObject({
           warnings: [],
           errors: [
-            'createPet 400: CreatePetError400 bases [] { message, detail }',
-            '    detail: CreatePetError400Detail bases [Retryable] { retryAfter?, code? }',
+            'createPet 400: ErrorBodyOnRetryableWithCodeRetryAfterIntegerDetail bases [] { message, detail }',
+            '    detail: ErrorBodyOnRetryableWithCodeRetryAfterIntegerDetailDetail bases [Retryable] { retryAfter?, code? }',
             'createPet 422: ErrorBodyWithCodeRetryAfterIntegerDetail bases [] { message, detail }',
             '    detail: ErrorBodyWithCodeRetryAfterIntegerDetailDetail bases [Limited] { retryAfter?, code? }',
           ],
         });
         // Under an optional field the parents are one shape, and the two nested bodies ask for one name.
+        // Since #792 the parents are one model again, whose `detail` is either nested model.
         expect(
           await statuses([parent(based(['Retryable']), ['message']), parent(based(['Limited']), ['message'])]),
         ).toMatchObject({
           warnings: [],
           errors: [
-            'createPet 400: CreatePetError400 bases [] { message, detail? }',
-            '    detail: CreatePetError400Detail bases [Retryable] { retryAfter?, code? }',
+            'createPet 400: ErrorBody bases [] { message, detail? }',
+            '    detail: ErrorBodyDetailOnRetryableWithCodeRetryAfterInteger bases [Retryable] { retryAfter?, code? }',
+            '    detail: ErrorBodyDetailWithCodeRetryAfterInteger bases [Limited] { retryAfter?, code? }',
             'createPet 422: ErrorBody bases [] { message, detail? }',
+            '    detail: ErrorBodyDetailOnRetryableWithCodeRetryAfterInteger bases [Retryable] { retryAfter?, code? }',
             '    detail: ErrorBodyDetailWithCodeRetryAfterInteger bases [Limited] { retryAfter?, code? }',
           ],
         });
@@ -440,9 +449,9 @@ describe('#778 two error bodies that extend different components', () => {
         expect(await statuses([deep('Retryable'), deep('Limited')])).toMatchObject({
           warnings: [],
           errors: [
-            'createPet 400: CreatePetError400 bases [] { message, detail }',
-            '    detail: CreatePetError400Detail bases [] { inner }',
-            '        inner: CreatePetError400DetailInner bases [Retryable] { retryAfter?, code? }',
+            'createPet 400: ErrorBodyOnRetryableWithCodeRetryAfterIntegerInnerDetail bases [] { message, detail }',
+            '    detail: ErrorBodyOnRetryableWithCodeRetryAfterIntegerInnerDetailDetail bases [] { inner }',
+            '        inner: ErrorBodyOnRetryableWithCodeRetryAfterIntegerInnerDetailDetailInner bases [Retryable] { retryAfter?, code? }',
             'createPet 422: ErrorBodyWithCodeRetryAfterIntegerInnerDetail bases [] { message, detail }',
             '    detail: ErrorBodyWithCodeRetryAfterIntegerInnerDetailDetail bases [] { inner }',
             '        inner: ErrorBodyWithCodeRetryAfterIntegerInnerDetailDetailInner bases [Limited] { retryAfter?, code? }',
@@ -457,8 +466,8 @@ describe('#778 two error bodies that extend different components', () => {
         ).toMatchObject({
           warnings: [],
           errors: [
-            'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, detail }',
-            '    detail: CreatePetError400Detail bases [Retryable] { retryAfter?, code? }',
+            'createPet 400: ErrorBodyOnValidationErrorAndRetryableWithCodeRetryAfterIntegerDetail bases [ValidationError] { message, fields?, detail }',
+            '    detail: ErrorBodyOnValidationErrorAndRetryableWithCodeRetryAfterIntegerDetailDetail bases [Retryable] { retryAfter?, code? }',
             'createPet 422: ErrorBodyWithCodeRetryAfterIntegerDetail bases [PetError] { message, detail }',
             '    detail: ErrorBodyWithCodeRetryAfterIntegerDetailDetail bases [Limited] { retryAfter?, code? }',
           ],
@@ -517,13 +526,11 @@ describe('#778 two error bodies that extend different components', () => {
         ]) {
           const { warnings, spec } = await read(sites[site](first, second));
           expect(warnings).toEqual([]);
-          // `ErrorBody` is the body on `PetError` wherever it stands; the other keeps the parser's name.
+          // `ErrorBody` is the body on `PetError` wherever it stands; the other spells its component (#792).
           const inline = spec.models.filter((model) => !(model.name in schemas));
-          expect(
-            inline.map((model) => describeModel(model).replace(/^(?!ErrorBody )\S+/, '<parser name>')).sort(),
-          ).toEqual([
-            '<parser name> bases [ValidationError] { message, fields?, code? }',
+          expect(inline.map((model) => describeModel(model)).sort()).toEqual([
             'ErrorBody bases [PetError] { message, code? }',
+            'ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code? }',
           ]);
         }
       });
@@ -709,8 +716,8 @@ describe('#778 two error bodies that extend different components', () => {
         ]);
         expect(warnings).toEqual([]);
         expect(errors).toEqual([
-          'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, detail }',
-          '    detail: CreatePetError400Detail bases [Retryable, Limited] { retryAfter?, code? }',
+          'createPet 400: ErrorBodyOnValidationErrorAndRetryableAndLimitedWithCodeRetryAfterIntegerDetail bases [ValidationError] { message, fields?, detail }',
+          '    detail: ErrorBodyOnValidationErrorAndRetryableAndLimitedWithCodeRetryAfterIntegerDetailDetail bases [Retryable, Limited] { retryAfter?, code? }',
           'createPet 422: ErrorBodyWithCodeRetryAfterIntegerDetail bases [PetError] { message, detail }',
           '    detail: ErrorBodyWithCodeRetryAfterIntegerDetailDetail bases [Limited, Retryable] { retryAfter?, code? }',
         ]);
@@ -799,38 +806,40 @@ describe('#778 two error bodies that extend different components', () => {
       it('tells a body of an inline enum’s name that is taken, as before: an enum extends nothing', async () => {
         const listing = (base: string) => based([base], obj({ status: { type: 'integer', enum: [404, 410] } }));
         const bodies = [listing('ValidationError'), listing('PetError')];
-        // Free, the name is the one enum of both bodies, which differ only in their bases.
+        // Free, the name is the one enum of both bodies, which differ only in their bases (both fold since #792).
         const free = await statuses(bodies);
         expect(free.warnings).toEqual([]);
-        expect(free.spec.enums.map((e) => e.name)).toEqual(['CreatePetError400Status', 'ErrorBodyStatus404Or410']);
-        // Held by an enum of other members, it leaves the body that would take it, with the enum's warning.
+        expect(free.spec.enums.map((e) => e.name)).toEqual(['ErrorBodyStatus404Or410']);
+        // Held by an enum of other members, it leaves each body that would take it, with the enum's warning.
+        // Since #792 that is both bodies: the one on `ValidationError` folds too, so the fold reads its enum.
         const taken = await statuses(bodies, { ErrorBodyStatus404Or410: { type: 'integer', enum: [1, 2] } });
         expect(taken.warnings).toEqual([
           '[oagen] Warning: The inline enum the shared error body extends PetError { message: string, status?: CreatePetError422Status } lists for "status" would be named "ErrorBodyStatus404Or410", which enum "ErrorBodyStatus404Or410" already holds — keeping model "CreatePetError422" as it is; rename one',
+          '[oagen] Warning: The inline enum the shared error body extends ValidationError { message: string, fields?: string[], status?: CreatePetError400Status } lists for "status" would be named "ErrorBodyStatus404Or410", which enum "ErrorBodyStatus404Or410" already holds — keeping model "CreatePetError400" as it is; rename one',
         ]);
         // "rename one".
         expect((await statuses(bodies, { StatusCode: { type: 'integer', enum: [1, 2] } })).warnings).toEqual([]);
       });
     });
 
-    describe('what is left as it was', () => {
+    describe('what is left as it was, and what #792 changed', () => {
       it('still gives the shared name to another body when a second base is added, which `oagen diff` reports', async () => {
         const oneBase = document(openapi, createPet([onValidation]));
         const twoBases = document(openapi, createPet([onValidation, onPet]));
         expect(await diffLines(oneBase, twoBases)).toEqual([
-          'additive model-added CreatePetError400',
+          'additive model-added ErrorBodyOnValidationError',
           'breaking model-modified ErrorBody [breaking field-removed fields]',
           'additive operation-modified createPet',
         ]);
         expect(await diffExit(oneBase, twoBases)).toBe(2);
       });
 
-      it('still leaves two bodies on one base that lose the name as two models', async () => {
+      it('folds two bodies on one base that lose the name onto one model that spells the base (#792)', async () => {
         const { warnings, errors } = await read(document(openapi, operations([onValidation, onValidation, onPet])));
         expect(warnings).toEqual([]);
         expect(errors).toEqual([
-          'createPet 400: CreatePetError400 bases [ValidationError] { message, fields?, code? }',
-          'deletePet 400: DeletePetError400 bases [ValidationError] { message, fields?, code? }',
+          'createPet 400: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code? }',
+          'deletePet 400: ErrorBodyOnValidationError bases [ValidationError] { message, fields?, code? }',
           'archivePet 400: ErrorBody bases [PetError] { message, code? }',
         ]);
       });

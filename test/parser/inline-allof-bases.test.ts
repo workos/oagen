@@ -1198,10 +1198,11 @@ describe('#755 the bases of an inline `allOf`', () => {
 
       it('keeps apart bodies that name other bases, or the same ones in another order', async () => {
         expect(await fold({ getPet: based('PetError'), listPets: based('PetError', 'Retryable') })).toEqual({
-          errors: ['getPet → GetPetError400', 'listPets → ErrorBody'],
+          // The body that loses the name spells its component (#792).
+          errors: ['getPet → ErrorBodyOnPetError', 'listPets → ErrorBody'],
           models: [
-            'GetPetError400 bases [PetError] { message ← PetError, code? }',
             'ErrorBody bases [PetError, Retryable] { message ← PetError, retryAfter? ← Retryable, code? }',
+            'ErrorBodyOnPetError bases [PetError] { message ← PetError, code? }',
           ],
           // Nothing is said of two that differ only in the components they extend (#778).
           warnings: [],
