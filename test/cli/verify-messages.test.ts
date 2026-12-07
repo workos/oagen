@@ -244,6 +244,7 @@ interface Config {
 
 const GONE = 'is no longer defined in the OpenAPI spec';
 const OFF_SURFACE = 'is in the OpenAPI spec, but it is not on the public-client surface';
+const NO_READER = 'is in the OpenAPI spec, but no operation reads it';
 const stale = (symbol: string, subject: string, state: string): string =>
   `[staleness] warning: ${symbol} — ${subject} ${state}`;
 const VIOLATIONS = 'Compat violations found — fix the emitter and re-run `oagen verify`.';
@@ -524,37 +525,27 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
         ]);
       });
 
-      it('does not say that a type left the spec when it lost its last reader and stays in the spec', async () => {
+      it('says that no operation reads a type that lost its last reader and stays in the spec', async () => {
         // The operation leaves the document, and `Owner` and `OwnerKind`
-        // stay with no reader. A full run writes no file for them. The
-        // compat step reports the two as removed, so the fail level `none`
-        // lets this run get to the staleness step.
-        const lines = await staleBetween(
-          { owners: 'confidential' },
-          { owners: 'orphan' },
-          false,
-          {},
-          {
-            compatFailOn: 'none',
-          },
-        );
-
-        // The class of the service left the spec.
-        expect(lines).toContain(stale('Admin', 'Class "Admin"', GONE));
-        // The two types did not, and no line says that they did. A scope
-        // that holds only the types that the run writes finds them stale,
-        // with `is in the OpenAPI spec, but no operation reads it`
-        // (`test/verify/staleness-message.test.ts`).
-        expect(lines).not.toContain(stale('Owner', 'Interface "Owner"', GONE));
-        expect(lines).not.toContain(stale('OwnerKind', 'Enum "OwnerKind"', GONE));
+        // stay with no reader. A full run writes no file for them, so the
+        // SDK lost them. The class of the service left the spec. The two
+        // types did not.
+        // Before: each line said `is no longer defined in the OpenAPI spec`.
+        expect(await staleBetween({ owners: 'confidential' }, { owners: 'orphan' }, false)).toEqual([
+          'Found 3 stale symbol(s):',
+          stale('Admin', 'Class "Admin"', GONE),
+          stale('Owner', 'Interface "Owner"', NO_READER),
+          stale('OwnerKind', 'Enum "OwnerKind"', NO_READER),
+        ]);
       });
     });
 
     describe('the two modes agree on what left the spec', () => {
-      // The oracle. One baseline holds each symbol of the old spec. A
-      // symbol that the public-client run says left the spec is stale in a
-      // full run too, with the same line. A symbol that the public-client
-      // run says is in the spec never left the spec for a full run.
+      // The oracle. One baseline holds each symbol of the old spec, and
+      // each operation of the old spec is public. A symbol that the
+      // public-client run says left the spec is stale in a full run too,
+      // with the same line. A symbol that the public-client run says is in
+      // the spec never left the spec for a full run.
       const scenes: [string, Shape, Shape][] = [
         ['the operation loses the mark', { owners: 'public' }, { owners: 'confidential' }],
         ['the operation and its types leave the spec', { owners: 'public' }, { owners: 'absent' }],
@@ -574,13 +565,11 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
       ];
 
       it.each(scenes)('%s', async (_name, oldShape, newShape) => {
-        // The fail level `none` lets each run get to the staleness step: a
-        // full run reports a type with no reader as removed.
         const staleIn = async (publicClient: boolean): Promise<string[]> => {
           const everything = (await setUp(docOf(openapi, oldShape), false)).held;
           const old = await setUp(docOf(openapi, oldShape), publicClient);
           const setup = await setUp(docOf(openapi, newShape), publicClient);
-          expect(await verify(setup, everything, { oldSpec: old.spec, compatFailOn: 'none' })).toBeUndefined();
+          expect(await verify(setup, everything, { oldSpec: old.spec })).toBeUndefined();
           return found().filter((line) => line.startsWith('[staleness]'));
         };
         const inPublic = await staleIn(true);
@@ -591,6 +580,13 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
           expect(line.endsWith(GONE) || line.endsWith(OFF_SURFACE)).toBe(true);
           if (line.endsWith(GONE)) expect(inFull).toContain(line);
           else expect(inFull).not.toContain(line.replace(OFF_SURFACE, GONE));
+        }
+        // A full run never says `not on the public-client surface`. A line
+        // of a full run that says `is in the OpenAPI spec` is for a symbol
+        // that the public-client run says is in the spec too.
+        for (const line of inFull) {
+          expect(line.endsWith(GONE) || line.endsWith(NO_READER)).toBe(true);
+          if (line.endsWith(NO_READER)) expect(inPublic).toContain(line.replace(NO_READER, OFF_SURFACE));
         }
       });
     });

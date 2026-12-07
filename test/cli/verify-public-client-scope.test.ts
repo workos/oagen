@@ -1205,10 +1205,13 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
       });
     });
 
-    describe('without --public-client the scope does not change', () => {
-      it('keeps each model and each enum of the spec in scope', async () => {
+    describe('without --public-client the scope follows the same rule', () => {
+      it('does not hold a model or an enum that the full run does not write', async () => {
         // A full run does not write `Orphan` or `OrphanKind` either: no
-        // operation reaches them. They stay in scope, as before.
+        // operation reaches them. Before, they stayed in scope, and a
+        // baseline that holds them gave `[symbol_removed] breaking: Orphan`
+        // for a symbol that no run of `generate` can write. Now the scope
+        // of a full run holds the types that the full run writes.
         const setup = await setUp(kindsDoc(openapi), {}, { publicClient: false });
         const total = symbolsOf(setup.held).length;
         expect(await verify(setup, setup.held)).toBeUndefined();
@@ -1218,9 +1221,17 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
           interfaces: { Orphan: iface('Orphan', 'id') },
           enums: { OrphanKind: enumOf('OrphanKind', 'a', 'b') },
         });
-        expect(await verify(setup, baseline, { maxRetries: 0 })).toBe(violations);
+        // Before: `violations`, with `N+2/N+2` symbols in scope and the 5
+        // `symbol_removed` lines of `Orphan` and `OrphanKind`.
+        expect(await verify(setup, baseline, { maxRetries: 0 })).toBeUndefined();
         expect(found()).toEqual([
-          `(scoped to spec: ${total + 2}/${total + 2} baseline symbols in scope)`,
+          `(scoped to spec: ${total}/${total + 2} baseline symbols in scope)`,
+          `compat: 100% (${total}/${total} symbols preserved)`,
+          'Compat: passed',
+        ]);
+        // `--scope full` compares each baseline symbol, as before.
+        expect(await verify(setup, baseline, { scope: 'full', maxRetries: 0 })).toBe(violations);
+        expect(found()).toEqual([
           `compat: 89% (${total}/${total + 2} symbols preserved)`,
           '[symbol_removed] breaking: Orphan — Symbol "Orphan" was removed',
           '[symbol_removed] breaking: Orphan.id — Symbol "Orphan.id" was removed',

@@ -18,6 +18,7 @@ import type { CompatFailPolicy } from '../compat/policy.js';
 import type { ApiSurface } from '../compat/types.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
+import type { FieldHints, FieldHintTargets } from '../ir/field-hints.js';
 import { getEmitter } from '../engine/registry.js';
 import { generate } from '../engine/orchestrator.js';
 import { prepareGeneration } from '../engine/prepare-generation.js';
@@ -157,9 +158,13 @@ export async function runOverlayRetryLoop(opts: {
    * (`toPublicClientSurface`), not the spec `generate` read. The retry
    * regenerates from it only when `generateFrom` is absent.
    *
-   * With `publicClient`, the scope holds the models and the enums of this
-   * spec that the engine gives the emitter, and no other
-   * (`compatScopeSpec`). The surface leaves each type of the document in
+   * The scope holds the models and the enums of this spec that the engine
+   * gives the emitter, and no other (`compatScopeSpec`). Thus give the spec
+   * of the run, and not a spec that `compatScopeSpec` made. A full SDK does
+   * not hold a type that the full run does not write: a component that no
+   * operation reads, for example.
+   *
+   * With `publicClient`, the surface leaves each type of the document in
    * place, and a public-client SDK holds only the ones that a kept
    * operation reaches. The overlay of the retry reads the same types
    * (`overlaySpec`): it maps the models that the emitter writes, and a copy
@@ -185,6 +190,15 @@ export async function runOverlayRetryLoop(opts: {
   mountRules?: Record<string, string>;
   operationNaming?: OperationNaming;
   modelHints?: Record<string, string>;
+  /**
+   * The `fieldHints` of the config and the record that the parser gave for
+   * them (`ParseOptions.onFieldHintTargets`). The retry gives `generate` the
+   * two, as `oagen generate` does. Thus the retry stops on an entry that
+   * names no field before it deletes a file, and a copy of a public-client
+   * SDK gets the domain names of its own key again.
+   */
+  fieldHints?: FieldHints;
+  fieldHintTargets?: FieldHintTargets;
   emitterOptions?: Record<string, unknown>;
   /** Regenerate the public-client surface, as `generate --public-client` wrote it. */
   publicClient?: boolean;
@@ -225,7 +239,8 @@ export async function runOverlayRetryLoop(opts: {
   // engine then gives the emitter only the models and the enums that a kept
   // operation reaches. The scope reads the same types. If not, a model that
   // only a confidential operation reaches is reported as removed, and no
-  // retry can bring it back.
+  // retry can bring it back. The same holds for a full SDK and a type that
+  // no operation reads: the engine writes no file for it.
   const scopeSpec = compatScopeSpec(parsedSpec, { publicClient: opts.publicClient });
   // The compat scope reads the classes and methods the same settings resolve
   // the operations to, so each check compares the SDK `generate` wrote (#600),
@@ -319,6 +334,8 @@ export async function runOverlayRetryLoop(opts: {
       mountRules: opts.mountRules,
       operationNaming: opts.operationNaming,
       modelHints: opts.modelHints,
+      fieldHints: opts.fieldHints,
+      fieldHintTargets: opts.fieldHintTargets,
       emitterOptions: opts.emitterOptions,
       publicClient: opts.publicClient,
       publicClientOmitFields: opts.publicClientOmitFields,
@@ -326,7 +343,8 @@ export async function runOverlayRetryLoop(opts: {
 
     // Check before the delete. `prepareGeneration` holds each step of
     // `generate` that comes before the emitter: it narrows a public-client
-    // spec, checks `modelHints` and compares the mode with the manifest.
+    // spec, checks `modelHints`, `fieldHints` and the `split` wrappers of
+    // `operationHints`, and compares the mode with the manifest.
     // `generate` calls the same function, so a check it gets later applies
     // here with no second edit. If a check stops, no file is deleted. Before,
     // the SDK was gone when `generate` read the config.

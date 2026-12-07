@@ -5,6 +5,7 @@ import { emittedSpecOf } from '../engine/prepare-generation.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
+import type { FieldHintTargets } from '../ir/field-hints.js';
 import type { ApiSurface } from '../compat/types.js';
 import type { CompatConfig } from '../compat/config.js';
 import { resolveCompatFailPolicy } from '../compat/policy.js';
@@ -24,8 +25,8 @@ export type { VerifyDiagnostics } from '../verify/types.js';
 const separator = '='.repeat(60);
 
 /**
- * The two specs that `verify` gets from one spec file. Without
- * `--public-client` they are the same object.
+ * The two specs that `verify` gets from one spec file, and the spec of the
+ * compat scope. Without `--public-client` the first two are the same object.
  */
 interface ParsedSpec {
   /**
@@ -54,6 +55,8 @@ interface ParsedSpec {
    * the surface leaves each type of the document in place, and the engine
    * gives the emitter only the ones that a kept operation reaches. Thus a
    * model that only a confidential operation reaches is not in this spec.
+   * Without `--public-client`, a type that the full run does not write is
+   * not in this spec: a component that no operation reads, for example.
    */
   scopeSpec: ApiSpec;
   /**
@@ -61,6 +64,13 @@ interface ParsedSpec {
    * `--public-client`, the same call narrows them together with `emittedSpec`.
    */
   emittedHints: Record<string, OperationHint> | undefined;
+  /**
+   * The models that the parser read `fieldHints` for
+   * (`ParseOptions.onFieldHintTargets`). The retry gives `generate` this
+   * record with the `fieldHints` of the config, so that `generate` checks
+   * the entries as `oagen generate` does.
+   */
+  fieldHintTargets: FieldHintTargets | undefined;
 }
 
 /**
@@ -192,17 +202,24 @@ export async function verifyCommand(opts: {
   // holds only the ones that the engine gives the emitter. The compat scope
   // and the staleness check read those types only (`compatScopeSpec`).
   const parseAsGenerate = async (path: string): Promise<ParsedSpec> => {
+    let fieldHintTargets: FieldHintTargets | undefined;
     const ir = await parseSpec(path, {
       operationIdTransform,
       schemaNameTransform,
       transformSpec,
       fieldHints,
+      onFieldHintTargets: (targets) => {
+        fieldHintTargets = targets;
+      },
       operationHints,
       collapseErrorBodies,
     });
     const fullSpec = docUrl ? expandDocUrls(ir, docUrl) : ir;
+    // A copy of the surface has the domain names of its own `fieldHints`
+    // key, as in the SDK that `generate --public-client` wrote.
     const emitted = emittedSpecOf(fullSpec, {
       operationHints,
+      fieldHints,
       publicClient: opts.publicClient,
       publicClientOmitFields: opts.publicClientOmitFields,
     });
@@ -211,6 +228,7 @@ export async function verifyCommand(opts: {
       emittedSpec: emitted.spec,
       emittedHints: emitted.operationHints,
       scopeSpec: compatScopeSpec(emitted.spec, { publicClient: opts.publicClient }),
+      fieldHintTargets,
     };
   };
   // `--spec`, parsed once for every step that reads it.
@@ -283,6 +301,8 @@ export async function verifyCommand(opts: {
             mountRules,
             operationNaming,
             modelHints,
+            fieldHints,
+            fieldHintTargets: scoped.fieldHintTargets,
             emitterOptions,
             publicClient: opts.publicClient,
             publicClientOmitFields: opts.publicClientOmitFields,

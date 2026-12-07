@@ -74,6 +74,9 @@ export interface OagenConfig {
    * and among wildcards the longest prefix wins. All operations in the source
    * service are mounted on the target. Per-operation mountOn in operationHints
    * takes priority.
+   *
+   * A key that matches no service has no effect. For the name of a service,
+   * see `modelHints`.
    */
   mountRules?: Record<string, string>;
   /**
@@ -104,6 +107,12 @@ export interface OagenConfig {
    * time so typos fail loud. Note that keys are post-cleanSchemaName /
    * post-schemaNameTransform model names (e.g. `User`, not `UserlandUser`).
    *
+   * The parser names a service from the first tag of its operations or from
+   * their path. One tag can give more than one service: the parser splits a
+   * tag by the first path segment of its operations. `oagen resolve` prints
+   * the service of each operation. See "Service & Operation" in
+   * `docs/architecture/ir-types.md`.
+   *
    * With `--public-client`, a key can also name a copy that the run makes:
    * `<Name>PublicClient` or `<Name>PublicClientAllVariants`. The hint places
    * the copy. A copy with no hint of its own is placed by the default
@@ -117,6 +126,13 @@ export interface OagenConfig {
    * name: `{ Connection: { connection_type: 'type' } }`. Sets `Field.domainName`
    * so every emitter can expose the field under a friendlier domain name while
    * keeping the wire key unchanged.
+   *
+   * `generate` and the retry of `verify` stop on a key that names no IR model,
+   * and on a field name that its model does not have. With `--public-client`,
+   * a key can also name a copy that the run makes (`<Name>PublicClient`,
+   * `<Name>PublicClientAllVariants`), and the copy gets domain names of its
+   * own. A copy with no key of its own has the names of the model that it
+   * copies. See "The check of `fieldHints`" in `docs/cli.md`.
    */
   fieldHints?: Record<string, Record<string, string>>;
   /**
@@ -136,8 +152,11 @@ export interface OagenConfig {
    * and `verify` read the key, and only with `--public-client`. They remove
    * the fields from the request bodies of the kept operations, and from the
    * `defaults`, `inferFromClient`, `exposedParams` and `optionalParams` of
-   * the hints. Thus the public surface has no method that reads a secret from
-   * the client or sends one. `verify` reads that surface for its checks, and
+   * the hints. They also remove each query, header and cookie parameter of
+   * such a name from the kept operations. A path parameter stays. Thus the
+   * public surface has no method that reads a secret from the client or
+   * sends one in a body, in the query, in a header or in a cookie. `verify`
+   * reads that surface for its checks, and
    * its retry gives the key to `generate`. See
    * `PublicClientOptions.omitFields` and `docs/advanced/public-client.md`.
    */

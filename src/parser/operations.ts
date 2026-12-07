@@ -47,6 +47,8 @@ import {
 } from '../utils/media-type.js';
 import { pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
 import type { RequestBodyEncoding } from '../ir/media-type.js';
+import { inOperationKeyOrder } from '../ir/operation-key-order.js';
+import { isPublicClient } from '../ir/public-client.js';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
   TEXT_RESPONSE_MEDIA_TYPES,
@@ -79,6 +81,7 @@ import {
   isInlineObjectSchema,
   isNullSchema,
   nonObjectVariantContexts,
+  nullableUnionBranch,
   isDeclaredProperty,
   fieldSettings,
   pinnedDeclarationAdmitsNull,
@@ -141,6 +144,7 @@ import {
 import {
   BODY_READINGS,
   bodyEndOfIterationProblem,
+  bodyReadsAsArray,
   bodyTypesAsUnknown,
   classifyAndExtractResponse,
   composedWithoutFields,
@@ -188,6 +192,7 @@ import {
 } from './contested-body-names.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { resolvePathItemRef } from './path-item-refs.js';
+import { isPendingSchemaRef } from './schema-refs.js';
 import { bodyGroupMember, recordBodyGroup, settleBodyGroupMembers } from './body-group-members.js';
 import {
   endsOnNonObject,
@@ -915,6 +920,12 @@ export function extractOperations(
   /** How a name two operations' bodies both mint is numbered (`BodyNameSettling`). */
   bodyNames?: BodyNameSettling,
 ): OperationExtractionResult {
+  // The component models that carry `x-public-client: true`, for the type of
+  // a request body that is one variant beside `null` (`loneVariantBesideNull`).
+  if (componentSchemas) {
+    const marked = (componentModels ?? []).filter((model) => isPublicClient(model)).map((model) => model.name);
+    markedComponentModels.set(componentSchemas, new Set(marked));
+  }
   if (!paths) {
     return { services: [], inlineModels: [], inlineModelBundles: [], componentSites: new Set(), declaredCallbacks: [] };
   }
@@ -4113,7 +4124,9 @@ function buildOperation(
   // gets no field and never hides the Path Item's.
   const { summary, description } = resolveOperationDocs(op, pathItemDocs);
 
-  const operation: Operation = {
+  // `OPERATION_KEY_ORDER` decides the order of the keys in the JSON text of
+  // the IR (`inOperationKeyOrder`). Keep the keys below in that order.
+  const operation: Operation = inOperationKeyOrder({
     name: operationName,
     // The document's operationId as written; the key is omitted when it
     // declares none, so `name` alone says the operation is path-named.
@@ -4176,7 +4189,7 @@ function buildOperation(
     // The Operation Object's own `x-*` keys, less the ones read into typed
     // fields above (`OPERATION_CONSUMED_EXTENSIONS`); absent when none remain.
     ...operationExtensionsEntry(op),
-  };
+  });
 
   // Where the models came from, so a merge pass that must rename one — a
   // deprecated response named like a live one, say — can qualify it by this
@@ -5256,6 +5269,14 @@ function typePickedRequestBody(
  * A `oneOf` that mixes consts with any other variant — a `$ref`, an
  * object, a bare `type: 'string'`, a number const — is a union, here as
  * everywhere.
+ *
+ * One nullable wrapper is not typed as a field of the same schema is: a
+ * `oneOf` or an `anyOf` of one variant beside `null`, when the model of
+ * that variant carries `x-public-client: true`. Such a body is the union of
+ * that one variant under a nullable wrapper (`loneVariantBesideNull`):
+ * `oneOf: [{ $ref: Dog }, { type: 'null' }]` is `nullable<union[Dog]>`, as
+ * `oneOf: [{ $ref: Dog }]` is `union[Dog]`. Without the mark on `Dog`, the
+ * body is `nullable<Dog>`, as before.
  */
 function typeRequestBodySchema(
   declared: SchemaObject,
@@ -5304,6 +5325,8 @@ function typeRequestBodySchema(
   // string-const discriminator, the union is equivalent to a single object, so
   // fold it into that object and let the normal object path below emit
   // ergonomic, spread-able arguments. See flattenDiscriminatedUnionBody.
+  // A variant that carries `x-public-client: true` stops the fold: the body
+  // is then the union, and each variant model has its mark.
   if (!reference && !typedNull && schema.oneOf && schema.discriminator) {
     const merged = flattenDiscriminatedUnionBody(schema, componentSchemas);
     if (merged) schema = merged;
@@ -5396,6 +5419,27 @@ function typeRequestBodySchema(
   // enum and no member text, while `anyOf` and the webhook payload were
   // the enum).
   const constUnion = inlineEnumSpelling(unwrapNullableSchema(schema))?.spelling === 'const-union';
+
+  // One variant beside `null` stops the collapse of the wrapper when its
+  // model carries `x-public-client: true` (`loneVariantBesideNull`). The
+  // body is then the body of the same schema without the `null`, under a
+  // nullable wrapper: a union of one variant, and the model of the variant
+  // has its mark. So `null` is not a variant, for `oneOf` and for `anyOf`.
+  // A wrapper around a variant without the mark is typed as before.
+  const lone = reference
+    ? undefined
+    : loneVariantBesideNull(schema, contextName, fromOperationId, componentSchemas, reserved);
+  if (lone?.marked) {
+    const body = typeRequestBodySchema(
+      lone.withoutNull,
+      contextName,
+      fromOperationId,
+      inlineModels,
+      componentSchemas,
+      reserved,
+    );
+    return body.kind === 'nullable' ? body : { kind: 'nullable', inner: body };
+  }
 
   // If the request body is a oneOf, extract each variant as an inline model
   // and build a union type pointing to them by name.
@@ -5551,8 +5595,178 @@ function typeRequestBodySchema(
     undefined,
     reserved,
   );
-  return schemaToTypeRef(schema, contextName, undefined, undefined, reserved);
+  const typed = schemaToTypeRef(schema, contextName, undefined, undefined, reserved);
+  // A variant that is a pointer deeper into a component has no model yet,
+  // so its mark is not known here. The body is typed as before, and the
+  // union that it is without the `null` waits for the model
+  // (`keepMarkedPointerVariants`).
+  if (lone?.marked === undefined && lone?.union && typed.kind === 'nullable') {
+    pointerVariantUnions.set(typed, lone.union);
+  }
+  return typed;
 }
+
+/** What `loneVariantBesideNull` reads from a request body that is one variant beside `null`. */
+interface LoneVariantBody {
+  /** The schema of the body without its `null`. */
+  withoutNull: SchemaObject;
+  /**
+   * Whether the model of the variant carries `x-public-client: true`.
+   * `undefined` when the variant is a pointer deeper into a component: the
+   * model that such a pointer names is not known while the body is typed.
+   */
+  marked: boolean | undefined;
+  /** The union that the body without `null` is, for a variant with no known mark. */
+  union?: Extract<TypeRef, { kind: 'union' }>;
+}
+
+/**
+ * A request body that is a `oneOf` or an `anyOf` of one variant beside
+ * `null`: its schema without the `null`, and whether the model of the
+ * variant carries `x-public-client: true`. The result is `undefined` for
+ * each other schema.
+ *
+ * The parser reads a nullable wrapper around one variant as that variant
+ * under a nullable wrapper: `oneOf: [{ $ref: Dog }, { type: 'null' }]` is
+ * `nullable<Dog>`, which is no union. The public-client surface
+ * (`toPublicClientSurface`) reads the IR only. It keeps an operation
+ * through the variant models of a union body that carry the mark, and
+ * `nullable<Dog>` has no variant. So a variant with the mark stops the
+ * collapse. `typeRequestBodySchema` types the schema without the `null`
+ * and adds the wrapper, and the body is `nullable<union[Dog]>`: the body
+ * of the same document without the `null` (`union[Dog]`), under a wrapper.
+ * A wrapper around a variant without the mark collapses as before. Thus a
+ * document with no mark gives the IR that it gave before.
+ *
+ * `null` is a `null` variant (`isNullSchema`), or OAS 3.0 `nullable: true`
+ * with no `type` beside the union (`unionFlaggedNullable`). The schema
+ * without the `null` has neither. A `type` list with `null`, or
+ * `nullable: true` beside a `type`, stays in it: the type builder reads
+ * that `null` first, and gives a union of one variant under a wrapper
+ * already.
+ *
+ * The function reads the mark from a rehearsal of the body without `null`
+ * (`rehearse`): from the model that is the one variant of that body. So
+ * the function and the union that `typeRequestBodySchema` builds cannot
+ * disagree. The model of an inline variant is the model that the rehearsal
+ * builds. The model of a `$ref` variant is the component model that
+ * `extractOperations` gets (`markedComponentModels`). A variant that is a
+ * pointer deeper into a component (`$ref:
+ * '#/components/schemas/Holder/properties/pet'`) has no model until each
+ * model is built. Its mark is `undefined` here, and
+ * `keepMarkedPointerVariants` reads it later. The result is `undefined`
+ * when the body without `null` is not a union of one model: the variant is
+ * an array, a primitive, an enum, or a union.
+ *
+ * Two bodies are not a subject of this function, because
+ * `typeRequestBodySchema` builds their union already, with a mark or
+ * without one: a `oneOf` around one inline object, of which the model has
+ * the `deprecated` flag and the limits of the wrapper
+ * (`collapsedNullableBranch`), and a `oneOf` with an `allOf` beside it. A
+ * body with the two keywords, or with an `allOf` that types it, is no
+ * wrapper (`nullableUnionBranch`).
+ */
+function loneVariantBesideNull(
+  schema: SchemaObject,
+  contextName: string,
+  fromOperationId: boolean,
+  componentSchemas: Record<string, SchemaObject> | undefined,
+  reserved: ReadonlySet<string> | undefined,
+): LoneVariantBody | undefined {
+  if ((schema.oneOf === undefined) === (schema.anyOf === undefined)) return undefined;
+  if (nullableUnionBranch(schema) === undefined) return undefined;
+  if (
+    schema.oneOf !== undefined &&
+    (schema.allOf !== undefined || isInlineObjectSchema(collapsedNullableBranch(schema)))
+  )
+    return undefined;
+  const keyword = schema.oneOf !== undefined ? 'oneOf' : 'anyOf';
+  const { nullable: _flag, ...unflagged } = schema;
+  const withoutNull: SchemaObject = {
+    ...(unionFlaggedNullable(schema) ? unflagged : schema),
+    [keyword]: (schema[keyword] ?? []).filter((variant: SchemaObject) => !isNullSchema(variant)),
+  };
+  const models: Model[] = [];
+  const body = rehearse(() =>
+    typeRequestBodySchema(withoutNull, contextName, fromOperationId, models, componentSchemas, reserved),
+  );
+  const union = body.kind === 'nullable' ? body.inner : body;
+  const variant = union.kind === 'union' && union.variants.length === 1 ? union.variants[0] : undefined;
+  if (union.kind !== 'union' || variant === undefined) return undefined;
+  const model = variant.kind === 'nullable' ? variant.inner : variant;
+  if (model.kind !== 'model') return undefined;
+  // A pointer waits for its model, in a union with no discriminator only: a
+  // mapping entry of the rehearsal is not settled with the union.
+  if (isPendingSchemaRef(model)) {
+    return union.discriminator ? undefined : { withoutNull, marked: undefined, union };
+  }
+  const marked = isComponentModelRef(model)
+    ? componentSchemas !== undefined && markedComponentModels.get(componentSchemas)?.has(model.name) === true
+    : isPublicClient(models.find((built) => built.name === model.name));
+  return { withoutNull, marked };
+}
+
+/**
+ * The union that a request body is without its `null`, for each body that
+ * is one variant beside `null` when that variant is a pointer deeper into a
+ * component (`loneVariantBesideNull`). The key is the type of the body as
+ * `typeRequestBodySchema` gives it: the pending reference under a nullable
+ * wrapper. `keepMarkedPointerVariants` reads the entry when the reference
+ * is settled.
+ */
+const pointerVariantUnions = new WeakMap<TypeRef, Extract<TypeRef, { kind: 'union' }>>();
+
+/**
+ * Keep the union of each request body that is one variant beside `null`,
+ * when the variant is a pointer deeper into a component and the model that
+ * the pointer names carries `x-public-client: true`. `parseSpec` calls this
+ * function after the pointers are settled (`resolveSchemaPointers`), when
+ * each model is built. `models` holds the models that such a pointer can
+ * name: the component models, and the models of their fields.
+ *
+ * `typeRequestBodySchema` typed such a body as before: the reference under
+ * a nullable wrapper. When the reference is now a model with the mark, the
+ * function puts the union between the wrapper and the reference, in place.
+ * The union is the union that the body is without the `null`
+ * (`pointerVariantUnions`), and its one variant is the settled reference.
+ * The pointer is settled in place, under each wrapper that the schema it
+ * names has.
+ * So the body is the body of the same document without the `null`, under a
+ * wrapper, as for a `$ref` to a component. A body of which the reference
+ * is a model without the mark, or no model, does not change.
+ */
+export function keepMarkedPointerVariants(services: readonly Service[], models: readonly Model[]): void {
+  const marked = new Set(models.filter((model) => isPublicClient(model)).map((model) => model.name));
+  for (const service of services) {
+    for (const op of service.operations) {
+      const bodies = new Set([op.requestBody, ...(op.requestBodyContents ?? []).map((content) => content.type)]);
+      for (const body of bodies) {
+        if (body?.kind !== 'nullable') continue;
+        const union = pointerVariantUnions.get(body);
+        const model = body.inner.kind === 'nullable' ? body.inner.inner : body.inner;
+        if (!union || model.kind !== 'model' || !marked.has(model.name)) continue;
+        pointerVariantUnions.delete(body);
+        // The variant of the union is the reference, under the wrapper that
+        // the variant itself writes around it (a nested `oneOf` with `null`).
+        const wrapped = union.variants[0]?.kind === 'nullable';
+        body.inner = { ...union, variants: [wrapped ? { kind: 'nullable', inner: body.inner } : body.inner] };
+      }
+    }
+  }
+}
+
+/**
+ * The names of the component models that carry `x-public-client: true`,
+ * for each `components/schemas` map that `extractOperations` reads. The
+ * component models are not at hand where a request body is typed, and the
+ * schemas of the components are. So `extractOperations` records the names
+ * under that map, and `loneVariantBesideNull` reads them. The mark is
+ * the mark of the model that the IR has under the name, as the
+ * public-client surface reads it (`isPublicClient`). Thus two keys that
+ * resolve to one name have the mark of the one model that the parser keeps,
+ * and another value of the key (`false`, a string) is not the mark.
+ */
+const markedComponentModels = new WeakMap<Record<string, SchemaObject>, ReadonlySet<string>>();
 
 /**
  * Fold a discriminated-union request body into the equivalent single object so
@@ -5612,6 +5826,16 @@ function typeRequestBodySchema(
  * declaration as written still documents its value — its own `description`
  * and `deprecated`, the wrapper's for a wrapped const. Gating on an
  * *explicit* `discriminator` keeps undiscriminated `oneOf` bodies untouched.
+ *
+ * A variant that carries `x-public-client: true` stops the fold too
+ * (`carriesPublicClientMark`). The fold makes one model of the variants,
+ * and that model has no place for the mark of one variant. The
+ * public-client surface (`toPublicClientSurface`) reads the IR only, and
+ * it keeps an operation through the variant models that carry the mark.
+ * So such a body stays the union that the same `oneOf` is without the
+ * keyword, with the discriminator of the keyword
+ * (`builtUnionDiscriminator`), in each media type and in each run. A body
+ * of which no variant carries the mark folds as before.
  */
 function flattenDiscriminatedUnionBody(
   schema: SchemaObject,
@@ -5649,6 +5873,11 @@ function flattenDiscriminatedUnionBody(
     if (pinning) pinning.push(dp!);
     else pins.set(constVal, [dp!]);
   }
+
+  // Each variant is an inline object here. One object has no place for the
+  // mark of one variant. So a variant with the mark keeps the union, and
+  // its model keeps the mark.
+  if (variants.some(carriesPublicClientMark)) return null;
 
   const variantCount = variants.length;
   // The discriminator's declarations as a field written as each is read
@@ -5743,6 +5972,18 @@ function flattenDiscriminatedUnionBody(
     // variant's are not carried, since its fields merge into the one model.
     ...extensionsOf(schema, SCHEMA_CONSUMED_EXTENSIONS),
   };
+}
+
+/**
+ * Whether a variant of a request body `oneOf` carries `x-public-client:
+ * true`. The function reads the extensions as the model of the variant gets
+ * them (`schemaExtensionsEntry`), and the mark as the public-client surface
+ * reads it (`isPublicClient`). So the variant stops the fold exactly when
+ * its model carries the mark: another value of the key (`false`, a string)
+ * is not the mark.
+ */
+function carriesPublicClientMark(variant: SchemaObject): boolean {
+  return isPublicClient(schemaExtensionsEntry(variant));
 }
 
 /**
@@ -6375,6 +6616,11 @@ export function attachSharedRefs(
  * extractor, whose names come from the same `qualifyInlineModelName(name,
  * parent)` rule `schemaToTypeRef` applies — the trick the inline request-body
  * path uses.
+ *
+ * A response body that the parser reads as an array does not go through
+ * this loop (`deferredArrayBody`). The body mints no model of its own, so
+ * it has no name to step. Its items settle as the items of a success body
+ * settle, against the same registry (`classifyDeferredArrayBody`).
  */
 function materializeDeferredType(
   item: DeferredInlineType,
@@ -6384,6 +6630,16 @@ function materializeDeferredType(
   /** The names a component response's site gives up with its component (`ResponseTypingContext.componentYields`); none for an operation's own site, which steps past every body's name instead. */
   yields?: BodyNameYields,
 ): TypeRef {
+  if (deferredArrayBody(item)) {
+    const body = classifyDeferredArrayBody(item, {
+      registry,
+      operation: registryOwner(item),
+      ...(yields && { yields }),
+      ...(item.kept && { kept: item.kept }),
+    });
+    models.push(...body.inlineModels);
+    return body.response;
+  }
   const typer = deferredSiteTyper(item);
   return materializeInlineSchema(item.schema, {
     stem: deferredNamingStem(item),
@@ -6429,6 +6685,43 @@ function deferredSiteTyper(item: DeferredInlineType): InlineSchemaTyper | undefi
   };
 }
 
+/**
+ * Whether a deferred site is a response body that the parser reads as an
+ * array (`bodyReadsAsArray`): the body of a secondary media type, of an
+ * error, of `default` or of a range, inline or from `components/responses`.
+ * Such a site gets its type from the function that types a success body
+ * (`classifyDeferredArrayBody`), and not from the loop that types a field.
+ * Each reader of the type of a deferred site asks here: the pass that
+ * names the site (`materializeDeferredType`) and the rehearsal that reads
+ * its enum names (`deferredEnumNames`).
+ */
+function deferredArrayBody(item: DeferredInlineType): boolean {
+  const body = item.kind === 'content' || item.kind === 'fallback' || item.kind === 'error';
+  return body && bodyReadsAsArray(item.schema, item.componentSchemas);
+}
+
+/**
+ * The array that a deferred response body is (`deferredArrayBody`), from
+ * the function that types a success body (`classifyAndExtractResponse`).
+ * So the items have the name that the items of a success body have: the
+ * name of the body, with `Item` in the place of a last `Response`. The
+ * body of `application/x-ndjson` beside the JSON body of `listPets` is
+ * `ListPetsApplicationXNdjsonItem[]`, as the JSON body is `ListPetsItem[]`.
+ * A `default` body is `ListPetsDefaultItem[]`, and a `404` body is
+ * `ListPetsError404Item[]` before the error bodies collapse. The body of a
+ * component `Card` is `CardItem[]` at a `404` as at a `200`, so each
+ * operation that returns the component has one model of the item.
+ *
+ * The name of the body is the bare name of the site. A later 2xx has no
+ * status code in the name of its items, as the items of its JSON body have
+ * none. With `settle`, the items step as the items of a success body step
+ * (`typeInlineItems`): `…Item`, `…ResponseItem`, `…Item2`. Items of one
+ * shape share one model. Without `settle`, the items have the first name.
+ */
+function classifyDeferredArrayBody(item: DeferredInlineType, settle?: ItemSettlement): ResponseExtractionResult {
+  return classifyAndExtractResponse(item.schema, toPascalCase(item.name), item.componentSchemas, settle && { settle });
+}
+
 /** Whether a deferred schema is one the SDK sends — a secondary request body or a parameter — rather than receives. */
 function isSentSite(item: DeferredInlineType): boolean {
   return item.kind === 'request' || item.kind === 'param';
@@ -6456,7 +6749,9 @@ function registryOwner(item: DeferredInlineType): string | undefined {
  * header's does. Read off a silent rehearsal of the site's first trial
  * (`rehearse`) — the extractor for the models and `schemaToTypeRef` for the
  * type, as `materializeInlineSchema` runs them, or the typer of a site that
- * has one (`deferredSiteTyper`: a secondary request body) — so the names are the ones
+ * has one (`deferredSiteTyper`: a secondary request body), or the reading
+ * of an array response body (`classifyDeferredArrayBody`: the enum of its
+ * items is `<Op>DefaultItem`) — so the names are the ones
  * the site lifts, with no second copy of the naming rules to keep in step. A
  * name one of the site's own models takes too (an `a.b` enum beside an `aB`
  * object, both `GetPetError404AB`) is left to the merge passes, which move
@@ -6473,7 +6768,11 @@ function deferredEnumNames(item: DeferredInlineType): string[] {
   return rehearse(() => {
     const models: Model[] = [];
     let type: TypeRef;
-    if (typer) {
+    if (deferredArrayBody(item)) {
+      const body = classifyDeferredArrayBody(item);
+      type = body.response;
+      models.push(...body.inlineModels);
+    } else if (typer) {
       const typed = typer(item.schema, stem, undefined);
       type = typed.type;
       models.push(...typed.models);
@@ -8488,7 +8787,9 @@ function extractResponseContents(
  * nothing else tells them apart (`mediaTypeNameFragment`). That naming
  * waits for every primary model
  * (`resolveDeferredInlineTypes`), so a schema is deferred and `target.type`
- * — returned here as a placeholder — filled in then.
+ * — returned here as a placeholder — filled in then. A body that the parser
+ * reads as an array is typed then as the array of a success body is: its
+ * items are `RenderPetCardTextHtmlItem` (`classifyDeferredArrayBody`).
  */
 function typeSecondaryContent(
   contentType: string,
@@ -8742,7 +9043,10 @@ function fillFallbackResponse(
  * (`<Component>Response`) and shares the model of every other site that
  * returns the component, whatever its kind. List envelope and
  * resource-wrapper detection are skipped on purpose: a fallback body is not
- * what the SDK method returns, so it must not drive pagination. Returns the
+ * what the SDK method returns, so it must not drive pagination. One body is
+ * not typed as a field: a body that the parser reads as an array is the
+ * array of a success body, with items named `<Op>DefaultItem`
+ * (`classifyDeferredArrayBody`). Returns the
  * placeholder the resolution replaces on `target`.
  */
 function typeFallbackBody(
@@ -8799,7 +9103,10 @@ function typeFallbackBody(
  * qualified exactly as a 404's body is; and so does an error entry's body
  * under a secondary media type (`typeSecondaryContent`), under
  * `<Op>Error<code><MediaType>`. List envelope and resource-wrapper
- * detection are skipped on purpose, as for a fallback body. Returns the
+ * detection are skipped on purpose, as for a fallback body. As for a
+ * fallback body too, a body that the parser reads as an array is the array
+ * of a success body, with items named `<Op>Error<code>Item`
+ * (`classifyDeferredArrayBody`). Returns the
  * placeholder the resolution replaces on every target.
  */
 function typeErrorBody(
