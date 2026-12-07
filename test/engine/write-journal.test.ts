@@ -380,20 +380,45 @@ describe('WriteJournal (follow-up of #818)', () => {
 
     it('is the one place of the engine that changes the disk', () => {
       // Each function of the write step changes the disk through `diskOf`.
-      // Then no change can miss the journal of the run.
+      // Then no change can miss the journal of the run. This test reads the
+      // sources of `src/engine/` for a call of a function that changes the
+      // disk. Such a call is permitted on `disk`, and in `write-journal.ts`.
       const engine = fileURLToPath(new URL('../../src/engine', import.meta.url));
-      const changes =
-        /\b(?:fs|fsPromises)\.(?:writeFile|appendFile|mkdir|mkdtemp|unlink|rm|rmdir|rename|copyFile|cp|chmod|chown|symlink|link|truncate|utimes)(?:Sync)?\(|\b(?:writeFile|appendFile|mkdir|unlink|rm|rmdir|rename|copyFile|cp|chmod|symlink|truncate)Sync\(/;
+      const change =
+        /(\w+\.)?\b(?:writeFile|appendFile|mkdir|mkdtemp|unlink|rm|rmdir|rename|copyFile|cp|chmod|chown|symlink|link|truncate|utimes)(?:Sync)?\(/g;
+      const isComment = (line: string): boolean => /^\s*(?:\*|\/\/|\/\*)/.test(line);
       const sources = (folder: string): string[] =>
         readdirSync(folder).flatMap((entry) => {
           const full = join(folder, entry);
           if (statSync(full).isDirectory()) return sources(full);
           return entry.endsWith('.ts') ? [full] : [];
         });
-      const withChanges = sources(engine)
-        .filter((file) => changes.test(readFileSync(file, 'utf-8')))
-        .map((file) => relative(engine, file));
-      expect(withChanges).toEqual(['write-journal.ts']);
+      const callsOf = (file: string): string[] =>
+        readFileSync(file, 'utf-8')
+          .split('\n')
+          .filter((line) => !isComment(line))
+          .flatMap((line) => [...line.matchAll(change)])
+          .map((match) => match[0]);
+
+      const files = sources(engine);
+      // The merge adapters are below `src/engine/` too.
+      expect(files.map((file) => relative(engine, file))).toContain(join('merge-adapters', 'index.ts'));
+      const direct = files
+        .filter((file) => relative(engine, file) !== 'write-journal.ts')
+        .flatMap((file) =>
+          callsOf(file)
+            .filter((call) => !call.startsWith('disk.'))
+            .map((call) => `${relative(engine, file)}: ${call}`),
+        );
+      expect(direct).toEqual([]);
+      // The test finds the calls: the writer, the manifest and the target pass have them on `disk`.
+      const onDisk = files.filter((file) => callsOf(file).some((call) => call.startsWith('disk.')));
+      expect(onDisk.map((file) => relative(engine, file)).sort()).toEqual(['integrate.ts', 'manifest.ts', 'writer.ts']);
+      expect(
+        callsOf(join(engine, 'write-journal.ts'))
+          .filter((call) => call.startsWith('fs.'))
+          .sort(),
+      ).toEqual(['fs.mkdir(', 'fs.rename(', 'fs.rmdir(', 'fs.unlink(', 'fs.writeFile(']);
     });
   });
 });

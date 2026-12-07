@@ -146,8 +146,10 @@ function putBack(kept: Kept): void {
  *   on a disk that ignores the case of a letter) thus end with the state of
  *   the first record.
  *
- * The journal holds the bytes in memory. It does not help when the process
- * is killed.
+ * The journal reads and writes with the synchronous calls of `fs`. A record
+ * is thus complete before the change starts, and the retry of `verify`,
+ * which is synchronous, uses the same class. The journal holds the bytes in
+ * memory. It does not help when the process is killed.
  */
 export class WriteJournal {
   private records: Kept[] = [];
