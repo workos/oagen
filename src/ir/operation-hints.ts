@@ -615,6 +615,18 @@ function resolveResponseModelName(op: Operation): string | null {
  * A hint whose key names no operation of `fullSpec` is not checked. No step
  * reads such a hint.
  *
+ * A full run stops on the name of a copy too. A wrapper is a method of each
+ * SDK that has its operation, so a run cannot ignore it, and a full run has
+ * no model with the name of a copy. The name that the document gives the
+ * variant serves the two runs: a public-client run points that wrapper at
+ * the copy. `publicClientSpec` gives a full run the spec that the emitter
+ * of a public-client run gets with the same config (`publicClientSpecOf`),
+ * or `undefined` when that run stops on the document. The check calls it
+ * only when a wrapper names no variant, and only for the message. It asks
+ * the two questions for that run: when that run keeps the wrapper by the
+ * name of a copy, the message says that only a public-client run has that
+ * model.
+ *
  * The message names the operation, the wrapper and the variants of the
  * request body.
  */
@@ -622,6 +634,7 @@ export function validateSplitTargets(
   hints: Record<string, OperationHint>,
   fullSpec: ApiSpec,
   emittedSpec: ApiSpec = fullSpec,
+  publicClientSpec: () => ApiSpec | undefined = () => undefined,
 ): void {
   const split = Object.entries(hints).filter(([, hint]) => hint?.split && hint.split.length > 0);
   if (split.length === 0) return;
@@ -636,6 +649,23 @@ export function validateSplitTargets(
   const models = emitted
     ? [...new Set([...documentModels, ...emittedSpec.models.map((m) => m.name)])]
     : [...documentModels];
+  // What a public-client run of the same config reads, for a full run: the
+  // targets of its operations, and the models that it reads a name against.
+  // The check reads it one time, and only when a wrapper names no variant.
+  let otherRun: { targets: Map<string, SplitTargets>; models: string[] } | null | undefined;
+  const publicClientRun = (): { targets: Map<string, SplitTargets>; models: string[] } | undefined => {
+    if (emitted) return undefined;
+    if (otherRun === undefined) {
+      const surface = publicClientSpec();
+      otherRun = surface
+        ? {
+            targets: splitTargetsByKey(surface, keys),
+            models: [...new Set([...documentModels, ...surface.models.map((model) => model.name)])],
+          }
+        : null;
+    }
+    return otherRun ?? undefined;
+  };
   for (const [key, hint] of split) {
     const document = written.get(key);
     if (!document) continue;
@@ -656,6 +686,24 @@ export function validateSplitTargets(
         throw configError(
           `operationHints: ${of} names "${target}", a variant of the request body in this run only. ` +
             `This run keeps "${key}" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: ${document.marked.join(', ')}.`,
+        );
+      }
+      // A full run. A public-client run of the same config reads the name
+      // against its models too, and it keeps each wrapper of an operation
+      // with the mark. So the name can be a copy that only that run has.
+      const other = publicClientRun();
+      const kept = other?.targets.get(key);
+      const otherModel = other ? matchSplitTarget(target, other.models) : undefined;
+      if (
+        otherModel !== undefined &&
+        !documentModels.has(otherModel) &&
+        kept?.publicClient === true &&
+        isTarget(kept, otherModel)
+      ) {
+        throw configError(
+          `operationHints: ${of} names "${target}", a model that only a --public-client run has. ` +
+            `A run without --public-client writes the wrapper too. ` +
+            variantsText(key, document, []),
         );
       }
       const added = marked ? marked.names.filter((name) => !document.names.includes(name)) : [];

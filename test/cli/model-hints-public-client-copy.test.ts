@@ -293,6 +293,15 @@ const STRIPPED = [
   'models/Tokens/PasswordGrantPublicClient.ts',
   'models/Tokens/Token.ts',
 ];
+/** The model files of the full SDK with no hint. */
+const FULL = [
+  'models/Admin/Owner.ts',
+  'models/Sessions/Session.ts',
+  'models/Tokens/CodeGrant.ts',
+  'models/Tokens/Grant.ts',
+  'models/Tokens/PasswordGrant.ts',
+  'models/Tokens/Token.ts',
+];
 /** `paths` with each model of `moves` below the directory of its new service. */
 const withMoves = (paths: string[], moves: Record<string, string>): string[] =>
   paths
@@ -483,11 +492,6 @@ describe('modelHints for a public-client copy, through generate and verify (foll
         },
         unknownModel('TokenPublicClient'),
       ],
-      [
-        'the name of a copy, without --public-client',
-        { firstConfig: {}, config: { modelHints: { GrantPublicClient: 'Tokens' } }, fullMode: true },
-        unknownModel('GrantPublicClient'),
-      ],
     ])('stops in generate and in the retry, and removes no file, on %s', async (_name, scenario, error) => {
       const outcome = await run(openapi, scenario);
 
@@ -496,6 +500,24 @@ describe('modelHints for a public-client copy, through generate and verify (foll
       expect(log.some((line) => line.includes('Retry 1/3'))).toBe(true);
       // The retry checks the hints before it deletes a file.
       expect(outcome.verified).toEqual(outcome.before);
+    });
+
+    it('takes the name of a copy, without --public-client: generate and the retry place no model for it', async () => {
+      const outcome = await run(openapi, {
+        firstConfig: {},
+        config: { modelHints: { GrantPublicClient: 'Tokens' } },
+        fullMode: true,
+      });
+
+      // Before: `generate` and the retry stopped with `ConfigError:
+      // modelHints: unknown model "GrantPublicClient"`. A full run and a
+      // public-client run now take the same keys, so one config serves the
+      // two. The full run makes no copy, so the hint places no model.
+      expect(outcome.generateError).toBeUndefined();
+      expect(outcome.verifyError).toBeUndefined();
+      expect(log).toContain('Compat: converged after 1 retry iteration(s)');
+      expect(modelsOf(outcome.generated)).toEqual(FULL);
+      expect(outcome.verified).toEqual(outcome.generated);
     });
 
     it('does not read modelHints with --max-retries 0', async () => {
@@ -687,7 +709,7 @@ export default {
       return spec;
     };
 
-    it('generate --public-client exits 0 and places the copy; generate without the flag exits 1', async () => {
+    it('generate --public-client exits 0 and places the copy; generate without the flag exits 0 and writes no copy', async () => {
       const spec = writeSpec();
       const config = writeConfig('oagen.config.mjs', `{ GrantPublicClient: 'Sessions' }`);
       const sdk = join(tmp, 'sdk');
@@ -711,10 +733,14 @@ export default {
         'resources/Tokens.ts',
       ]);
 
-      // A full run makes no copy, so the name of a copy is an unknown model, as before.
+      // A full run makes no copy. Before: exit 1, `ConfigError: modelHints:
+      // unknown model "GrantPublicClient"`. The key is valid there now, and
+      // the run places no model for it. Thus the same config file serves the
+      // two runs.
       const full = join(tmp, 'full');
-      const refused = await cli(config, 'generate', '--lang', 'pets', '--spec', spec, '--output', full, '--dry-run');
-      expect(refused).toMatchObject({ code: 1, stderr: `${unknownModel('GrantPublicClient')}\n` });
+      const taken = await cli(config, 'generate', '--lang', 'pets', '--spec', spec, '--output', full);
+      expect(taken).toMatchObject({ code: 0, stderr: '' });
+      expect(sources(full)).toEqual([...FULL, 'resources/Admin.ts', 'resources/Sessions.ts', 'resources/Tokens.ts']);
     }, 60_000);
 
     it('verify --public-client exits 0, and its retry writes the copy where the hint says', async () => {

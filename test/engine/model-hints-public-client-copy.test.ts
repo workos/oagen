@@ -724,23 +724,27 @@ describe('modelHints for a public-client copy (follow-up of #812)', () => {
       );
 
       it.each(runsWithCopies)(
-        'does not know the name of a copy in a run without --public-client: $name',
+        'takes the name of a copy in a run without --public-client, and places no model for it: $name',
         async ({ options, operationHints, omit, expected }) => {
           const fullSpec = await parse(doc(options)(openapi), operationHints);
           const settings = { operationHints, publicClientOmitFields: omit, publicClient: false };
-
-          for (const copy of expected) {
-            const stop = unknownModel(copy);
-            expect(await run(fullSpec, { ...settings, modelHints: { [copy]: 'Tokens' } })).toBe(stop);
-            expect(await prepareStop(fullSpec, { ...settings, modelHints: { [copy]: 'Tokens' } })).toBe(stop);
-          }
-          expect(given).toBeUndefined();
           // The full run itself is not changed: it gets no copy. Its context
           // holds the models that the run writes, and no other.
           const full = (await run(fullSpec, settings)) as Given;
           expect(full.allModels).toEqual(namesOf(reachableSpecOf(fullSpec)));
           expect(full.allModels).toEqual(full.models);
           expect(namesOf(fullSpec)).toEqual(expect.arrayContaining(full.allModels));
+
+          for (const copy of expected) {
+            // Before: `ConfigError: modelHints: unknown model "<copy>"`. The
+            // full run now takes each key that the public-client run of the
+            // same config takes, so one config serves the two runs. It makes
+            // no copy, so the hint places no model: the emitter gets what it
+            // gets with no hint.
+            const modelHints = { [copy]: 'Tokens' };
+            expect(await prepareStop(fullSpec, { ...settings, modelHints })).toBeUndefined();
+            expect(await run(fullSpec, { ...settings, modelHints })).toEqual(moved(full, modelHints));
+          }
         },
       );
 

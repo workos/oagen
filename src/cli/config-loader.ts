@@ -118,7 +118,8 @@ export interface OagenConfig {
    * `<Name>PublicClient` or `<Name>PublicClientAllVariants`. The hint places
    * the copy. A copy with no hint of its own is placed by the default
    * assignment: it does not take the hint of the model that it copies.
-   * Without `--public-client`, the name of a copy is an unknown name. See
+   * Without `--public-client`, such a key is valid too, and it places no
+   * model. Thus one config serves the two runs. See
    * `docs/advanced/public-client.md`.
    */
   modelHints?: Record<string, string>;
@@ -133,7 +134,8 @@ export interface OagenConfig {
    * a key can also name a copy that the run makes (`<Name>PublicClient`,
    * `<Name>PublicClientAllVariants`), and the copy gets domain names of its
    * own. A copy with no key of its own has the names of the model that it
-   * copies. See "The check of `fieldHints`" in `docs/cli.md`.
+   * copies. Without `--public-client`, the key of a copy is valid too, and
+   * it gives no name. See "The check of `fieldHints`" in `docs/cli.md`.
    */
   fieldHints?: Record<string, Record<string, string>>;
   /**
@@ -166,7 +168,7 @@ export interface OagenConfig {
   /**
    * Wire names of the request-body fields that a public client must never
    * send: `['client_secret']` for an OAuth-style API. `generate`, `resolve`
-   * and `verify` read the key, and only with `--public-client`. They remove
+   * and `verify` read the key with `--public-client`. They remove
    * the fields from the request bodies of the kept operations, and from the
    * `defaults`, `inferFromClient`, `exposedParams` and `optionalParams` of
    * the hints. They also remove each query, header and cookie parameter of
@@ -174,7 +176,9 @@ export interface OagenConfig {
    * public surface has no method that reads a secret from the client or
    * sends one in a body, in the query, in a header or in a cookie. `verify`
    * reads that surface for its checks, and
-   * its retry gives the key to `generate`. See
+   * its retry gives the key to `generate`. Without `--public-client`, the
+   * three commands read the key only to find the copies that a hint can
+   * name (`publicClientSpecOf`). See
    * `PublicClientOptions.omitFields` and `docs/advanced/public-client.md`.
    */
   publicClientOmitFields?: string[];
