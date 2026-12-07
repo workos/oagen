@@ -44,6 +44,10 @@ export { COMPAT_SCHEMA_VERSION, isCompatibleSchemaVersion, validateSnapshot } fr
 export type { CompatPolicyHints } from './policy.js';
 export { getDefaultPolicy, mergePolicy, ALL_LANGUAGE_IDS } from './policy.js';
 
+// Fail policy
+export type { CompatFailPolicy, CompatVerdict } from './policy.js';
+export { COMPAT_FAIL_LEVELS, resolveCompatFailPolicy, applyCompatFailPolicy } from './policy.js';
+
 // Compat config types
 export type {
   CompatConfig,
@@ -80,6 +84,8 @@ export {
   specDerivedHttpKeys,
   filterSurface,
 } from './differ.js';
+// The parts of the overlay that the compat scope reads
+export type { ModelNameOverlay, ScopeOverlay } from './spec-filter.js';
 
 // Conceptual change grouping
 export type { ConceptualChange, ConceptualRollup } from './concepts.js';

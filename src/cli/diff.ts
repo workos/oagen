@@ -1,4 +1,4 @@
-import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
+import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
 import { diffSpecs } from '../differ/diff.js';
 import { CommandError } from '../errors.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
@@ -14,6 +14,7 @@ export async function diffCommand(opts: {
   docUrl?: string;
   operationHints?: Record<string, OperationHint>;
   fieldHints?: Record<string, Record<string, string>>;
+  sdkBehavior?: ParseOptions['sdkBehavior'];
   collapseErrorBodies?: boolean;
 }): Promise<void> {
   const parseOptions = {
@@ -22,6 +23,7 @@ export async function diffCommand(opts: {
     transformSpec: opts.transformSpec,
     fieldHints: opts.fieldHints,
     operationHints: opts.operationHints,
+    sdkBehavior: opts.sdkBehavior,
     collapseErrorBodies: opts.collapseErrorBodies,
   };
   let [oldSpec, newSpec] = await Promise.all([parseSpec(opts.old, parseOptions), parseSpec(opts.new, parseOptions)]);
