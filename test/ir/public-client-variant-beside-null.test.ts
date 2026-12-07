@@ -619,6 +619,27 @@ describe.each(VERSIONS)('#g05: the neighbors of one marked variant beside null, 
     });
   });
 
+  it('a body with a discriminator, one inline object with the mark, and null: kept, as without null', async () => {
+    // Two rules of the parser meet here: a marked variant stops the fold of a discriminated
+    // `oneOf` into one object (#846), and it keeps the union beside `null`.
+    const pinned = (extra: Schema) =>
+      object({ kind: { type: 'string', enum: ['dog'] }, name: STRING }, { required: ['kind'], ...extra });
+    const discriminator = { propertyName: 'kind' };
+    for (const k of KEYWORDS) {
+      const docOf = (variants: Schema[]) =>
+        petsDoc({ openapi, content: { [JSON_TYPE]: { ...union(k, ...variants), discriminator } } });
+      const withNull = narrow(await parse(docOf([pinned(MARK), NULL])));
+      const without = narrow(await parse(docOf([pinned(MARK)])));
+      expect(allOps(without.spec).map(keyOf)).toEqual(['POST /pets']);
+      expect(withNull).toEqual(withWrappers(without, withNull));
+      const body = opAt(withNull.spec).requestBody;
+      expect(body?.kind === 'nullable' && body.inner.kind === 'union' && body.inner.variants).toHaveLength(1);
+      // Without the mark, no model of a variant carries it, and the two documents keep nothing.
+      expect(narrow(await parse(docOf([pinned({}), NULL]))).spec.services).toEqual([]);
+      expect(narrow(await parse(docOf([pinned({})]))).spec.services).toEqual([]);
+    }
+  });
+
   it('the body groups and the query parameters follow the body, as without null', async () => {
     const operation = {
       parameters: [{ name: 'name', in: 'query', schema: STRING }],

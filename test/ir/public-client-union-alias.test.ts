@@ -634,7 +634,8 @@ const UNION_ROWS: UnionRow[] = [
   {
     name: 'inline variants',
     schemas: () => ({ U: oneOf(object({ password: STRING }), object({ code: STRING }, MARK)) }),
-    surface: ['Alias {code} bases (U)', 'U {password, code} variants (UWithCode)'],
+    // Since follow-up G03 the component loses the field of the variant that left, as the alias does.
+    surface: ['Alias {code} bases (U)', 'U {code} variants (UWithCode)'],
   },
   {
     name: 'a nullable union',
@@ -1268,8 +1269,34 @@ describe.each(VERSIONS)('#g04: the body groups and the query parameters of an al
     expect(groupsOf(opAt(input))).toEqual(['pet.dog: breed: string', 'pet.cat: indoor: boolean']);
     const surface = narrow(input);
     expect(groupsOf(opAt(surface.spec))).toEqual(['pet.dog: breed: string']);
-    expect(params(opAt(surface.spec))).toBe('query [breed] owned by the body [name]');
+    // Since follow-up G30 the narrowed body gets the parameter `breed`: only `Dog` declares it.
+    // Before, it stayed in `queryParams`: `query [breed] owned by the body [name]`.
+    expect(params(opAt(surface.spec))).toBe('query [] owned by the body [name, breed]');
     expectAsDirect(surface, narrow(await parse(direct(doc, { Alias: 'G' }))));
+  });
+
+  it('the parser types the members of a body group of an alias body as it does for the component (#827)', async () => {
+    // `declaredBodyField` reads the alias by the variants of its component (`unionComponentOf`).
+    // Without that, each member of an alias body has the type `string`, with a warning.
+    const typed = { ...schemas, Hound: pet('hound', { breed: { type: 'integer' } }, MARK) };
+    const doc = petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Alias') }, operation: GROUPS, schemas: typed });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const input = await parseSpec(await writeDoc(doc));
+      const plainInput = await parseSpec(await writeDoc(direct(doc, { Alias: 'G' })));
+      expect(groupsOf(opAt(input))).toEqual(['pet.dog: breed: integer', 'pet.cat: indoor: boolean']);
+      expect(opAt(input).parameterGroups).toEqual(opAt(plainInput).parameterGroups);
+      const aboutGroups = warn.mock.calls
+        .flat()
+        .filter((line) => String(line).includes('x-mutually-exclusive-body-groups'));
+      expect(aboutGroups).toEqual([]);
+      // The surface keeps the member with the type of the variant that stays, as for the component.
+      const surface = narrow(input);
+      expect(groupsOf(opAt(surface.spec))).toEqual(['pet.dog: breed: integer']);
+      expectAsDirect(surface, narrow(plainInput));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('a variant that is an alias with the mark has the fields of each variant of its component', async () => {
@@ -1326,6 +1353,8 @@ interface NotAliasRow {
   schemas: Doc;
   /** `W` as the parser gives it. */
   model: string;
+  /** The body that refers to `W`, when it is not `W` alone. */
+  body?: string;
 }
 
 /**
@@ -1367,9 +1396,14 @@ const NOT_ALIAS_ROWS: NotAliasRow[] = [
   },
   {
     // The parser gives no base for a union component with no variant.
+    // #g25: this row had `Nothing: { oneOf: [] }`. An empty `oneOf` is `unknown` now and no union,
+    // so its alias is `unknown` too and is no model (`#g25: an alias of a component with an empty
+    // list` in `public-client-empty-composition.test.ts`). A `oneOf` of one `null` variant is a
+    // union with no variant, as before. Each `$ref` to it can be `null`.
     name: 'an alias of a union component with no variant',
-    schemas: { Nothing: { oneOf: [] }, W: schemaRef('Nothing') },
+    schemas: { Nothing: { oneOf: [{ type: 'null' }] }, W: schemaRef('Nothing') },
     model: 'W {}',
+    body: 'W | null',
   },
   {
     // The limit: `kind` is required in `Dog` and optional in the alias, so the parser removes the base.
@@ -1415,7 +1449,7 @@ describe.each(VERSIONS)('#g04: a model that is not an alias of a union component
       }),
     );
     const { spec } = narrow(input);
-    expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: W; ${FORM_TYPE}: Other`]);
+    expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: ${row.body ?? 'W'}; ${FORM_TYPE}: Other`]);
     const lessOther = (models: Model[]) => models.filter((m) => m.name !== 'Other');
     expect(lessOther(spec.models)).toEqual(lessOther(input.models));
     expect(modelLine(find(spec, 'Other'))).toBe('Other {} variants (Puppy) mapping {puppy: Puppy}');

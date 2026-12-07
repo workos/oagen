@@ -293,6 +293,15 @@ const STRIPPED = [
   'models/Tokens/PasswordGrantPublicClient.ts',
   'models/Tokens/Token.ts',
 ];
+/** The model files of the full SDK with no hint. */
+const FULL = [
+  'models/Admin/Owner.ts',
+  'models/Sessions/Session.ts',
+  'models/Tokens/CodeGrant.ts',
+  'models/Tokens/Grant.ts',
+  'models/Tokens/PasswordGrant.ts',
+  'models/Tokens/Token.ts',
+];
 /** `paths` with each model of `moves` below the directory of its new service. */
 const withMoves = (paths: string[], moves: Record<string, string>): string[] =>
   paths
@@ -468,7 +477,7 @@ describe('modelHints for a public-client copy, through generate and verify (foll
       [
         'a copy on a service that no spec has',
         { firstConfig: {}, config: { modelHints: { GrantPublicClient: 'Nope' } } },
-        'ConfigError: modelHints: unknown service "Nope" for model "GrantPublicClient". Hint values must match an IR service name (PascalCase, derived from the operation\'s first tag).',
+        'ConfigError: modelHints: unknown service "Nope" for model "GrantPublicClient". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. `oagen resolve` prints the service of each operation.',
       ],
       [
         'the name of a copy that the run makes only with publicClientOmitFields',
@@ -483,11 +492,6 @@ describe('modelHints for a public-client copy, through generate and verify (foll
         },
         unknownModel('TokenPublicClient'),
       ],
-      [
-        'the name of a copy, without --public-client',
-        { firstConfig: {}, config: { modelHints: { GrantPublicClient: 'Tokens' } }, fullMode: true },
-        unknownModel('GrantPublicClient'),
-      ],
     ])('stops in generate and in the retry, and removes no file, on %s', async (_name, scenario, error) => {
       const outcome = await run(openapi, scenario);
 
@@ -496,6 +500,24 @@ describe('modelHints for a public-client copy, through generate and verify (foll
       expect(log.some((line) => line.includes('Retry 1/3'))).toBe(true);
       // The retry checks the hints before it deletes a file.
       expect(outcome.verified).toEqual(outcome.before);
+    });
+
+    it('takes the name of a copy, without --public-client: generate and the retry place no model for it', async () => {
+      const outcome = await run(openapi, {
+        firstConfig: {},
+        config: { modelHints: { GrantPublicClient: 'Tokens' } },
+        fullMode: true,
+      });
+
+      // Before: `generate` and the retry stopped with `ConfigError:
+      // modelHints: unknown model "GrantPublicClient"`. A full run and a
+      // public-client run now take the same keys, so one config serves the
+      // two. The full run makes no copy, so the hint places no model.
+      expect(outcome.generateError).toBeUndefined();
+      expect(outcome.verifyError).toBeUndefined();
+      expect(log).toContain('Compat: converged after 1 retry iteration(s)');
+      expect(modelsOf(outcome.generated)).toEqual(FULL);
+      expect(outcome.verified).toEqual(outcome.generated);
     });
 
     it('does not read modelHints with --max-retries 0', async () => {
@@ -513,60 +535,91 @@ describe('modelHints for a public-client copy, through generate and verify (foll
       expect(outcome.verified).toEqual(outcome.before);
     });
 
-    it('leaves fieldHints as they are: the copy takes the domain names of its component', async () => {
+    it('gives a copy the domain names of its own fieldHints key: without a key, the copy takes the names of its component', async () => {
       const sdk = join(tmp, 'sdk');
       const spec = join(tmp, 'spec.json');
       writeFileSync(spec, JSON.stringify(grantDoc(openapi)));
+      /** The SDK that `generate` writes with the hints, in a directory of its own. */
+      const generateWith = async (output: string, fieldHints: Record<string, Record<string, string>>) => {
+        await generateCommand({
+          spec,
+          lang: LANG,
+          output,
+          publicClient: true,
+          publicClientOmitFields: SECRET,
+          fieldHints,
+        });
+        return readTree(output);
+      };
 
-      // The parser reads `fieldHints`, before the narrow step makes a copy.
-      // Thus a key with the name of a copy names no model there, and the
-      // parser does not read it, as it does not read each other unknown key.
-      await generateCommand({
-        spec,
-        lang: LANG,
-        output: sdk,
-        publicClient: true,
-        publicClientOmitFields: SECRET,
-        fieldHints: { CodeGrant: { grant_type: 'grantType' }, CodeGrantPublicClient: { grant_type: 'kind' } },
+      // The parser reads `fieldHints` before the narrow step makes a copy, so
+      // it reads the key of a copy for no model. The narrow step of
+      // `generate` reads that key, and gives the copy the names of the key.
+      // Before, the copy had `grantType` here, and the key got no message.
+      const tree = await generateWith(sdk, {
+        CodeGrant: { grant_type: 'grantType' },
+        CodeGrantPublicClient: { grant_type: 'kind' },
       });
-
-      const tree = readTree(sdk);
       expect(recordOf(tree, 'models/Tokens/CodeGrant.ts').domainNames).toEqual({ grant_type: 'grantType' });
-      expect(recordOf(tree, 'models/Tokens/CodeGrantPublicClient.ts').domainNames).toEqual({ grant_type: 'grantType' });
+      expect(recordOf(tree, 'models/Tokens/CodeGrantPublicClient.ts').domainNames).toEqual({ grant_type: 'kind' });
+
+      // Without a key of its own, the copy takes the names of its component, as before.
+      const plain = await generateWith(join(tmp, 'plain'), { CodeGrant: { grant_type: 'grantType' } });
+      expect(recordOf(plain, 'models/Tokens/CodeGrant.ts').domainNames).toEqual({ grant_type: 'grantType' });
+      expect(recordOf(plain, 'models/Tokens/CodeGrantPublicClient.ts').domainNames).toEqual({
+        grant_type: 'grantType',
+      });
     });
 
-    it('leaves split targets as they are: the config names the variant, and the run names its copy', async () => {
+    it('stops on a split target that the run cannot read: the config names the variant, and the run names its copy', async () => {
       const sdk = join(tmp, 'sdk');
       const spec = join(tmp, 'spec.json');
       writeFileSync(spec, JSON.stringify(grantDoc(openapi)));
-      const split = (prefix: string) => [
-        { name: `${prefix}_code`, targetVariant: 'CodeGrant' },
-        { name: `${prefix}_copy`, targetVariant: 'CodeGrantPublicClient' },
-        { name: `${prefix}_nope`, targetVariant: 'Nope' },
-      ];
+      const code = (prefix: string) => ({ name: `${prefix}_code`, targetVariant: 'CodeGrant' });
+      const copy = (prefix: string) => ({ name: `${prefix}_copy`, targetVariant: 'CodeGrantPublicClient' });
+      const nope = (prefix: string) => ({ name: `${prefix}_nope`, targetVariant: 'Nope' });
+      const generateWith = (create: OperationHint['split'], exchange: OperationHint['split']) =>
+        generateCommand({
+          spec,
+          lang: LANG,
+          output: sdk,
+          publicClient: true,
+          publicClientOmitFields: SECRET,
+          operationHints: { 'POST /token': { split: create }, 'POST /token/exchange': { split: exchange } },
+        });
 
-      await generateCommand({
-        spec,
-        lang: LANG,
-        output: sdk,
-        publicClient: true,
-        publicClientOmitFields: SECRET,
-        operationHints: {
-          'POST /token': { split: split('create') },
-          'POST /token/exchange': { split: split('exchange') },
-        },
-      });
+      // `prepareGeneration` checks each split target against the variants of
+      // the body of its operation. `Nope` names no variant, so the run stops
+      // and writes no file. Before, the operation with the mark kept that
+      // wrapper, and the narrowed operation dropped it with no message.
+      await expect(
+        generateWith([code('create'), copy('create'), nope('create')], [code('exchange')]).catch(errorText),
+      ).resolves.toBe(
+        'ConfigError: operationHints: unknown targetVariant "Nope" for the split wrapper "create_nope" of "POST /token". ' +
+          'A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ' +
+          'The request body of "POST /token" has the variants: PasswordGrant, CodeGrant. ' +
+          'In this run it also has: PasswordGrantPublicClient, CodeGrantPublicClient.',
+      );
+      await expect(generateWith([code('create')], [code('exchange'), nope('exchange')]).catch(errorText)).resolves.toBe(
+        'ConfigError: operationHints: unknown targetVariant "Nope" for the split wrapper "exchange_nope" of "POST /token/exchange". ' +
+          'A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ' +
+          'The request body of "POST /token/exchange" has the variants: PasswordGrant, CodeGrant.',
+      );
+      // The narrowed operation keeps a wrapper by the name of a public variant
+      // of the document. Before, it dropped the wrapper that names the copy
+      // with no message.
+      await expect(generateWith([code('create')], [code('exchange'), copy('exchange')]).catch(errorText)).resolves.toBe(
+        'ConfigError: operationHints: the split wrapper "exchange_copy" of "POST /token/exchange" names "CodeGrantPublicClient", a variant of the request body in this run only. ' +
+          'This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: CodeGrant.',
+      );
+      expect(readTree(sdk)).toEqual({});
 
-      // No step checks a split target against a list of names, so no run
-      // stops. The operation with the mark keeps each wrapper as written. The
-      // narrowed operation keeps the wrappers that name a public variant of
-      // the document, and the run points each of them at the copy.
+      // The operation with the mark keeps each wrapper as written, so a
+      // wrapper can name the copy there. The run points each wrapper at the
+      // copy of its variant.
+      await generateWith([code('create'), copy('create')], [code('exchange')]);
       const [create, exchange] = recordOf(readTree(sdk), 'resources/Tokens.ts').methods!;
-      expect(create.wrappers).toEqual([
-        'create_code -> CodeGrantPublicClient',
-        'create_copy -> CodeGrantPublicClient',
-        'create_nope -> Nope',
-      ]);
+      expect(create.wrappers).toEqual(['create_code -> CodeGrantPublicClient', 'create_copy -> CodeGrantPublicClient']);
       expect(exchange.wrappers).toEqual(['exchange_code -> CodeGrantPublicClient']);
     });
   });
@@ -656,7 +709,7 @@ export default {
       return spec;
     };
 
-    it('generate --public-client exits 0 and places the copy; generate without the flag exits 1', async () => {
+    it('generate --public-client exits 0 and places the copy; generate without the flag exits 0 and writes no copy', async () => {
       const spec = writeSpec();
       const config = writeConfig('oagen.config.mjs', `{ GrantPublicClient: 'Sessions' }`);
       const sdk = join(tmp, 'sdk');
@@ -680,10 +733,14 @@ export default {
         'resources/Tokens.ts',
       ]);
 
-      // A full run makes no copy, so the name of a copy is an unknown model, as before.
+      // A full run makes no copy. Before: exit 1, `ConfigError: modelHints:
+      // unknown model "GrantPublicClient"`. The key is valid there now, and
+      // the run places no model for it. Thus the same config file serves the
+      // two runs.
       const full = join(tmp, 'full');
-      const refused = await cli(config, 'generate', '--lang', 'pets', '--spec', spec, '--output', full, '--dry-run');
-      expect(refused).toMatchObject({ code: 1, stderr: `${unknownModel('GrantPublicClient')}\n` });
+      const taken = await cli(config, 'generate', '--lang', 'pets', '--spec', spec, '--output', full);
+      expect(taken).toMatchObject({ code: 0, stderr: '' });
+      expect(sources(full)).toEqual([...FULL, 'resources/Admin.ts', 'resources/Sessions.ts', 'resources/Tokens.ts']);
     }, 60_000);
 
     it('verify --public-client exits 0, and its retry writes the copy where the hint says', async () => {

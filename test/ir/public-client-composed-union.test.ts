@@ -659,15 +659,10 @@ describe.each(VERSIONS)('#g33: a model that adds to a union component without a 
     const { spec } = narrow(input);
     expect(show(opAt(spec).requestBody)).toBe('W');
     expect(modelLine(find(spec, 'U'))).toBe('U {} variants (Code)');
-    // `W` has the fields of the document by hand. The run keeps the order of the full document.
-    const byName = (fields: Model['fields']) => [...fields].sort((a, b) => a.name.localeCompare(b.name));
+    // `W` is the model of the document by hand: the same fields, in the same order (follow-up G03).
     const narrowed = find(spec, 'W');
     expect(narrowed.fields.map((f) => f.name)).not.toContain('password');
-    expect({ ...narrowed, fields: byName(narrowed.fields) }).toEqual({
-      ...find(byHand, 'W'),
-      fields: byName(find(byHand, 'W').fields),
-    });
-    expect(narrowed.fields).toEqual(full.fields.filter((f) => f.name !== 'password'));
+    expect(narrowed).toEqual(find(byHand, 'W'));
   });
 
   it('a chain: a component that extends an alias of the union component', async () => {
@@ -679,9 +674,9 @@ describe.each(VERSIONS)('#g33: a model that adds to a union component without a 
         "was: U {} variants (Password | Code)",
         "now: U {} variants (Code)",
         "was: Alias {password, client_id, code} bases (U)",
-        "now: Alias {client_id, code} bases (U)",
+        "now: Alias {code, client_id} bases (U)",
         "was: W {password, client_id, code, more} bases (Alias)",
-        "now: W {client_id, code, more} bases (Alias)",
+        "now: W {code, client_id, more} bases (Alias)",
       ]
     `);
   });
@@ -1267,6 +1262,25 @@ describe.each(VERSIONS)('#g33: with omitFields, OpenAPI %s', (openapi) => {
     expect(holders(surface)).toEqual([]);
   });
 
+  it('a discriminator on an omitted field: the model keeps its mapping, which alone names its variants', async () => {
+    // Follow-up G03 removes the discriminator of a union component, and of an inline union, on an
+    // omitted field. A model without `variants` keeps it: without the mapping, a later run reads
+    // no variant of the body.
+    const options: PublicClientOptions = { omitFields: ['kind'] };
+    const input = await parse(docOf());
+    const surface = narrow(input, undefined, options);
+    expect(modelLine(find(surface.spec, 'W'))).toBe('W {id, secret} bases (Base) mapping {dog: Dog}');
+    expect(find(surface.spec, 'W').discriminator?.property).toBe('kind');
+    expect(find(surface.spec, 'Dog').fields.map((f) => f.name)).toEqual(['name', 'secret', 'breed']);
+    const first = toPublicClientSurface(input, undefined, {});
+    expect(toPublicClientSurface(first.spec, first.operationHints, options)).toEqual(surface);
+    // The same union as a component loses the discriminator, and keeps its `variants`.
+    const direct = await parse(docOf({ schemas: { W: oneOf('Dog', 'Cat') } }));
+    const component = find(narrow(direct, undefined, options).spec, 'W');
+    expect(component.discriminator).toBeUndefined();
+    expect(component.variants).toEqual([{ kind: 'model', name: 'Dog' }]);
+  });
+
   it('a response that reads the model: the narrowed copy and its variant lose the field', async () => {
     const input = await parse(docOf({ operation: { responses: okResponse(schemaRef('W')) } }));
     const surface = narrow(input, hints, OMIT);
@@ -1366,7 +1380,18 @@ describe.each(VERSIONS)('#g33: the body groups and the query parameters of the b
     const { spec } = narrow(input);
     // `indoor` is a field of `Cat` only. `id` is a field of `Base`, which each value of the body has.
     expect(groupsOf(opAt(spec))).toEqual(['pet.dog: breed: string', 'pet.both: name: string', 'pet.base: id: string']);
-    expect(params(opAt(spec))).toBe('query [breed] owned by the body [id, name]');
+    // Each value of the narrowed body has `breed`, so the body owns that parameter now (#840).
+    expect(params(opAt(spec))).toBe('query [] owned by the body [id, name, breed]');
+    // The parser gives those lists for the document by hand.
+    const byHand = await parse(
+      petsDoc({
+        openapi,
+        content: { [JSON_TYPE]: schemaRef('W') },
+        operation,
+        schemas: { W: { allOf: [schemaRef('Base'), oneOf('Dog')] } },
+      }),
+    );
+    expect(params(opAt(byHand))).toBe('query [] owned by the body [id, name, breed]');
   });
 
   it('gives the groups of the document by hand', async () => {
@@ -1460,9 +1485,25 @@ describe.each(VERSIONS)('#g33: the body groups and the query parameters of the b
     const input = await parse(petsDoc({ openapi, content, operation: { parameters: operation.parameters }, schemas }));
     expect(params(opAt(input))).toBe('query [breed] owned by the body [id, name]');
     const { spec } = narrow(input);
-    // The form body `Other (Puppy)` has `name`, and no `id`.
+    // The form body `Other (Puppy)` has `name`, and no `id`. A parameter that moves gets its place in the document (#840).
     expect(bodies(spec)).toEqual([`POST /pets: ${FORM_TYPE}: Other`]);
-    expect(params(opAt(spec))).toBe('query [breed, id] owned by the body [name]');
+    expect(params(opAt(spec))).toBe('query [id, breed] owned by the body [name]');
+  });
+
+  it('a query parameter with an omitted name never goes back to the URL (#840, #841)', async () => {
+    // `W` declares `token` itself, and the body owns the query parameter `token`. No variant carries the mark.
+    const token = { parameters: [{ name: 'token', in: 'query', schema: STRING }] };
+    const schemas = { W: { ...object({ token: STRING }), ...oneOf('Cat', 'Bird') } };
+    const content = { [JSON_TYPE]: schemaRef('W'), [FORM_TYPE]: schemaRef('Other') };
+    const input = await parse(petsDoc({ openapi, content, operation: token, schemas }));
+    expect(params(opAt(input))).toBe('query [] owned by the body [token]');
+    // Without the option, the value goes in the URL again: the form body has no field `token`.
+    expect(params(opAt(narrow(input).spec))).toBe('query [token] owned by the body []');
+    // With the option, the parameter does not go back, and pass 3 removes it from the operation.
+    const omitted = narrow(input, undefined, { omitFields: ['token'] });
+    expect(params(opAt(omitted.spec))).toBe('query [] owned by the body []');
+    const first = toPublicClientSurface(input, undefined, {});
+    expect(params(opAt(first.spec))).toBe('query [token] owned by the body []');
   });
 });
 

@@ -251,9 +251,9 @@ describe('every inline body shape is materialized under the name its TypeRef ref
       ),
     );
     expect(onlyOperation(ir).errors).toEqual([
-      { statusCode: 400, description: 'bad', type: { kind: 'array', items: model('GetPetError400') } },
+      { statusCode: 400, description: 'bad', type: { kind: 'array', items: model('GetPetError400Item') } },
     ]);
-    expect(fieldTypes(ir, 'GetPetError400')).toEqual({ field: primitive('string'), message: primitive('string') });
+    expect(fieldTypes(ir, 'GetPetError400Item')).toEqual({ field: primitive('string'), message: primitive('string') });
     expectConsistent(ir);
   });
 
@@ -481,9 +481,9 @@ describe('every inline body shape is materialized under the name its TypeRef ref
     );
     expect(onlyOperation(asArray).errors[0].type).toEqual({
       kind: 'array',
-      items: { kind: 'enum', name: 'GetPetError404', values: ['a', 'b'] },
+      items: { kind: 'enum', name: 'GetPetError404Item', values: ['a', 'b'] },
     });
-    expect(enumNames(asArray)).toEqual(['GetPetError404']);
+    expect(enumNames(asArray)).toEqual(['GetPetError404Item']);
     expectConsistent(asArray);
   });
 
@@ -914,15 +914,19 @@ describe('round 1: the reserved set covers every name the component and header p
     expect(enumValues(ir, 'GetPetError404')).toEqual(['missing', 'gone']);
   });
 
+  // The items of an array body have the name of the body with `Item`
+  // (`GetPetError404Item`), so a component `GetPetError404` is no clash.
+  // `test/parser/response-array-item-name.test.ts` has the step beside a
+  // component `GetPetError404Item`.
   it('an array of an enum body steps the same way', async () => {
     const ir = await parseWithoutWarnings(
       doc(getPet(notFound({ type: 'array', items: en(['gone', 'missing']) })), { GetPetError404: en(['old', 'new']) }),
     );
     expect(onlyOperation(ir).errors[0].type).toEqual({
       kind: 'array',
-      items: { kind: 'enum', name: 'GetPetError404Body', values: ['gone', 'missing'] },
+      items: { kind: 'enum', name: 'GetPetError404Item', values: ['gone', 'missing'] },
     });
-    expect(enumNames(ir)).toEqual(['GetPetError404', 'GetPetError404Body']);
+    expect(enumNames(ir)).toEqual(['GetPetError404', 'GetPetError404Item']);
   });
 
   it('a header enum minted earlier in the same operation keeps the name; the error enum steps', async () => {
