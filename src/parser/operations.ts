@@ -68,13 +68,13 @@ import {
   schemaConstraints,
   componentReference,
   constraintsEntry,
-  deferInlineUnionMappingEntries,
+  builtUnionDiscriminator,
+  type BuiltUnionVariant,
   deprecatedEntry,
   referencedComponentLayer,
   collapsedNullableBranch,
   foldSiblingProperties,
   inlineEnumSpelling,
-  inlineMappingTargets,
   isComponentModelRef,
   isInlineObjectSchema,
   isNullSchema,
@@ -5223,6 +5223,12 @@ function typePickedRequestBody(
  * field. A `oneOf` there had a `compositionKind`, a discriminator that the
  * parser found, no fold into one object, and other variant names.
  *
+ * A `oneOf` that this function builds as a union has `compositionKind:
+ * 'oneOf'` and the discriminator that the same schema gives as a field
+ * (`builtUnionDiscriminator`), in each media type. A derived mapping names
+ * the models of the body. Before, such a union had no `compositionKind`,
+ * and only the mapping that the document writes.
+ *
  * An inline object is the model
  * `<Op>Request`; a `oneOf` of inline objects, `$ref`s or other variants is
  * built as a union, variant by variant, its inline object variants named
@@ -5463,10 +5469,14 @@ function typeRequestBodySchema(
       );
     }
 
+    // Each variant with the type that this branch builds for it, for the
+    // reader of the discriminator (`builtUnionDiscriminator`).
+    const built: BuiltUnionVariant[] = [];
     for (const variant of schema.oneOf) {
       if (variant.$ref) {
         const ref = schemaToTypeRef(variant, contextName);
         variants.push(ref);
+        built.push({ schema: variant, type: ref });
       } else if (isNullSchema(variant)) {
         // skip null variant in union, handle separately
       } else {
@@ -5475,13 +5485,14 @@ function typeRequestBodySchema(
         // A `oneOf` of one variant types it with the body's documentation, as
         // `schemaToTypeRef` types the same union anywhere else (`withWrapperDocs`).
         const typed = schema.oneOf.length === 1 ? withWrapperDocs(variant, schema) : variant;
-        variants.push(
+        const type: TypeRef =
           variantName !== undefined
             ? { kind: 'model', name: variantName }
             : entry
               ? schemaToTypeRef(typed, entry.context, undefined, undefined, entry.reserved)
-              : schemaToTypeRef(typed, contextName),
-        );
+              : schemaToTypeRef(typed, contextName);
+        variants.push(type);
+        built.push({ schema: variant, type });
       }
     }
 
@@ -5491,22 +5502,24 @@ function typeRequestBodySchema(
     // `null` while the same schema on a field does).
     const hasNull =
       admitsNull || schema.oneOf.some((v: SchemaObject) => Array.isArray(v.type) && v.type.includes('null'));
-    // The mapping's targets are read as a field's or a response's inline
-    // union reads them (`inlineMappingTargets`), so the same union carries the
-    // same discriminator at every site — an entry written as a pointer
-    // deeper into a component settled to the model the pointed schema is
-    // built as, as theirs is (`deferInlineUnionMappingEntries`; #619).
-    const mapping = schema.discriminator ? inlineMappingTargets(schema.discriminator.mapping) : undefined;
-    if (mapping) deferInlineUnionMappingEntries(schema, objectVariantNames, variants, mapping);
-    // The union carries the body's own limits, as `schemaToTypeRef` would
-    // have it carry them (#545); each variant carries its own.
+    // The discriminator is the one that the same `oneOf` gives as a field
+    // or a response (`builtUnionDiscriminator`). Its sources are the
+    // mapping of the document, the values that the variants pin under the
+    // keyword, and, without the keyword, the property that tells the
+    // variants apart. A derived mapping names the models of this branch
+    // (`DogCreatePetRequest`). An entry that is a pointer deeper into a
+    // component settles to the model of the schema that it points at
+    // (#619). Before, the body had only the mapping of the document.
+    const discriminator = builtUnionDiscriminator(schema, built);
+    // The union has the limits of the body, as `schemaToTypeRef` gives them
+    // (#545). Each variant has its own. `compositionKind` is `oneOf`, as
+    // for the same schema at each other site. Before, the body had none.
     const union: TypeRef = withSchemaKeywords(
       {
         kind: 'union',
         variants,
-        ...(schema.discriminator && mapping
-          ? { discriminator: { property: schema.discriminator.propertyName, mapping } }
-          : {}),
+        compositionKind: 'oneOf',
+        ...(discriminator ? { discriminator } : {}),
       },
       schema,
     );

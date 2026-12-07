@@ -683,7 +683,14 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       const [token, device] = authentication.methods;
       // The wrapper for the confidential variant is gone, the other one
       // follows the stripped copy, and no hint reads `client_secret`.
-      expect(token.body).toEqual({ kind: 'union', variants: [{ kind: 'model', name: 'CodeGrantPublicClient' }] });
+      // The union has the two keys of a `oneOf` body (#g22), and the mapping
+      // names the copy that stays.
+      expect(token.body).toEqual({
+        kind: 'union',
+        variants: [{ kind: 'model', name: 'CodeGrantPublicClient' }],
+        compositionKind: 'oneOf',
+        discriminator: { property: 'grant_type', mapping: { authorization_code: 'CodeGrantPublicClient' } },
+      });
       expect(token.wrappers).toEqual([
         {
           name: 'authenticate_with_code',

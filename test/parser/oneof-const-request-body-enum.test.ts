@@ -301,7 +301,7 @@ describe('#603', () => {
           const spec = await parseDocument(`${name}.json`, repro(openapi, 'oneOf', [...variants]));
           const op = addNote(spec);
           // No enum is minted: the body is the union of the variants as written.
-          expect(op.requestBody, name).toEqual({ kind: 'union', variants: [...expected] });
+          expect(op.requestBody, name).toEqual({ kind: 'union', variants: [...expected], compositionKind: 'oneOf' });
           expect(spec.enums, name).toEqual([]);
           // The field, the webhook and the callback are the same union, each
           // carrying the keyword as every union `schemaToTypeRef` builds does.
