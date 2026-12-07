@@ -4858,57 +4858,48 @@ export function refReadAsAllOfMember(
  * path the source does not have, which no `$ref` of a document that
  * bundles can name. Every other keyword stays where it stood.
  *
- * Only where a schema stands. The walk starts from every component of
- * `components.schemas` and every schema the readers type something from
- * (`schemaRootsOf`, the roots the contested-title walk reads), and goes
- * down through the keywords a schema holds schemas under
- * (`NAMED_SCHEMA_MAPS`, `SCHEMA_KEYWORDS`, `SCHEMA_LIST_KEYWORDS`: every
- * step a JSON Pointer takes). A `default`, an `example`, a `const`, an
- * `enum` member, an `x-*` value, a discriminator mapping and a
- * `properties` map that names a property `$ref` are data, never read as a
- * schema. Each object is read once, so a schema that holds itself ends
- * the walk.
+ * Only where a schema stands. The walk (`schemasReadIn`) starts from every
+ * component of `components.schemas` and every schema the readers type
+ * something from (`schemaRootsOf`, the roots the contested-title walk
+ * reads), and goes down through the keywords a schema holds schemas under
+ * (`heldUnderKeyword`: every step a JSON Pointer takes). A `default`, an
+ * `example`, a `const`, an `enum` member, an `x-*` value, a discriminator
+ * mapping and a `properties` map that names a property `$ref` are data,
+ * never read as a schema. Each object is read once, so a schema that holds
+ * itself ends the walk.
  *
  * The document handed in is never written to. It is returned itself where
  * no `$ref` is read so — every OAS 3.0 document, and every document that
  * writes none (`siblings` is the document's reading by its version,
- * `siblingDocsMode`). Else the answer is a copy: every list and plain
- * object of the document copied once, so what two sites share is still
- * shared, with those schemas rewritten in it. A second run over the copy
- * finds none and returns it.
+ * `siblingDocsMode`). Else the answer is a copy (`copyOfDocument`), with
+ * those schemas rewritten in it. A second run over the copy finds none and
+ * returns it.
+ *
+ * The pass rewrites a schema, and never data. One object can stand as a
+ * schema in one place and as data in another: a YAML alias does that, and
+ * so does a `transformSpec` hook. The copy gives such an object one copy
+ * for each of the two. The walk then reads the copy. Where the walk reads
+ * the copy of a `$ref` that the pass found in the document, the pass
+ * writes the `allOf`. As a result, each place the walk reads holds the
+ * `allOf`, and the data stays as written (Greptile on #803).
  */
 export function refSiblingsAsAllOf<T>(document: T, siblings: SiblingDocs): T {
   if (siblings !== 'override' || !isRecord(document)) return document;
-  const components = isRecord(document['components']) ? document['components'] : undefined;
-  const declared = components?.['schemas'];
-  const schemas = (isRecord(declared) ? declared : {}) as Record<string, SchemaObject>;
-  const says = instanceReader(schemas, siblings, new WeakMap());
-  const read: SchemaObject[] = [];
-  const seen = new Set<unknown>();
-  const pending: unknown[] = [...Object.values(schemas), ...schemaRootsOf(document, components)];
-  while (pending.length > 0) {
-    const schema = pending.pop();
-    if (!isSchemaObject(schema) || seen.has(schema)) continue;
-    seen.add(schema);
-    let beside = false;
-    for (const keyword of Object.keys(schema)) {
-      if (keyword !== '$ref') beside = true;
-      const held: unknown = schema[keyword];
-      if (typeof held !== 'object' || held === null) continue;
-      if (NAMED_SCHEMA_MAPS.has(keyword)) {
-        if (!Array.isArray(held))
-          for (const name of Object.keys(held)) pending.push((held as Record<string, unknown>)[name]);
-      } else if (SCHEMA_KEYWORDS.has(keyword)) pending.push(held);
-      else if (SCHEMA_LIST_KEYWORDS.has(keyword) && Array.isArray(held))
-        for (const member of held) pending.push(member);
-    }
-    if (beside && refReadAsAllOfMember(schema, schemas, siblings, says)) read.push(schema);
-  }
-  if (read.length === 0) return document;
-  const { copy, copies } = copyOfDocument(document);
-  for (const schema of read) {
-    const twin = copies.get(schema) as SchemaObject | undefined;
-    if (twin === undefined) continue;
+  const written = schemasReadIn(document);
+  const says = instanceReader(written.components, siblings, new WeakMap());
+  const read = new Set<unknown>(
+    written.schemas.filter(
+      (schema) =>
+        Object.keys(schema).some((keyword) => keyword !== '$ref') &&
+        refReadAsAllOfMember(schema, written.components, siblings, says),
+    ),
+  );
+  if (read.size === 0) return document;
+  const { copy, sources } = copyOfDocument(document, written.components, written.roots);
+  // The answers come from the document. A reader keeps its answers by object,
+  // so no reader reads a copy before its rewrite.
+  for (const twin of schemasReadIn(copy).schemas) {
+    if (!read.has(sources.get(twin))) continue;
     const { $ref, allOf } = twin;
     delete twin.$ref;
     delete twin.allOf;
@@ -4919,19 +4910,121 @@ export function refSiblingsAsAllOf<T>(document: T, siblings: SiblingDocs): T {
 }
 
 /**
- * A copy of `document`, and the copy each of its values was given: every
- * list and every plain object copied once, however many places hold it, so
- * what the document shares the copy shares, and a value that holds itself
- * is copied once too. Anything else — a string, a number, an object of a
- * class of its own — is the copy's as it is the document's. Keys are
- * written as own properties, `__proto__` among them.
+ * What a schema holds under `keyword`: one schema (`'schema'`), a map or a
+ * list of schemas (`'schemas'`), or data (`'data'`). The keywords that hold
+ * schemas are the steps a JSON Pointer takes (`SCHEMA_KEYWORDS`,
+ * `NAMED_SCHEMA_MAPS`, `SCHEMA_LIST_KEYWORDS`). Each other keyword holds
+ * data: a `default`, an `example`, a `const`, an `enum`, an `x-*` value, a
+ * `discriminator`. A map written as a list holds data, and so does a list
+ * written as a map. The walk and the copy ask this one function
+ * (`schemasReadIn`, `copyOfDocument`), so the two agree on each place.
  */
-function copyOfDocument<T>(document: T): { copy: T; copies: Map<object, object> } {
-  const copies = new Map<object, object>();
-  const open: object[] = [];
-  const copyOf = (value: unknown): unknown => {
+function heldUnderKeyword(keyword: string, held: unknown): 'schema' | 'schemas' | 'data' {
+  if (SCHEMA_KEYWORDS.has(keyword)) return 'schema';
+  if (NAMED_SCHEMA_MAPS.has(keyword)) return Array.isArray(held) ? 'data' : 'schemas';
+  return SCHEMA_LIST_KEYWORDS.has(keyword) && Array.isArray(held) ? 'schemas' : 'data';
+}
+
+/**
+ * The walk of `refSiblingsAsAllOf`: each schema of `document` that the
+ * readers read, once. `roots` holds the schemas the walk starts from, and
+ * `components` is the `components.schemas` map, or an empty map where the
+ * document declares none. The walk reads where the schemas stand and asks
+ * nothing of them, so it keeps no answer about a schema.
+ */
+function schemasReadIn(document: Record<string, unknown>): {
+  components: Record<string, SchemaObject>;
+  roots: ReadonlySet<unknown>;
+  schemas: SchemaObject[];
+} {
+  const components = isRecord(document['components']) ? document['components'] : undefined;
+  const declared = components?.['schemas'];
+  const schemas = (isRecord(declared) ? declared : {}) as Record<string, SchemaObject>;
+  const roots = new Set<unknown>([...Object.values(schemas), ...schemaRootsOf(document, components)]);
+  const seen = new Set<SchemaObject>();
+  const pending: unknown[] = [...roots];
+  while (pending.length > 0) {
+    const schema = pending.pop();
+    if (!isSchemaObject(schema) || seen.has(schema)) continue;
+    seen.add(schema);
+    for (const keyword of Object.keys(schema)) {
+      const held: unknown = schema[keyword];
+      if (typeof held !== 'object' || held === null) continue;
+      const holds = heldUnderKeyword(keyword, held);
+      if (holds === 'schema') pending.push(held);
+      else if (holds === 'schemas') for (const member of Object.values(held)) pending.push(member);
+    }
+  }
+  return { components: schemas, roots, schemas: [...seen] };
+}
+
+/**
+ * How the document holds a value, by the place the value stands in:
+ *
+ * - `'document'`: outside the schemas (an Operation Object, a Media Type
+ *   Object, an `example` of one, an extension);
+ * - `'schema'`: as a schema;
+ * - `'schemas'`: as a map or a list of schemas (`properties`, `allOf`,
+ *   `components.schemas`);
+ * - `'data'`: as data of a schema (a `default`, an `example`, a `const`, an
+ *   `enum`, an `x-*` value), or in such data.
+ */
+type Standing = 'document' | 'schema' | 'schemas' | 'data';
+
+/**
+ * A copy of `document`, with the value each copy comes from (`sources`).
+ * Each list and each plain object gets one copy for each way the document
+ * holds it (`Standing`). Thus two places that hold an object the same way
+ * share one copy, and a value that holds itself gets one copy for each
+ * way. An object that is a schema in one place and data in another gets
+ * two copies. Thus a rewrite of the schema does not change the data.
+ * Before, the two places held one copy, and the `allOf` written for the
+ * schema changed the `default` or the `example` (Greptile on #803).
+ *
+ * The place decides how the value stands:
+ *
+ * - Outside the schemas, `declared` (the `components.schemas` map) is a map
+ *   of schemas. A value under the key `schema` is a schema where the walk
+ *   starts from it (`roots`). The readers type a body, a parameter and a
+ *   header from that key (`readSchemaSites`). Each other value stays
+ *   outside the schemas, so an `example` that is the same object as a
+ *   schema gets a copy of its own.
+ * - A schema holds schemas under the keywords the walk follows, and data
+ *   under each other keyword (`heldUnderKeyword`). A list holds no keyword.
+ * - A map or a list of schemas holds schemas.
+ * - Data holds data.
+ *
+ * One case stays shared. A value outside the schemas can hold, under a key
+ * `schema`, the object that a site reads as its schema. Such a value is an
+ * `example`, or a parameter that no operation reads.
+ *
+ * Anything else — a string, a number, an object of a class of its own — is
+ * the copy's as it is the document's. Keys are written as own properties,
+ * `__proto__` among them.
+ */
+function copyOfDocument<T>(
+  document: T,
+  declared: Record<string, SchemaObject>,
+  roots: ReadonlySet<unknown>,
+): { copy: T; sources: Map<object, object> } {
+  const standingUnder = (standing: Standing, key: string, held: unknown): Standing => {
+    if (standing === 'data') return 'data';
+    if (standing === 'schemas') return 'schema';
+    if (standing === 'schema') return heldUnderKeyword(key, held);
+    if (held === declared) return 'schemas';
+    return key === 'schema' && roots.has(held) ? 'schema' : 'document';
+  };
+  const copies: Record<Standing, Map<object, object>> = {
+    document: new Map(),
+    schema: new Map(),
+    schemas: new Map(),
+    data: new Map(),
+  };
+  const sources = new Map<object, object>();
+  const open: Array<readonly [source: object, standing: Standing]> = [];
+  const copyOf = (value: unknown, standing: Standing): unknown => {
     if (typeof value !== 'object' || value === null) return value;
-    const made = copies.get(value);
+    const made = copies[standing].get(value);
     if (made !== undefined) return made;
     let fresh: object;
     if (Array.isArray(value)) fresh = [];
@@ -4940,28 +5033,30 @@ function copyOfDocument<T>(document: T): { copy: T; copies: Map<object, object> 
       if (prototype !== Object.prototype && prototype !== null) return value;
       fresh = prototype === null ? (Object.create(null) as object) : {};
     }
-    copies.set(value, fresh);
-    open.push(value);
+    copies[standing].set(value, fresh);
+    sources.set(fresh, value);
+    open.push([value, standing]);
     return fresh;
   };
-  const copy = copyOf(document) as T;
+  const copy = copyOf(document, 'document') as T;
   while (open.length > 0) {
-    const source = open.pop()!;
-    const target = copies.get(source)!;
+    const [source, standing] = open.pop()!;
+    const target = copies[standing].get(source)!;
     if (Array.isArray(source)) {
-      for (const item of source) (target as unknown[]).push(copyOf(item));
+      for (const item of source) (target as unknown[]).push(copyOf(item, standingUnder(standing, '', item)));
       continue;
     }
     for (const key of Object.keys(source)) {
+      const held = (source as Record<string, unknown>)[key];
       Object.defineProperty(target, key, {
-        value: copyOf((source as Record<string, unknown>)[key]),
+        value: copyOf(held, standingUnder(standing, key, held)),
         writable: true,
         enumerable: true,
         configurable: true,
       });
     }
   }
-  return { copy, copies };
+  return { copy, sources };
 }
 
 /**

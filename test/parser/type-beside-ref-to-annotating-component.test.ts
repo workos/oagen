@@ -979,6 +979,306 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
       expect(shared).toEqual({ ...When, type: 'string' });
     });
 
+    describe('one object that the document holds as a schema and as data (Greptile on #803)', () => {
+      // A YAML alias, or a `transformSpec` hook, puts one object in two places. A JSON file cannot.
+      const asWritten = { ...When, type: 'string' };
+      const asAllOf = { type: 'string', allOf: [When] };
+      /** `doc` as a JSON file holds it: each place has its own value. */
+      const unshared = <T>(doc: T): T => JSON.parse(JSON.stringify(doc)) as T;
+      type Operation = { parameters: Doc[]; responses: Record<string, { content: Record<string, Doc> }> } & Doc;
+      type Shaped = {
+        paths: Record<string, { get: Operation }>;
+        components: {
+          schemas: Record<string, Doc & { properties: Record<string, Doc> }>;
+          parameters?: Record<string, Doc>;
+        };
+      };
+      const shaped = (doc: unknown): Shaped => doc as Shaped;
+      const getOf = (doc: unknown): Operation => shaped(doc).paths['/notes/{noteId}']!.get;
+      const mediaOf = (doc: unknown): Doc => getOf(doc).responses['200']!.content['application/json']!;
+      const propertiesOf = (doc: unknown): Record<string, Doc> => shaped(doc).components.schemas['Note']!.properties;
+      /** The data places of a schema, each of which holds `s`. */
+      const dataPlaces = (s: Doc): Doc => ({
+        withDefault: { type: 'object', default: s },
+        withExample: { type: 'object', example: s },
+        withExamples: { type: 'object', examples: [s] },
+        withConst: { const: s },
+        withEnum: { enum: [s] },
+        withExtension: { type: 'object', 'x-thing': s },
+        within: { type: 'object', default: { nested: [s] } },
+      });
+      const ORDERS: ReadonlyArray<readonly [string, (s: Doc, data: Doc) => Doc]> = [
+        ['the schema first', (s, data) => ({ a: s, ...data })],
+        ['the data first', (s, data) => ({ ...data, a: s })],
+      ];
+      const typed = (openapi: Version): string =>
+        openapi === '3.1.0' ? 'string(date-time) "When to remind."' : 'unknown "When to remind."';
+
+      it.each(VERSIONS)(
+        'keeps the `default`, the `example` and the `examples` of a field as written, where a hook writes the same object as a property schema (OAS %s)',
+        async (openapi) => {
+          const file = await writeDoc(noteDoc(openapi, string));
+          for (const [label, properties] of ORDERS) {
+            const s = { ...When, type: 'string' };
+            const b = { type: 'object', default: s, example: s, examples: [s] };
+            const callerDoc = document(openapi, { Note: { type: 'object', properties: properties(s, { b }) } });
+            const before = unshared(callerDoc);
+            const spec = await parseSpec(file, { transformSpec: () => callerDoc as OpenApiDocument });
+            const field = fieldOf(spec, 'Note', 'b');
+            // Before, in an OAS 3.1 document: `{ type: 'string', allOf: [{ $ref: When }] }`, the text of the rewrite.
+            expect(field?.default, label).toEqual(asWritten);
+            expect(field?.example, label).toEqual(asWritten);
+            expect(field?.examples, label).toEqual([asWritten]);
+            // The parser reads the schema as before.
+            expect(fieldLine(fieldOf(spec, 'Note', 'a')), label).toBe(typed(openapi));
+            // The document of the hook stays as it was, and so does the object.
+            expect(callerDoc, label).toEqual(before);
+            expect(propertiesOf(callerDoc)['a'], label).toBe(s);
+            expect(s, label).toEqual(asWritten);
+          }
+        },
+      );
+
+      it.each(VERSIONS)(
+        'keeps the `example` and the `examples` of a parameter as written, where a hook writes the same object as a schema (OAS %s)',
+        async (openapi) => {
+          const file = await writeDoc(noteDoc(openapi, string));
+          const places: ReadonlyArray<readonly [string, (doc: Doc, s: Doc) => void]> = [
+            ['a property schema', (doc, s) => void (propertiesOf(doc)['a'] = s)],
+            ['the schema of the parameter', (doc, s) => void (getOf(doc).parameters[0]!['schema'] = s)],
+            ['a component', (doc, s) => void (shaped(doc).components.schemas['Stamp'] = s as never)],
+          ];
+          for (const [label, place] of places) {
+            const s = { ...When, type: 'string' };
+            const callerDoc = noteDoc(openapi, string);
+            place(callerDoc, s);
+            Object.assign(getOf(callerDoc).parameters[0]!, { example: s, examples: { one: { value: s } } });
+            const spec = await parseSpec(file, { transformSpec: () => callerDoc as OpenApiDocument });
+            const parameter = spec.services[0]?.operations[0]?.pathParams[0];
+            expect(parameter?.example, label).toEqual(asWritten);
+            expect(parameter?.examples, label).toEqual([asWritten]);
+            expect(s, label).toEqual(asWritten);
+          }
+        },
+      );
+
+      it.each(VERSIONS)(
+        'keeps a `default` written as a YAML alias of a property schema as written, with no hook (OAS %s)',
+        async (openapi) => {
+          const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'oagen-790-'));
+          dirs.push(dir);
+          const file = path.join(dir, 'spec.yaml');
+          await fs.writeFile(
+            file,
+            [
+              `openapi: ${openapi}`,
+              'info: { title: Repro, version: 1.0.0 }',
+              'paths:',
+              '  /notes/{noteId}:',
+              '    get:',
+              '      operationId: getNote',
+              '      parameters:',
+              '        - { name: noteId, in: path, required: true, schema: { type: string } }',
+              '      responses:',
+              "        '200':",
+              '          description: OK',
+              '          content:',
+              "            application/json: { schema: { $ref: '#/components/schemas/Note' } }",
+              'components:',
+              '  schemas:',
+              '    When: { format: date-time, description: When to remind. }',
+              '    Note:',
+              '      type: object',
+              '      properties:',
+              // No `example` here: the bundler follows a `$ref` in an `example` value before the parser reads it.
+              "        a: &s { $ref: '#/components/schemas/When', type: string }",
+              '        b: { type: object, default: *s }',
+              '',
+            ].join('\n'),
+          );
+          const spec = await parseSpec(file);
+          expect(fieldOf(spec, 'Note', 'b')?.default).toEqual(asWritten);
+          expect(fieldLine(fieldOf(spec, 'Note', 'a'))).toBe(typed(openapi));
+        },
+      );
+
+      it.each(ORDERS)(
+        'rewrites the schema and keeps each data value of a schema as written, %s',
+        (_label, properties) => {
+          const s = { ...When, type: 'string' };
+          const doc = document('3.1.0', { Note: { type: 'object', properties: properties(s, dataPlaces(s)) } });
+          const before = unshared(doc);
+          const out = rewritten(doc);
+          // The pass rewrites one schema. Nothing else differs from the document as written.
+          const expected = unshared(doc);
+          propertiesOf(expected)['a'] = asAllOf;
+          expect(out).toEqual(expected);
+          expect(Object.keys(propertiesOf(out))).toEqual(Object.keys(propertiesOf(doc)));
+          expect(doc).toEqual(before);
+          expect(s).toEqual(asWritten);
+        },
+      );
+
+      it('keeps data outside a schema as written: the `example` and the `examples` of a parameter and of a media type, a component example and an extension', () => {
+        const s = { ...When, type: 'string' };
+        const doc = document(
+          '3.1.0',
+          { Note: { type: 'object', properties: { a: s } } },
+          {},
+          { components: { examples: { One: { value: s } } } },
+        );
+        Object.assign(getOf(doc).parameters[0]!, { example: s, examples: { one: { value: s } } });
+        Object.assign(mediaOf(doc), { example: s, examples: { one: { value: s } } });
+        getOf(doc)['x-thing'] = { nested: s };
+        const expected = unshared(doc);
+        propertiesOf(expected)['a'] = asAllOf;
+        expect(rewritten(doc)).toEqual(expected);
+        expect(s).toEqual(asWritten);
+      });
+
+      it('keeps data as written where the object is a component, the schema of a parameter and the schema of a body', () => {
+        const s = { ...When, type: 'string' };
+        const doc = document('3.1.0', {
+          Stamp: s,
+          // Data holds data: the key `schema` in an `example` of a schema holds no schema.
+          Note: { type: 'object', properties: { b: { type: 'object', default: s, example: { schema: s } } } },
+        });
+        Object.assign(getOf(doc).parameters[0]!, { schema: s, example: s, examples: { one: { value: s } } });
+        getOf(doc).responses['201'] = { description: 'Created', ...json(s) } as never;
+        Object.assign(mediaOf(doc), { example: s });
+        Object.assign(getOf(doc).responses['201']!.content['application/json']!, { example: { nested: s } });
+        const out = rewritten(doc);
+        const expected = unshared(doc);
+        shaped(expected).components.schemas['Stamp'] = asAllOf as never;
+        getOf(expected).parameters[0]!['schema'] = asAllOf;
+        getOf(expected).responses['201']!.content['application/json']!['schema'] = asAllOf;
+        expect(out).toEqual(expected);
+        // The three schema places share one copy, as they share one object in the document.
+        const component = shaped(out).components.schemas['Stamp'];
+        expect(getOf(out).parameters[0]!['schema']).toBe(component);
+        expect(getOf(out).responses['201']!.content['application/json']!['schema']).toBe(component);
+        expect(s).toEqual(asWritten);
+      });
+
+      it('keeps the two apart below a parameter component and a response header that have the name `schema`', () => {
+        // The key `schema` holds a Parameter Object and a Header Object here, and each holds its schema under `schema`.
+        const s = { ...When, type: 'string' };
+        const holder = (): Doc => ({ type: 'object', properties: { a: s, b: { type: 'object', default: s } } });
+        const doc = document(
+          '3.1.0',
+          {},
+          {},
+          { components: { parameters: { schema: { name: 'schema', in: 'query', schema: holder() } } } },
+        );
+        getOf(doc).parameters.push({ $ref: '#/components/parameters/schema' });
+        Object.assign(getOf(doc).responses['200']!, { headers: { schema: { schema: holder() } } });
+        const expected = unshared(doc);
+        const headers = (from: unknown) => (getOf(from).responses['200'] as unknown as { headers: Doc }).headers;
+        const held = (from: unknown): Doc[] => [
+          shaped(from).components.parameters!['schema']!['schema'] as Doc,
+          (headers(from)['schema'] as Doc)['schema'] as Doc,
+        ];
+        for (const schema of held(expected)) (schema['properties'] as Doc)['a'] = asAllOf;
+        const out = rewritten(doc);
+        expect(out).toEqual(expected);
+        // The two schemas share the copy of `s` as a schema, and the copy of `s` as data.
+        const [first, second] = held(out).map((schema) => schema['properties'] as Record<string, Doc>);
+        expect(second!['a']).toBe(first!['a']);
+        expect(second!['b']!['default']).toBe(first!['b']!['default']);
+        expect(s).toEqual(asWritten);
+      });
+
+      it('rewrites a schema that two schema places share at the two places, and keeps one copy for the data places', () => {
+        const s = { ...When, type: 'string' };
+        const doc = document('3.1.0', {
+          Note: {
+            type: 'object',
+            properties: {
+              a: s,
+              b: s,
+              c: { type: 'object', default: s, example: s },
+              // One schema holds the object as a schema and as data.
+              d: { type: 'array', items: s, default: s },
+            },
+          },
+        });
+        const { a, b, c, d } = propertiesOf(rewritten(doc));
+        expect(a).toEqual(asAllOf);
+        expect(b).toBe(a);
+        expect(d!['items']).toBe(a);
+        expect(c!['default']).toEqual(asWritten);
+        expect(c!['default']).not.toBe(a);
+        // What the data places share stays shared.
+        expect(c!['example']).toBe(c!['default']);
+        expect(d!['default']).toBe(c!['default']);
+        expect(s).toEqual(asWritten);
+      });
+
+      it('stops on a schema that holds itself as data, and on data that leads back to the schema', () => {
+        // `s` is its own `default`.
+        const s: Doc = { ...When, type: 'string' };
+        s['default'] = s;
+        // `t` holds `data`, `data` holds `t`, and `data` holds itself.
+        const t: Doc = { ...When, type: 'integer' };
+        const data: Doc = { nested: t };
+        data['self'] = data;
+        t['x-back'] = data;
+        // `loop` holds itself as a schema, and a field holds `loop` as data.
+        const loop: { type: string; properties: Doc } = { type: 'object', properties: {} };
+        loop.properties['self'] = loop;
+        loop.properties['when'] = s;
+        const doc = document('3.1.0', {
+          Note: {
+            type: 'object',
+            properties: { a: s, b: t, c: { type: 'object', example: data, default: loop }, loop },
+          },
+        });
+        const { a, b, c, loop: copied } = propertiesOf(rewritten(doc));
+        // `s` as a schema, and `s` as data: the data holds itself as before, with the `$ref`.
+        expect(Object.keys(a!)).toEqual(['type', 'default', 'allOf']);
+        expect(a!['allOf']).toEqual([When]);
+        const kept = a!['default'] as Doc;
+        expect(kept).not.toBe(a);
+        expect(Object.keys(kept)).toEqual(['$ref', 'type', 'default']);
+        expect(kept['default']).toBe(kept);
+        // `t` as a schema, and the data that leads back to `t` as written.
+        expect(Object.keys(b!)).toEqual(['type', 'x-back', 'allOf']);
+        const back = b!['x-back'] as Doc;
+        expect(back['self']).toBe(back);
+        expect(Object.keys(back['nested'] as Doc)).toEqual(['$ref', 'type', 'x-back']);
+        expect((back['nested'] as Doc)['x-back']).toBe(back);
+        expect(c!['example']).toBe(back);
+        // `loop` as a schema holds itself and the rewritten `s`. `loop` as data holds itself and `s` as written.
+        const held = copied!['properties'] as Doc;
+        expect(held['self']).toBe(copied);
+        expect(held['when']).toBe(a);
+        const written = c!['default'] as Doc;
+        expect(written).not.toBe(copied);
+        expect((written['properties'] as Doc)['self']).toBe(written);
+        expect((written['properties'] as Doc)['when']).toBe(kept);
+        // The document is as it was.
+        expect(s['default']).toBe(s);
+        expect(Object.keys(s)).toEqual(['$ref', 'type', 'default']);
+        expect(Object.keys(t)).toEqual(['$ref', 'type', 'x-back']);
+      });
+
+      it('does not write to an object of a class of its own, which the copy holds as the document does', () => {
+        class Held {
+          $ref = When.$ref;
+          type = 'string';
+        }
+        const held = new Held();
+        const doc = document('3.1.0', {
+          Note: { type: 'object', properties: { a: { ...When, type: 'string' }, held, b: { default: held } } },
+        });
+        const out = rewritten(doc);
+        expect(propertiesOf(out)['a']).toEqual(asAllOf);
+        expect(propertiesOf(out)['held']).toBe(held);
+        expect(propertiesOf(out)['b']!['default']).toBe(held);
+        expect(Object.keys(held)).toEqual(['$ref', 'type']);
+      });
+    });
+
     it('leaves a `$ref` that leads to `false` the `false` it is, whatever stands beside it (#746)', async () => {
       const rows: ReadonlyArray<readonly [string, Doc | boolean]> = [
         ['{ $ref: Never, type: string }', { ...ref('Never'), type: 'string' }],
