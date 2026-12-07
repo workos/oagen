@@ -276,7 +276,8 @@ const inOrder = <T>(entries: Record<string, T>, order: Order): Record<string, T>
 /**
  * `POST /users` sends `CreateUser` and returns `User`. `body` gives the
  * fields of `CreateUser`. With `invites`, `POST /invites` sends
- * `CreateInvite`. With `profile`, `User` has a field of the model `Profile`.
+ * `CreateInvite`; with `invites: 'component only'`, the document has the
+ * component and no operation reads it. With `profile`, `User` has a field of the model `Profile`.
  * With `legacy`, `GET /users/legacy` returns a list of `User`.
  */
 const usersDoc = (
@@ -285,7 +286,7 @@ const usersDoc = (
     order?: Order;
     body?: string[];
     bodyName?: string;
-    invites?: boolean;
+    invites?: boolean | 'component only';
     profile?: boolean;
     legacy?: boolean;
   } = {},
@@ -306,7 +307,7 @@ const usersDoc = (
       ...(options.legacy
         ? { '/users/legacy': { get: { operationId: 'listLegacy', tags: ['Users'], responses: ok(list('User')) } } }
         : {}),
-      ...(options.invites
+      ...(options.invites === true
         ? {
             '/invites': {
               post: {
@@ -596,7 +597,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(verified.error).toBe(violations);
           expect(verified.found).toEqual([
             '(scoped to spec: 3/3 baseline symbols in scope)',
-            'compat: 0% (0/5 symbols preserved)',
+            'compat: 67% (2/3 symbols preserved)',
             removed('UserOptions'),
             removed('UserOptions.email'),
             removed('UserOptions.name'),
@@ -615,7 +616,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
         expect(verified.found).toEqual([
           'Retry 1/3: patching 5 violation(s)...',
           '(scoped to spec: 3/3 baseline symbols in scope)',
-          'compat: 100% (0/0 symbols preserved)',
+          'compat: 100% (3/3 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);
@@ -629,7 +630,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(verified.error).toBeUndefined();
           expect(verified.found).toEqual([
             '(scoped to spec: 3/3 baseline symbols in scope)',
-            'compat: 100% (0/0 symbols preserved)',
+            'compat: 100% (3/3 symbols preserved)',
             'Compat: passed',
             'Verify: all checks passed',
           ]);
@@ -642,7 +643,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
         const verified = await verifyWith(generated, { lose: ['models/UserOptions.ts'], maxRetries: 0, scope: 'full' });
         expect(verified.error).toBe(violations);
         expect(verified.found).toEqual([
-          'compat: 0% (0/5 symbols preserved)',
+          'compat: 67% (2/3 symbols preserved)',
           removed('UserOptions'),
           removed('UserOptions.email'),
           removed('UserOptions.name'),
@@ -665,7 +666,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
         expect(verified.error).toBeUndefined();
         expect(verified.found).toEqual([
           '(scoped to spec: 3/3 baseline symbols in scope)',
-          'compat: 100% (0/0 symbols preserved)',
+          'compat: 100% (3/3 symbols preserved)',
           'Compat: passed',
           'Verify: all checks passed',
         ]);
@@ -693,7 +694,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           [
             "Retry 1/3: patching 5 violation(s)...",
             "(scoped to spec: 3/3 baseline symbols in scope)",
-            "compat: 63% (10/16 symbols preserved)",
+            "compat: 33% (1/3 symbols preserved)",
             "[parameter_type_narrowed] breaking: Users.create_user — Parameter type changed for "body" on "Users.create_user"",
             "[symbol_removed] breaking: UserOptions — Symbol "UserOptions" was removed",
             "[symbol_removed] soft-risk: UserOptions.email — Symbol "UserOptions.email" was removed",
@@ -723,7 +724,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(verified.found).toEqual([
             'Retry 1/3: patching 4 violation(s)...',
             '(scoped to spec: 4/4 baseline symbols in scope)',
-            'compat: 67% (8/12 symbols preserved)',
+            'compat: 75% (3/4 symbols preserved)',
             removed('UserProfile'),
             '[symbol_removed] soft-risk: UserProfile.bio — Symbol "UserProfile.bio" was removed',
             '[symbol_removed] soft-risk: UserProfile.url — Symbol "UserProfile.url" was removed',
@@ -735,7 +736,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(withOverlay.sdk.models).toContain('models/UserProfile.ts: Profile { bio, url, avatar }');
           expect((await verifyWith(withOverlay, { maxRetries: 0 })).found).toEqual([
             '(scoped to spec: 4/4 baseline symbols in scope)',
-            'compat: 100% (0/0 symbols preserved)',
+            'compat: 100% (4/4 symbols preserved)',
             'Compat: passed',
             'Verify: all checks passed',
           ]);
@@ -754,7 +755,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
         expect(lost.error).toBe(violations);
         expect(lost.found).toEqual([
           '(scoped to spec: 2/2 baseline symbols in scope)',
-          'compat: 0% (0/4 symbols preserved)',
+          'compat: 50% (1/2 symbols preserved)',
           removed('UserSession'),
           removed('UserSession.id'),
           removed('UserSession.user_id'),
@@ -794,7 +795,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
         expect(verified.error).toBeUndefined();
         expect(verified.found).toEqual([
           '(scoped to spec: 3/3 baseline symbols in scope)',
-          'compat: 100% (0/0 symbols preserved)',
+          'compat: 100% (3/3 symbols preserved)',
           'Compat: passed',
           'Found 1 stale symbol(s):',
           stale('Field', 'UserOptions.locale'),
@@ -823,7 +824,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(verified.error).toBeUndefined();
           expect(verified.found).toEqual([
             '(scoped to spec: 3/5 baseline symbols in scope)',
-            'compat: 100% (0/0 symbols preserved)',
+            'compat: 100% (3/3 symbols preserved)',
             'Compat: passed',
             'Found 2 stale symbol(s):',
             stale('Class', 'Invites'),
@@ -832,6 +833,28 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           ]);
         },
       );
+
+      it('says that the type is still in the spec when the new document keeps its model with no reader', async () => {
+        // The new document has no `POST /invites`, and it keeps the
+        // component `CreateInvite`. A full run writes no file for it. The
+        // class left the spec. The type `InviteOptions` left the SDK only:
+        // its model is in the document, and no operation reads it (#855).
+        const old = await plainSdk(usersDoc(openapi, { invites: true }));
+        const baseline = rename(await extract(old.dir), {
+          CreateUser: 'UserOptions',
+          CreateInvite: 'InviteOptions',
+        });
+        const generated = await next(usersDoc(openapi, { invites: 'component only' }), old, baseline);
+        expect(generated.sdk.given.sort()).toEqual(['CreateUser', 'User']);
+        expect(generated.sdk.entries).toEqual({ CreateUser: 'UserOptions', User: 'User' });
+        const verified = await verifyWith(generated, { oldSpec: old.spec, maxRetries: 0 });
+        expect(verified.error).toBeUndefined();
+        expect(verified.found.filter((line) => line.includes('stale') || line.includes('[staleness]'))).toEqual([
+          'Found 2 stale symbol(s):',
+          stale('Class', 'Invites'),
+          '[staleness] warning: InviteOptions — Interface "InviteOptions" is in the OpenAPI spec, but no operation reads it',
+        ]);
+      });
 
       it('does not find the type stale when a model of the new document takes it', async () => {
         // The new document names the body `RegisterUser`, with the fields of
@@ -928,7 +951,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(lost.error).toBe(violations);
           expect(lost.found).toEqual([
             '(scoped to spec: 8/8 baseline symbols in scope)',
-            'compat: 0% (0/4 symbols preserved)',
+            'compat: 88% (7/8 symbols preserved)',
             removed('CodeGrantOptions'),
             removed('CodeGrantOptions.client_id'),
             removed('CodeGrantOptions.code'),
@@ -939,7 +962,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(retried.found).toEqual([
             'Retry 1/3: patching 4 violation(s)...',
             '(scoped to spec: 8/8 baseline symbols in scope)',
-            'compat: 100% (0/0 symbols preserved)',
+            'compat: 100% (8/8 symbols preserved)',
             'Compat: converged after 1 retry iteration(s)',
             'Verify: all checks passed',
           ]);
@@ -953,7 +976,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
         expect(lost.error).toBe(violations);
         expect(lost.found).toEqual([
           '(scoped to spec: 8/8 baseline symbols in scope)',
-          'compat: 0% (0/1 symbols preserved)',
+          'compat: 88% (7/8 symbols preserved)',
           removed('GrantOptions'),
         ]);
       });
@@ -988,7 +1011,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(verified.error).toBeUndefined();
           expect(verified.found).toEqual([
             '(scoped to spec: 8/8 baseline symbols in scope)',
-            'compat: 100% (0/0 symbols preserved)',
+            'compat: 100% (8/8 symbols preserved)',
             'Compat: passed',
             'Verify: all checks passed',
           ]);
@@ -998,7 +1021,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
         const lost = await verifyWith(generated, { lose: ['models/CodeGrantOptions.ts'], maxRetries: 0, ...mode });
         expect(lost.found).toEqual([
           '(scoped to spec: 8/8 baseline symbols in scope)',
-          'compat: 0% (0/4 symbols preserved)',
+          'compat: 88% (7/8 symbols preserved)',
           removed('CodeGrantOptions'),
           removed('CodeGrantOptions.client_id'),
           removed('CodeGrantOptions.code'),
@@ -1026,7 +1049,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
         // 10 symbols: `Owner` and `Admin` are out of scope.
         expect(verified.found).toEqual([
           '(scoped to spec: 8/10 baseline symbols in scope)',
-          'compat: 100% (0/0 symbols preserved)',
+          'compat: 100% (8/8 symbols preserved)',
           'Compat: passed',
           'Verify: all checks passed',
         ]);
@@ -1106,7 +1129,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
           expect(verified.found).toEqual([
             'Retry 1/3: patching 4 violation(s)...',
             '(scoped to spec: 2/2 baseline symbols in scope)',
-            'compat: 100% (0/0 symbols preserved)',
+            'compat: 100% (2/2 symbols preserved)',
             'Compat: converged after 1 retry iteration(s)',
             'Verify: all checks passed',
           ]);

@@ -1121,19 +1121,40 @@ describe.each(VERSIONS)('#f04: the public-client surface, OpenAPI %s', (version)
     expect(withoutFragment).toEqual(JSON.parse(JSON.stringify(byHand)));
   });
 
-  it('does not keep an operation through a variant of a folded `oneOf`, in the pick or outside it', async () => {
-    // A `oneOf` of inline objects under a `discriminator` is one object. Its variants, and their
-    // marks, are not in the IR. Before the fix this was true for the pick only.
-    const fold = {
-      oneOf: [kindObject(version, 'dog', MARK), kindObject(version, 'bird')],
+  it('keeps an operation through a marked variant of a `oneOf` under a `discriminator`, in the pick or outside it (#g23)', async () => {
+    // A `oneOf` of inline objects under a `discriminator` is one object when no variant carries
+    // the mark. Its variants are then not in the IR, in the pick or outside it.
+    const fold = (mark: Schema): Schema => ({
+      oneOf: [kindObject(version, 'dog', mark), kindObject(version, 'bird')],
       discriminator: { propertyName: 'kind' },
-    };
-    const asPick = await parse(petsDoc({ [JSON_TYPE]: fold }, { version }));
-    expect(show(opOf(asPick.spec).requestBody)).toBe('CreatePetRequest');
-    expect(narrow(asPick.spec).spec.services).toEqual([]);
-    const outside = await parse(petsDoc({ [JSON_TYPE]: ref('Pet'), [FORM_TYPE]: fold }, { version }));
-    expect(show(entryOf(opOf(outside.spec), FORM_TYPE))).toBe('CreatePetApplicationXWwwFormUrlencodedRequest');
-    expect(narrow(outside.spec).spec.services).toEqual([]);
+    });
+    const unmarkedPick = await parse(petsDoc({ [JSON_TYPE]: fold({}) }, { version }));
+    expect(show(opOf(unmarkedPick.spec).requestBody)).toBe('CreatePetRequest');
+    expect(narrow(unmarkedPick.spec).spec.services).toEqual([]);
+    const unmarkedOutside = await parse(petsDoc({ [JSON_TYPE]: ref('Pet'), [FORM_TYPE]: fold({}) }, { version }));
+    expect(show(entryOf(opOf(unmarkedOutside.spec), FORM_TYPE))).toBe('CreatePetApplicationXWwwFormUrlencodedRequest');
+    expect(narrow(unmarkedOutside.spec).spec.services).toEqual([]);
+    // A variant with the mark stops the fold (#g23). Before, the body was the one object, and the
+    // run kept no operation through it.
+    const [dog, bird] = version === '3.1.0' ? ['DogCreatePet', 'BirdCreatePet'] : ['CreatePet', 'CreatePet'];
+    const second = version === '3.1.0' ? '' : '2';
+    const asPick = await parse(petsDoc({ [JSON_TYPE]: fold(MARK) }, { version }));
+    expect(show(opOf(asPick.spec).requestBody)).toBe(
+      `union(${dog}Request | ${bird}Request${second}; compositionKind oneOf; ` +
+        `discriminator kind {"dog":"${dog}Request","bird":"${bird}Request${second}"})`,
+    );
+    expect(show(opOf(narrow(asPick.spec).spec).requestBody)).toBe(
+      `union(${dog}Request; compositionKind oneOf; discriminator kind {"dog":"${dog}Request"})`,
+    );
+    const outside = await parse(petsDoc({ [JSON_TYPE]: ref('Pet'), [FORM_TYPE]: fold(MARK) }, { version }));
+    const form = FRAGMENTS[FORM_TYPE];
+    expect(show(entryOf(opOf(outside.spec), FORM_TYPE))).toBe(
+      `union(${dog}${form}Request | ${bird}${form}Request${second}; compositionKind oneOf; ` +
+        `discriminator kind {"dog":"${dog}${form}Request","bird":"${bird}${form}Request${second}"})`,
+    );
+    expect(show(entryOf(opOf(narrow(outside.spec).spec), FORM_TYPE))).toBe(
+      `union(${dog}${form}Request; compositionKind oneOf; discriminator kind {"dog":"${dog}${form}Request"})`,
+    );
     // A variant written as a `$ref` to a component stops the fold: the union and the mark stay.
     const withRef = { oneOf: [ref('Dog'), kindObject(version, 'bird')], discriminator: { propertyName: 'kind' } };
     for (const content of [{ [JSON_TYPE]: withRef }, { [JSON_TYPE]: ref('Pet'), [FORM_TYPE]: withRef }]) {
@@ -1194,7 +1215,8 @@ describe('#f04: what does not change', () => {
     expect(await lines({ oneOf: [pin('dog'), pin('bird')], discriminator: { propertyName: 'kind' } })).toBe(
       'CreatePetRequest',
     );
-    expect(await lines({ oneOf: [] })).toBe('union(; compositionKind oneOf)');
+    // #g25: a `oneOf` with no variant is no union. The body is `unknown`, as a field is.
+    expect(await lines({ oneOf: [] })).toBe('unknown');
   });
 
   it('keeps the type of a body outside the pick that is not a `oneOf`', async () => {
@@ -1420,14 +1442,18 @@ describe('#f04: left as it is', () => {
     expect(await second({ properties: { note: str }, items: obj({ label: str }) })).toEqual(object);
   });
 
-  it('types a `oneOf` with no variant as a union of no variant, without a warning, in the pick and outside it', async () => {
-    // Before the fix a body outside the pick was `unknown`, with a warning.
+  // This row changed in #g25. F04 left a `oneOf` with no variant as the type of the pick: a union
+  // of no variant, without a warning (`union(; compositionKind oneOf)` after #g22). Before F04 a
+  // body outside the pick was `unknown`, with a warning. Now each media type has that reading, the
+  // reading of a field: an empty `oneOf` types nothing.
+  it('types a `oneOf` with no variant as `unknown`, with a warning, in the pick and outside it (#g25)', async () => {
     const parsed = await parse(petsDoc({ [JSON_TYPE]: { oneOf: [] }, [CSV_TYPE]: { oneOf: [] } }));
-    // #g22: the union of no variant has `compositionKind` too.
     expect(requestSide(parsed)).toEqual([
-      'createPet: requestBody union(; compositionKind oneOf)',
-      '  application/json: union(; compositionKind oneOf) (the TypeRef of requestBody)',
-      '  text/csv: union(; compositionKind oneOf)',
+      'createPet: requestBody unknown',
+      '  application/json: unknown (the TypeRef of requestBody)',
+      '  text/csv: unknown',
+      'warning: [oagen] Warning: Unknown schema shape treated as unknown (context: CreatePetRequest)',
+      'warning: [oagen] Warning: Unknown schema shape treated as unknown (context: CreatePetTextCsvRequest)',
     ]);
   });
 });

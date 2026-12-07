@@ -1,5 +1,6 @@
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming } from '../ir/operation-hints.js';
+import type { FieldHints, FieldHintTargets } from '../ir/field-hints.js';
 import type { Emitter, GeneratedFile } from './types.js';
 import type { ApiSurface, OverlayLookup } from '../compat/types.js';
 import { writeFiles } from './writer.js';
@@ -42,6 +43,16 @@ export async function generate(
     mountRules?: Record<string, string>;
     operationNaming?: OperationNaming;
     modelHints?: Record<string, string>;
+    /**
+     * The `fieldHints` that `parseSpec` got for `fullSpec`. `generate` stops
+     * on an entry that names no model, or no field of its model
+     * (`validateFieldHints`). In a public-client run, a key with the name of
+     * a copy gives the copy domain names of its own
+     * (`applyFieldHintsToCopies`).
+     */
+    fieldHints?: FieldHints;
+    /** The record of `ParseOptions.onFieldHintTargets` for `fieldHints`. See `validateFieldHints`. */
+    fieldHintTargets?: FieldHintTargets;
     emitterOptions?: Record<string, unknown>;
     /** When true, skip deletion of files recorded in the previous manifest but not in the current emission. */
     noPrune?: boolean;
@@ -56,9 +67,10 @@ export async function generate(
     services?: string[];
     /**
      * Public-client generation (`--public-client`): narrow the spec and the
-     * hints to the operations marked `x-public-client: true` before anything
-     * else runs, so the emitter writes only what a client without an API key
-     * may call. See `toPublicClientSurface`.
+     * hints to the public-client surface before anything else runs, so the
+     * emitter writes only what a client without an API key may call. The
+     * surface keeps each operation that has `x-public-client: true` on it or
+     * on a variant of its union request body. See `toPublicClientSurface`.
      *
      * Give `generate` the full spec and the hints of the config, not a
      * surface that the caller narrowed. `generate` checks `modelHints`

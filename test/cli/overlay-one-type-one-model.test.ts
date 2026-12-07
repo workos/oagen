@@ -522,7 +522,7 @@ describe('generate and verify --api-surface: an SDK type goes to one model, and 
           'Retry 1/3: patching 4 violation(s)...',
           // `UserOptions` is in scope too: the overlay gives it to `CreateUser`.
           '(scoped to spec: 3/3 baseline symbols in scope)',
-          'compat: 86% (6/7 symbols preserved)',
+          'compat: 67% (2/3 symbols preserved)',
           '[parameter_type_narrowed] breaking: Users.update_user — Parameter type changed for "body" on "Users.update_user"',
           'No patchable violations — cannot self-correct. Remaining violations require emitter code changes.',
         ]);
@@ -574,7 +574,7 @@ describe('generate and verify --api-surface: an SDK type goes to one model, and 
           'Retry 1/3: patching 2 violation(s)...',
           // `UserSession` is in scope too: the overlay gives it to `Session`.
           '(scoped to spec: 2/2 baseline symbols in scope)',
-          'compat: 100% (14/14 symbols preserved)',
+          'compat: 100% (2/2 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);

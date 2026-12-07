@@ -389,15 +389,19 @@ describe.each(VERSIONS)('#g22: a body union and `omitFields`, OpenAPI %s', (vers
     expect(show(opOf(later.spec).requestBody)).toBe('union(Dog | Cat; oneOf)');
   });
 
-  it('leaves the discriminator of a `oneOf` component as it is', async () => {
-    // Left as it is: the run narrows the component and strips its variants, and the component
-    // keeps its discriminator. This was so before the follow-up.
-    const surface = narrow(await parse(petsDoc({ [JSON_TYPE]: ref('AnyPet') }, { version })), omitKind);
+  it('removes the discriminator of a `oneOf` component too, since follow-up G03', async () => {
+    // The run narrows the component and strips its variants. Before G03 the component kept its
+    // discriminator on the omitted field. Now it follows the rule of a union that a body writes
+    // inline. Without the option the discriminator stays, with the entries of the variants that stay.
+    const input = await parse(petsDoc({ [JSON_TYPE]: ref('AnyPet') }, { version }));
+    const surface = narrow(input, omitKind);
     expect(show(opOf(surface.spec).requestBody)).toBe('AnyPet');
-    expect(modelOf(surface.spec, 'AnyPet')?.discriminator).toEqual({
+    expect(modelOf(surface.spec, 'AnyPet')).not.toHaveProperty('discriminator');
+    expect(modelOf(surface.spec, 'AnyPet')?.variants).toHaveLength(2);
+    expect(fieldNames(surface.spec, 'Dog')).toEqual(['name', 'secret']);
+    expect(modelOf(narrow(input).spec, 'AnyPet')?.discriminator).toEqual({
       property: 'kind',
       mapping: { dog: 'Dog', cat: 'Cat' },
     });
-    expect(fieldNames(surface.spec, 'Dog')).toEqual(['name', 'secret']);
   });
 });

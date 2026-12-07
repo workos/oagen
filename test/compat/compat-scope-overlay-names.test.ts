@@ -12,6 +12,7 @@ import {
 } from '../../src/compat/spec-filter.js';
 import type { ModelNameOverlay, ScopeOverlay } from '../../src/compat/spec-filter.js';
 import { detectStaleSymbols } from '../../src/compat/staleness.js';
+import type { StalenessDocument } from '../../src/compat/staleness.js';
 import { buildOverlayLookup } from '../../src/compat/overlay.js';
 import { nodeHints } from '../../src/compat/language-hints.js';
 import type { ApiInterface, ApiSurface, LanguageHints } from '../../src/compat/types.js';
@@ -348,7 +349,9 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
       const methods = { methodByOperation: new Map() };
       const withNames = (entries: Record<string, string>): ScopeOverlay => ({ ...methods, ...namesOf(entries) });
       const stale = (oldSpec: ApiSpec, newSpec: ApiSpec, overlayNew?: ScopeOverlay, overlayOld?: ScopeOverlay) =>
-        detectStaleSymbols(live, oldSpec, newSpec, plainHints, undefined, overlayNew, overlayOld).map((v) => v.message);
+        detectStaleSymbols(live, oldSpec, newSpec, plainHints, undefined, overlayNew, undefined, overlayOld).map(
+          (v) => v.message,
+        );
 
       it('finds a field of the type stale when the model lost the field', async () => {
         const oldSpec = await parse(doc(openapi));
@@ -393,6 +396,7 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
           plainHints,
           undefined,
           withNames({ User: 'User' }),
+          undefined,
           withNames(sdkNames),
         );
         expect(found.map((v) => v.symbolPath).sort()).toEqual(['UserOptions', 'UserProfile', 'UserSession']);
@@ -415,6 +419,119 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
         const spec = await parse(doc(openapi));
         expect(stale(spec, spec, withNames(sdkNames), withNames(sdkNames))).toEqual([]);
         expect(stale(spec, spec, withNames(sdkNames))).toEqual([]);
+      });
+
+      describe('with the new document (#855)', () => {
+        const leftTheSpec = 'is no longer defined in the OpenAPI spec';
+        const noReader = 'is in the OpenAPI spec, but no operation reads it';
+        const notPublic = 'is in the OpenAPI spec, but it is not on the public-client surface';
+        /** The spec of the scope: `spec` without one model and without the service that reads it. */
+        const without = (spec: ApiSpec, model: string, service: string): ApiSpec => ({
+          ...spec,
+          services: spec.services.filter((s) => s.name !== service),
+          models: spec.models.filter((m) => m.name !== model),
+        });
+
+        it('says why a type with a name of the SDK is stale', async () => {
+          // The new document keeps the component `Session`, and no operation
+          // reads it. The spec of the scope thus does not hold the model,
+          // and the overlay of the new spec has no entry for it.
+          const oldSpec = await parse(doc(openapi));
+          const document = await parse(doc(openapi));
+          const newSpec = without(document, 'Session', 'Sessions');
+          const { Session: _gone, ...newNames } = sdkNames;
+          const messages = (given?: StalenessDocument) =>
+            detectStaleSymbols(
+              live,
+              oldSpec,
+              newSpec,
+              plainHints,
+              undefined,
+              withNames(newNames),
+              given,
+              withNames(sdkNames),
+            ).map((v) => v.message);
+
+          // Without the document, as before.
+          expect(messages()).toEqual([`Interface "UserSession" ${leftTheSpec}`]);
+          // The document holds `Session`: the type left the SDK, and not the spec.
+          expect(messages({ spec: document })).toEqual([`Interface "UserSession" ${noReader}`]);
+          expect(messages({ spec: document, publicClient: true })).toEqual([`Interface "UserSession" ${notPublic}`]);
+          // The document does not hold `Session`: the type left the spec.
+          expect(messages({ spec: newSpec })).toEqual([`Interface "UserSession" ${leftTheSpec}`]);
+          expect(messages({ spec: newSpec, publicClient: true })).toEqual([`Interface "UserSession" ${leftTheSpec}`]);
+        });
+
+        it('says that the type left the spec when the new spec holds its model below a different name', async () => {
+          // `CreateUser` is a model of the old spec and of the new spec. The
+          // overlay of the old spec gives it `UserOptions`, and the overlay
+          // of the new spec gives it a different type. The model has a
+          // reader, so the cause is not "no operation reads it".
+          const spec = await parse(doc(openapi));
+          const newNames = { ...sdkNames, CreateUser: 'CreateUserBody' };
+          for (const publicClient of [false, true]) {
+            const found = detectStaleSymbols(
+              live,
+              spec,
+              spec,
+              plainHints,
+              undefined,
+              withNames(newNames),
+              { spec, publicClient },
+              withNames(sdkNames),
+            );
+            expect(found.map((v) => v.message)).toEqual([`Interface "UserOptions" ${leftTheSpec}`]);
+          }
+        });
+
+        it('says why a field of a type with a name of the SDK is stale', async () => {
+          // The surface of a public-client run removed `locale` from
+          // `CreateUser`, and the document still has the field.
+          const document = await parse(doc(openapi));
+          const newSpec: ApiSpec = {
+            ...document,
+            models: document.models.map((m) =>
+              m.name === 'CreateUser' ? { ...m, fields: m.fields.filter((f) => f.name !== 'locale') } : m,
+            ),
+          };
+          const messages = (given?: StalenessDocument) =>
+            detectStaleSymbols(
+              live,
+              document,
+              newSpec,
+              plainHints,
+              undefined,
+              withNames(sdkNames),
+              given,
+              withNames(sdkNames),
+            ).map((v) => v.message);
+          expect(messages()).toEqual([`Field "UserOptions.locale" ${leftTheSpec}`]);
+          expect(messages({ spec: document, publicClient: true })).toEqual([`Field "UserOptions.locale" ${notPublic}`]);
+          expect(messages({ spec: newSpec, publicClient: true })).toEqual([
+            `Field "UserOptions.locale" ${leftTheSpec}`,
+          ]);
+        });
+
+        it('gives the same stale symbols with and without the document', async () => {
+          const oldSpec = await parse(doc(openapi));
+          const document = await parse(doc(openapi, { body: ['email', 'name'] }));
+          const newSpec = without(document, 'Session', 'Sessions');
+          const { Session: _gone, ...newNames } = sdkNames;
+          const paths = (given?: StalenessDocument) =>
+            detectStaleSymbols(
+              live,
+              oldSpec,
+              newSpec,
+              plainHints,
+              undefined,
+              withNames(newNames),
+              given,
+              withNames(sdkNames),
+            ).map((v) => v.symbolPath);
+          expect(paths()).toEqual(['UserSession', 'UserOptions.password', 'UserOptions.locale']);
+          expect(paths({ spec: document })).toEqual(paths());
+          expect(paths({ spec: document, publicClient: true })).toEqual(paths());
+        });
       });
     });
   });
@@ -527,7 +644,7 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
       for (let seed = 0; seed < 300; seed++) {
         const { spec, entries, baseline } = build(seed);
         const names: ScopeOverlay = { methodByOperation: new Map(), ...namesOf(entries) };
-        expect(detectStaleSymbols(baseline, spec, spec, plainHints, undefined, names, names)).toEqual([]);
+        expect(detectStaleSymbols(baseline, spec, spec, plainHints, undefined, names, undefined, names)).toEqual([]);
       }
     });
   });

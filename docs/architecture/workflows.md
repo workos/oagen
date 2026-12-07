@@ -45,8 +45,8 @@ language-appropriate.
 2. Diff generated output against baseline `<output>/sdk-{language}-surface.json` (hints from extractor)
 3. If violations found, `patchOverlay()` adjusts the overlay
 4. Regenerate with the patched overlay, with the config settings `generate` reads
-   (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `emitterOptions`,
-   `publicClientOmitFields` in a `--public-client` run,
+   (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `fieldHints`,
+   `emitterOptions`, `publicClientOmitFields` in a `--public-client` run,
    and the IR `docUrl` expanded), so the retry rewrites the SDK `generate` wrote
    rather than another one
 5. Repeat

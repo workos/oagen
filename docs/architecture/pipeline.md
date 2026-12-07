@@ -95,6 +95,8 @@ Each method returns `GeneratedFile[]`. The orchestrator:
 2. Prepends `emitter.fileHeader()` to each file's content
 3. Passes to writer (or prints paths in dry-run mode)
 
+Before step 3, the orchestrator checks the paths of the list (`generateFiles`). Entries with one path that are the same file become one entry. A path whose entries differ gets a warning, and the writer gets each entry. See [One file for each path](emitter-contract.md#one-file-for-each-path).
+
 ### EmitterContext
 
 Every generator method receives:
@@ -103,6 +105,8 @@ Every generator method receives:
 - `namespacePascal` — PascalCase version
 - `spec` — the IR of the run, with the models and the enums that the run writes and no other (for cross-references)
 - `outputDir` — target directory
+
+The engine sets more fields of the context from the options of the run and from the config. The [Emitter Contract](emitter-contract.md#emittercontext) shows each field.
 
 ## Stage 3: Write (`src/engine/writer.ts`)
 

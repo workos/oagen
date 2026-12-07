@@ -247,6 +247,9 @@ function unionOf(type: TypeRef | undefined, spec: ApiSpec): UnionType | NamedUni
  * - A union is the full union less its unmarked variants, and nothing else changes: the keyword,
  *   the limits written beside it and the `nullable` wrapper stay, and the mapping keeps the
  *   entries that name a variant that stays. A copy differs in its name too.
+ * - A union component has the properties of its inline variants as `fields`. Since follow-up G03
+ *   it keeps the fields that a variant that stays declares, and it loses each other field of a
+ *   variant.
  *
  * Thus each variant of a body of the surface is a marked variant of the full body.
  */
@@ -272,6 +275,12 @@ function expectOnlyUnmarkedVariantsRemoved(before: ApiSpec, after: ApiSpec): voi
       if (fullUnion.discriminator) {
         const mapping = Object.entries(fullUnion.discriminator.mapping).filter(([, name]) => stays.has(name));
         expected.discriminator = { ...fullUnion.discriminator, mapping: Object.fromEntries(mapping) };
+      }
+      if ('fields' in fullUnion) {
+        const declaredBy = (refs: TypeRef[]): Set<string> =>
+          new Set(refs.flatMap((v) => (v.kind === 'model' ? find(before, v.name).fields.map((f) => f.name) : [])));
+        const [now, was] = [declaredBy(variants), declaredBy(fullUnion.variants)];
+        expected.fields = fullUnion.fields.filter((f) => now.has(f.name) || !was.has(f.name));
       }
       if (narrowed && 'name' in narrowed) expected.name = narrowed.name;
       expect(narrowed).toEqual(expected);
@@ -851,19 +860,23 @@ describe.each(VERSIONS)(
       expectOnlyUnmarkedVariantsRemoved(input, spec);
     });
 
-    it.each(KEYWORDS)('%s: leaves the merged fields of a union component as the parser gave them', async (k) => {
-      // The parser gives a union component the properties of its inline variants as optional fields,
-      // for an emitter that does not read `variants`. The run narrows `variants` and not `fields`.
-      const own = union(k, object({ password: STRING }), object({ code: STRING }, MARK));
-      const input = await parse(
-        petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Own') }, schemas: { Own: own } }),
-      );
-      expect(find(input, 'Own').fields.map((f) => f.name)).toEqual(['password', 'code']);
-      const { spec } = narrow(input);
-      expect(find(spec, 'Own').variants).toHaveLength(1);
-      expect(find(spec, 'Own').fields).toEqual(find(input, 'Own').fields);
-      expectOnlyUnmarkedVariantsRemoved(input, spec);
-    });
+    it.each(KEYWORDS)(
+      '%s: narrows the merged fields of a union component with its variants, since follow-up G03',
+      async (k) => {
+        // The parser gives a union component the properties of its inline variants as optional fields,
+        // for an emitter that does not read `variants`. Before G03 the run narrowed `variants` and not
+        // `fields`. Now a field that only a variant that left declares leaves too.
+        const own = union(k, object({ password: STRING }), object({ code: STRING }, MARK));
+        const input = await parse(
+          petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Own') }, schemas: { Own: own } }),
+        );
+        expect(find(input, 'Own').fields.map((f) => f.name)).toEqual(['password', 'code']);
+        const { spec } = narrow(input);
+        expect(find(spec, 'Own').variants).toHaveLength(1);
+        expect(find(spec, 'Own').fields).toEqual([find(input, 'Own').fields[1]]);
+        expectOnlyUnmarkedVariantsRemoved(input, spec);
+      },
+    );
 
     it.each(KEYWORDS)('%s: keeps one of two inline variants of one shape: the one with the mark', async (k) => {
       for (const markedAt of [0, 1]) {
@@ -923,8 +936,19 @@ const UNION_ROWS: ShapeRow[] = [
     schemas: (k) => ({ One: union(k, 'Dog') }),
     shown: 'One (Dog)',
   },
+  // One marked variant beside `null`, written in the media type itself, is a union of that variant
+  // under a wrapper (follow-up G05): these two rows were `not a union` rows, with `Dog | null`.
   {
-    // The same schema written in the media type itself is not a union: see `NOT_A_UNION_ROWS`.
+    name: 'one $ref variant beside a null variant',
+    schema: (k) => union(k, 'Dog', NULL),
+    shown: 'inline (Dog) | null',
+  },
+  {
+    name: 'one $ref variant with nullable: true',
+    schema: (k) => ({ ...union(k, 'Dog'), nullable: true }),
+    shown: 'inline (Dog) | null',
+  },
+  {
     name: 'one $ref variant beside a null variant, as a component',
     schema: () => schemaRef('One'),
     schemas: (k) => ({ One: union(k, 'Dog', NULL) }),
@@ -1042,11 +1066,16 @@ const ALIAS_ROWS: ShapeRow[] = [
 
 /** A body that is not a union: it keeps no operation, and stays as written beside a body that keeps one. */
 const NOT_A_UNION_ROWS: ShapeRow[] = [
-  { name: 'one $ref variant beside a null variant', schema: (k) => union(k, 'Dog', NULL), shown: 'Dog | null' },
+  // Without the mark on the variant, the parser reads the wrapper as the model under a wrapper (follow-up G05).
   {
-    name: 'one $ref variant with nullable: true',
-    schema: (k) => ({ ...union(k, 'Dog'), nullable: true }),
-    shown: 'Dog | null',
+    name: 'one $ref variant without the mark beside a null variant',
+    schema: (k) => union(k, 'Cat', NULL),
+    shown: 'Cat | null',
+  },
+  {
+    name: 'one $ref variant without the mark, with nullable: true',
+    schema: (k) => ({ ...union(k, 'Cat'), nullable: true }),
+    shown: 'Cat | null',
   },
   {
     // The parser reads the `$ref` and not the keyword beside it (#815).
@@ -1055,6 +1084,15 @@ const NOT_A_UNION_ROWS: ShapeRow[] = [
     shown: 'Result',
   },
   { name: 'a $ref to a marked model', schema: () => schemaRef('Dog'), shown: 'Dog' },
+  {
+    // #g25: this row was in the table of the unions with no marked variant, with the name 'no
+    // variant'. A component with an empty `oneOf` or `anyOf` was a union of no variant. It is
+    // `unknown` now, so it is not a union: the run does not drop its media type.
+    name: 'a $ref to a component with no variant',
+    schema: () => schemaRef('Nothing'),
+    schemas: (k) => ({ Nothing: union(k) }),
+    shown: 'unknown',
+  },
   { name: 'an allOf of one marked model', schema: () => ({ allOf: [schemaRef('Dog')] }), shown: 'Dog' },
   { name: 'an inline object with the mark', schema: () => object({ a: STRING }, MARK) },
   {
@@ -1127,7 +1165,6 @@ const NOT_A_UNION_ROWS: ShapeRow[] = [
 /** A union in which no variant has a model with the mark: it keeps no operation, and is dropped beside a body that keeps one. */
 const UNMARKED_UNION_ROWS: ShapeRow[] = [
   { name: 'no marked variant', schema: (k) => union(k, 'Cat', 'Bird') },
-  { name: 'no variant', schema: () => schemaRef('Nothing'), schemas: (k) => ({ Nothing: union(k) }) },
   { name: 'an inline union of the same keyword as a variant', schema: (k) => union(k, union(k, 'Dog', 'Cat'), 'Bird') },
   {
     name: 'an inline union of the other keyword as a variant',
@@ -1381,32 +1418,52 @@ describe.each(VERSIONS)('#f12: the bodies that the parser reads by the keyword, 
   // The parser gives a request body schema one type in each media type (#815), so each reading
   // holds for the JSON body and for the form body.
   describe.each(POSITIONS)('as %s', (_position, at, besideAt) => {
-    it('reads a oneOf of inline objects under a discriminator keyword as one object: it keeps no operation', async () => {
-      const input = await parse(petsDoc({ openapi, content: { [at]: discriminated('oneOf', MARK) } }));
-      // The parser folds the variants into one model, and no model has the mark of a variant.
-      const body = entryOf(opAt(input), at);
+    it('reads a oneOf of inline objects under a discriminator keyword as one object only without a marked variant (#g23)', async () => {
+      // Without a mark the parser folds the variants into one model. Such a body keeps no operation.
+      const folded = await parse(petsDoc({ openapi, content: { [at]: discriminated('oneOf', {}) } }));
+      const body = entryOf(opAt(folded), at);
       expect(body?.kind).toBe('model');
-      expect(unionOf(body, input)).toBeUndefined();
-      expect(narrow(input).spec.services).toEqual([]);
+      expect(unionOf(body, folded)).toBeUndefined();
+      expect(narrow(folded).spec.services).toEqual([]);
+      // A variant with the mark stops the fold (#g23), so the model of that variant has the mark.
+      // Before, this body was the one model too, and it kept no operation.
+      const input = await parse(petsDoc({ openapi, content: { [at]: discriminated('oneOf', MARK) } }));
+      expect(unionOf(entryOf(opAt(input), at), input)?.variants).toHaveLength(2);
+      const { spec } = narrow(input);
+      const narrowed = unionOf(entryOf(opAt(spec), at), spec);
+      expect(narrowed?.variants).toHaveLength(1);
+      expect(Object.keys(narrowed?.discriminator?.mapping ?? {})).toEqual(['code']);
+      expectOnlyUnmarkedVariantsRemoved(input, spec);
     });
 
-    it('keeps that folded oneOf body as written, with the fields of each variant, beside a body that keeps the operation', async () => {
-      const input = await parse(
+    it('keeps the marked variant of that oneOf body beside a body that keeps the operation, and the folded body as written (#g23)', async () => {
+      const beside = (publicGrant: Record<string, unknown>) =>
         petsDoc({
           openapi,
-          content: { [at]: discriminated('oneOf', MARK), [besideAt]: schemaRef('Other') },
+          content: { [at]: discriminated('oneOf', publicGrant), [besideAt]: schemaRef('Other') },
           schemas: OTHER('oneOf'),
-        }),
-      );
+        });
+      // A body with a marked variant is a union (#g23): it has the marked variant only. Before,
+      // it was the folded model as written, with the fields of each variant.
+      const input = await parse(beside(MARK));
       const { spec } = narrow(input);
-      const folded = entryOf(opAt(spec), at);
-      expect(folded).toEqual(entryOf(opAt(input), at));
-      expect(folded?.kind === 'model' && find(spec, folded.name).fields.map((f) => f.name)).toEqual([
+      const narrowed = unionOf(entryOf(opAt(spec), at), spec);
+      expect(narrowed?.variants).toHaveLength(1);
+      const [kept] = narrowed?.variants ?? [];
+      expect(kept.kind === 'model' && find(spec, kept.name).fields.map((f) => f.name)).toEqual(['grant_type', 'code']);
+      expect(show(entryOf(opAt(spec), besideAt), spec.models)).toBe('Other (Puppy)');
+      expectOnlyUnmarkedVariantsRemoved(input, spec);
+      // A body without a marked variant folds. It is one model, not a union, so it stays as written.
+      const unmarked = await parse(beside({}));
+      const surface = narrow(unmarked).spec;
+      const folded = entryOf(opAt(surface), at);
+      expect(folded).toEqual(entryOf(opAt(unmarked), at));
+      expect(folded?.kind === 'model' && find(surface, folded.name).fields.map((f) => f.name)).toEqual([
         'grant_type',
         'password',
         'code',
       ]);
-      expect(show(entryOf(opAt(spec), besideAt), spec.models)).toBe('Other (Puppy)');
+      expect(show(entryOf(opAt(surface), besideAt), surface.models)).toBe('Other (Puppy)');
     });
 
     it('reads the same body with anyOf as a union: it keeps the operation with the marked variant', async () => {
@@ -1427,16 +1484,24 @@ describe.each(VERSIONS)('#f12: the bodies that the parser reads by the keyword, 
       expect(bodies(narrow(beside).spec)).toEqual([`POST /pets: ${besideAt}: Other (Puppy)`]);
     });
 
-    it('reads one inline object beside null as a union for oneOf, and as a nullable model for anyOf', async () => {
-      const schema = (keyword: Keyword) => union(keyword, object({ a: STRING }, MARK), NULL);
+    // Follow-up G05: with the mark, `anyOf` gives the union too. This test was `reads one inline
+    // object beside null as a union for oneOf, and as a nullable model for anyOf`.
+    it('reads one inline object with the mark beside null as a union, for oneOf and for anyOf', async () => {
+      const schema = (keyword: Keyword, extra: Record<string, unknown> = MARK) =>
+        union(keyword, object({ a: STRING }, extra), NULL);
       const withOneOf = await parse(petsDoc({ openapi, content: { [at]: schema('oneOf') } }));
       expect(entryOf(opAt(withOneOf), at)?.kind).toBe('nullable');
       expect(unionOf(entryOf(opAt(withOneOf), at), withOneOf)?.variants).toHaveLength(1);
       expect(allOps(narrow(withOneOf).spec).map(keyOf)).toEqual(['POST /pets']);
       const withAnyOf = await parse(petsDoc({ openapi, content: { [at]: schema('anyOf') } }));
       expect(entryOf(opAt(withAnyOf), at)?.kind).toBe('nullable');
-      expect(unionOf(entryOf(opAt(withAnyOf), at), withAnyOf)).toBeUndefined();
-      expect(narrow(withAnyOf).spec.services).toEqual([]);
+      expect(unionOf(entryOf(opAt(withAnyOf), at), withAnyOf)?.variants).toHaveLength(1);
+      expect(allOps(narrow(withAnyOf).spec).map(keyOf)).toEqual(['POST /pets']);
+      // Without the mark, the parser reads the `anyOf` as before: a nullable model, and no union.
+      const unmarked = await parse(petsDoc({ openapi, content: { [at]: schema('anyOf', {}) } }));
+      expect(entryOf(opAt(unmarked), at)?.kind).toBe('nullable');
+      expect(unionOf(entryOf(opAt(unmarked), at), unmarked)).toBeUndefined();
+      expect(narrow(unmarked).spec.services).toEqual([]);
     });
   });
 });

@@ -262,6 +262,7 @@ describe('the compat scope and the overlay read the types that a run writes, bel
           LANG,
           undefined,
           overlay,
+          undefined,
           withOld ? oldOverlay : undefined,
         ).violations.map((v) => v.message);
       };

@@ -1058,7 +1058,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.found).toEqual([
           'Retry 1/3: patching 2 violation(s)...',
           '(scoped to spec: 14/14 baseline symbols in scope)',
-          'compat: 100% (0/0 symbols preserved)',
+          'compat: 100% (14/14 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);
@@ -1521,7 +1521,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.found).toEqual([
           'Retry 1/3: patching 2 violation(s)...',
           '(scoped to spec: 10/12 baseline symbols in scope)',
-          'compat: 91% (20/22 symbols preserved)',
+          'compat: 90% (9/10 symbols preserved)',
           '[parameter_type_narrowed] breaking: Tokens.create_token — Parameter type changed for "body" on "Tokens.create_token"',
           '[parameter_type_narrowed] breaking: Tokens.create_exchange — Parameter type changed for "body" on "Tokens.create_exchange"',
           'No patchable violations — cannot self-correct. Remaining violations require emitter code changes.',
@@ -1789,7 +1789,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.found).toEqual([
           'Retry 1/3: patching 21 violation(s)...',
           '(scoped to spec: 14/14 baseline symbols in scope)',
-          'compat: 100% (0/0 symbols preserved)',
+          'compat: 100% (14/14 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);
