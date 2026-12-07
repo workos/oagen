@@ -540,7 +540,7 @@ function unwrapNullable(ref: TypeRef): TypeRef {
  * to a union component. A `$ref` to an alias of a union component is a
  * `$ref` to that component (`unionComponentOf`), and `named` is then the
  * component. A union with no variant is a union too: a
- * component that is `oneOf: []`, for example. The result is `undefined` for
+ * `oneOf` of `null` variants alone, for example. The result is `undefined` for
  * a body that is not a union: an object, an array, a primitive.
  */
 function bodyUnionOf(ref: TypeRef | undefined, modelsByName: ReadonlyMap<string, Model>): BodyUnion | undefined {

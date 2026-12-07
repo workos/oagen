@@ -83,6 +83,7 @@ import {
   nonObjectVariantContexts,
   nullableUnionBranch,
   isDeclaredProperty,
+  isEmptyComposition,
   fieldSettings,
   pinnedDeclarationAdmitsNull,
   pinnedDeclarationValue,
@@ -5443,9 +5444,16 @@ function typeRequestBodySchema(
 
   // If the request body is a oneOf, extract each variant as an inline model
   // and build a union type pointing to them by name.
+  // A `oneOf` with no variant (`oneOf: []`) is no union to build
+  // (`isEmptyComposition`). Such a body goes to the end of the function,
+  // where `schemaToTypeRef` reads the other keywords of the schema, as at
+  // each other site. A body that no other keyword types is `unknown`, and
+  // the parser reports it. Before, such a body was a union of no variant,
+  // with no warning, where the same `anyOf` and `allOf` were `unknown`.
   if (
     !reference &&
     schema.oneOf &&
+    !isEmptyComposition(schema.oneOf) &&
     !constUnion &&
     (!nullableWrapper || (branch !== undefined && isInlineObjectSchema(branch)))
   ) {
@@ -5665,6 +5673,12 @@ interface LoneVariantBody {
  * (`collapsedNullableBranch`), and a `oneOf` with an `allOf` beside it. A
  * body with the two keywords, or with an `allOf` that types it, is no
  * wrapper (`nullableUnionBranch`).
+ *
+ * An empty `oneOf` or `anyOf` is no keyword for this test
+ * (`isEmptyComposition`): `{ oneOf: [{ $ref: Dog }, { type: 'null' }],
+ * anyOf: [] }` is the body that it is without the `anyOf`. Before, the
+ * empty list made the body one "with the two keywords", and a marked
+ * variant beside it collapsed to `nullable<Dog>`.
  */
 function loneVariantBesideNull(
   schema: SchemaObject,
@@ -5673,14 +5687,13 @@ function loneVariantBesideNull(
   componentSchemas: Record<string, SchemaObject> | undefined,
   reserved: ReadonlySet<string> | undefined,
 ): LoneVariantBody | undefined {
-  if ((schema.oneOf === undefined) === (schema.anyOf === undefined)) return undefined;
+  const writesOneOf = schema.oneOf !== undefined && !isEmptyComposition(schema.oneOf);
+  const writesAnyOf = schema.anyOf !== undefined && !isEmptyComposition(schema.anyOf);
+  if (writesOneOf === writesAnyOf) return undefined;
   if (nullableUnionBranch(schema) === undefined) return undefined;
-  if (
-    schema.oneOf !== undefined &&
-    (schema.allOf !== undefined || isInlineObjectSchema(collapsedNullableBranch(schema)))
-  )
+  if (writesOneOf && (schema.allOf !== undefined || isInlineObjectSchema(collapsedNullableBranch(schema))))
     return undefined;
-  const keyword = schema.oneOf !== undefined ? 'oneOf' : 'anyOf';
+  const keyword = writesOneOf ? 'oneOf' : 'anyOf';
   const { nullable: _flag, ...unflagged } = schema;
   const withoutNull: SchemaObject = {
     ...(unionFlaggedNullable(schema) ? unflagged : schema),

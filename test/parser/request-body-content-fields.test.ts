@@ -494,8 +494,13 @@ describe.each(VERSIONS)('#f10: untypedSchema of each request body media type, Op
       [CSV_TYPE]: { schema: { type: 'object', additionalProperties: true } },
     };
     const op = operationOf(await parse(document({ openapi, requestBody: { content } })));
-    expect(untyped(op)).toEqual([]);
-    for (const entry of entriesOf(op)) expect(entry.type).not.toEqual(UNKNOWN);
+    // #g25: an empty `oneOf` gives no type. The form entry is `unknown` now, so it has the mark.
+    // Before, it was a union of no variant.
+    expect(untyped(op)).toEqual([FORM_TYPE]);
+    for (const entry of entriesOf(op)) {
+      if (entry.contentType === FORM_TYPE) expect(entry.type).toEqual(UNKNOWN);
+      else expect(entry.type).not.toEqual(UNKNOWN);
+    }
   });
 
   // Each of these is under a `+json` media type of its own, beside a typed JSON body. So each is

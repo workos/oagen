@@ -889,9 +889,12 @@ describe('#g22: left as it is', () => {
     };
   };
 
-  it('gives a union of no variant `compositionKind` only, where a field is `unknown`', async () => {
+  // This row changed in #g25. The body was `union(; oneOf)`: a union of no variant, with
+  // `compositionKind` only. An empty `oneOf` is no union now, so the body has the reading of the
+  // field.
+  it('gives a `oneOf` with no variant the reading of a field: `unknown` (#g25)', async () => {
     const { field, body } = await sites({ oneOf: [] });
-    expect({ field, body }).toEqual({ field: 'unknown', body: 'union(; oneOf)' });
+    expect({ field, body }).toEqual({ field: 'unknown', body: 'unknown' });
   });
 
   it('keeps a nullable wrapper around one inline object a union of one variant, where a field is the model', async () => {
