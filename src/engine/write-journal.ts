@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -16,9 +17,7 @@ import {
 import * as path from 'node:path';
 
 /**
- * One record of a `WriteJournal`: what `path` held before the first change
- * of it. `renamed` is not a state. It records one rename of the step, from
- * `from` to `path`.
+ * What a path held before the first change of it.
  *
  * - `absent`: nothing was there.
  * - `file`: a file, with its bytes and its permission bits.
@@ -30,14 +29,24 @@ import * as path from 'node:path';
  * - `other`: a path that no write of the step can change: a device, or a
  *   path that the journal could not look at.
  */
-type Kept =
-  | { path: string; was: 'absent' }
-  | { path: string; was: 'file'; content: Buffer; mode: number }
-  | { path: string; was: 'directory'; mode: number }
-  | { path: string; was: 'link'; to: string }
-  | { path: string; was: 'unread' }
-  | { path: string; was: 'other' }
-  | { path: string; was: 'renamed'; from: string };
+type State =
+  | { was: 'absent' }
+  | { was: 'file'; content: Buffer; mode: number }
+  | { was: 'directory'; mode: number }
+  | { was: 'link'; to: string }
+  | { was: 'unread' }
+  | { was: 'other' };
+
+/**
+ * One record of a `WriteJournal`: the state of a path before the step, or
+ * one rename of the step.
+ *
+ * `path` is the path as the disk has it (`pathOnDisk`), and `shown` is the
+ * path as the caller gave it, for a warning. A `renamed` record tells that
+ * the step renamed `from` to `path`, and `id` is the identity of what it
+ * moved.
+ */
+type Kept = { path: string; shown: string } & (State | { was: 'renamed'; from: string; id: string });
 
 /** `lstat` of a path, or `null` when nothing is there. */
 function lstatOrNull(file: string): Stats | null {
@@ -51,22 +60,87 @@ function lstatOrNull(file: string): Stats | null {
   }
 }
 
+/** The identity of what is at a path: two names of one file give the same text. */
+function identityOf(stat: Stats): string {
+  return `${stat.dev}:${stat.ino}`;
+}
+
+/** The text of the symbolic link that is at `file` now, or `undefined` when the path is not a link. */
+function linkAt(file: string): string | undefined {
+  try {
+    return lstatOrNull(file)?.isSymbolicLink() ? readlinkSync(file) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The path of a directory with each symbolic link resolved, in the letter
+ * case that the disk has. For a directory that is not there, the result is
+ * that path of the nearest parent that is there, with the other names as
+ * given.
+ */
+function directoryOnDisk(dir: string): string {
+  try {
+    return realpathSync.native(dir);
+  } catch {
+    const parent = path.dirname(dir);
+    return parent === dir ? dir : path.join(directoryOnDisk(parent), path.basename(dir));
+  }
+}
+
+/**
+ * The name that the directory `dir` has for `name`. A disk that ignores the
+ * case of a letter finds `Pet.ts` when the caller asks for `pet.ts`. The
+ * result is then `Pet.ts`. It is `name` when nothing is there.
+ */
+function nameOnDisk(dir: string, name: string): string {
+  const sameName = (other: string): boolean => other.toLowerCase() === name.toLowerCase();
+  try {
+    const file = path.join(dir, name);
+    if (!lstatSync(file).isSymbolicLink()) {
+      const stored = path.basename(realpathSync.native(file));
+      return sameName(stored) ? stored : name;
+    }
+    // `realpath` follows a link, so read the name of a link from its directory.
+    const entries = readdirSync(dir);
+    return entries.includes(name) ? name : (entries.find(sameName) ?? name);
+  } catch {
+    return name;
+  }
+}
+
+/**
+ * The path of `file` as the disk has it: each symbolic link of the directory
+ * part resolved, and the last part with the name that the disk has for it.
+ * The journal reads this path one time for a record, and it puts the record
+ * back at this path. Thus two spellings of one path are one record, and a
+ * record does not depend on a link that the step can change.
+ */
+function pathOnDisk(file: string): string {
+  const resolved = path.resolve(file);
+  const dir = path.dirname(resolved);
+  if (dir === resolved) return resolved;
+  const onDisk = directoryOnDisk(dir);
+  return path.join(onDisk, nameOnDisk(onDisk, path.basename(resolved)));
+}
+
 /** What `file` holds now. The function does not throw. */
-function stateOf(file: string): Kept {
+function stateOf(file: string): State {
   try {
     const stat = lstatOrNull(file);
-    if (stat === null) return { path: file, was: 'absent' };
+    if (stat === null) return { was: 'absent' };
     const mode = stat.mode & 0o777;
-    if (stat.isSymbolicLink()) return { path: file, was: 'link', to: readlinkSync(file) };
-    if (stat.isDirectory()) return { path: file, was: 'directory', mode };
-    if (!stat.isFile()) return { path: file, was: 'other' };
+    if (stat.isSymbolicLink()) return { was: 'link', to: readlinkSync(file) };
+    if (stat.isDirectory()) return { was: 'directory', mode };
+    if (!stat.isFile()) return { was: 'other' };
     try {
-      return { path: file, was: 'file', content: readFileSync(file), mode };
+      return { was: 'file', content: readFileSync(file), mode };
     } catch {
-      return { path: file, was: 'unread' };
+      return { was: 'unread' };
     }
   } catch {
-    return { path: file, was: 'other' };
+    return { was: 'other' };
   }
 }
 
@@ -82,47 +156,91 @@ function removeEmptyDirectories(dir: string): void {
   rmdirSync(dir);
 }
 
-/** Make `kept.path` hold what the record tells. The function throws when it cannot. */
-function putBack(kept: Kept): void {
+/**
+ * Give the last part of `file` the letter case of the record. On a disk
+ * that ignores the case of a letter, the path can be there with another
+ * case: the step renamed it, or it wrote the path with another spelling.
+ */
+function giveNameOfRecord(file: string): void {
+  const dir = path.dirname(file);
+  const name = path.basename(file);
+  const stored = nameOnDisk(dir, name);
+  if (stored === name) return;
+  // A rename to a name that differs only in the case of a letter can do
+  // nothing on such a disk, so the rename goes through a temporary name.
+  const temp = path.join(dir, `.oagen-case-${process.pid}-${Date.now()}-${name}`);
+  renameSync(path.join(dir, stored), temp);
+  renameSync(temp, file);
+}
+
+/**
+ * Make `kept.path` hold what the record tells. The function throws when it
+ * cannot.
+ *
+ * It returns `'later'` for a path that was not there and holds a directory
+ * now: a directory that the step made. `restore` removes such a directory
+ * after each other path, when the files that the step wrote below it are
+ * gone.
+ */
+function putBack(kept: Kept): 'done' | 'later' {
+  // The journal could not look at the path, so it does not look again.
+  if (kept.was === 'other') return 'done';
+  if (kept.was === 'unread') throw new Error(`the journal does not have the bytes of ${kept.path}`);
   const file = kept.path;
   const now = lstatOrNull(file);
   switch (kept.was) {
     case 'absent':
-      if (now === null) return;
-      // A directory that the step made. The records of the files below it
-      // come after this record, so those files are gone already.
-      if (now.isDirectory()) removeEmptyDirectories(file);
-      else rmSync(file, { force: true });
-      return;
+      if (now === null) return 'done';
+      if (now.isDirectory()) return 'later';
+      rmSync(file, { force: true });
+      return 'done';
     case 'file':
       // The path holds its bytes: no write. A file that a step kept and did
       // not change thus keeps its modification time.
-      if (now?.isFile() && (now.mode & 0o777) === kept.mode && readFileSync(file).equals(kept.content)) return;
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, kept.content, { mode: kept.mode });
-      // `mode` applies only to a file that the write creates. The step can
-      // have written the path already.
-      chmodSync(file, kept.mode);
-      return;
+      if (!(now?.isFile() && (now.mode & 0o777) === kept.mode && readFileSync(file).equals(kept.content))) {
+        // A link is at the path now: a rename of the step put it there. The
+        // write must not go through it. A directory at the path stays, and
+        // the write then throws.
+        if (now !== null && !now.isFile() && !now.isDirectory()) rmSync(file, { force: true });
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, kept.content, { mode: kept.mode });
+        // `mode` applies only to a file that the write creates. The step
+        // can have written the path already.
+        chmodSync(file, kept.mode);
+      }
+      giveNameOfRecord(file);
+      return 'done';
     case 'directory':
-      if (now?.isDirectory()) return;
-      mkdirSync(file, { recursive: true, mode: kept.mode });
-      chmodSync(file, kept.mode);
-      return;
+      // The step removed the directory. A file or a link can be at the path now.
+      if (now !== null && !now.isDirectory()) rmSync(file, { force: true });
+      if (!now?.isDirectory()) mkdirSync(file, { recursive: true, mode: kept.mode });
+      if ((lstatSync(file).mode & 0o777) !== kept.mode) chmodSync(file, kept.mode);
+      giveNameOfRecord(file);
+      return 'done';
     case 'link':
-      if (now?.isSymbolicLink() && readlinkSync(file) === kept.to) return;
-      if (now !== null) rmSync(file, { force: true });
-      mkdirSync(path.dirname(file), { recursive: true });
-      symlinkSync(kept.to, file);
-      return;
+      if (!(now?.isSymbolicLink() && readlinkSync(file) === kept.to)) {
+        // A directory at the path stays, and the removal then throws.
+        if (now !== null) rmSync(file, { force: true });
+        mkdirSync(path.dirname(file), { recursive: true });
+        symlinkSync(kept.to, file);
+      }
+      giveNameOfRecord(file);
+      return 'done';
     case 'renamed':
-      // Rename back when the new name is there and the old name is free.
-      if (now !== null && lstatOrNull(kept.from) === null) renameSync(file, kept.from);
-      return;
-    case 'unread':
-      throw new Error(`the journal does not have the bytes of ${file}`);
-    case 'other':
-      return;
+      // Rename back when the new name holds what the step moved there, and
+      // the old name is free.
+      if (now !== null && identityOf(now) === kept.id && lstatOrNull(kept.from) === null) {
+        try {
+          mkdirSync(path.dirname(kept.from), { recursive: true });
+          renameSync(file, kept.from);
+        } catch (error) {
+          // The records of the two names put a file or a link back from the
+          // bytes and the text that the journal has. Only a directory needs
+          // this rename.
+          if (now.isDirectory()) throw error;
+        }
+      }
+      return 'done';
   }
 }
 
@@ -141,10 +259,20 @@ function putBack(kept: Kept): void {
  *   the step. Thus two writes to one path (two entries of an emitter with
  *   one path, or a write and then the format command) put back the bytes
  *   from before the first of them.
+ * - **A record has the path that the disk has** (`pathOnDisk`). Two
+ *   spellings of one path are thus one record: `a/../b.ts`, a path through
+ *   a link to a directory, or `pet.ts` for `Pet.ts` on a disk that ignores
+ *   the case of a letter. `restore` gives the path that letter case again.
+ * - **A record tells what to put back, and the disk tells what a change
+ *   touches.** The step can move a link or rename a file after the journal
+ *   made a record. Thus the journal reads the disk again before each change
+ *   (`keepForWrite`, `keepMissingDirectories`), and it does not read a
+ *   record for that.
  * - **Put back in reverse order.** `restore` reads the records from the last
- *   to the first. Two names of one file (a symbolic link, or two spellings
- *   on a disk that ignores the case of a letter) thus end with the state of
- *   the first record.
+ *   to the first. Before that, it puts back a directory whose path holds a
+ *   file now, because the records of the paths below it need it. After
+ *   that, it removes the directories that the step made. It renames a path
+ *   back only when the path still holds what the step moved there.
  *
  * The journal reads and writes with the synchronous calls of `fs`. A record
  * is thus complete before the change starts, and the retry of `verify`,
@@ -176,49 +304,71 @@ export class WriteJournal {
   /**
    * Keep `file` before a write of its content. A write through a symbolic
    * link changes the path that the link names, so the journal keeps that
-   * path too.
+   * path too. It reads the link from the disk at the time of the call.
    */
   keepForWrite(file: string): void {
     // A link can name itself through other links: stop at a path that this call read.
     const seen = new Set<string>();
     let current = file;
     for (;;) {
-      const key = path.resolve(current);
-      if (seen.has(key)) return;
-      seen.add(key);
-      const record = this.record(current);
-      if (record.was !== 'link') return;
-      current = path.resolve(path.dirname(key), record.to);
+      const { path: onDisk } = this.record(current);
+      if (seen.has(onDisk)) return;
+      seen.add(onDisk);
+      // Follow the link that is at the path now, not the record of the path.
+      // The record is the state before the step, and the step can have put
+      // a link there after it: the case repair of the writer renames a link
+      // to the path of the run. The text of a link is relative to the
+      // directory that holds the link.
+      const to = linkAt(onDisk);
+      if (to === undefined) return;
+      current = path.resolve(path.dirname(onDisk), to);
     }
   }
 
   /**
-   * Keep the first directory of `dir` that is not there, before a recursive
-   * `mkdir` of `dir`. `restore` removes that directory, and the directories
-   * that the step made below it, when they hold no file.
+   * Keep each directory of `dir` that is not there, before a recursive
+   * `mkdir` of `dir`. `restore` removes each of them when it holds no file.
    */
   keepMissingDirectories(dir: string): void {
-    let missing: string | undefined;
+    const missing: string[] = [];
     try {
       for (let current = path.resolve(dir); lstatOrNull(current) === null; current = path.dirname(current)) {
-        missing = current;
+        missing.push(current);
         if (path.dirname(current) === current) break;
       }
     } catch {
       // The journal cannot look at a parent. `mkdir` stops there too.
       return;
     }
-    if (missing !== undefined) this.keep(missing);
+    // A parent goes first. The step can have removed it before, and the
+    // journal then has a record that tells that it was a directory.
+    for (const directory of missing.reverse()) this.keep(directory);
   }
 
-  /** Record that the step renamed `from` to `to`. The caller keeps the two paths before the rename. */
-  renamed(from: string, to: string): void {
-    this.records.push({ path: to, was: 'renamed', from });
+  /**
+   * Keep the two paths of a rename, before the rename. The result is the
+   * path that the disk has for `from` at that time, for `renamed`.
+   */
+  keepForRename(from: string, to: string): string {
+    const source = this.record(from).path;
+    this.record(to);
+    return source;
+  }
+
+  /**
+   * Record that the step renamed `source` to `to`, after the rename.
+   * `source` is the result of `keepForRename`. `restore` renames back only
+   * when `to` still holds what this rename moved.
+   */
+  renamed(source: string, to: string): void {
+    const moved = lstatOrNull(to);
+    if (moved === null) return;
+    this.records.push({ path: pathOnDisk(to), shown: to, was: 'renamed', from: source, id: identityOf(moved) });
   }
 
   /** Drop the record of `file`: the caller did not change the path. */
   forget(file: string): void {
-    const key = path.resolve(file);
+    const key = pathOnDisk(file);
     const record = this.byPath.get(key);
     if (!record) return;
     this.byPath.delete(key);
@@ -236,11 +386,31 @@ export class WriteJournal {
    */
   restore(what: { stopped: string; paths: string }): string[] {
     const lost = new Set<string>();
+    const madeDirectories: Kept[] = [];
+    // First, each directory whose path holds a file or a link now: the step
+    // removed the directory and wrote there. A record of a path below it
+    // needs the directory, and that record can come after this one.
+    for (const record of this.records) {
+      try {
+        if (record.was === 'directory' && lstatOrNull(record.path)?.isDirectory() === false) putBack(record);
+      } catch {
+        lost.add(record.shown);
+      }
+    }
     for (const record of [...this.records].reverse()) {
       try {
-        putBack(record);
+        if (putBack(record) === 'later') madeDirectories.push(record);
       } catch {
-        lost.add(record.path);
+        lost.add(record.shown);
+      }
+    }
+    // The directories that the step made, the longest path first: a
+    // directory below another one goes first.
+    for (const record of madeDirectories.sort((a, b) => b.path.length - a.path.length)) {
+      try {
+        if (lstatOrNull(record.path)?.isDirectory()) removeEmptyDirectories(record.path);
+      } catch {
+        lost.add(record.shown);
       }
     }
     const total = this.size;
@@ -257,11 +427,11 @@ export class WriteJournal {
 
   /** The record of `file`. The first call for a path reads the disk. */
   private record(file: string): Kept {
-    const key = path.resolve(file);
-    const known = this.byPath.get(key);
+    const onDisk = pathOnDisk(file);
+    const known = this.byPath.get(onDisk);
     if (known) return known;
-    const record = stateOf(file);
-    this.byPath.set(key, record);
+    const record: Kept = { path: onDisk, shown: file, ...stateOf(onDisk) };
+    this.byPath.set(onDisk, record);
     this.records.push(record);
     return record;
   }
@@ -275,6 +445,12 @@ export interface Disk {
   mkdir(dir: string): Promise<void>;
   unlink(file: string): Promise<void>;
   rmdir(dir: string): Promise<void>;
+  /**
+   * Rename a file or a link. The journal has the bytes of a file and the
+   * text of a link, so it can put the two names back in each case. It has
+   * no record for the files of a directory. Thus it puts a directory back
+   * only with a rename, when the old name is free at that time.
+   */
   rename(from: string, to: string): Promise<void>;
 }
 
@@ -305,10 +481,9 @@ export function diskOf(journal?: WriteJournal): Disk {
       await fs.rmdir(dir);
     },
     async rename(from, to) {
-      journal?.keep(from);
-      journal?.keep(to);
+      const source = journal?.keepForRename(from, to);
       await fs.rename(from, to);
-      journal?.renamed(from, to);
+      if (source !== undefined) journal?.renamed(source, to);
     },
   };
 }

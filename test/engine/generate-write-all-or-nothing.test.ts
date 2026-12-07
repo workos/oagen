@@ -262,6 +262,20 @@ const rows: Row[] = [
     second: [{ path: 'models/AuthMFA.ts', content: line('export const mfa = 2;'), overwriteExisting: true }],
     stop: below('sdk'),
   },
+  {
+    // On a disk that ignores the case of a letter, the prune reads the old
+    // name and finds the file of this run.
+    name: 'a file whose name differs in the case of a letter, when the stop comes after the prune of the old name',
+    first: [{ path: 'models/AuthMfa.ts', content: line('export const mfa = 1;'), overwriteExisting: true }, client(1)],
+    second: [{ path: 'models/AuthMFA.ts', content: line('export const mfa = 2;'), overwriteExisting: true }, client(2)],
+    stop: noManifest,
+  },
+  {
+    name: 'a directory whose name differs in the case of a letter, when the stop comes after the prune of the old name',
+    first: [{ path: 'Models/Pet.ts', content: line('export const pet = 1;'), overwriteExisting: true }, client(1)],
+    second: [{ path: 'models/Pet.ts', content: line('export const pet = 2;'), overwriteExisting: true }, client(2)],
+    stop: noManifest,
+  },
 
   // ── Two entries of the run with one path: the writer applies each one in turn ──
   {
@@ -355,6 +369,32 @@ const rows: Row[] = [
       symlinkSync('real/missing.txt', join(sdk, 'link.txt'));
     },
     second: [{ path: 'link.txt', content: 'generated\n', overwriteExisting: true }],
+    stop: below('sdk'),
+  },
+  {
+    // The case repair moves the link to the name of the run. The write then
+    // goes through the link, to a file that has no path of the run.
+    name: 'a symbolic link to a hand-written file, whose name differs from the path of the run in the case of a letter',
+    edit: ({ sdk }) => {
+      mkdirSync(join(sdk, 'real'));
+      mkdirSync(join(sdk, 'models'));
+      writeFileSync(join(sdk, 'real/shared.txt'), 'the file that the link names\n');
+      symlinkSync('../real/shared.txt', join(sdk, 'models/AuthMfa.ts'));
+    },
+    second: [{ path: 'models/AuthMFA.ts', content: line('export const mfa = 2;'), overwriteExisting: true }],
+    stop: below('sdk'),
+  },
+  {
+    // The text of the link is relative to the directory that holds the link,
+    // and the path of the run reaches that directory through another link.
+    name: 'a symbolic link below a directory that is a symbolic link',
+    edit: ({ sdk }) => {
+      mkdirSync(join(sdk, 'real/deep'), { recursive: true });
+      writeFileSync(join(sdk, 'real/shared.txt'), 'the file that the link names\n');
+      symlinkSync('../shared.txt', join(sdk, 'real/deep/link.txt'));
+      symlinkSync('real/deep', join(sdk, 'models'));
+    },
+    second: [{ path: 'models/link.txt', content: 'generated\n', overwriteExisting: true }],
     stop: below('sdk'),
   },
 

@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import * as os from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { diskOf, WriteJournal } from '../../src/engine/write-journal.js';
 
@@ -194,7 +194,7 @@ describe('WriteJournal (follow-up of #818)', () => {
       });
       expect(warn.mock.calls).toEqual([
         [
-          `[oagen] The step stopped, and 1 of the 2 paths of the test could not be written back:\n  ${join(dir, 'made')}`,
+          `[oagen] The step stopped, and 1 of the 3 paths of the test could not be written back:\n  ${join(dir, 'made')}`,
         ],
       ]);
     });
@@ -273,6 +273,42 @@ describe('WriteJournal (follow-up of #818)', () => {
       expect(readTree(dir)).toEqual(before);
     });
 
+    it('puts back the file that a link names after the step renamed the link and wrote through its new name', async () => {
+      // The journal kept the new name before the rename, when nothing was
+      // there. The write must follow the link that is there now.
+      mkdirSync(join(dir, 'real'));
+      writeFileSync(join(dir, 'real', 'shared.txt'), 'old\n');
+      symlinkSync(join('real', 'shared.txt'), join(dir, 'AuthMfa.ts'));
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      await disk.rename(join(dir, 'AuthMfa.ts'), join(dir, '.oagen-case-1-AuthMFA.ts'));
+      await disk.rename(join(dir, '.oagen-case-1-AuthMFA.ts'), join(dir, 'AuthMFA.ts'));
+      await disk.writeFile(join(dir, 'AuthMFA.ts'), 'new\n');
+      expect(readFileSync(join(dir, 'real', 'shared.txt'), 'utf-8')).toBe('new\n');
+
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('follows a link from the directory that holds it, not from the path that the caller gave', async () => {
+      // `via` is a link to `real/deep`. The text of `real/deep/link.txt` is
+      // relative to `real/deep`, so it names `real/shared.txt`.
+      mkdirSync(join(dir, 'real', 'deep'), { recursive: true });
+      writeFileSync(join(dir, 'real', 'shared.txt'), 'old\n');
+      symlinkSync(join('..', 'shared.txt'), join(dir, 'real', 'deep', 'link.txt'));
+      symlinkSync(join('real', 'deep'), join(dir, 'via'));
+      const journal = new WriteJournal();
+      const before = readTree(dir);
+
+      await diskOf(journal).writeFile(join(dir, 'via', 'link.txt'), 'new\n');
+      expect(readFileSync(join(dir, 'real', 'shared.txt'), 'utf-8')).toBe('new\n');
+
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
     it('stops at a link that names itself', async () => {
       symlinkSync('b.txt', join(dir, 'a.txt'));
       symlinkSync('a.txt', join(dir, 'b.txt'));
@@ -304,6 +340,241 @@ describe('WriteJournal (follow-up of #818)', () => {
       // The name on the disk is the old one, on a disk that ignores the case of a letter too.
       expect(readdirSync(join(dir, 'models'))).toEqual(['AuthMfa.ts']);
       expect(readTree(dir)).toEqual(before);
+    });
+  });
+
+  describe('changes that follow one another', () => {
+    it('removes a directory that the step made when a path below it has an earlier record', async () => {
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      // The write stops, because the directory is not there. The journal has a record for the path.
+      await expect(disk.writeFile(join(dir, 'made', 'x.ts'), 'new\n')).rejects.toThrow(/ENOENT/);
+      await disk.mkdir(join(dir, 'made'));
+      await disk.writeFile(join(dir, 'made', 'x.ts'), 'new\n');
+
+      // The record of the file comes before the record of the directory.
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('removes a directory that the step made below a directory that it removed before', async () => {
+      mkdirSync(join(dir, 'old'));
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      await disk.rmdir(join(dir, 'old'));
+      await disk.mkdir(join(dir, 'old', 'below', 'deep'));
+
+      // `old` has a record already, so each directory below it needs its own.
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('makes a directory again when the step removed it and wrote a file at its path', async () => {
+      mkdirSync(join(dir, 'old'));
+      chmodSync(join(dir, 'old'), 0o700);
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      await disk.rmdir(join(dir, 'old'));
+      await disk.writeFile(join(dir, 'old'), 'a file now\n');
+
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('puts a file back where a rename of the step put a link', async () => {
+      mkdirSync(join(dir, 'real'));
+      writeFileSync(join(dir, 'x.ts'), 'old\n');
+      symlinkSync('real', join(dir, 'link'));
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      // The link takes the place of the file. A write to `x.ts` then goes through the link.
+      await disk.rename(join(dir, 'link'), join(dir, 'x.ts'));
+      await disk.writeFile(join(dir, 'link'), 'a file where the link was\n');
+
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('renames back only what the step moved to the name', async () => {
+      writeFileSync(join(dir, 'b.ts'), 'old b\n');
+      writeFileSync(join(dir, 'z.ts'), 'old z\n');
+      symlinkSync('b.ts', join(dir, 'x.ts'));
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      // Two renames to one name: the second puts the link over the file of the first.
+      await disk.rename(join(dir, 'z.ts'), join(dir, 'm.ts'));
+      await disk.rename(join(dir, 'x.ts'), join(dir, 'm.ts'));
+      await disk.writeFile(join(dir, 'x.ts'), 'a file where the link was\n');
+
+      // Before: the link went to the name `z.ts`, and the write-back of `z.ts` went through it to `b.ts`.
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('keeps the path that the disk has for a record, not a path through a link that the step moves', async () => {
+      mkdirSync(join(dir, 'd', 'e'), { recursive: true });
+      symlinkSync(join('d', 'e'), join(dir, 'f'));
+      const journal = new WriteJournal();
+      const before = readTree(dir);
+
+      // `f/l3` is `d/e/l3`. After the rename, `f` is not there, and `f/l3` names nothing.
+      await diskOf(journal).rename(join(dir, 'f'), join(dir, 'f', 'l3'));
+      expect(readlinkSync(join(dir, 'd', 'e', 'l3'))).toBe(join('d', 'e'));
+
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('gives a path the letter case that the disk had for it', async () => {
+      // On a disk that ignores the case of a letter, `pet.ts` names `Pet.ts`.
+      // On a disk that does not, the two calls change nothing.
+      writeFileSync(join(dir, 'Pet.ts'), 'old\n');
+      mkdirSync(join(dir, 'Models'));
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      await disk.unlink(join(dir, 'pet.ts')).catch(() => {});
+      await disk.rmdir(join(dir, 'models')).catch(() => {});
+
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readdirSync(dir).sort()).toEqual(['Models', 'Pet.ts']);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('gives a file its name again after a rename that changes only the case of a letter', async () => {
+      writeFileSync(join(dir, 'Pet.ts'), 'old\n');
+      const journal = new WriteJournal();
+      const disk = diskOf(journal);
+      const before = readTree(dir);
+
+      await disk.rename(join(dir, 'Pet.ts'), join(dir, 'PET.ts'));
+      await disk.writeFile(join(dir, 'PET.ts'), 'new\n');
+      expect(readdirSync(dir)).toEqual(['PET.ts']);
+
+      expect(journal.restore(WHAT)).toEqual([]);
+      expect(readdirSync(dir)).toEqual(['Pet.ts']);
+      expect(readTree(dir)).toEqual(before);
+    });
+
+    it('puts each path back after a random list of changes (300 lists)', async () => {
+      // The oracle of the journal: for a tree of files, directories and
+      // links, and a list of changes through `diskOf`, `restore` gives the
+      // tree from before the list. A change can stop with an error, as a
+      // write of the engine does. The lists come from a generator with a
+      // fixed start, so each run of this test makes the same lists.
+      let state = 20261206;
+      const random = (): number => {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return state / 0x100000000;
+      };
+      const pick = <T>(list: T[]): T => list[Math.floor(random() * list.length)];
+      // Some names differ only in the case of a letter, and some paths go through a link.
+      const names = [
+        'a.ts',
+        'A.ts',
+        'b.ts',
+        'd/x.ts',
+        'd/X.ts',
+        'd/e/z.ts',
+        'f/y.ts',
+        'l1',
+        'l2',
+        'f/l3',
+        'dl/x.ts',
+        'new/n.ts',
+        'new/deep/m.ts',
+      ];
+      const directories = ['d', 'd/e', 'f', 'dl'];
+      const linkTexts = ['a.ts', 'b.ts', 'd/x.ts', 'missing.ts', 'd', 'd/e', 'l1', '../a.ts', '../d/x.ts', 'e/z.ts'];
+      const lstatOrNull = (file: string) => {
+        try {
+          return lstatSync(file);
+        } catch {
+          return null;
+        }
+      };
+
+      for (let list = 0; list < 300; list++) {
+        const root = join(dir, `tree-${list}`);
+        mkdirSync(root);
+        const add = (name: string, make: (full: string) => void): void => {
+          const full = join(root, name);
+          try {
+            mkdirSync(dirname(full), { recursive: true });
+            if (!lstatOrNull(full)) make(full);
+          } catch {
+            // The path is below a file or a link: leave it.
+          }
+        };
+        for (const name of directories) {
+          const kind = random();
+          if (kind < 0.4) add(name, (full) => mkdirSync(full));
+          else if (kind < 0.6) add(name, (full) => symlinkSync(pick(linkTexts), full));
+        }
+        for (const name of names) {
+          const kind = random();
+          if (kind < 0.45) {
+            add(name, (full) => {
+              writeFileSync(full, `old ${name} ${list}\n`);
+              chmodSync(full, pick([0o644, 0o755, 0o600]));
+            });
+          } else if (kind < 0.6) add(name, (full) => symlinkSync(pick(linkTexts), full));
+        }
+        const before = readTree(root);
+        // The engine makes no directory where a file or a link was.
+        const heldNoDirectory = (file: string): boolean => {
+          for (let current = file; current !== root; current = dirname(current)) {
+            const path = relative(root, current).toLowerCase();
+            if (Object.keys(before).some((key) => key.toLowerCase() === path)) return true;
+          }
+          return false;
+        };
+
+        const journal = new WriteJournal();
+        const disk = diskOf(journal);
+        const changes: string[] = [];
+        const attempt = async (text: string, change: () => Promise<void>): Promise<void> => {
+          changes.push(text);
+          await change().catch(() => {});
+        };
+        const steps = 1 + Math.floor(random() * 10);
+        for (let step = 0; step < steps; step++) {
+          const p = join(root, pick([...names, ...directories]));
+          const q = join(root, pick(names));
+          const kind = random();
+          if (kind < 0.4) await attempt(`write ${relative(root, p)}`, () => disk.writeFile(p, `new ${step}\n`));
+          else if (kind < 0.55) {
+            if (!heldNoDirectory(dirname(p)))
+              await attempt(`mkdir ${relative(root, dirname(p))}`, () => disk.mkdir(dirname(p)));
+          } else if (kind < 0.7) await attempt(`unlink ${relative(root, p)}`, () => disk.unlink(p));
+          else if (kind < 0.8) await attempt(`rmdir ${relative(root, p)}`, () => disk.rmdir(p));
+          else if (p !== q && lstatOrNull(p) && !lstatOrNull(p)?.isDirectory()) {
+            // A rename of a file or a link: direct, or through a temporary name as the case repair of the writer.
+            if (random() < 0.5)
+              await attempt(`rename ${relative(root, p)} to ${relative(root, q)}`, () => disk.rename(p, q));
+            else {
+              const temp = join(dirname(q), `.oagen-case-${step}-temp`);
+              await attempt(`rename ${relative(root, p)} to a temporary name`, () => disk.rename(p, temp));
+              await attempt(`rename the temporary name to ${relative(root, q)}`, () => disk.rename(temp, q));
+            }
+          }
+        }
+
+        const lost = journal.restore(WHAT);
+        expect({ list, changes, lost, tree: readTree(root) }).toEqual({ list, changes, lost: [], tree: before });
+      }
+      expect(warn).not.toHaveBeenCalled();
     });
   });
 

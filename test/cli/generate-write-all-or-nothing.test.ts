@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -318,7 +319,9 @@ describe('generate and verify: the write step is all or nothing (follow-up of #8
         expect(readTree(sdk)).toEqual(before);
         // `generate` wrote `package.json` back, and the retry wrote back the
         // files that it deleted. No path has two write-backs.
-        const paths = writtenBack.files.filter((file) => file.startsWith(sdk)).map((file) => relative(sdk, file));
+        // The journal writes to the path that the disk has for a file, with each link resolved.
+        const onDisk = realpathSync(sdk);
+        const paths = writtenBack.files.filter((file) => file.startsWith(onDisk)).map((file) => relative(onDisk, file));
         expect(paths.sort()).toEqual([...deleted, 'package.json'].sort());
         expect(warnings).toEqual([]);
       });
