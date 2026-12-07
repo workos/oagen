@@ -74,6 +74,9 @@ export interface OagenConfig {
    * and among wildcards the longest prefix wins. All operations in the source
    * service are mounted on the target. Per-operation mountOn in operationHints
    * takes priority.
+   *
+   * A key that matches no service has no effect. For the name of a service,
+   * see `modelHints`.
    */
   mountRules?: Record<string, string>;
   /**
@@ -103,6 +106,12 @@ export interface OagenConfig {
    * Both names must exist in the parsed spec; unknown names throw at generation
    * time so typos fail loud. Note that keys are post-cleanSchemaName /
    * post-schemaNameTransform model names (e.g. `User`, not `UserlandUser`).
+   *
+   * The parser names a service from the first tag of its operations or from
+   * their path. One tag can give more than one service: the parser splits a
+   * tag by the first path segment of its operations. `oagen resolve` prints
+   * the service of each operation. See "Service & Operation" in
+   * `docs/architecture/ir-types.md`.
    *
    * With `--public-client`, a key can also name a copy that the run makes:
    * `<Name>PublicClient` or `<Name>PublicClientAllVariants`. The hint places

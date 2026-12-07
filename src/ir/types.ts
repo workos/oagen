@@ -688,6 +688,10 @@ export interface Operation {
    * `-`), or from the path when none has one, as for an untagged operation;
    * the list is kept so an emitter can group or document the method by every
    * tag.
+   *
+   * The service does not always have the name of that entry. The parser
+   * splits a tag by the first path segment of its operations, so one tag can
+   * give more than one service (`splitTaggedServices`).
    */
   tags?: string[];
   /**
@@ -2604,7 +2608,7 @@ export function validateModelHints(models: Model[], services: Service[], hints: 
     }
     if (!serviceNames.has(serviceName)) {
       const err = new Error(
-        `modelHints: unknown service "${serviceName}" for model "${modelName}". Hint values must match an IR service name (PascalCase, derived from the operation's first tag).`,
+        `modelHints: unknown service "${serviceName}" for model "${modelName}". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. \`oagen resolve\` prints the service of each operation.`,
       );
       err.name = 'ConfigError';
       throw err;

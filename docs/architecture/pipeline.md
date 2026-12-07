@@ -104,6 +104,8 @@ Every generator method receives:
 - `spec` — the IR of the run, with the models and the enums that the run writes and no other (for cross-references)
 - `outputDir` — target directory
 
+The engine sets more fields of the context from the options of the run and from the config. The [Emitter Contract](emitter-contract.md#emittercontext) shows each field.
+
 ## Stage 3: Write (`src/engine/writer.ts`)
 
 - Writes `GeneratedFile[]` to disk under the output directory

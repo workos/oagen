@@ -21,6 +21,17 @@ interface Emitter {
   generateTests(spec: ApiSpec, ctx: EmitterContext): GeneratedFile[];
   buildOperationsMap?(spec: ApiSpec, ctx: EmitterContext): OperationsMap;
   fileHeader(): string;
+  formatCommand?(targetDir: string): FormatCommand | null;
+}
+```
+
+`formatCommand` is optional. The engine calls it after it writes the files of a run: one time with the `--output` directory, and one time with the `--target` directory when the run has one. The engine then runs the returned command on each file that the run wrote or merged in that directory, with the absolute paths of the files after `args`. In `--target`, it also runs the command on each generated file that did not change. When a directory has no such file, the engine does not call the method for it. Return `null` for no format step. A dry run has no format step.
+
+```typescript
+interface FormatCommand {
+  cmd: string; // The executable to run ("npx", "gofmt", "bundle")
+  args: string[]; // The arguments before the file list
+  batchSize?: number; // Max files for each call (default: 100)
 }
 ```
 
@@ -33,6 +44,7 @@ interface GeneratedFile {
   skipIfExists?: boolean; // Don't overwrite if file already exists on disk (defaults to false)
   headerPlacement?: "prepend" | "skip"; // How to handle the file header (default: 'prepend')
   integrateTarget?: boolean; // When false, exclude from --target integration (default: true)
+  overwriteExisting?: boolean; // When true, overwrite an existing file instead of merging (default: false)
 }
 ```
 
@@ -48,6 +60,16 @@ interface EmitterContext {
   outputDir?: string; // Output directory path
   apiSurface?: ApiSurface; // Baseline API surface (when --api-surface is provided)
   overlayLookup?: OverlayLookup; // Name preservation overlay (when --api-surface is provided)
+  resolvedOperations?: ResolvedOperation[]; // Method name and mount target of each operation
+  modelHints?: Record<string, string>; // `modelHints` of the config: IR model name → IR service name
+  emitterOptions?: Record<string, unknown>; // `emitterOptions` of the config for the language of this emitter
+  publicClient?: boolean; // `true` in a --public-client run
+  targetDir?: string; // The --target directory, as given (when --target is provided)
+  scopedServices?: Set<string>; // The selection of a --services run: service names after `mountRules`
+  presentServiceKeys?: Set<string>; // --services run: keys of the services that the previous manifest lists
+  scopedModelNames?: Set<string>; // --services run: the models that the selected services reach
+  scopedEnumNames?: Set<string>; // --services run: the enums that the selected services reach
+  priorTargetManifestPaths?: Set<string>; // Paths of the files that the previous run wrote
 }
 ```
 
@@ -90,6 +112,26 @@ When a user passes `--api-surface` to `oagen generate`, the engine builds an `Ov
 | `fileBySymbol`      | `Map<string, string>`        | IR symbol name → relative file path in the live SDK                     |
 
 The `httpKeyByMethod` reverse map is only populated when an `operations` map is present in `.oagen-manifest.json`. Without it, method-level violations cannot be auto-patched in the self-correcting loop. Emitters that support compat verification should implement `buildOperationsMap`.
+
+## Optional Context Fields
+
+`namespace`, `namespacePascal` and `spec` are always there. Each other field of `EmitterContext` is optional. The engine sets it from the options of the run and from the config. A caller that builds a context itself, such as a test, can omit each of them. The table shows when the engine sets a field.
+
+| Field                      | Set                                                          | Value                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `outputDir`                | In each run                                                  | The value of `--output`, as given.                                                                                                                                                                                                                                                                                                                                                                  |
+| `apiSurface`               | With `--api-surface`, unless the run has `--no-compat-check` | The API surface of the existing SDK, from the file of `--api-surface`.                                                                                                                                                                                                                                                                                                                              |
+| `overlayLookup`            | With `--api-surface`, unless the run has `--no-compat-check` | The names that the existing SDK has. See [Overlay Integration](#overlay-integration).                                                                                                                                                                                                                                                                                                               |
+| `resolvedOperations`       | In each run                                                  | One entry for each operation of `spec`: the operation, its service, the method name in snake_case (`methodName`), the mount target (`mountOn`), the wrappers of a `split` hint, and the `defaults`, `inferFromClient` and `urlBuilder` values of its hint. Take each method name from this list, so that each SDK has the same names. See [Operation Resolution](ir-types.md#operation-resolution). |
+| `modelHints`               | When the config has `modelHints`                             | The `modelHints` of the config. Give them to `assignModelsToServices`, so that each model with a hint goes to its service.                                                                                                                                                                                                                                                                          |
+| `emitterOptions`           | When the config has `emitterOptions` for the language        | The options of the language of this emitter, and no other.                                                                                                                                                                                                                                                                                                                                          |
+| `publicClient`             | In a `--public-client` run                                   | `true`. In each other run, the field is `false` or absent. The emitter gets the public-client surface and needs no filter of its own. With this field, an emitter can change what it says about credentials, such as a test that asserts an API key. See [Public-Client Generation](../advanced/public-client.md).                                                                                  |
+| `targetDir`                | With `--target`                                              | The value of `--target`, as given.                                                                                                                                                                                                                                                                                                                                                                  |
+| `scopedServices`           | In a `--services` run                                        | The selected services, by their names after `mountRules`. Write the resource file and the test file of a service only when this set holds its mount target. Write the shared files, such as the client and the index files, for each service that the method gets.                                                                                                                                  |
+| `presentServiceKeys`       | In a `--services` run                                        | The services that the manifest of the previous run lists, as keys in lower case with no separator (`multifactorauth`). The engine reads this set to find the services that the SDK has already.                                                                                                                                                                                                     |
+| `scopedModelNames`         | In a `--services` run                                        | The names of the models that the selected services reach. Write the file of a model only when this set holds its name. Keep each model that `generateModels` gets in the index files.                                                                                                                                                                                                               |
+| `scopedEnumNames`          | In a `--services` run                                        | The names of the enums that the selected services reach. Write the file of an enum only when this set holds its name. Keep each enum that `generateEnums` gets in the index files.                                                                                                                                                                                                                  |
+| `priorTargetManifestPaths` | When the previous run left a manifest                        | The paths of the files that the previous run wrote, relative to its directory. They come from the `.oagen-manifest.json` of `--target`, or from that of `--output` when `--target` has none. The emitter can overwrite a file of this set. A file that is not in the set can be the work of a person. A `--no-prune` run without `--services` does not read the manifest.                           |
 
 ## Rules
 
@@ -153,8 +195,11 @@ interface OperationPlan {
   pathParamsInOptions: boolean;
   isPaginated: boolean;
   responseModelName: string | null; // null = void/primitive
+  paginatedItemModelName: string | null; // The model of one item of a paginated list, else null
   isModelResponse: boolean;
+  isArrayResponse: boolean; // The response is an unpaginated array of models
   hasQueryParams: boolean;
+  isAsync: boolean; // `op.async`, or `true` when the operation has no such value
 }
 
 function planOperation(op: Operation): OperationPlan;
