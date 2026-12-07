@@ -166,8 +166,9 @@ export interface SdkBehavior {
 // ── Defaults ───────────────────────────────────────────────────────
 
 /**
- * Canonical SDK behavior defaults. Per-language or per-project overrides can
- * be applied via `mergeSdkBehavior()` in each SDK's `oagen.config.ts`.
+ * Canonical SDK behavior defaults. The `sdkBehavior` key of `oagen.config.ts`
+ * gives the overrides of a project. The parser merges them over these
+ * defaults with `mergeSdkBehavior()` (`ParseOptions.sdkBehavior`).
  *
  * - Retry: exponential backoff with jitter, retries on 429/5xx
  * - Errors: standard HTTP status → exception kind mapping
@@ -309,4 +310,94 @@ function deepMerge(target: Record<string, unknown>, source: Record<string, unkno
     }
   }
   return result;
+}
+
+// ── Check ──────────────────────────────────────────────────────────
+
+/**
+ * The optional keys of the policies, each with a value of its type.
+ * `defaultSdkBehavior()` does not set them, so the check reads their types
+ * here. When a policy gets a new optional key, add it: a test gives the check
+ * a value with each key of `SdkBehavior`, and fails without the new key.
+ */
+const OPTIONAL_KEYS: DeepPartial<SdkBehavior> = {
+  errors: { errorDocUrlTemplate: '' },
+  timeout: { timeoutEnvVar: '' },
+};
+
+/**
+ * The maps of the policies that take each key, by their path. An entry of
+ * such a map has the type of the entries of the default.
+ */
+const OPEN_MAPS: readonly string[] = ['sdkBehavior.errors.statusCodeMap'];
+
+/**
+ * The faults of a value that a caller gives as overrides of the defaults:
+ * `ParseOptions.sdkBehavior`, the `sdkBehavior` key of `oagen.config.ts`.
+ * The result has one line for each fault. It is empty for a value without a
+ * fault.
+ *
+ * No compiler checks a config that the CLI loads. Without this check, an
+ * override can have no effect, or a wrong effect, and no message says so:
+ *
+ * - A key that no policy has: `retry: { maxRetry: 5 }` for `maxRetries`. The
+ *   merge keeps the key, and no emitter reads it.
+ * - A value that does not have the type of the key: `timeout: 30` replaces
+ *   the policy `timeout: { defaultTimeoutSeconds: 60 }`, and an emitter then
+ *   reads `undefined` for the timeout.
+ *
+ * The check compares the value with `defaultSdkBehavior()` and the optional
+ * keys. Where they have an object, the override must be an object with keys
+ * of that object only. Where they have an array, the override must be an
+ * array. Where they have a string, a number or a boolean, the override must
+ * have that type. `errors.statusCodeMap` takes each status code, with a
+ * string. `undefined` is "no override", as it is for `mergeSdkBehavior()`.
+ *
+ * The check does not read the entries of an array, and it does not read the
+ * value of a string or of a number (`maxRetries: -1`).
+ */
+export function sdkBehaviorOverrideFaults(overrides: unknown): string[] {
+  const faults: string[] = [];
+  collectFaults(mergeSdkBehavior(OPTIONAL_KEYS), overrides, 'sdkBehavior', faults);
+  return faults;
+}
+
+/**
+ * Adds to `faults` each fault of `value` at `path` and below it. `expected`
+ * is a value of the type that `value` must have, with each key that an object
+ * can have.
+ */
+function collectFaults(expected: unknown, value: unknown, path: string, faults: string[]): void {
+  // `undefined` is "no override". An `expected` of `null` or `undefined` does not give a type.
+  if (value === undefined || expected === null || expected === undefined) return;
+  const wanted = typeNameOf(expected);
+  const given = typeNameOf(value);
+  if (wanted !== given) {
+    faults.push(`${path} must be ${withArticle(wanted)}, not ${withArticle(given)}`);
+    return;
+  }
+  if (wanted !== 'object') return;
+  const known = expected as Record<string, unknown>;
+  const open = OPEN_MAPS.includes(path);
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (Object.hasOwn(known, key)) {
+      collectFaults(known[key], entry, `${path}.${key}`, faults);
+    } else if (open) {
+      collectFaults(Object.values(known)[0], entry, `${path}.${key}`, faults);
+    } else {
+      faults.push(`${path}.${key} is not a key of ${path} (${Object.keys(known).join(', ')})`);
+    }
+  }
+}
+
+/** The type of a value as the faults name it: `typeof`, with `null` and `array` apart from `object`. */
+function typeNameOf(value: unknown): string {
+  if (value === null) return 'null';
+  return Array.isArray(value) ? 'array' : typeof value;
+}
+
+/** `an object`, `a number`; `null` has no article. */
+function withArticle(typeName: string): string {
+  if (typeName === 'null') return typeName;
+  return `${'aeiou'.includes(typeName[0]) ? 'an' : 'a'} ${typeName}`;
 }

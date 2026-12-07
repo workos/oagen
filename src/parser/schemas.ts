@@ -10,6 +10,7 @@ import type {
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
+import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { SCHEMA_CONSUMED_EXTENSIONS, extensionsOf, schemaExtensionsEntry } from './extensions.js';
@@ -2082,6 +2083,47 @@ export function allOfReadAsMember(schema: SchemaObject): SchemaObject | undefine
 }
 
 /**
+ * Whether a keyword that the type builder reads before `properties` types
+ * `schema`: a `const`, an `enum`, or `items` with `type: 'array'` or no
+ * `type` (`classifyInlineSchema`: `'const'`, `'enum'`, `'array'`). Such a
+ * schema is the literal, the enum or the array, and its `properties` give
+ * it no field. `{ properties: { note }, enum: ['x', 'y'] }` is the enum of
+ * `x` and `y`, and `{ properties: { note }, items }` is an array. The test
+ * looks through each wrapper that the type builder removes first, as
+ * `arraySchemaOf` and `mapSchemaOf` do: a nullable wrapper of each spelling
+ * (`unwrapNullableSchema`), and an `allOf` that the type builder reads as
+ * one member (`allOfReadAsMember`). A composition that types the schema
+ * comes before the three keywords. So `{ properties, enum, oneOf: [...] }`
+ * is the union, and the result is `false`.
+ *
+ * An `enum` that is not a list (`enum: 'x'`) is a mistake of the document.
+ * The type builder cannot read it, and stops the parse. So such a keyword
+ * types nothing here, and a body that writes it keeps the reading of its
+ * `properties`, as before.
+ *
+ * This is the one test for each reader that reads a schema by its
+ * `properties` and does not ask the type builder. Those readers are the
+ * object of a request body and of the branch of its nullable wrapper
+ * (`typeRequestBodySchema`), the names that a request body owns
+ * (`collectBodyPropertyNames`), the object of a response body
+ * (`directResourceReading`), a list envelope (`detectListEnvelope`), a
+ * single-resource wrapper (`isSingleResourceWrapper`), and the branch of
+ * the nullable wrapper of a component field (`extractNestedSchema`).
+ * Before, each of them read `properties` first. Then such a schema was an
+ * object as `requestBody` and as the primary response body. It was the
+ * enum, the literal or the array at each other site: a field, a
+ * parameter, a header, a webhook payload, a component, a response body of
+ * another media type.
+ */
+export function typedBeforeProperties(schema: SchemaObject): boolean {
+  const bare = unwrapNullableSchema(schema);
+  const kind = classifyInlineSchema(bare);
+  if (kind === 'const' || kind === 'array' || (kind === 'enum' && Array.isArray(bare.enum))) return true;
+  const member = allOfReadAsMember(bare);
+  return member !== undefined && typedBeforeProperties(member);
+}
+
+/**
  * `schema` with every wrapper the type builder collapses stripped — a
  * nullable wrapper of any spelling (`unwrapNullableSchema`) and a
  * single-member `allOf` read as its member (`unwrappedAllOfMember`) — and
@@ -2137,7 +2179,8 @@ export function unwrapCollapsedWrappers(schema: SchemaObject): SchemaObject {
  * is the component's to answer for and not followed here: the reference
  * carries the component's own wrapper (`componentTypeRef`).
  * The one test for the places the response path builds a TypeRef itself —
- * an array, a merged model (`nullableIf`) — which find the array through
+ * an array, a merged model (`nullableIf`), each reading of an inline body
+ * (`withBodyNull`) — which find the array through
  * the same wrappers (`arraySchemaOf`), and for a component whose model
  * carries no wrapper of its own (`isNullableModelComponentEntry`). Whether
  * the conjunction of two declarations of one property admits `null` is
@@ -3482,6 +3525,10 @@ export function extractSchemas(
     } else if (activePrimitiveComponentKeys.has(name)) {
       // No model of its own either: a `$ref` to it is the primitive,
       // literal, union of primitives or `unknown` it declares (#512, #569).
+      // No site types the component under a name, so a component that an
+      // empty `oneOf`, `anyOf` or `allOf` leaves without a type is
+      // reported here, one time, by its key.
+      warnOnEmptyComposition(schema, name);
     } else if (activeEnumAliasKeys.has(name)) {
       // Nor an alias of an enum component (#560): a `$ref` to it is the
       // enum it names, which keeps its own `Enum`.
@@ -3568,6 +3615,48 @@ export function extractSchemas(
   // after all extraction is complete.
   activeNamedUnionMemo = null;
   return { models, enums };
+}
+
+/**
+ * Report a component that is `unknown` because it writes an empty `oneOf`,
+ * `anyOf` or `allOf`: `Nothing: { oneOf: [] }`. A site with that schema
+ * gets the same warning from the type builder, with the name of the site.
+ * A `$ref` to a component that declares no type is typed with no name
+ * (`componentTypeRef`), so no site reports it. The component is the
+ * place, and `extractSchemas` reports it one time, in the pass that is no
+ * rehearsal. A component that declares no type and has no empty list
+ * (`Anything: { description }`, `Metadata: { allOf: [{ description }] }`)
+ * says so on purpose and gets no warning, as before.
+ *
+ * The type builder decides if the schema is reported: the function types
+ * the schema under the key and leaves no trace (`typedLeavingNoTrace`).
+ * So the component gets the warning exactly when the same schema at a site
+ * gets it, through each wrapper that the builder reads through: `Nothing:
+ * { oneOf: [{ oneOf: [] }, { type: 'null' }] }` is `nullable<unknown>`,
+ * and it is reported as `{ oneOf: [] }` is (Greptile, #852 review: the
+ * test read the schema as written, so a nullable wrapper around the empty
+ * list had no warning). An alias has no empty list of its own, so only
+ * the component that it names is reported.
+ */
+function warnOnEmptyComposition(schema: SchemaObject, key: string): void {
+  if (!isSchemaObject(schema) || !writesEmptyComposition(schema)) return;
+  if (!typedLeavingNoTrace(schema, key).reported) return;
+  console.warn(`[oagen] Warning: Unknown schema shape treated as unknown (context: ${key})`);
+}
+
+/**
+ * Whether a schema writes an empty `oneOf`, `anyOf` or `allOf`
+ * (`isEmptyComposition`), by itself or in a member of one of the three
+ * lists, at each depth: `{ allOf: [{ oneOf: [] }] }` is `unknown` because
+ * of the list of its member.
+ */
+function writesEmptyComposition(schema: SchemaObject, seen: Set<SchemaObject> = new Set()): boolean {
+  if (!isSchemaObject(schema) || seen.has(schema)) return false;
+  seen.add(schema);
+  return [schema.oneOf, schema.anyOf, schema.allOf].some(
+    (list) =>
+      isEmptyComposition(list) || (Array.isArray(list) && list.some((member) => writesEmptyComposition(member, seen))),
+  );
 }
 
 /**
@@ -3834,7 +3923,10 @@ function unionBaseName(
   parentModelName: string,
   reserved: ReadonlySet<string>,
 ): string | null {
-  if (!fieldSchema.oneOf) return refName;
+  // An empty `oneOf` is no union: the field is read from its other keywords
+  // (`isEmptyComposition`). Before, the object of such a field went to the
+  // field extractor, and its model had another place in the list.
+  if (!fieldSchema.oneOf || isEmptyComposition(fieldSchema.oneOf)) return refName;
   const fromField = qualifyInlineModelName(toPascalCase(fieldName), parentModelName);
   const names = [...nameInlineVariants(fieldSchema, fromField, reserved).values()];
   return names.includes(refName) ? fromField : null;
@@ -3969,6 +4061,14 @@ function extractNestedSchema(
     // union, nullable or not, is not collapsed: every variant is built as
     // written.
     const branch = collapsedNullableBranch(schema);
+    // A branch that a `const`, an `enum` or `items` types is no inline
+    // object (`typedBeforeProperties`): the type of the field is the
+    // literal, the enum or the array. The field extractor builds the models
+    // of that type, as for the same wrapper without `properties`. Before,
+    // this function built a model of the `properties` under the name of the
+    // items of `oneOf: [{ properties, items }, { type: 'null' }]`. Then the
+    // items had a numbered name, and the parser gave a warning.
+    if (branch !== undefined && typedBeforeProperties(branch)) return models;
 
     for (const variant of schema.oneOf) {
       const variantName = variantNames.get(variant);
@@ -4887,6 +4987,30 @@ export function unionTypesSchema(variants: readonly SchemaObject[]): boolean {
   return variants.some((variant) =>
     TYPING_KEYWORDS.some((key) => (variant as Record<string, unknown>)[key] !== undefined),
   );
+}
+
+/**
+ * Whether a composition keyword has an empty list: `oneOf: []`, `anyOf: []`
+ * or `allOf: []`. JSON Schema requires one schema or more in each list, so
+ * an empty list is a mistake of the document. It says nothing about an
+ * instance, and it types nothing (`unionTypesSchema` and
+ * `allOfTypesSchema` are `false` for it). So each reader reads the schema
+ * from its other keywords. A schema that no other keyword types is
+ * `unknown` at each site, inline and as a component, and the parser
+ * reports the place.
+ *
+ * This is the one test for the readers that do not ask the type builder
+ * if a composition types the schema. A request body does not build a
+ * union from an empty `oneOf` (`typeRequestBodySchema`). A component with
+ * an empty `oneOf` or `anyOf` is no named union (`isNamedUnionSchema`),
+ * and such a list declares no type (`declaresNoType`). An empty list is no
+ * axis of a composed schema (`unionAxesOf`), and it does not make a field
+ * a union (`unionBaseName`). Before, the body was a union of no variant,
+ * and the component was a model with no variant. The result is `false`
+ * when the schema does not write the keyword.
+ */
+export function isEmptyComposition(list: readonly SchemaObject[] | undefined): boolean {
+  return Array.isArray(list) && list.length === 0;
 }
 
 /**
@@ -6626,7 +6750,7 @@ function mapVariantToDiscriminatorEntry(
  * same wherever it is written and the differ can tell a key a new variant
  * brings from one that names no variant (#458 review).
  */
-export function inlineMappingTargets(mapping: Record<string, string> | undefined): Record<string, string> {
+function inlineMappingTargets(mapping: Record<string, string> | undefined): Record<string, string> {
   return Object.fromEntries(Object.entries(mapping ?? {}).map(([k, v]) => [k, inlineMappingTarget(v)]));
 }
 
@@ -6901,30 +7025,8 @@ function extractModel(name: string, schema: SchemaObject, schemas?: Record<strin
     ),
   );
 
-  // When additionalProperties is an object schema alongside properties,
-  // surface it as a catch-all map field so emitters can generate Map<string, T>.
-  // `additionalProperties: false` allows none and gives no such field, and
-  // `true` and `{}` say nothing of the values and give none either. A `$ref`
-  // there is read as the schema it names (`namedSchema`), which decides as
-  // the same schema written in its place does: none for a `$ref` to `false`
-  // (#746), to `true` or to `{}` (#767: the `$ref` is an object with a key,
-  // so each gave `additionalProperties: map<unknown>`), and for a `$ref` to
-  // any schema with a keyword the field, its values typed by the reference.
-  // A keyword beside the `$ref` makes it such a schema where the document
-  // reads it, in OAS 3.1 (`namedSchema`): the field stays.
-  const named = namedSchema(schema.additionalProperties, schemas);
-  if (named && typeof named === 'object' && schema.properties) {
-    const apKeys = Object.keys(named);
-    if (apKeys.length > 0) {
-      const valueType = schemaToTypeRef(schema.additionalProperties as SchemaObject, 'additionalProperties', name);
-      fields.push({
-        name: 'additionalProperties',
-        type: { kind: 'map', valueType },
-        required: false,
-        description: 'Additional properties not captured by named fields',
-      });
-    }
-  }
+  const catchAll = catchAllFieldOf(schema, name, schemas);
+  if (catchAll) fields.push(catchAll);
 
   // A named union keeps its variants and discriminator beside the merged
   // fields, the way the same schema written inline keeps them on its union
@@ -7053,6 +7155,14 @@ interface NamedUnionPlan {
  * another type (`type: ['object', 'string']`) is a union of one: the
  * model has nothing else to say about it, and the other type would be
  * lost.
+ *
+ * A union with no variant is no named union (`isEmptyComposition`):
+ * `Nothing: { oneOf: [] }`, `Nothing: { anyOf: [] }`. The test reads the
+ * keyword that each reader reads the union by: the `oneOf`, or the `anyOf`
+ * when the component writes no `oneOf`. The component is then read from
+ * its other keywords, as the same schema is inline. With no other typing
+ * keyword it declares no type (`declaresNoType`), and a `$ref` to it is
+ * `unknown`. Before, such a component was a model with no variant.
  */
 function isNamedUnionSchema(schema: SchemaObject): boolean {
   // A composed component is never a named union: one whose `allOf` types it
@@ -7061,6 +7171,8 @@ function isNamedUnionSchema(schema: SchemaObject): boolean {
   // union unread as anything beside a `$ref` is (#618 review): never a named
   // union minting variants of its own.
   if (composesComponentModel(schema) || (!schema.oneOf && !schema.anyOf)) return false;
+  // Nor a union with no variant, which types nothing.
+  if (isEmptyComposition(schema.oneOf ?? schema.anyOf)) return false;
   if (Object.keys(schema.properties ?? {}).length > 0) return false;
   // A `oneOf`/`anyOf` of string consts, or a nullable wrapper around one
   // enum declaration, is an enum (`isEnumComponentSchema`), not a union —
@@ -7800,11 +7912,27 @@ function isPrimitiveComponentSchema(schema: SchemaObject): boolean {
  * that declares a type is not read here: one typing member is the schema
  * (`readInlineAllOf`), and several are a shape no site reads as unknown
  * on purpose.
+ *
+ * A `oneOf` or `anyOf` with no variant declares no type either
+ * (`isEmptyComposition`): `{ oneOf: [] }`, `{ anyOf: [] }`, and the two
+ * beside an `allOf` of which each member declares none (`{ oneOf: [],
+ * allOf: [] }`). So an empty `oneOf`, `anyOf` or `allOf` gives one
+ * reading. Before, only the `allOf` was read here, and a component with
+ * such a union was a model.
+ *
+ * The type builder reads a union by its `oneOf` first
+ * (`classifyInlineSchema`). So an empty `oneOf` beside an `anyOf` with
+ * variants types nothing, and the `anyOf` is not read: `{ oneOf: [],
+ * anyOf: [{ $ref: Pet }] }` is `unknown` inline. This test reads the
+ * component in the same way.
  */
 function declaresNoType(schema: SchemaObject): boolean {
-  if (!declaresType(schema)) return true;
-  if (schema.allOf === undefined || declaresType({ ...schema, allOf: undefined })) return false;
-  return schema.allOf.every((member) => !declaresType(member));
+  const own = isEmptyComposition(schema.oneOf ?? schema.anyOf)
+    ? { ...schema, oneOf: undefined, anyOf: undefined }
+    : schema;
+  if (!declaresType(own)) return true;
+  if (own.allOf === undefined || declaresType({ ...own, allOf: undefined })) return false;
+  return own.allOf.every((member) => !declaresType(member));
 }
 
 /**
@@ -9008,37 +9136,160 @@ function deferPointerMappingEntries(
 }
 
 /**
- * `deferPointerMappingEntries` for a site that builds an inline union's
- * variants itself instead of through `schemaToTypeRef` — a request body
- * written as a `oneOf` (`typePickedRequestBody`) — so the body's union
- * settles a pointer entry exactly as a field's or a response's does:
- * `dog: '#/components/schemas/Zoo/properties/dog'` beside the variant
- * written as that pointer is `ZooDog`, the model the variant settles to,
- * at all three sites (Greptile, #660 review: the body's variant settled
- * to `ZooDog` while its entry stayed `Zoo/properties/dog`, a name no model
- * has). `schema` is the union as written, `inlineNames` the name each
- * inline object variant's model takes at the site, `variants` the
- * references built for its non-null variants, in order, and `mapping` the
- * object the union's discriminator carries (`inlineMappingTargets`), which
- * the settle writes into.
+ * The discriminator of a union that the document writes inline, read from
+ * its `members` (`unionMembers`). This is the one reader for each site that
+ * builds an inline union: a field, a response or a payload
+ * (`schemaToTypeRef`) and a request body (`builtUnionDiscriminator`). So
+ * one schema gives one discriminator at each site, and only the names of
+ * its inline variants differ. There are three sources, in this order. A
+ * named union reads the same three from the same members
+ * (`namedUnionDiscriminator`).
+ *   1. The `discriminator` keyword with a `mapping`: the mapping of the
+ *      document, each target as the document spells it
+ *      (`inlineMappingTargets`).
+ *   2. The `discriminator` keyword without a `mapping`: the value that each
+ *      variant pins on the property, with the name of the model of that
+ *      variant (`unionConstMapping`). The mapping is `{}` when a variant
+ *      pins no value or has no name. This applies to inline variants
+ *      (`ApiKey.owner`) and to `oneOf: [{ $ref: Cat }, { $ref: Dog }]`.
+ *   3. No keyword, and a `oneOf`: the first property that tells each named
+ *      variant apart (`implicitUnionDiscriminator`). An `anyOf` has no
+ *      implicit discriminator.
+ * In 2. and 3. a variant that is a pointer deeper into a component has the
+ * name of the model that it settles to (#682). The caller defers such an
+ * entry after it builds the variants (`deferInlineUnionMappingEntries`).
  */
-export function deferInlineUnionMappingEntries(
+function inlineUnionDiscriminator(
   schema: SchemaObject,
-  inlineNames: ReadonlyMap<SchemaObject, string>,
+  members: readonly UnionMember[],
+  schemas: Record<string, SchemaObject> | undefined,
+): { property: string; mapping: Record<string, string> } | undefined {
+  if (schema.discriminator) {
+    const property = schema.discriminator.propertyName;
+    const explicit = inlineMappingTargets(schema.discriminator.mapping);
+    const mapping = Object.keys(explicit).length > 0 ? explicit : (unionConstMapping(members, property, schemas) ?? {});
+    return { property, mapping };
+  }
+  return schema.oneOf ? implicitUnionDiscriminator(members, schemas) : undefined;
+}
+
+/**
+ * Defer each entry of the `discriminator` of an inline union that follows a
+ * pointer deeper into a component. `discriminator` is the result of
+ * `inlineUnionDiscriminator` for the same `schema` and `members`, and
+ * `variants[i]` is the type that the site built for `members[i]`. An entry
+ * of the mapping of the document is deferred as written
+ * (`deferPointerMappingEntries`; #539, #619). An entry that a derived
+ * mapping holds for a pointer variant is deferred too
+ * (`deferDerivedPointerEntries`; #682). Each site that builds an inline
+ * union calls this function, so a pointer entry settles to the same model
+ * at each site (Greptile, #660 review).
+ */
+function deferInlineUnionMappingEntries(
+  schema: SchemaObject,
+  members: readonly UnionMember[],
   variants: readonly TypeRef[],
-  mapping: Record<string, string>,
+  discriminator: { property: string; mapping: Record<string, string> },
+  schemas: Record<string, SchemaObject> | undefined,
 ): void {
-  const written = schema.discriminator?.mapping;
-  if (!written) return;
+  const written = writtenMappingOf(schema);
+  if (written) {
+    deferPointerMappingEntries(written, members, variants, discriminator.mapping, schemas, inlineMappingTarget);
+  } else {
+    deferDerivedPointerEntries(
+      members,
+      variants,
+      discriminator,
+      schemas,
+      schema.discriminator ? 'keyword' : 'implicit',
+    );
+  }
+}
+
+/** A variant of an inline union as its site built it: the schema of the document, and its type. */
+export interface BuiltUnionVariant {
+  schema: SchemaObject;
+  type: TypeRef;
+}
+
+/**
+ * The discriminator of an inline union for a site that builds the variants
+ * by itself, not through `schemaToTypeRef`: a request body that is a
+ * `oneOf` (`typeRequestBodySchema`). The result is the discriminator that
+ * the same schema gives as a field (`inlineUnionDiscriminator`), with the
+ * names of the models of this site. The pointer entries are deferred
+ * (`deferInlineUnionMappingEntries`).
+ *
+ * `built` holds each variant of the `oneOf` for which the site built a
+ * type, in the order of the document. That is each variant that is not a
+ * `null` variant (`isNullSchema`), and each `$ref` variant. The members
+ * come from `unionMembers`, and two rules keep a derived mapping true to
+ * the variants of the site:
+ *
+ * - An inline object variant has the name of the model that its type is
+ *   (`builtVariantModelName`), not the name of its title. When its type
+ *   is not one model, the variant has no name.
+ * - A variant that `unionMembers` does not read (a `$ref` with `type:
+ *   'null'` beside it, which the site reads as the reference) has no name.
+ *
+ * A variant without a name stops a derived mapping, as at each other site.
+ * So each target of a derived mapping is a model that a variant of the
+ * union refers to.
+ *
+ * Before, a request body union had only the mapping of the document: `{}`
+ * under the keyword without a `mapping`, and no discriminator without the
+ * keyword.
+ */
+export function builtUnionDiscriminator(
+  schema: SchemaObject,
+  built: readonly BuiltUnionVariant[],
+): { property: string; mapping: Record<string, string> } | undefined {
   const schemas = documentComponentSchemas();
-  deferPointerMappingEntries(
-    written,
-    unionMembers(schema, inlineNames, schemas),
-    variants,
-    mapping,
-    schemas,
-    inlineMappingTarget,
-  );
+  const names = new Map<SchemaObject, string>();
+  const unnamed = new Set<SchemaObject>();
+  for (const variant of built) {
+    if (!isInlineObjectSchema(variant.schema)) continue;
+    const name = builtVariantModelName(variant.type);
+    if (name === undefined) unnamed.add(variant.schema);
+    else names.set(variant.schema, name);
+  }
+  // `unionMembers` reads the variants that are not `null` variants, in the
+  // same order. So `read` follows `built`, apart from the variants that
+  // `unionMembers` does not read.
+  const read = unionMembers(schema, names, schemas);
+  let next = 0;
+  const members = built.map((variant): UnionMember => {
+    const member = isNullSchema(variant.schema) ? undefined : read[next++];
+    return member === undefined || unnamed.has(variant.schema)
+      ? { raw: variant.schema, resolved: variant.schema, name: null }
+      : member;
+  });
+  const discriminator = inlineUnionDiscriminator(schema, members, schemas);
+  if (discriminator) {
+    deferInlineUnionMappingEntries(
+      schema,
+      members,
+      built.map((variant) => variant.type),
+      discriminator,
+      schemas,
+    );
+  }
+  return discriminator;
+}
+
+/**
+ * The model that the type of an inline object variant is: the model itself,
+ * or the model below a `nullable` wrapper. This is the model that a rename
+ * of the variant moves the mapping entry with (`renameTypeRefModels`), and
+ * that the public-client surface reads the variant by. The result is
+ * `undefined` for each other type. For example, an inline object with the
+ * type list `['object', 'string']` is the union of a model and a string: a
+ * rename of that model does not reach a mapping entry, so the variant gets
+ * no entry.
+ */
+function builtVariantModelName(type: TypeRef): string | undefined {
+  if (type.kind === 'nullable') return builtVariantModelName(type.inner);
+  return type.kind === 'model' ? type.name : undefined;
 }
 
 /**
@@ -9312,11 +9563,16 @@ export function unionVariantsOf(schema: SchemaObject): SchemaObject[] | undefine
  * built, whichever keyword spells it (workos/oagen#359 review: an `anyOf`
  * axis was dispatched but its variants were not built, and the mapping
  * named a model nothing created).
+ *
+ * A list with no variant is no axis (`isEmptyComposition`). Before, an
+ * empty `anyOf` beside a `oneOf` was a second axis, so a reader that asks
+ * for the one axis of a schema read `{ oneOf: [...], anyOf: [] }` in
+ * another way than `{ oneOf: [...] }`.
  */
 export function unionAxesOf(schema: SchemaObject): SchemaObject[][] {
   const axes: SchemaObject[][] = [];
-  if (schema.oneOf) axes.push(schema.oneOf);
-  if (schema.anyOf) axes.push(schema.anyOf);
+  if (schema.oneOf && !isEmptyComposition(schema.oneOf)) axes.push(schema.oneOf);
+  if (schema.anyOf && !isEmptyComposition(schema.anyOf)) axes.push(schema.anyOf);
   return axes;
 }
 
@@ -10559,6 +10815,26 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
     buildFieldFromSchema(entry.name, declaredComponentProperty(entry), name, requiredSet, schemas, siblings),
   );
 
+  // The component's own `additionalProperties` — beside its `allOf`, as
+  // its own `properties` are read as a member — or, with none, that of the
+  // one typing member the `allOf` is read as under members that only
+  // annotate or limit it (`allOfReadAsMember`, as the type builder reads
+  // the same `allOf` inline), followed through wrappers that nest, is the
+  // catch-all field `extractModel` gives the same schema written plain:
+  // one reading for every spelling of a map component beside an
+  // annotating layer (#679). A `$ref` member's stays on the component it
+  // names, as its fields do under a merge, and a merge of several typing
+  // members carries none, as before.
+  let catchAll = catchAllFieldOf(schema, name, schemas);
+  for (
+    let member = allOfReadAsMember(schema);
+    member && !member.$ref && !catchAll;
+    member = allOfReadAsMember(member)
+  ) {
+    catchAll = catchAllFieldOf(member, name, schemas);
+  }
+  if (catchAll) fields.push(catchAll);
+
   // The text, link, flag and extensions are the wrapper layer's: the
   // component's own, with an annotating member's — one that declares no
   // type — where it declares none (`allOfWrapperLayer`), as the merged
@@ -10586,6 +10862,41 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
   // unchanged (`provenanceOf`), as the model of the same `allOf` written
   // inline names them (`buildMergedModel`; #755).
   return withProvenance(model, provenanceOf(reading.ledger, reading));
+}
+
+/**
+ * The catch-all map field a component's `additionalProperties` object
+ * schema is surfaced as, so emitters can generate Map<string, T> — the
+ * last of the model's fields, beside the named properties, or the whole
+ * model of a component that declares none (`Keys: { type: object,
+ * additionalProperties: { $ref: Key } }` is `Keys { additionalProperties:
+ * map<Key> }`; such a component was a model with no fields, and its values
+ * were lost) — or `undefined` when the schema gives none.
+ * `additionalProperties: false` allows none and gives no such field, and
+ * `true` and `{}` say nothing of the values and give none either. A `$ref`
+ * there is read as the schema it names (`namedSchema`), which decides as
+ * the same schema written in its place does: none for a `$ref` to `false`
+ * (#746), to `true` or to `{}` (#767: the `$ref` is an object with a key,
+ * so each gave `additionalProperties: map<unknown>`), and for a `$ref` to
+ * any schema with a keyword the field, its values typed by the reference.
+ * A keyword beside the `$ref` makes it such a schema where the document
+ * reads it, in OAS 3.1 (`namedSchema`): the field stays.
+ */
+function catchAllFieldOf(
+  schema: SchemaObject,
+  name: string,
+  schemas: Record<string, SchemaObject> | undefined,
+): Field | undefined {
+  const named = namedSchema(schema.additionalProperties, schemas);
+  if (!named || typeof named !== 'object' || Object.keys(named).length === 0) return undefined;
+  const valueType = schemaToTypeRef(schema.additionalProperties as SchemaObject, 'additionalProperties', name);
+  return {
+    name: 'additionalProperties',
+    type: { kind: 'map', valueType },
+    required: false,
+    // The one field with this doc text: a reader tells it from a property named `additionalProperties` by it (`isCatchAllField`).
+    description: CATCH_ALL_FIELD_DESCRIPTION,
+  };
 }
 
 /**
@@ -13096,38 +13407,14 @@ function buildTypeRef(
       componentSchemas,
     );
 
-    // Resolve the discriminator. Three sources, in order — the ones a named
-    // union reads (`namedUnionDiscriminator`), from the same members:
-    //   1. Explicit `discriminator:` with explicit `mapping:` — trust the
-    //      spec, each target as the document spelled it (`inlineMappingTargets`).
-    //   2. Explicit `discriminator:` with no `mapping:` — pair each variant's
-    //      const value on the property with its model name
-    //      (`unionConstMapping`); `{}` when any variant pins none or is
-    //      unnamed. A variant written as a pointer deeper into a component
-    //      is named by the model it settles to, here and in 3. (#682). This
-    //      covers `ApiKey.owner`-shaped schemas where the spec
-    //      uses `discriminator: { propertyName: type }` but lists inline
-    //      anonymous `oneOf` variants instead of `$ref` links, and a
-    //      `oneOf: [{ $ref: Cat }, { $ref: Dog }]` under the keyword alike.
-    //   3. No explicit discriminator, `oneOf` only — when every variant is
-    //      named and one const property tells them all apart
-    //      (`implicitUnionDiscriminator`): the mapping names a `$ref` variant
-    //      by its component and an inline variant by the name
-    //      `nameInlineVariants` gave it — its title (`Circle`, `Square`)
-    //      unless that is taken, else a const prefix
-    //      (`ApiKeyCreatedData.owner`: `ApiKeyCreatedDataOwner`,
-    //      `UserApiKeyCreatedDataOwner`) — so the extracted model and the
-    //      mapping agree.
-    let resolvedDiscriminator: { property: string; mapping: Record<string, string> } | undefined;
-    if (schema.discriminator) {
-      const property = schema.discriminator.propertyName;
-      const explicit = inlineMappingTargets(schema.discriminator.mapping);
-      const mapping =
-        Object.keys(explicit).length > 0 ? explicit : (unionConstMapping(members, property, componentSchemas) ?? {});
-      resolvedDiscriminator = { property, mapping };
-    } else if (compositionKind === 'oneOf') {
-      resolvedDiscriminator = implicitUnionDiscriminator(members, componentSchemas);
-    }
+    // Resolve the discriminator, from the three sources each inline union
+    // reads (`inlineUnionDiscriminator`: 1. to 3.). The mapping names an inline
+    // variant by the name `nameInlineVariants` gave it — its title
+    // (`Circle`, `Square`) unless that is taken, else a const prefix
+    // (`ApiKeyCreatedData.owner`: `ApiKeyCreatedDataOwner`,
+    // `UserApiKeyCreatedDataOwner`) — so the extracted model and the
+    // mapping agree.
+    const resolvedDiscriminator = inlineUnionDiscriminator(schema, members, componentSchemas);
 
     // Build variants. An inline object variant is referenced by the name its
     // extracted model carries (`inlineVariantNames`); a discriminator mapping
@@ -13189,24 +13476,8 @@ function buildTypeRef(
     // its stripped target names no variant. So is the entry a derived
     // mapping (2.–3.) holds for a variant written as a pointer
     // (`deferDerivedPointerEntries`; #682).
-    const written = writtenMappingOf(schema);
-    if (resolvedDiscriminator && written) {
-      deferPointerMappingEntries(
-        written,
-        members,
-        variants,
-        resolvedDiscriminator.mapping,
-        documentComponentSchemas(),
-        inlineMappingTarget,
-      );
-    } else if (resolvedDiscriminator) {
-      deferDerivedPointerEntries(
-        members,
-        variants,
-        resolvedDiscriminator,
-        componentSchemas,
-        schema.discriminator ? 'keyword' : 'implicit',
-      );
+    if (resolvedDiscriminator) {
+      deferInlineUnionMappingEntries(schema, members, variants, resolvedDiscriminator, componentSchemas);
     }
     const union: TypeRef = {
       kind: 'union',

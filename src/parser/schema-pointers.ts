@@ -115,6 +115,7 @@ import type {
   Model,
   ModelRef,
   Operation,
+  RequestBodyContent,
   Service,
   TypeRef,
   UnionType,
@@ -147,6 +148,7 @@ import {
   withTypeFormat,
   type SchemaObject,
 } from './schemas.js';
+import { markUntypedSchema } from './body-media-types.js';
 import { cloneTypeRef, mapValueSchema, readInlineAllOf, replaceTypeRef, writtenTypingMember } from './inline-models.js';
 import {
   collectObjectProperties,
@@ -366,7 +368,7 @@ function withdrawDerivedMapping(site: DiscriminatedUnionSite, source: DerivedMap
   for (const value of Object.keys(mapping)) delete mapping[value];
 }
 
-/** The map a model carries its `additionalProperties` values in: the last field named `additionalProperties` that is a map (`extractModel` pushes it after the named properties). */
+/** The map a model carries its `additionalProperties` values in: the last field named `additionalProperties` that is a map (`extractModel` pushes it after the named properties, or alone for a component that declares none). */
 function catchAllField(model: Model | undefined): MapType | undefined {
   for (let index = (model?.fields.length ?? 0) - 1; index >= 0; index--) {
     const field = model!.fields[index]!;
@@ -410,9 +412,10 @@ function collectDiscriminatedUnions(ref: TypeRef, context: string, out: Discrimi
  * success entry's own type, the iterator's, the errors', the headers',
  * every secondary media type's, and the members of its mutually-exclusive
  * parameter groups — a query group's are the operation's own parameters,
- * settled with them; a body group's are built afresh from the body's
- * variant schemas (`extractBodyParameterGroups`), so a member written as a
- * pointer holds a pending reference of its own. A parameter, a group member
+ * settled with them; a body group's has the type of the field of the body
+ * that it names (`settleBodyGroupMembers`), so the member of a field
+ * written as a pointer holds the reference of that field, settled with the
+ * field, and gets its limits here. A parameter, a group member
  * or an envelope field goes through `visitSite`, which aligns its own
  * limits with its settled type's too. The iterator's item type an explicit
  * `dataPath` deferred (`deferDataPathItemType`) is decided once the
@@ -435,6 +438,9 @@ function visitOperation(
   ]) {
     visitSite(p, `${context}.${p.name}`);
   }
+  // Read before the bodies are visited: the entry that `requestBody` comes
+  // from shares its reference (`pendingRequestContents`).
+  const pointerBodies = pendingRequestContents(op);
   if (op.requestBody) visit(op.requestBody, `${context}.requestBody`);
   // The iterator's item type was chosen from the response as the pending
   // reference it was — the response itself, since no reference is an array
@@ -467,6 +473,7 @@ function visitOperation(
   for (const header of collectResponseHeaders(op)) visit(header.type, `${context}.headers.${header.name}`);
   for (const { type, source } of collectResponseBodyTypes(op)) visit(type, `${context}.${source}`);
   for (const { type, source } of collectRequestBodyTypes(op)) visit(type, `${context}.${source}`);
+  for (const content of pointerBodies) markUntypedSchema(content);
   for (const group of op.parameterGroups ?? []) {
     for (const variant of group.variants) {
       for (const p of variant.parameters)
@@ -486,11 +493,28 @@ function visitReceived(
   for (const p of [...node.headerParams, ...node.queryParams, ...(node.cookieParams ?? [])]) {
     visitSite(p, `${context}.${p.name}`);
   }
+  const pointerBodies = pendingRequestContents(node);
   if (node.requestBody) visit(node.requestBody, `${context}.requestBody`);
   for (const content of node.requestBodyContents ?? []) {
     if (content.type !== node.requestBody) visit(content.type, `${context}.requestBodyContents.${content.contentType}`);
   }
+  for (const content of pointerBodies) markUntypedSchema(content);
   visitCallbacks(node, context, visit, visitSite);
+}
+
+/**
+ * The entries of `requestBodyContents` whose type is a pending reference: a
+ * body written as a pointer into a component. Such an entry declares a
+ * schema. Its type does not say what the pointer names until the settle, so
+ * the reader that typed the entry decided nothing about `untypedSchema`.
+ * The caller reads this list before it visits the bodies, and calls
+ * `markUntypedSchema` for each entry after: a pointer that settles to
+ * `unknown` (a property written as `{}`, a pointer that names no schema)
+ * gives the flag. This is one more thing that a site decides again from the
+ * settled type (see the module comment).
+ */
+function pendingRequestContents(node: { requestBodyContents?: RequestBodyContent[] }): RequestBodyContent[] {
+  return (node.requestBodyContents ?? []).filter((content) => isPendingVariant(content.type));
 }
 
 /** Each callback of an operation, webhook or callback, under `<context>.callbacks.<name>.<expression>.<method>` (#382). */
@@ -1161,9 +1185,10 @@ class PointerResolver {
             type = bare.valueType;
             break;
           }
-          // A model with named properties carries its `additionalProperties`
-          // as a catch-all map field (`extractModel`), the last of its fields
-          // so named; its values are that field's. `pointerSteps` admits no
+          // A model carries its `additionalProperties` as a catch-all map
+          // field (`extractModel`), the last of its fields so named — beside
+          // its named properties, or alone for a component that declares
+          // none; its values are that field's. `pointerSteps` admits no
           // pattern beside named properties.
           const model = bare.kind === 'model' ? this.modelsByName.get(bare.name) : undefined;
           const catchAll = keyword === 'additionalProperties' ? catchAllField(model) : undefined;

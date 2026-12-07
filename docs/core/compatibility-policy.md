@@ -30,7 +30,7 @@ export default {
 | `failOn`         | `'none' \| 'breaking' \| 'soft-risk'`            | `'breaking'` | Severity threshold for `verify` failure    |
 | `reportPath`     | `string`                                         | —            | Path to write machine-readable JSON report |
 | `explain`        | `boolean`                                        | `false`      | Include provenance explanations in output  |
-| `baselinePath`   | `string`                                         | —            | Path to baseline compatibility snapshot    |
+| `baselinePath`   | `string`                                         | —            | Baseline API surface of the compat step    |
 | `languagePolicy` | `Record<LanguageId, Partial<CompatPolicyHints>>` | —            | Per-language policy overrides              |
 | `allow`          | `CompatApproval[]`                               | —            | Intentional break approvals                |
 
@@ -71,9 +71,34 @@ compat: {
 
 Setting `parameterTypesAreStructural` to `true` for another language asks the shape rule of that language's type texts in place of the declared one: a union written with `|` is read (`string|int`), and two object types are compared field by field only where the extractor says the fields are all a value may carry (`hasUnlistedMembers`), which the `nodeExtractor` alone does. For the same reason a class or a model whose name stands on both sides (`Options` → `Options|null`) is not taken for one type there, and such a retype stays `breaking`.
 
+`oagen verify` reads the entry of the language of the run (`--lang`) and merges it over the built-in default of that language. The compat step classifies each change with the result, in its first check and in each check of the retry. A hint that the entry does not give keeps its default, and `verify` does not read the entry of another language. When the run has an entry, the step prints it before its other lines:
+
+```
+$ oagen verify --lang node --output ./sdk --spec openapi.yml --api-surface baseline.json
+Language policy of node (from compat.languagePolicy): methodParameterNamesArePublicApi: true
+(scoped to spec: 6/6 baseline symbols in scope)
+compat: 83% (5/6 symbols preserved)
+  [parameter_renamed] breaking: Pets.list_pets — Parameter "max" renamed to "limit" on "Pets.list_pets"
+```
+
+Without the entry, the same change is `soft-risk` in Node. In PHP it is `breaking` by default, and `php: { methodParameterNamesArePublicApi: false }` makes it `soft-risk`.
+
+Two hints change a result of `verify`: `methodParameterNamesArePublicApi` and `parameterTypesAreStructural`. The two constructor hints apply to the parameters of a constructor. `verify` reads each class of an API surface as a service class, and it does not compare the constructor of a service class. The classifier does not read `callerUsesParamNames`, `overloadsArePublicApi` and `arityIsPublicApi`. An override of one of these five hints is valid, and it changes no result of `verify`.
+
+An entry that `verify` cannot read as it is written stops the run with exit code 1, before the first compat check. Without the check, the override does not apply, and the compat step is weaker with no message:
+
+- a key that is not one of the ten built-in languages: `ConfigError: compat.languagePolicy: unknown language "nodejs". The languages are "php", "python", "ruby", "go", "kotlin", "dotnet", "elixir", "rust", "ios", "node".` A language of a plugin has no built-in default, so it has no entry;
+- a hint that the policy does not have: `ConfigError: compat.languagePolicy.node: unknown key "methodParamNamesArePublicApi". The keys are …`;
+- a hint that is not `true` or `false`: `ConfigError: compat.languagePolicy.node.methodParameterNamesArePublicApi: must be true or false`. The string `'false'` is not `false`;
+- an entry, or the key itself, that is not an object: `ConfigError: compat.languagePolicy.node: not an object`.
+
+`verify` checks the entry of each language, not only the entry of the run. `oagen compat-extract` and `oagen compat-diff` do not read `compat.languagePolicy`: a compat snapshot holds the built-in policy of its language.
+
 ## Approvals
 
 Approvals are concept-first: one approval covers one conceptual change across affected languages.
+
+These approvals are for the SDK surface. The spec diff (`oagen diff`) has its own list, `diff.allow`, with its own keys: see [Approvals](../cli.md#approvals) in the CLI reference.
 
 ### Schema
 
@@ -148,6 +173,18 @@ Approvals must be narrow:
 - Empty reason
 - Missing symbol or category
 
+`oagen verify` validates each approval before its first compat check. An approval of the second list stops the run with exit code 1, and the error names the entry: `ConfigError: compat.allow[0]: Approval must include a reason`.
+
+An approval that the matcher cannot read as it is written stops the run too. The matcher reads a key only with its name and its type, so each of these approvals matches more changes than the config says:
+
+- a key with a wrong type: `approved: 'false'`, `appliesTo: 'node'`;
+- a key that the schema does not have: `appliesto: ['php']`, `match: { paramter: 'id' }`;
+- a `match` value that is not a string with text: `match: { parameter: false }`, `match: { oldName: '' }`.
+
+`verify` does not read `allowedReleaseLevel` and `expiresAfterVersion`. An approval applies until the config removes it or sets `approved: false`.
+
+One approval covers one change. The removal of a type gives one `symbol_removed` change for the type and one for each of its members (`Pet`, `Pet.id`), and each of them needs an approval.
+
 ### Anti-patterns
 
 | Pattern                            | Problem                            |
@@ -174,6 +211,8 @@ The `failOn` level determines which unapproved changes cause `oagen verify` to f
 | `none`      | Never fails for compat                   |
 | `breaking`  | Unapproved breaking changes              |
 | `soft-risk` | Unapproved breaking OR soft-risk changes |
+
+`--compat-fail-on` comes before `failOn`, and `breaking` is the level without the two. When a change fails the run, the compat step of `oagen verify` exits with code 1. The retry of `verify` starts only then. See [Failure Thresholds](verify-compat.md#failure-thresholds) for the rule, the output and the retry.
 
 ## Remediation Hints
 
