@@ -617,8 +617,8 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 
 The run writes each of the four models below the name of its type. The overlay finds a type in two ways, as in a full run:
 
-- the type of the body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run;
-- the name or the fields of a model with two fields or more. A type with another name must have three fields or more in common with the model, and 60 % or more of the fields of the two. When two models fit one such type, the model with the better score gets it. The score is the number of fields that the model and the type have in common, divided by the number of fields of the two.
+- the type of a request body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run;
+- the name of the model, with any number of fields, or the fields of a model with two fields or more. A type with another name must have three fields or more in common with the model, and 60 % or more of the fields of the two. When two models fit one such type, the model with the better score gets it. The score is the number of fields that the model and the type have in common, divided by the number of fields of the two.
 
 Three rules follow from the spec that the overlay reads:
 
@@ -646,8 +646,8 @@ A match on a name does not read the fields. A baseline type with the name of a m
 
 The overlay does not find a type for each model:
 
-- A model with fewer than two fields has no match on its name or on its fields, and a union copy has no field. The overlay finds its type only as the body or the response of an operation. Without a manifest, the overlay has no operation to read, so such a copy keeps its own name.
-- The overlay reads the body that `Operation.requestBody` holds. The copy of a second media type (`FormGrantPublicClient`) is not that body.
+- A model with fewer than two fields has no match on its fields, and a union copy has no field. Such a model gets the type that has its own name. The overlay finds a type with another name for it only as a body or as the response of an operation. Without a manifest, the overlay has no operation to read. A union copy then keeps its own name when the existing SDK has another name for its type.
+- The copy of the body of a second media type (`FormGrantPublicClient`) gets its type from the operation only when the SDK method has a parameter for that body. A method with one body type gives that type to one body. See [The request bodies of one operation](../cli.md#the-request-bodies-of-one-operation).
 - The match on the fields gives a type to the model that fits it best, and to the first model of the document when two models fit it equally. A model that the SDK does not hold takes part in the match. Thus it can take a type that a model of the SDK fits equally or less.
 
 A full run has the first two limits, and its match on the fields works in the same way.

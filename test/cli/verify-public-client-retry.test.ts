@@ -579,7 +579,12 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
             "Owner": "Admin"
           },
           "emitterOptions": null,
-          "modelNameByIR": []
+          "modelNameByIR": [
+            [
+              "Pet",
+              "Pet"
+            ]
+          ]
         };
         "
       `);

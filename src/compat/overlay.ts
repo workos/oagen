@@ -1,6 +1,7 @@
 import type { ApiSurface, ApiInterface, ApiMethod, OverlayLookup, LanguageHints } from './types.js';
 import type { ClassifiedChange } from './classify.js';
-import type { ApiSpec, Model } from '../ir/types.js';
+import type { ApiSpec, Model, Operation, TypeRef } from '../ir/types.js';
+import { collectRequestBodyTypes } from '../ir/types.js';
 import { pathSegments } from '../ir/operation-hints.js';
 import { toSnakeCase, splitWords } from '../utils/naming.js';
 import { nodeHints as defaultNodeHints } from './language-hints.js';
@@ -460,13 +461,107 @@ function sdkInterfaceFieldSignature(iface: ApiInterface): Set<string> {
   return new Set(Object.keys(iface.fields).map(normalizeFieldName));
 }
 
+/** The model that a request body is, below any nullable wrapper (#615). */
+function modelNameOf(ref: TypeRef | undefined): string | undefined {
+  const inner = ref?.kind === 'nullable' ? ref.inner : ref;
+  return inner?.kind === 'model' ? inner.name : undefined;
+}
+
+/**
+ * Give the request body models of one operation the SDK types of the
+ * parameters of its method. The result holds the new entries only: a body
+ * model that has an entry in `modelNameByIR` keeps it.
+ *
+ * The bodies of an operation are the body of `requestBody`, and then the
+ * body of each other media type (`collectRequestBodyTypes`). An emitter
+ * can give each of them a parameter. `paramTypes` holds the SDK types of
+ * the parameters, in the order of the parameters, each one time.
+ *
+ * The types go to the bodies in three steps:
+ *
+ * 1. A body takes the SDK type of its own name, when a parameter has that
+ *    type. The name is the evidence, as in the match on the exact name.
+ *    Thus the order of the parameters does not give the type of one body to
+ *    a different body.
+ * 2. When the operation has a body of another media type, the fields
+ *    select. The bodies with no type and the SDK types that no body of the
+ *    operation has are paired, the best fit first (`fitOf`, `compareFit`).
+ *    A method can have a parameter that is no body (`RequestOptions`). Thus
+ *    a pair must fit: the body and the type have a field in common, or the
+ *    two have no field, as a union and its SDK type. `fitOf` gives no fit
+ *    for a body with an omitted field and an SDK type without it. Equal
+ *    fits go to the first body, and then to the first type.
+ * 3. The body of `requestBody` takes the first SDK type of the parameters,
+ *    when it has no type yet and no body of the operation has that type.
+ *    This is the rule of before for an operation with one body: one model
+ *    does not need a score, so this step does not read the fields.
+ *
+ * Steps 2 and 3 give an SDK type to one body of the operation. Step 1 can
+ * give a body the type that a second body has from an earlier operation.
+ * `dropSharedModelNames` then leaves that type with the body of that name.
+ */
+function matchBodyModels(
+  op: Operation,
+  paramTypes: readonly string[],
+  modelNameByIR: ReadonlyMap<string, string>,
+  fitOf: (model: string, sdkTypeName: string) => FieldFit | undefined,
+): Map<string, string> {
+  const primary = modelNameOf(op.requestBody);
+  const others = collectRequestBodyTypes(op).flatMap((body) => modelNameOf(body.type) ?? []);
+  const bodies = [...new Set(primary === undefined ? others : [primary, ...others])];
+
+  const matches = new Map<string, string>();
+  // The SDK types that a body of the operation has.
+  const taken = new Set<string>();
+  for (const name of bodies) {
+    const sdkTypeName = modelNameByIR.get(name);
+    if (sdkTypeName !== undefined) taken.add(sdkTypeName);
+  }
+  const hasType = (name: string) => modelNameByIR.has(name) || matches.has(name);
+  const give = (name: string, sdkTypeName: string) => {
+    matches.set(name, sdkTypeName);
+    taken.add(sdkTypeName);
+  };
+
+  // Step 1: the SDK type of the name of the body.
+  for (const name of bodies) {
+    if (!hasType(name) && paramTypes.includes(name)) give(name, name);
+  }
+
+  // Step 2: the fields select, when the operation has a body of another media type.
+  if (bodies.some((name) => name !== primary)) {
+    const pairs: { model: string; sdk: string; fit: FieldFit; modelIndex: number; sdkIndex: number }[] = [];
+    bodies.forEach((name, modelIndex) => {
+      if (hasType(name)) return;
+      paramTypes.forEach((sdkTypeName, sdkIndex) => {
+        if (taken.has(sdkTypeName)) return;
+        const fit = fitOf(name, sdkTypeName);
+        if (fit && (fit.intersection > 0 || fit.union === 0)) {
+          pairs.push({ model: name, sdk: sdkTypeName, fit, modelIndex, sdkIndex });
+        }
+      });
+    });
+    pairs.sort((a, b) => compareFit(a.fit, b.fit) || a.modelIndex - b.modelIndex || a.sdkIndex - b.sdkIndex);
+    for (const pair of pairs) {
+      if (!hasType(pair.model) && !taken.has(pair.sdk)) give(pair.model, pair.sdk);
+    }
+  }
+
+  // Step 3: the body of `requestBody` takes the first SDK type of the parameters.
+  if (primary !== undefined && !hasType(primary) && paramTypes.length > 0 && !taken.has(paramTypes[0])) {
+    give(primary, paramTypes[0]);
+  }
+  return matches;
+}
+
 /**
  * Populate the modelNameByIR map using two strategies:
  *
  * 1. Operation-based matching (high confidence):
  *    When a manifest maps an HTTP operation to an SDK method, extract the
  *    method's return type and parameter types. Match them against the IR
- *    operation's response model and request body model.
+ *    operation's response model and request body models: the body of each
+ *    media type (`matchBodyModels`).
  *
  * 2. Field-structure matching (fallback):
  *    For IR models not matched by operations, compare their field names
@@ -475,6 +570,15 @@ function sdkInterfaceFieldSignature(iface: ApiInterface): Set<string> {
  *    matches are reserved for every model first; only then does Jaccard
  *    scoring run over what is still unmatched, so a structural look-alike can
  *    never claim a name its real owner would have matched exactly.
+ *
+ * A match on the exact name needs no number of fields: a model with no
+ * field (a union) or with one field takes the SDK type of its name, and so
+ * does a model whose SDK type has fewer than two fields. The limit of two
+ * fields is for a match that can be false. Below two fields, a score of
+ * the match on the fields is not evidence. A derived name is a guess: the
+ * SDK type `<Name>Response` can be the response of the operation that the
+ * model `<Name>` is the body of. Thus a derived name and the match on the
+ * fields read only a model and an SDK type with two fields or more.
  *
  * Strategy 2 gives an SDK type to one model. The match on the fields takes
  * the pairs of a model and an SDK type in the order of their scores, the
@@ -501,6 +605,7 @@ function buildModelNameMap(
 ): void {
   const mapped = new Set<string>(); // IR model names already mapped
   const usedSdkNames = new Set<string>(); // SDK names already claimed
+  const modelsByName = new Map(spec.models.map((model) => [model.name, model]));
 
   // --- Strategy 1: Operation-based matching ---
   if (lookup.methodByOperation.size > 0) {
@@ -515,7 +620,6 @@ function buildModelNameMap(
         // inline, is `nullable<model>` (#615), and the SDK's return and
         // parameter types name that model all the same.
         const response = op.response.kind === 'nullable' ? op.response.inner : op.response;
-        const body = op.requestBody?.kind === 'nullable' ? op.requestBody.inner : op.requestBody;
 
         // Match response model → SDK return type
         if (response.kind === 'model' && !mapped.has(response.name)) {
@@ -527,27 +631,36 @@ function buildModelNameMap(
           }
         }
 
-        // Match request body model → SDK param type
-        if (body?.kind === 'model' && !mapped.has(body.name)) {
-          for (const param of methodOverlay.params) {
-            const sdkTypeName = hints.extractParamTypeName(param.type);
-            if (sdkTypeName && surface.interfaces[sdkTypeName]) {
-              lookup.modelNameByIR.set(body.name, sdkTypeName);
-              mapped.add(body.name);
-              usedSdkNames.add(sdkTypeName);
-              break;
-            }
+        // Match request body models → SDK param types
+        const paramTypes: string[] = [];
+        for (const param of methodOverlay.params) {
+          const sdkTypeName = hints.extractParamTypeName(param.type);
+          if (sdkTypeName && surface.interfaces[sdkTypeName] && !paramTypes.includes(sdkTypeName)) {
+            paramTypes.push(sdkTypeName);
           }
+        }
+        const matches = matchBodyModels(op, paramTypes, lookup.modelNameByIR, (name, sdkTypeName) => {
+          const model = modelsByName.get(name);
+          const sdkFields = sdkInterfaceFieldSignature(surface.interfaces[sdkTypeName]);
+          return model && fieldFit(irModelFieldSignature(model), sdkFields, omittedFields);
+        });
+        for (const [name, sdkTypeName] of matches) {
+          lookup.modelNameByIR.set(name, sdkTypeName);
+          mapped.add(name);
+          usedSdkNames.add(sdkTypeName);
         }
       }
     }
   }
 
   // --- Strategy 2: Field-structure matching ---
-  // Pre-compute SDK interface field signatures
+  // Pre-compute SDK interface field signatures. `freeSdkNames` holds each SDK
+  // type that no operation gave to a model, with any number of fields.
+  const freeSdkNames = new Set<string>();
   const sdkSignatures: { name: string; fields: Set<string>; fieldCount: number }[] = [];
   for (const [name, iface] of Object.entries(surface.interfaces)) {
     if (usedSdkNames.has(name)) continue;
+    freeSdkNames.add(name);
     const fields = sdkInterfaceFieldSignature(iface);
     if (fields.size >= 2) {
       sdkSignatures.push({ name, fields, fieldCount: fields.size });
@@ -564,9 +677,14 @@ function buildModelNameMap(
   // look-alike onto the owner's file. Exact matches also skip Jaccard scoring,
   // which prevents false positives when a superset interface (e.g.,
   // DirectoryUserWithGroups) scores higher than the exact match (DirectoryUser).
+  // An exact match needs no number of fields, on the model or on the SDK
+  // type: the name is the evidence. Thus a union (no field) and a model with
+  // one field keep the SDK type of their name, and a model keeps an SDK type
+  // of its name that has fewer than two fields.
   const candidates = spec.models.filter((model) => !mapped.has(model.name) && model.fields.length >= 2);
-  for (const model of candidates) {
-    if (sdkSignatureNames.has(model.name) && !usedSdkNames.has(model.name)) {
+  for (const model of spec.models) {
+    if (mapped.has(model.name)) continue;
+    if (freeSdkNames.has(model.name) && !usedSdkNames.has(model.name)) {
       lookup.modelNameByIR.set(model.name, model.name);
       mapped.add(model.name);
       usedSdkNames.add(model.name);

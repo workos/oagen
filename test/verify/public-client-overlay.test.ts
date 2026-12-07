@@ -447,8 +447,11 @@ describe('the compat overlay of a public-client SDK (follow-up of #812)', () => 
         // confidential operation, is before `Session`. `Session` has each
         // field of `UserSession`, so it is the better fit and it gets the
         // type. Before, `AdminSession` took it, with three of its four fields.
+        // `Grant` is a union, with no field. It has the SDK type of its name:
+        // a match on the exact name needs no number of fields.
         expect(entries(buildOverlayLookup(publicSdk, undefined, fullSpec, nodeHints))).toEqual({
           CodeGrant: 'CodeGrant',
+          Grant: 'Grant',
           PasswordGrant: 'PasswordGrant',
           Session: 'UserSession',
           SessionRequest: 'SessionRequest',
@@ -462,6 +465,7 @@ describe('the compat overlay of a public-client SDK (follow-up of #812)', () => 
         expect(entries(buildSdkOverlay(publicSdk, undefined, surface, nodeHints, { publicClient: true }))).toEqual({
           CodeGrant: 'CodeGrant',
           CodeGrantPublicClient: 'CodeGrantOptions',
+          Grant: 'Grant',
           PasswordGrant: 'PasswordGrant',
           PasswordGrantPublicClient: 'PasswordGrantOptions',
           Session: 'UserSession',
