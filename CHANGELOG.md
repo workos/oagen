@@ -1,5 +1,66 @@
 # Changelog
 
+## [0.38.0](https://github.com/workos/oagen/compare/v0.37.0...v0.38.0) (2026-12-04)
+
+
+### Features
+
+* **generate:** add --public-client to generate the public-client surface ([#804](https://github.com/workos/oagen/issues/804)) ([76c1cc8](https://github.com/workos/oagen/commit/76c1cc8907a104a8d200ddf843dbab4442f08858))
+
+## [0.37.0](https://github.com/workos/oagen/compare/v0.36.0...v0.37.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **parser:** keep the additionalProperties map of a component that declares no properties ([#805](https://github.com/workos/oagen/issues/805))
+* **parser:** conjoin a property redeclared as a $ref to a nullable union or array component ([#784](https://github.com/workos/oagen/issues/784))
+* **compat:** report a required field that becomes optional on a type callers read ([#782](https://github.com/workos/oagen/issues/782))
+* **parser:** read a $ref to an annotating component in place beside an inline type too ([#781](https://github.com/workos/oagen/issues/781))
+* **compat:** keep a parameter retyped over a changed type parameter or unexported type as breaking ([#780](https://github.com/workos/oagen/issues/780))
+* **compat:** keep a fork to a type whose kept field is wider as breaking on a value callers read ([#779](https://github.com/workos/oagen/issues/779))
+* **parser:** read additionalProperties that is a $ref to true or {} as the schema it names ([#777](https://github.com/workos/oagen/issues/777))
+* **compat:** keep a supplied field's retype to a type that requires more of callers as breaking ([#776](https://github.com/workos/oagen/issues/776))
+* **parser:** admit null for two array declarations of a property only when both do ([#775](https://github.com/workos/oagen/issues/775))
+* **compat:** keep a retype that also makes the value optional or nullable as breaking ([#766](https://github.com/workos/oagen/issues/766))
+* **differ:** read a value added to a closed enum a response returns as breaking ([#763](https://github.com/workos/oagen/issues/763))
+* **parser:** record the components an inline allOf names as its model's bases ([#761](https://github.com/workos/oagen/issues/761))
+* **compat:** report a parameter retyped to a type that takes every old argument as soft-risk ([#760](https://github.com/workos/oagen/issues/760))
+* **compat:** keep field optionality, supertypes and type alias members in the snapshot ([#759](https://github.com/workos/oagen/issues/759))
+* **differ:** read a body moved to a new model its reader or writer still fits as additive ([#758](https://github.com/workos/oagen/issues/758))
+* **compat:** look a type up by name through every optional or nullable spelling of its text ([#757](https://github.com/workos/oagen/issues/757))
+* **parser:** conjoin the values of a map property two allOf members declare ([#756](https://github.com/workos/oagen/issues/756))
+* **parser:** read a format written in an allOf member or beside a $ref as the limits are ([#749](https://github.com/workos/oagen/issues/749))
+* **parser:** conjoin a redeclared property's nullable union as the declaration it wraps ([#748](https://github.com/workos/oagen/issues/748))
+* **parser:** read a property that is a $ref to false as the false it names ([#747](https://github.com/workos/oagen/issues/747))
+
+### Features
+
+* **parser:** record the components an inline allOf names as its model's bases ([#761](https://github.com/workos/oagen/issues/761)) ([4e711e5](https://github.com/workos/oagen/commit/4e711e5cbcb232af7958ce6055bf7a6336c0bb16))
+
+
+### Bug Fixes
+
+* **compat:** keep a fork to a type whose kept field is wider as breaking on a value callers read ([#779](https://github.com/workos/oagen/issues/779)) ([31d5dca](https://github.com/workos/oagen/commit/31d5dcaaa29dc32be32c358dd361452aa35f264d))
+* **compat:** keep a parameter retyped over a changed type parameter or unexported type as breaking ([#780](https://github.com/workos/oagen/issues/780)) ([d094563](https://github.com/workos/oagen/commit/d0945637b8b77c5bd91c4abf5d220819eb8956f4))
+* **compat:** keep a retype that also makes the value optional or nullable as breaking ([#766](https://github.com/workos/oagen/issues/766)) ([5c17217](https://github.com/workos/oagen/commit/5c172176ae14ec34dd3079dbd6e91c73fe893eae))
+* **compat:** keep a supplied field's retype to a type that requires more of callers as breaking ([#776](https://github.com/workos/oagen/issues/776)) ([ce6c420](https://github.com/workos/oagen/commit/ce6c4203f83d28f1e83fd35218c1ebbe44e07562))
+* **compat:** keep field optionality, supertypes and type alias members in the snapshot ([#759](https://github.com/workos/oagen/issues/759)) ([71d1b70](https://github.com/workos/oagen/commit/71d1b70afb1cf70bf0d2b71788224577176f1767))
+* **compat:** look a type up by name through every optional or nullable spelling of its text ([#757](https://github.com/workos/oagen/issues/757)) ([1ce1876](https://github.com/workos/oagen/commit/1ce18762eeeeeb82b297e6c015e5bedce4eceb5a))
+* **compat:** report a parameter retyped to a type that takes every old argument as soft-risk ([#760](https://github.com/workos/oagen/issues/760)) ([ac474b7](https://github.com/workos/oagen/commit/ac474b7c05c762c6120e873652f66e5034f8946a))
+* **compat:** report a required field that becomes optional on a type callers read ([#782](https://github.com/workos/oagen/issues/782)) ([f97b9f6](https://github.com/workos/oagen/commit/f97b9f6e51b5f46925a14ed426eb07d422f1d400))
+* **differ:** read a body moved to a new model its reader or writer still fits as additive ([#758](https://github.com/workos/oagen/issues/758)) ([5b52384](https://github.com/workos/oagen/commit/5b52384495546f2159cc95630abae4d8007155fd))
+* **differ:** read a value added to a closed enum a response returns as breaking ([#763](https://github.com/workos/oagen/issues/763)) ([b20626f](https://github.com/workos/oagen/commit/b20626f537c5a4f0b35bf7b8cf867f106f49248b))
+* **parser:** admit null for two array declarations of a property only when both do ([#775](https://github.com/workos/oagen/issues/775)) ([da4ae5e](https://github.com/workos/oagen/commit/da4ae5e5862bee5cd022fb49727a5d501f09ccfd))
+* **parser:** conjoin a property redeclared as a $ref to a nullable union or array component ([#784](https://github.com/workos/oagen/issues/784)) ([926d5ce](https://github.com/workos/oagen/commit/926d5ce0e72591f8ba5a42237b7ba3088d69b564))
+* **parser:** conjoin a redeclared property's nullable union as the declaration it wraps ([#748](https://github.com/workos/oagen/issues/748)) ([9b81d6a](https://github.com/workos/oagen/commit/9b81d6a227464b71c4cd32c4589d98b16ab20e68))
+* **parser:** conjoin the values of a map property two allOf members declare ([#756](https://github.com/workos/oagen/issues/756)) ([ce39e96](https://github.com/workos/oagen/commit/ce39e9686482a1c2adb934177cf967f621c45082))
+* **parser:** keep the additionalProperties map of a component that declares no properties ([#805](https://github.com/workos/oagen/issues/805)) ([048da63](https://github.com/workos/oagen/commit/048da633df751fab211644347ff8efc9f894e8e9))
+* **parser:** print no warning for error bodies that differ only in the components they extend ([#783](https://github.com/workos/oagen/issues/783)) ([6eef10b](https://github.com/workos/oagen/commit/6eef10b6ceb343ef3ca820e5773040819dd54b9f))
+* **parser:** read a $ref to an annotating component in place beside an inline type too ([#781](https://github.com/workos/oagen/issues/781)) ([b3b2472](https://github.com/workos/oagen/commit/b3b24723613b555a56d4a1c006ff3c58484496bd))
+* **parser:** read a format written in an allOf member or beside a $ref as the limits are ([#749](https://github.com/workos/oagen/issues/749)) ([8657f38](https://github.com/workos/oagen/commit/8657f38a11ad7733b60f9bbb74088ba76a9dc450))
+* **parser:** read a property that is a $ref to false as the false it names ([#747](https://github.com/workos/oagen/issues/747)) ([021d132](https://github.com/workos/oagen/commit/021d132ad8b2bf48f54d77b23a3759faf8e55163))
+* **parser:** read additionalProperties that is a $ref to true or {} as the schema it names ([#777](https://github.com/workos/oagen/issues/777)) ([fab61eb](https://github.com/workos/oagen/commit/fab61eb5bdea314e7bb5e9a65c82f98ca30efca7))
+
 ## [0.36.0](https://github.com/workos/oagen/compare/v0.35.0...v0.36.0) (2026-11-24)
 
 

@@ -7,6 +7,7 @@ import type {
   PaginationMeta,
   Parameter,
   ParameterGroup,
+  RequestBodyContent,
   ResponseHeader,
   Webhook,
 } from '../ir/types.js';
@@ -33,7 +34,9 @@ import type {
  * the mutually exclusive parameter groups, the headers of the primary, of
  * each alternate success and of each error response, the list envelope's
  * companion fields, and a webhook's or a callback's response descriptions.
- * A key a node does not have stays absent.
+ * The `description` of each `requestBodyContents` entry of an operation, a
+ * webhook and a callback is prose too: the doc text of the body in that
+ * media type. A key a node does not have stays absent.
  *
  * The IR shares some nodes by identity: a grouped parameter is the same
  * object in `queryParams` and in its `parameterGroups` variant, and the
@@ -101,6 +104,20 @@ export function expandDocUrls(spec: ApiSpec, docUrl: string): ApiSpec {
     };
   }
 
+  // Each media type of a request body carries the doc text of the body in
+  // that media type (`RequestBodyContent.description`), read by the rule of
+  // `requestBodyDescription`. It is expanded as that text is, so the two
+  // stay equal for the entry that `requestBody` is read from. The entry
+  // keeps its `type` object, which that entry shares with `requestBody`.
+  function requestBodyContents(node: { requestBodyContents?: RequestBodyContent[] }): {
+    requestBodyContents?: RequestBodyContent[];
+  } {
+    if (!node.requestBodyContents) return {};
+    return {
+      requestBodyContents: node.requestBodyContents.map((entry) => ({ ...entry, ...expandText(entry, 'description') })),
+    };
+  }
+
   // A variant's parameters are the operation's own parameter objects, so
   // `documented` hands back the copies the parameter lists already hold.
   function parameterGroup(group: ParameterGroup): ParameterGroup {
@@ -128,6 +145,7 @@ export function expandDocUrls(spec: ApiSpec, docUrl: string): ApiSpec {
       ...expandText(op, 'description'),
       ...expandExternalDocs(op),
       ...expandText(op, 'requestBodyDescription'),
+      ...requestBodyContents(op),
       ...expandText(op, 'responseDescription'),
       pathParams: parameters(op.pathParams),
       queryParams: parameters(op.queryParams),
@@ -162,6 +180,7 @@ export function expandDocUrls(spec: ApiSpec, docUrl: string): ApiSpec {
       ...expandText(hook, 'description'),
       ...expandExternalDocs(hook),
       ...expandText(hook, 'requestBodyDescription'),
+      ...requestBodyContents(hook),
       headerParams: parameters(hook.headerParams),
       queryParams: parameters(hook.queryParams),
       ...(hook.cookieParams ? { cookieParams: parameters(hook.cookieParams) } : {}),

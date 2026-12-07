@@ -464,7 +464,7 @@ describe('#730 a component whose type list names `array` or `object` beside anot
         ),
       ).toMatchInlineSnapshot(`
         "no properties: (X | string) ; X {  }
-        a map: (X | string) ; X {  }
+        a map: (X | string) ; X { additionalProperties?: map<string> }
         properties and a map: (X | string) ; X { name?: string, additionalProperties?: map<string> }
         required: (X | string) ; X { name: string }
         an allOf of a base and properties: (X | string) ; X { id?: string, extra?: string } bases [Base]
