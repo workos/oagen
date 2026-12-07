@@ -244,6 +244,82 @@ describe.each(VERSIONS)('#g25: a request body that is an empty list, OpenAPI %s'
   });
 });
 
+describe.each(VERSIONS)('#g25: an alias of a component with an empty list, OpenAPI %s', (openapi) => {
+  // The row `an alias of a union component with no variant` of #837 had this document, and pinned
+  // the model `W {}`. A component with an empty list is `unknown` now, so its alias is `unknown`
+  // too: the parser makes no model for `W`.
+  it.each(KEYWORDS)('reads an alias of `%s: []` as `unknown`: no model, and no variant to mark', async (keyword) => {
+    const schemas = { Nothing: { [keyword]: [] }, W: schemaRef('Nothing') };
+    const alone = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('W') }, schemas }));
+    expect(bodies(alone)).toEqual([`POST /pets [${JSON_TYPE}]: ${JSON_TYPE}: unknown`]);
+    expect(alone.models.map((m) => m.name).filter((name) => name === 'W' || name === 'Nothing')).toEqual([]);
+    expect(narrow(alone).spec.services).toEqual([]);
+    // Beside a body that keeps the operation, this body stays as written.
+    const input = await parse(
+      petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('W'), [FORM_TYPE]: schemaRef('DogOrBird') }, schemas }),
+    );
+    expect(bodies(narrow(input).spec)).toEqual([
+      `POST /pets [${JSON_TYPE}]: ${JSON_TYPE}: unknown; ${FORM_TYPE}: DogOrBird (Dog)`,
+    ]);
+  });
+});
+
+describe.each(VERSIONS)('#g25: an empty list beside one marked variant and `null`, OpenAPI %s', (openapi) => {
+  // #845 keeps the union of one marked variant beside `null`, so that the surface keeps the
+  // operation (`loneVariantBesideNull`). An empty `anyOf` beside the `oneOf` is no second keyword.
+  const wrapper = (variant: Schema): Schema =>
+    openapi === '3.0.3' ? { oneOf: [variant], nullable: true } : { oneOf: [variant, { type: 'null' }] };
+
+  it('reads an empty `anyOf` beside the wrapper as the body without the `anyOf`', async () => {
+    // Before, the body with the empty `anyOf` was `Dog | null`, which has no variant: no operation.
+    const control = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: wrapper(schemaRef('Dog')) } }));
+    const written = await parse(
+      petsDoc({ openapi, content: { [JSON_TYPE]: { ...wrapper(schemaRef('Dog')), anyOf: [] } } }),
+    );
+    expect(written).toEqual(control);
+    const kept = [`POST /pets [${JSON_TYPE}]: ${JSON_TYPE}: inline (Dog) | null`];
+    expect(bodies(written)).toEqual(kept);
+    expect(bodies(narrow(written).spec)).toEqual(kept);
+    expect(narrow(written)).toEqual(narrow(control));
+  });
+
+  it('reads an empty `anyOf` beside a wrapper around a variant without the mark as before: no union', async () => {
+    const control = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: wrapper(schemaRef('Cat')) } }));
+    const written = await parse(
+      petsDoc({ openapi, content: { [JSON_TYPE]: { ...wrapper(schemaRef('Cat')), anyOf: [] } } }),
+    );
+    expect(written).toEqual(control);
+    expect(bodies(written)).toEqual([`POST /pets [${JSON_TYPE}]: ${JSON_TYPE}: Cat | null`]);
+    expect(narrow(written).spec.services).toEqual([]);
+  });
+
+  it('reads an empty `oneOf` beside `null`, and under a `discriminator`, as `unknown`: no operation, with a mark or without', async () => {
+    const empties: Schema[] = [
+      { oneOf: [], nullable: true },
+      { oneOf: [], discriminator: { propertyName: 'kind' } },
+      { oneOf: [], discriminator: { propertyName: 'kind' }, ...MARK },
+      { oneOf: [], nullable: true, ...MARK },
+      // The parser reads a union by its `oneOf` first: the `anyOf` with the marked variant is not read.
+      { oneOf: [], anyOf: [schemaRef('Dog'), { type: 'null' }] },
+    ];
+    for (const schema of empties) {
+      const label = JSON.stringify(schema);
+      const alone = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schema } }));
+      expect(bodies(alone), label).toEqual([`POST /pets [${JSON_TYPE}]: ${JSON_TYPE}: unknown`]);
+      expect(narrow(alone).spec.services, label).toEqual([]);
+      // Beside a body that keeps the operation, and in an operation that carries the mark: as written.
+      const beside = await parse(
+        petsDoc({ openapi, content: { [JSON_TYPE]: schema, [FORM_TYPE]: schemaRef('DogOrBird') } }),
+      );
+      expect(bodies(narrow(beside).spec), label).toEqual([
+        `POST /pets [${JSON_TYPE}]: ${JSON_TYPE}: unknown; ${FORM_TYPE}: DogOrBird (Dog)`,
+      ]);
+      const marked = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schema }, operation: MARK }));
+      expect(bodies(narrow(marked).spec), label).toEqual([`POST /pets [${JSON_TYPE}]: ${JSON_TYPE}: unknown`]);
+    }
+  });
+});
+
 describe('#g25: a union that has no variant in the IR is still a union with no marked variant', () => {
   // An empty list is not such a union. A `oneOf` of `null` variants alone is: the parser reads it
   // as a nullable union of no variant, inline and as a component, as before.
