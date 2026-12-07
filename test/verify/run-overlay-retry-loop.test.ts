@@ -161,7 +161,7 @@ describe('#809 runOverlayRetryLoop', () => {
       // As the retry called it. A caller that narrows the spec itself gives
       // `generate` no `Admin` service, so the hint names nothing there.
       await expect(generate(toPublicClientSurface(spec, undefined).spec, emitter, options)).rejects.toThrow(
-        'modelHints: unknown service "Admin" for model "Owner". Hint values must match an IR service name (PascalCase, derived from the operation\'s first tag).',
+        'modelHints: unknown service "Admin" for model "Owner". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. `oagen resolve` prints the service of each operation.',
       );
     });
 

@@ -46,6 +46,12 @@ Both mechanisms cross-reference findings against the live SDK surface (`--api-su
 
 With `--public-client`, `verify` narrows each of the two specs to its public-client surface. Then it keeps only the models and the enums that a kept operation reaches: the types that `generate --public-client` gives the emitter. The two name sets come from those specs. Thus a type is stale when the public-client SDK of the old spec held it and the SDK of the new spec does not. An example is a model whose last public operation lost `x-public-client: true`. A type that only confidential operations reach in the two specs is not stale. See [`oagen verify`](../cli.md#oagen-verify).
 
+### Full SDKs
+
+Without `--public-client`, `verify` keeps only the models and the enums that a full run of `generate` writes. Those are the types that an operation or a webhook reaches. A full run also writes each discriminated model and each model that a discriminator mapping names, with the types that those models read.
+
+The two name sets come from those specs. Thus a type is stale when the full SDK of the old spec held it and the full SDK of the new spec does not. An example is a component whose last operation left the document while the component stays. A component that no operation reads in the two specs is not stale, and that holds when it leaves the document too.
+
 ## CLI Usage
 
 ```bash
