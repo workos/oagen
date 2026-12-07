@@ -10,7 +10,13 @@ import {
   rehearse,
   resolveSchemaName,
 } from './schemas.js';
-import { attachSharedRefs, extractOperations, ownBodyNamesOf, type OperationExtractionResult } from './operations.js';
+import {
+  attachSharedRefs,
+  extractOperations,
+  keepMarkedPointerVariants,
+  ownBodyNamesOf,
+  type OperationExtractionResult,
+} from './operations.js';
 import type { OwnBodyNames } from './contested-body-names.js';
 import { sentOnlyComponentNames, type FieldInlineModelGroup } from './inline-models.js';
 import { collectExistingEnumNames, collectExistingNames, extractWebhooks, type SharedMinting } from './webhooks.js';
@@ -419,6 +425,11 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
     { models: [...models, ...fieldInlineModels, ...inlineModels, ...webhookInlineModels], services, webhooks },
     spec.components?.schemas as Record<string, Record<string, unknown>> | undefined,
   );
+  // A request body that is one variant beside `null` keeps its union when
+  // the variant is such a pointer and the model that it names carries
+  // `x-public-client: true`. The mark of that model is known only now.
+  // Such a pointer names a component model, or a model of a field of a component.
+  keepMarkedPointerVariants(services, [...models, ...fieldInlineModels]);
 
   clearSchemaNameTransform();
 

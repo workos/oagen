@@ -489,6 +489,27 @@ describe.each(VERSIONS)('#g05: the neighbors of one marked variant beside null, 
         expect(narrow(without).spec.services).toEqual([]);
       });
 
+      it.each(NULLS)(
+        'a pointer to a marked model of a field beside null (%s) keeps the operation, as without null',
+        async (_s, nullable) => {
+          const schemas = {
+            Holder: object({ pet: object({ a: STRING, [SECRET]: STRING }, MARK), plain: object({ b: STRING }) }),
+          };
+          const pointer = (name: string): Schema => ({ $ref: `#/components/schemas/Holder/properties/${name}` });
+          const withNull = await parse(docOf(nullable(k, pointer('pet')), undefined, { schemas }));
+          const without = await parse(docOf(union(k, pointer('pet')), undefined, { schemas }));
+          for (const options of [{}, OMIT]) {
+            const surface = narrow(withNull, undefined, options);
+            expect(bodies(surface.spec)).toEqual([`POST /pets: ${at}: inline (HolderPet) | null`]);
+            expect(surface).toEqual(withWrappers(narrow(without, undefined, options), surface));
+          }
+          // A pointer to a model without the mark keeps nothing, with `null` and without it.
+          for (const schema of [nullable(k, pointer('plain')), union(k, pointer('plain'))]) {
+            expect(narrow(await parse(docOf(schema, undefined, { schemas }))).spec.services).toEqual([]);
+          }
+        },
+      );
+
       it('a body with no oneOf and no anyOf keeps no operation: a marked model that is the whole body', async () => {
         const nullableObject =
           openapi === '3.0.3'
