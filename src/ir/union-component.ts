@@ -91,7 +91,7 @@ export function unionComponentOf(name: string, models: ReadonlyMap<string, Model
 /**
  * Whether variant `ref` of a union declares a field named `name`. A union
  * is read by its variants, as a body is: the own `fields` of a
- * union component can hold a field of a variant that left. Each other model
+ * union component hold the properties of its inline variants only. Each other model
  * is read by its fields and by its bases: an alias of a union component
  * with a discriminator mapping has no field, and the variants of that
  * component declare its fields. `read` gives the model of a name, as the reader reads

@@ -634,7 +634,8 @@ const UNION_ROWS: UnionRow[] = [
   {
     name: 'inline variants',
     schemas: () => ({ U: oneOf(object({ password: STRING }), object({ code: STRING }, MARK)) }),
-    surface: ['Alias {code} bases (U)', 'U {password, code} variants (UWithCode)'],
+    // Since follow-up G03 the component loses the field of the variant that left, as the alias does.
+    surface: ['Alias {code} bases (U)', 'U {code} variants (UWithCode)'],
   },
   {
     name: 'a nullable union',

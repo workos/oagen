@@ -136,6 +136,7 @@ The run narrows `NewPet` as it does for a body that refers to `NewPet` (see [A `
 
 - Its discriminator mapping names `Dog` only.
 - It has no field that only `Cat` declares. The parser gives the alias of a union without a discriminator mapping the properties of each variant as optional fields.
+- Its fields that stay are in the order in which the variants that stay declare them, as the fields of the component are (see [The fields of a narrowed `oneOf` component](#the-fields-of-a-narrowed-oneof-component)).
 
 When only the narrowed bodies read the alias, it changes in place and keeps its name. When another reader reads it as written (a response, for example), the body gets the copy `PetInputPublicClient`, which refers to `NewPetPublicClient`. A narrowed body can also reach an alias at a deeper reference: a field of a variant, the items of an array body. An alias of a component that the body sends has the public variants only there too.
 
@@ -242,7 +243,8 @@ The run narrows only the bodies of the operations kept through their variants. A
 
 - a parameter, a response, an error, a response header or a callback of a kept operation;
 - the request body of an operation that carries `x-public-client: true` itself, in any of its media types;
-- a model that one of these reaches through a field, a variant, a base, or the discriminator mapping of a `oneOf` component.
+- a model that one of these reaches through a field, a variant, a base, or the discriminator mapping of a `oneOf` component;
+- a model that the `mapping` of an inline `oneOf` names: a `oneOf` that a body or a property writes with a `discriminator`. An entry of that `mapping` is a reference, also when it names a schema that is no variant of the `oneOf`.
 
 When such a reader reaches the component, the narrowed bodies get a copy named `<Name>PublicClient` with the public variants only, and each of them refers to the copy:
 
@@ -328,6 +330,64 @@ A body kept through its variants narrows only the components that it sends. It i
 
 **The limit.** A model has one copy. Two operations kept through their variants can need two different copies of one model. For example, `POST /pets` sends `NewPet`, and `POST /adoptions` sends `NewPet` as JSON and `Toy` as a form. Alone, `POST /pets` reads `Dog.toy` with every variant of `Toy`, and `POST /adoptions` reads it with `Ball` only. Such operations then read the models together: each of them reads each component that one of them sends with the public variants only. So `Dog.toy` is `Toy` with `Ball` only for the two. A body then has fewer variants than its operation has alone, and never more. An operation that reads none of the models that those operations change keeps the body that it has alone.
 
+### The fields of a narrowed `oneOf` component
+
+The parser gives a `oneOf` component the properties of its inline variants as optional `fields`. An emitter that does not read `Model.variants` writes the component from those fields. When the run narrows the component, its fields follow its variants:
+
+```yaml
+components:
+  schemas:
+    NewPet:
+      oneOf:
+        - type: object
+          x-public-client: true
+          properties:
+            breed: { type: string }
+        - type: object # not marked
+          properties:
+            indoor: { type: boolean }
+```
+
+An operation kept through its variants sends `NewPet` with the first variant only. That `NewPet` has the field `breed`, and it has no field `indoor`. The rules:
+
+- A field stays when a variant that stays declares a property of its name. It stays as the parser wrote it.
+- A field leaves when only variants that left declare a property of its name.
+- The fields that stay are in the order in which the variants that stay declare them. A variant that left can declare a property first, so the full component can have another order.
+- A copy of the component (`NewPetPublicClient`) has the fields of the public variants. The component as written keeps each field for its other readers: a response, or an operation that carries `x-public-client: true` itself.
+- The body does not reach a model that only a field that left names. In the example, give `indoor` the type of an inline object. The parser makes a model for that object (`NewPetIndoor`), and no model of the public-client SDK refers to it then.
+
+Thus the component has the fields that the parser gives for the same document when you delete the unmarked variants from the `oneOf` by hand.
+
+**The limits.** The IR does not say which variant gave which part of a field, so two things can differ from that document:
+
+- A variant that stays and a variant that left can declare one property with two types: `name: string` and `name: boolean`. The parser then gives the component one field with the two types (`string | boolean`). Such a field stays with the type that the parser gave it. The same holds for the enum that the parser makes of the values that inline variants pin for one property (`kind: dog`, `kind: cat`): it keeps each value. The fields of each variant model have the types of that variant only.
+- The parser gives the component the properties of its inline variants, and not those of a `$ref` variant. A field that an inline variant that left gave stays when a `$ref` variant that stays declares a property of its name: the narrowed body can send that field.
+
+### The hints of a narrowed body
+
+An operation hint names fields and parameters of its operation in six lists: `defaults` and `inferFromClient` of the hint, and `defaults`, `inferFromClient`, `exposedParams` and `optionalParams` of each `split` wrapper. An emitter sends a value for each name of `defaults` and of `inferFromClient`, and it writes a method parameter for each name of `exposedParams`. In an operation kept through its variants, a name leaves each of those lists when the two statements are true:
+
+- only variants that left declare a property of that name, or only a media type that the run dropped;
+- the operation has no parameter of that name: no path parameter, query parameter, header or cookie.
+
+```ts
+export default {
+  operationHints: {
+    "POST /pets": {
+      defaults: { indoor: true, breed: "poodle" },
+      inferFromClient: ["indoor", "client_id"],
+    },
+  },
+};
+```
+
+The body of `POST /pets` is `oneOf [Dog, Cat]`. Only `Dog` carries the mark, `Dog` declares `breed`, and only `Cat` declares `indoor`. On the public-client surface the hint is `defaults: { breed: "poodle" }` and `inferFromClient: ["client_id"]`. So no generated method sends a value of a variant that is not public.
+
+- A name that a variant that stays declares too is a name of the narrowed body. It stays.
+- A name that no variant of the document declares stays (`client_id` in the example). The document does not say what it is, so it is not a value of a variant that left.
+- The hint is the hint of the same document when you delete the unmarked variants from the body by hand, and their properties from the hint.
+- The hint of an operation that carries `x-public-client: true` itself stays as written. Its body has every variant.
+
 ### Parameter groups and query parameters of a narrowed body
 
 The parser reads two properties of an operation from the body that `requestBody` is read from: the groups of `x-mutually-exclusive-body-groups`, and the query parameters that the body owns. In an operation kept through its variants, the two follow the narrowed body. An operation that carries `x-public-client: true` itself keeps the two as written.
@@ -407,11 +467,15 @@ With `publicClientOmitFields: ["client_secret"]`, `Pet` has the field `name` onl
 
 The run reads each model without its omitted fields. So a body does not reach a model that only an omitted field refers to: with a field `client_secret: { $ref: Key }`, the field leaves, and the run does not change `Key` for it.
 
+An entry of a discriminator `mapping` is a reference in each union: in a `oneOf` component, and in a `oneOf` that a property writes inline. That holds also for an entry that names a schema outside the variants. For example, the property `either` of `Holder` is `oneOf: [Dog]` with the `mapping` `{ dog: Dog, cat: Cat }`. `Cat` then loses `client_secret` for the request, as `Dog` does. When a response reads `Cat`, the entry names the copy: `cat: CatPublicClient`. A response reads a schema also when it names that schema only in the `mapping` of a `oneOf` that it writes inline. The schema then keeps `client_secret` for the response, and the request gets the copy.
+
+A `discriminator` names a property of each variant of its union. When that property is in `publicClientOmitFields`, each variant that a request body reaches loses it. So the union loses its `discriminator` for the request, with the `mapping`: a `oneOf` component, and a `oneOf` that a body or a property writes inline. The rule is the same in each place of such a `oneOf`: the body, a property, the items of an array, the values of a map. The union keeps its variants. For example, `AnyPet` is `oneOf [Dog, Bird]` with `discriminator: { propertyName: kind }`. With `publicClientOmitFields: ["kind"]`, the request body `AnyPet` has no discriminator, and `Dog` and `Bird` have no field `kind`. A response that reads `AnyPet` keeps the discriminator: the request then gets the copy `AnyPetPublicClient`, which has none. Each schema that the `mapping` names still loses the omitted fields for the request. One kind of model keeps its `discriminator`: an object model that dispatches to the schemas of its `mapping` and has no variants of its own (an `allOf` with a `oneOf` member, for example). The `mapping` is the one place that names its variants.
+
 A member of a group of `x-mutually-exclusive-body-groups` with such a name leaves the group too, in each kept operation. The variant of the group stays with its other members, as a variant model stays without the field. A group of `x-mutually-exclusive-parameter-groups` loses a member with such a name by the same rule (see [Parameters a public client never sends](#parameters-a-public-client-never-sends)). So two groups that had the same `wrapperName` keep it: each of them loses the same members. A member that stays has the type of the field of the model without the omitted fields. When the run copies the model that the type names, the member refers to the copy, as the field does.
 
 A model that a request body reaches and that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed. Every reference that a request body reaches points at the copy: the body itself, a variant, a base, a field of another model, and a `split` hint's `targetVariant`. In the example above, when a response returns `Pet`, the run gives `PetPublicClient` with the field `name`, and `Holder.pet` refers to `PetPublicClient`. `Pet` keeps `client_secret` for the response. An error, a parameter and a response header read a model as a response does. A parameter that the run removes is not such a reader. A model only a request uses is changed in place, so the public SDK keeps its type names.
 
-A union that a body writes inline does not keep a `discriminator` on such a field, in each media type: the variants that the body sends do not have the field. The union keeps its variants and its `compositionKind`. A `oneOf` component keeps its `discriminator`.
+A union that a body writes inline does not keep a `discriminator` on such a field, in each media type: the variants that the body sends do not have the field. The union keeps its variants and its `compositionKind`. A `oneOf` component that a request body reaches follows the same rule.
 
 A narrowed body can read a copy of a variant, of a base or of a model in a field: `DogPublicClient`, `HomePublicClient` (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). Such a copy is a model that a request body reaches, so it loses the omitted fields as each other model does. For example, an operation that carries the mark sends `Home`, and a narrowed body reaches `HomePublicClient` through a field of `Dog`. `Home` and `HomePublicClient` then have no `client_secret`. No response reads such a copy, so it changes in place and keeps its name.
 
@@ -607,9 +671,11 @@ A model of that name with other content is a model of the document. It stops the
 
 A parameter follows the rule too. When a run drops the media type that owned a query parameter, the parameter goes back to `queryParams` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). A later run with the name of that parameter removes it from `queryParams`, as one run removes it from the operation (see [Parameters a public client never sends](#parameters-a-public-client-never-sends)).
 
-Three things can differ between the result of several runs and the result of one run. The result of several runs still hides each field and each parameter that the result of one run hides.
+Three things can differ between the result of several runs and the result of one run. The result of several runs still hides each parameter that the result of one run hides, and each field in each model that a request body reaches.
 
 The first one is a model that no kept operation reads. A body can reach a model only through a field that a later run omits: `Safe` has a field `client_secret` of type `Key`, and `Key` declares `note`. A run with `["note"]` reaches `Key` and removes `Key.note`. A later run with `["client_secret"]` removes the field of `Safe`, and no body reaches `Key` then. One run with the two names does not reach `Key`, and leaves it as written. The models that the kept operations reach are the same in the two results.
+
+The same holds for a model that only a discriminator `mapping` names, outside the variants of its union. A run with the name of the discriminator property removes the `discriminator` and its `mapping` from the request (see [Fields a public client never sends](#fields-a-public-client-never-sends)). A later run with another name does not reach that model then, and one run with the two names does. No request body of the two results refers to the model.
 
 The second one is the name of a model that a parameter with an omitted name reads. A query parameter `client_secret` has the type `Leaf`, and a request body reaches `Leaf`. A run without that name reads the parameter as a reader of `Leaf`, and gives the body a copy, `LeafPublicClient`. A later run with the name removes the parameter, and the body keeps the copy. One run with the name changes `Leaf` in place. The body has the same content in the two results.
 
@@ -772,7 +838,7 @@ A full run has the first two limits, and its match on the fields works in the sa
 
 ## What the run does
 
-1. `toPublicClientSurface` narrows the spec: kept operations only, services with none dropped, webhooks dropped, union bodies and `split` hints narrowed, omitted fields stripped, and the parameters with their names removed.
+1. `toPublicClientSurface` narrows the spec: kept operations only, services with none dropped, webhooks dropped, union bodies and `split` hints narrowed, the fields of a narrowed component and the names of a hint narrowed with them, omitted fields stripped, and the parameters with their names removed.
 2. Models and enums are pruned to the ones the kept operations reach. The blanket that keeps every discriminated model in a full run is off.
 3. Emitters run as usual over the narrowed spec. `EmitterContext.publicClient` is `true`, for an emitter that wants to adjust what it says about credentials.
 4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory. The guard reads the manifest on its own, so `--no-prune` does not skip it; a directory that holds generated files but no manifest is not checked, so start a public SDK from an empty directory or one with a manifest.

@@ -247,6 +247,9 @@ function unionOf(type: TypeRef | undefined, spec: ApiSpec): UnionType | NamedUni
  * - A union is the full union less its unmarked variants, and nothing else changes: the keyword,
  *   the limits written beside it and the `nullable` wrapper stay, and the mapping keeps the
  *   entries that name a variant that stays. A copy differs in its name too.
+ * - A union component has the properties of its inline variants as `fields`. Since follow-up G03
+ *   it keeps the fields that a variant that stays declares, and it loses each other field of a
+ *   variant.
  *
  * Thus each variant of a body of the surface is a marked variant of the full body.
  */
@@ -272,6 +275,12 @@ function expectOnlyUnmarkedVariantsRemoved(before: ApiSpec, after: ApiSpec): voi
       if (fullUnion.discriminator) {
         const mapping = Object.entries(fullUnion.discriminator.mapping).filter(([, name]) => stays.has(name));
         expected.discriminator = { ...fullUnion.discriminator, mapping: Object.fromEntries(mapping) };
+      }
+      if ('fields' in fullUnion) {
+        const declaredBy = (refs: TypeRef[]): Set<string> =>
+          new Set(refs.flatMap((v) => (v.kind === 'model' ? find(before, v.name).fields.map((f) => f.name) : [])));
+        const [now, was] = [declaredBy(variants), declaredBy(fullUnion.variants)];
+        expected.fields = fullUnion.fields.filter((f) => now.has(f.name) || !was.has(f.name));
       }
       if (narrowed && 'name' in narrowed) expected.name = narrowed.name;
       expect(narrowed).toEqual(expected);
@@ -851,19 +860,23 @@ describe.each(VERSIONS)(
       expectOnlyUnmarkedVariantsRemoved(input, spec);
     });
 
-    it.each(KEYWORDS)('%s: leaves the merged fields of a union component as the parser gave them', async (k) => {
-      // The parser gives a union component the properties of its inline variants as optional fields,
-      // for an emitter that does not read `variants`. The run narrows `variants` and not `fields`.
-      const own = union(k, object({ password: STRING }), object({ code: STRING }, MARK));
-      const input = await parse(
-        petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Own') }, schemas: { Own: own } }),
-      );
-      expect(find(input, 'Own').fields.map((f) => f.name)).toEqual(['password', 'code']);
-      const { spec } = narrow(input);
-      expect(find(spec, 'Own').variants).toHaveLength(1);
-      expect(find(spec, 'Own').fields).toEqual(find(input, 'Own').fields);
-      expectOnlyUnmarkedVariantsRemoved(input, spec);
-    });
+    it.each(KEYWORDS)(
+      '%s: narrows the merged fields of a union component with its variants, since follow-up G03',
+      async (k) => {
+        // The parser gives a union component the properties of its inline variants as optional fields,
+        // for an emitter that does not read `variants`. Before G03 the run narrowed `variants` and not
+        // `fields`. Now a field that only a variant that left declares leaves too.
+        const own = union(k, object({ password: STRING }), object({ code: STRING }, MARK));
+        const input = await parse(
+          petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Own') }, schemas: { Own: own } }),
+        );
+        expect(find(input, 'Own').fields.map((f) => f.name)).toEqual(['password', 'code']);
+        const { spec } = narrow(input);
+        expect(find(spec, 'Own').variants).toHaveLength(1);
+        expect(find(spec, 'Own').fields).toEqual([find(input, 'Own').fields[1]]);
+        expectOnlyUnmarkedVariantsRemoved(input, spec);
+      },
+    );
 
     it.each(KEYWORDS)('%s: keeps one of two inline variants of one shape: the one with the mark', async (k) => {
       for (const markedAt of [0, 1]) {

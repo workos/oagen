@@ -1121,17 +1121,23 @@ describe('#807: left as it is', () => {
     expect(bodies(alone.spec)).toEqual([`POST /pets/drafts: ${JSON_TYPE}: NewPet (Dog); ${FORM_TYPE}: NewPet (Dog)[]`]);
   });
 
-  it('does not follow the mapping of an inline union to a model outside its variants, for any reader', () => {
-    // `walkTypeRef` gives the variants of an inline union, not its mapping targets: no pass of oagen reads them.
+  it('follows the mapping of an inline union to a model outside its variants since follow-up G03, for each reader', () => {
+    // An entry of the mapping of an inline union is a reference, as an entry of the mapping of a union
+    // component is. So a marked body or a response that names `NewPet` only in such a mapping is a
+    // reader as written: `NewPet` keeps every variant for it, and the narrowed body gets the copy.
+    // Before G03 no walk read those entries, and the run narrowed `NewPet` in place below the mapping.
     const inline: TypeRef = {
       kind: 'union',
       variants: [ref('Pet')],
       discriminator: { property: 'kind', mapping: { pet: 'Pet', other: 'NewPet' } },
     };
     const asBody = narrow(api([svc('Pets', [createPet({ requestBody: inline }), draftPet()])]));
-    expect(bodies(asBody.spec)[1]).toBe('POST /pets/drafts: NewPet (Dog)');
+    expect(bodies(asBody.spec)[1]).toBe('POST /pets/drafts: NewPetPublicClient (Dog)');
+    expect(bodies(asBody.spec)[0]).toBe('POST /pets: inline (Pet)');
+    expect(find(asBody.spec, 'NewPet').variants).toEqual([ref('Dog'), ref('Cat')]);
     const asResponse = narrow(api([svc('Pets', [draftPet({ response: inline })])]));
-    expect(bodies(asResponse.spec)).toEqual(['POST /pets/drafts: NewPet (Dog)']);
+    expect(bodies(asResponse.spec)).toEqual(['POST /pets/drafts: NewPetPublicClient (Dog)']);
+    expect(find(asResponse.spec, 'NewPet').variants).toEqual([ref('Dog'), ref('Cat')]);
   });
 
   it('reads the narrowed component from a body of a narrowed operation that is not a union', () => {
