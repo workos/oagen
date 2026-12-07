@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll, vi, beforeEach, afterEach, type MockIns
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { loadAndBundleSpec, MAX_ALIAS_COPY_SIZE } from '../../src/parser/refs.js';
+import { AliasForms, loadAndBundleSpec, MAX_ALIAS_COPY_SIZE } from '../../src/parser/refs.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { SpecParseError } from '../../src/errors.js';
 import type { ApiSpec } from '../../src/ir/types.js';
@@ -534,6 +534,22 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       expect(note['x-again'].names).toBe(note['x-names']);
     });
 
+    it('keeps a key `__proto__` of a map as a key of the copy', async () => {
+      // The YAML parser gives the map a key `__proto__` of its own. A copy that sets the key sets its prototype.
+      const text = noteDocument(openapi, {
+        a: `&s { type: object, properties: { __proto__: ${OWNER}, name: { type: string } } }`,
+        b: '{ type: object, example: *s, x-note: *s }',
+      });
+      const held = noteOf(await bundled(text)).properties;
+      for (const value of [held.a, held.b.example, held.b['x-note']]) {
+        expect(Object.keys(value.properties)).toEqual(['__proto__', 'name']);
+        expect(Object.getPrototypeOf(value.properties)).toBe(Object.prototype);
+        expect(Object.getOwnPropertyDescriptor(value.properties, '__proto__')?.value).toEqual({
+          $ref: '#/components/schemas/Owner',
+        });
+      }
+    });
+
     it('keeps one Path Item that an alias puts under two paths as one object, with one name for its body', async () => {
       const text = [
         `${header(openapi)}paths:`,
@@ -839,7 +855,8 @@ describe('loadAndBundleSpec: a YAML alias', () => {
         const stopped = await timed(3000);
         expect(stopped.error).toBeInstanceOf(SpecParseError);
         expect(stopped.error?.message).toBe(`Failed to parse spec: ${messageFor(stopped.file)}\n${HINT}`);
-        // The loader stops before the fifth copy. 3,000 copies need the time of some hundred such loads.
+        // The loader stops before the copy that passes the limit. 3,000 copies need the time of some hundred
+        // such loads.
         expect(stopped.ms).toBeLessThan(10 * reference.ms + 10_000);
       },
       TIMEOUT,
@@ -881,6 +898,178 @@ describe('loadAndBundleSpec: a YAML alias', () => {
         expect(error.message).toContain(
           `Can't resolve $ref: ${messageFor(`file://${path.join(path.dirname(file), 'shapes.yaml')}`)}`,
         );
+      },
+      TIMEOUT,
+    );
+  });
+
+  describe('what the loader holds for the copies (the third P1 of Greptile on #871)', () => {
+    // The loader finds the equal copies of one object by the form of each copy. A form with the text of the keys
+    // and of the scalars held one more copy of a long string for each map that an alias put the string in.
+    const TIMEOUT = 120_000;
+    const LONG = 'a'.repeat(1_000_000);
+    const megabytes = (): number => process.resourceUsage().maxRSS / 1024;
+    const noteLines = (lines: string[]): string =>
+      [
+        `${header('3.1.0')}${LIST_NOTES}components:`,
+        '  schemas:',
+        '    Owner: { type: object, properties: { name: { type: string } } }',
+        '    Note:',
+        '      type: object',
+        ...lines.map((line) => `      ${line}`),
+        '',
+      ].join('\n');
+
+    it('gives a list or a map a form that holds no text of the document', () => {
+      const forms = new AliasForms();
+      // One number for the key, and the same number for the same string under it.
+      expect(forms.formOf({ [LONG]: LONG, n: 1 })).toBe('{0:0,1:2}');
+      expect(forms.formOf([LONG, 'n', LONG])).toBe('[0,1,0]');
+      const other = new AliasForms();
+      for (let index = 0; index < 2000; index++)
+        expect(other.formOf({ description: LONG, n: index }).length).toBeLessThan(20);
+    });
+
+    it('gives one number to one scalar, and two numbers to two scalars that only look the same', () => {
+      const forms = new AliasForms();
+      const formOf = (value: unknown): string => forms.formOf([value]);
+      for (const [one, another] of [
+        [0, -0],
+        [1, '1'],
+        [null, 'null'],
+        [true, 'true'],
+        [undefined, 'undefined'],
+        [0, false],
+        ['', null],
+      ]) {
+        expect(formOf(one)).toBe(formOf(one));
+        expect(formOf(another)).toBe(formOf(another));
+        expect(formOf(one), `${String(one)} and ${typeof another} ${String(another)}`).not.toBe(formOf(another));
+      }
+      expect(formOf(Number.NaN)).toBe(formOf(Number.NaN));
+      expect(formOf(-0)).toBe(formOf(-0));
+      // A key and a scalar with the same text are one string, and their places in a form differ.
+      expect(forms.formOf({ a: 'b' })).not.toBe(forms.formOf({ b: 'a' }));
+    });
+
+    it('gives one number to one object, and gives each form the order of its entries', () => {
+      const forms = new AliasForms();
+      const [one, equal] = [{ type: 'string' }, { type: 'string' }];
+      expect(forms.formOf([one])).toBe(forms.formOf([one]));
+      expect(forms.formOf([one])).not.toBe(forms.formOf([equal]));
+      expect(forms.formOf({ a: one, b: 1 })).not.toBe(forms.formOf({ b: 1, a: one }));
+      expect(forms.formOf([1, 2])).not.toBe(forms.formOf([2, 1]));
+      expect(forms.formOf([1, 2])).not.toBe(forms.formOf({ 0: 1, 1: 2 }));
+      expect(forms.formOf([])).not.toBe(forms.formOf({}));
+    });
+
+    it.each([
+      ['the value of a key', (index: number): string => `description: *text, n: ${index}`, 'description'],
+      ['the name of a key', (index: number): string => `? *text : ${index}`, LONG],
+    ])(
+      'keeps no copy of a string of 1,000,000 characters for each of 2,000 maps: the string is %s',
+      async (_name, fields, key) => {
+        // The bundler copies `Owner` into each map below the `x-` value, and it does not read the `default`. So
+        // each copy of a map differs from its map, and the loader makes a form for each of them.
+        const loaded = async (count: number): Promise<{ note: Doc; ms: number }> => {
+          const maps = Array.from(
+            { length: count },
+            (_unused, index) => `  m${index}: { $ref: '#/components/schemas/Owner', ${fields(index)} }`,
+          );
+          const file = await write(noteLines([`x-text: &text ${LONG}`, 'default: &data', ...maps, 'x-note: *data']));
+          const started = performance.now();
+          const { parsed } = await loadAndBundleSpec(file);
+          return { note: noteOf(parsed), ms: performance.now() - started };
+        };
+        // The same file with 2 maps is the measure of the machine.
+        const reference = await loaded(2);
+        const before = megabytes();
+        const { note, ms } = await loaded(2000);
+        // With the text in each form, the 2,000 forms held 2,000 MB and the load took some hundred times as long.
+        // The file has 1 MB. The peak of the process is one number for the two files of this test, so the time
+        // is the measure for the second one.
+        expect(megabytes() - before).toBeLessThan(500);
+        expect(ms).toBeLessThan(10 * reference.ms + 5000);
+        expect(Object.keys(note['x-note'])).toHaveLength(2000);
+        expect(note.default.m1999.$ref).toBe('#/components/schemas/Owner');
+        expect(Object.keys(note['x-note'].m1999)).toEqual([key, ...(key === LONG ? [] : ['n']), 'type', 'properties']);
+        expect(note['x-note'].m1999[key]).toBe(key === LONG ? 1999 : LONG);
+        expect(note['x-note'].m1999.properties).toEqual({ name: { type: 'string' } });
+      },
+      TIMEOUT,
+    );
+
+    it(
+      'loads a chain of aliases that nests 12,000 lists',
+      async () => {
+        // The YAML parser stops a text that nests more than 100 levels, and an alias adds the levels of its value.
+        // A walk that calls itself for each level fills the stack below about 5,000 levels.
+        const [LISTS, LINKS] = [80, 150];
+        const nest = (core: string): string => `${'['.repeat(LISTS)}${core}${']'.repeat(LISTS)}`;
+        const links = [`c0: &c0 ${nest('1')}`];
+        for (let link = 1; link < LINKS; link++) links.push(`c${link}: &c${link} ${nest(`*c${link - 1}`)}`);
+        const held = noteOf(await bundled(noteLines(['default:', ...links.map((line) => `  ${line}`)]))).default;
+        let [deepest, depth] = [held[`c${LINKS - 1}`], 0];
+        while (Array.isArray(deepest)) [deepest, depth] = [deepest[0], depth + 1];
+        expect(depth).toBe(LISTS * LINKS);
+        // The bundler wrote nothing here, so each alias is the one value of its anchor again.
+        let innermost = held.c1;
+        for (let level = 1; level < LISTS; level++) innermost = innermost[0];
+        expect(innermost[0]).toBe(held.c0);
+      },
+      TIMEOUT,
+    );
+
+    it('shows the first and the last tokens of a long pointer in the message', async () => {
+      const LISTS = 40;
+      const file = await write(noteLines([`default: &a ${'['.repeat(LISTS)}*a${']'.repeat(LISTS)}`]));
+      const error = await errorOf(() => loadAndBundleSpec(file));
+      expect(error).toBeInstanceOf(SpecParseError);
+      // 44 tokens: the first 12, a mark for those that the message leaves out, and the last 12.
+      const zeros = (count: number): string => Array.from({ length: count }, () => '0').join('/');
+      expect(error.message).toBe(
+        [
+          `Failed to parse spec: the YAML alias at "#/components/schemas/Note/default/${zeros(8)}/…/${zeros(12)}" in "${file}" names the value at "#/components/schemas/Note/default", which holds the alias. A value that holds itself has no JSON form.`,
+          'Hint: Write the value out in the place of the alias. An OpenAPI document is a tree of values.',
+        ].join('\n'),
+      );
+    });
+
+    it('shows the start of a long key in the message for a value that holds itself', async () => {
+      // An alias can put one long key in each map around a place, so the message does not hold the text of a key.
+      const file = await write(
+        noteLines(['default:', `  ? &text ${LONG}`, '  : &a { self: *a, again: { ? *text : *a } }']),
+      );
+      const error = await errorOf(() => loadAndBundleSpec(file));
+      expect(error).toBeInstanceOf(SpecParseError);
+      const short = `${'a'.repeat(48)}…`;
+      expect(error.message).toBe(
+        [
+          `Failed to parse spec: the YAML alias at "#/components/schemas/Note/default/${short}/self" in "${file}" names the value at "#/components/schemas/Note/default/${short}", which holds the alias. A value that holds itself has no JSON form.`,
+          'Hint: Write the value out in the place of the alias. An OpenAPI document is a tree of values.',
+        ].join('\n'),
+      );
+    });
+
+    it(
+      'restores a document that the bundler nests deeper than a walk that calls itself can read',
+      async () => {
+        // Each `example` is a `$ref` to the next schema, so the bundler puts each schema into the `example` of
+        // the schema before it: 32,000 levels. An alias makes the loader restore the document after the bundle.
+        const LEVELS = 32_000;
+        const schemas = Array.from({ length: LEVELS }, (_unused, index) =>
+          index === LEVELS - 1
+            ? `    S${index}: { type: object, properties: { a: &s { type: string }, b: *s } }`
+            : `    S${index}: { type: object, example: { $ref: '#/components/schemas/S${index + 1}' } }`,
+        );
+        const doc = await bundled(
+          `${header('3.1.0')}${LIST_NOTES}components:\n  schemas:\n    Note: { type: object }\n${schemas.join('\n')}\n`,
+        );
+        let held = doc.components.schemas.S0;
+        let levels = 0;
+        while (held.example !== undefined) [held, levels] = [held.example, levels + 1];
+        expect(levels).toBe(LEVELS - 1);
+        expect(held.properties.b).toBe(held.properties.a);
       },
       TIMEOUT,
     );
