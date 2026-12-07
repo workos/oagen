@@ -550,8 +550,13 @@ describe('#807: the body of an operation marked as a whole is read as written', 
   it('keeps it when the body is the marked variant, and that variant refers to the component', () => {
     const models = withModels([model('Dog', ['kind', field('friend', ref('NewPet'))], PUBLIC)]);
     const { spec } = narrow(api([svc('Pets', [createPet({ requestBody: ref('Dog') }), draftPet()])], models));
-    expect(bodies(spec)).toEqual(['POST /pets: Dog', COPIED]);
-    expect(unionLines(spec)).toEqual(UNION_MODELS);
+    // `Dog` reaches `NewPet`, so the narrowed body gets a copy of `Dog` too (follow-up F08).
+    expect(bodies(spec)).toEqual(['POST /pets: Dog', 'POST /pets/drafts: NewPetPublicClient (DogPublicClient)']);
+    expect(unionLines(spec)).toEqual([
+      'NewPet = Dog | Cat [dog: Dog, cat: Cat]',
+      'NewPetPublicClient = DogPublicClient [dog: DogPublicClient]',
+    ]);
+    expect(find(spec, 'Dog')).toBe(models.find((m) => m.name === 'Dog'));
   });
 
   it('gives the same in both operation orders and across services', () => {
@@ -773,17 +778,24 @@ describe('#807: a kept variant that has a field of the component type', () => {
     expect(reachable.models.has('Cat')).toBe(false);
   });
 
-  it('keeps its reference to the component as written beside a marked sender, and ends: one copy', () => {
+  it('gets a copy that refers to the narrowed copy beside a marked sender, and ends', () => {
     const { spec } = narrow(api([svc('Pets', [createPet(), draftPet()])], selfModels()));
-    expect(bodies(spec)).toEqual(['POST /pets: NewPet (Dog | Cat)', COPIED]);
+    expect(bodies(spec)).toEqual([
+      'POST /pets: NewPet (Dog | Cat)',
+      'POST /pets/drafts: NewPetPublicClient (DogPublicClient)',
+    ]);
     expect(modelLines(spec)).toEqual([
       'Cat { kind, name, secret }',
       'Dog { kind, friend }',
-      ...UNION_MODELS,
+      'DogPublicClient { kind, friend }',
+      'NewPet = Dog | Cat [dog: Dog, cat: Cat]',
+      'NewPetPublicClient = DogPublicClient [dog: DogPublicClient]',
       'Pet { id }',
     ]);
-    // `Dog` is one model that both bodies share: its field names `NewPet`, with every variant.
+    // The marked body reads `Dog`, whose field names `NewPet` with every variant. The narrowed body
+    // reads the copy of `Dog`, whose field names the narrowed copy (follow-up F08).
     expect(find(spec, 'Dog').fields[1].type).toEqual(ref('NewPet'));
+    expect(find(spec, 'DogPublicClient').fields[1].type).toEqual(ref('NewPetPublicClient'));
   });
 
   it('ends on two union components that have each other as a variant', () => {
@@ -1088,9 +1100,10 @@ describe('#807: left as it is', () => {
     expect(bodies(forResponse.spec)).toEqual(['POST /pets/drafts: NewPetPublicClient (Dog | Cat)']);
   });
 
-  it('copies the body reference only: a deeper reference from a narrowed body keeps the name of the component', () => {
-    // The form body of the narrowed operation is not a union, so it is left as written. Beside a marked
-    // sender it names `NewPet` with every variant. A response that reads `NewPet` gives the same.
+  it('follows a deeper reference from a narrowed body since follow-up F08: a form body that is an array of the component names the copy', () => {
+    // The form body of the narrowed operation is not a union. It reads `NewPet` as the JSON body of
+    // the operation reads it: with `Dog` only. Beside a marked sender, and beside a response that
+    // reads `NewPet`, it names the copy. Before F08 it was `NewPet (Dog | Cat)[]` there.
     const draft = (): Operation =>
       draftPet(
         withBodies([
@@ -1098,7 +1111,7 @@ describe('#807: left as it is', () => {
           [FORM_TYPE, { kind: 'array', items: ref('NewPet') }],
         ]),
       );
-    const expected = `POST /pets/drafts: ${JSON_TYPE}: NewPetPublicClient (Dog); ${FORM_TYPE}: NewPet (Dog | Cat)[]`;
+    const expected = `POST /pets/drafts: ${JSON_TYPE}: NewPetPublicClient (Dog); ${FORM_TYPE}: NewPetPublicClient (Dog)[]`;
     const besideMarked = narrow(api([svc('Pets', [createPet(), draft()])]));
     expect(bodies(besideMarked.spec)).toEqual(['POST /pets: NewPet (Dog | Cat)', expected]);
     const besideResponse = narrow(api([svc('Pets', [{ ...draft(), response: ref('NewPet') }])]));

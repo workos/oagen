@@ -984,23 +984,23 @@ const mutualModels = (): Model[] =>
     union('Group', ['Grant', 'DeviceGrant'], PUBLIC),
   ]);
 
-describe('#808: one narrowed operation needs the two copies when its body reaches the component again', () => {
-  it('gives the two copies when a variant extends the component', () => {
-    // No operation is marked as a whole. The narrowed body is `GrantPublicClient (CodeGrant)`, and
-    // `CodeGrant` extends `Grant`: omitFields reads the base as written, and the response reads it too.
-    // Before the fix this document stopped as the document of the issue did.
+describe('#808: one narrowed operation whose body reaches the component again', () => {
+  it('gives the narrowed body its own copy of a variant that extends the component, and no copy with every variant', () => {
+    // No operation is marked as a whole, and the response reads `Grant` as written. `CodeGrant` extends
+    // `Grant`, so the narrowed body gets a copy of `CodeGrant` that extends `GrantPublicClient` (follow-up
+    // F08). omitFields strips the two copies in place: no body sends `Grant` with every variant.
+    // Before #813 this document stopped as the document of the issue did. Before F08 the copy of
+    // `CodeGrant` extended `GrantPublicClientAllVariants`, which has `PasswordGrant` as a variant.
     const input = api([svc('Tokens', [exchangeToken()])], extendingModels());
-    expect(bodies(narrow(input).spec)).toEqual(['POST /token/exchange: GrantPublicClient (CodeGrant)']);
+    expect(bodies(narrow(input).spec)).toEqual(['POST /token/exchange: GrantPublicClient (CodeGrantPublicClient)']);
     const { spec } = narrow(input, undefined, OMIT);
     expect(bodies(spec)).toEqual(['POST /token/exchange: GrantPublicClient (CodeGrantPublicClient)']);
     expect(modelLines(spec)).toMatchInlineSnapshot(`
       [
         "CodeGrant { client_secret, grant_type } extends Grant",
-        "CodeGrantPublicClient { grant_type } extends GrantPublicClientAllVariants",
+        "CodeGrantPublicClient { grant_type } extends GrantPublicClient",
         "PasswordGrant { client_secret, grant_type } extends Grant",
-        "PasswordGrantPublicClient { grant_type } extends GrantPublicClientAllVariants",
         "Grant = PasswordGrant | CodeGrant [password: PasswordGrant, code: CodeGrant]",
-        "GrantPublicClientAllVariants = PasswordGrantPublicClient | CodeGrantPublicClient [password: PasswordGrantPublicClient, code: CodeGrantPublicClient]",
         "GrantPublicClient = CodeGrantPublicClient [code: CodeGrantPublicClient]",
         "Token { access_token }",
       ]
@@ -1008,7 +1008,7 @@ describe('#808: one narrowed operation needs the two copies when its body reache
   });
 
   it.each(['3.0.3', '3.1.0'])(
-    'gives the two copies for a document in which each variant is an `allOf` of the component, OpenAPI %s',
+    'gives the narrowed copies only for a document in which each variant is an `allOf` of the component, OpenAPI %s',
     async (openapi) => {
       // The parser reads `allOf: [{ $ref: Grant }, ...]` on a variant of `Grant` as a model that extends `Grant`.
       const doc = issueDoc(openapi);
@@ -1030,18 +1030,17 @@ describe('#808: one narrowed operation needs the two copies when its body reache
       };
       const input = await parse(polymorphic);
       expect(find(input, 'CodeGrant').bases).toEqual([ref('Grant')]);
-      // Before the fix: `Error: public-client: Grant is both request and response surface and would be
+      // Before #813: `Error: public-client: Grant is both request and response surface and would be
       // copied as GrantPublicClient, but a model of that name already exists`, with one kept operation.
+      // Since F08 the copy of `CodeGrant` extends `GrantPublicClient`, and no copy has every variant.
       const { spec } = narrow(input, undefined, OMIT);
       expect(primaryBodies(spec)).toEqual(['POST /token/exchange: GrantPublicClient (CodeGrantPublicClient)']);
       expect(modelLines(spec)).toMatchInlineSnapshot(`
         [
           "CodeGrant { client_secret, grant_type } extends Grant",
-          "CodeGrantPublicClient { grant_type } extends GrantPublicClientAllVariants",
+          "CodeGrantPublicClient { grant_type } extends GrantPublicClient",
           "PasswordGrant { client_secret, grant_type } extends Grant",
-          "PasswordGrantPublicClient { grant_type } extends GrantPublicClientAllVariants",
           "Grant = PasswordGrant | CodeGrant [password: PasswordGrant, code: CodeGrant]",
-          "GrantPublicClientAllVariants = PasswordGrantPublicClient | CodeGrantPublicClient [password: PasswordGrantPublicClient, code: CodeGrantPublicClient]",
           "GrantPublicClient = CodeGrantPublicClient [code: CodeGrantPublicClient]",
           "Token { access_token }",
         ]
@@ -1049,9 +1048,14 @@ describe('#808: one narrowed operation needs the two copies when its body reache
     },
   );
 
-  it('gives the two copies when two union components have each other as a variant', () => {
+  it('gives the narrowed copies only when two union components have each other as a variant', () => {
+    // `Group` carries the mark and has `Grant` as a variant. The narrowed body reaches `Group`, so
+    // `Group` gets a copy that has `GrantPublicClient` as a variant (follow-up F08). Before F08 that
+    // variant was `Grant` with every variant, and with omitFields `GrantPublicClientAllVariants`.
     const input = api([svc('Tokens', [exchangeToken()])], mutualModels());
-    expect(bodies(narrow(input).spec)).toEqual(['POST /token/exchange: GrantPublicClient (CodeGrant | Group)']);
+    expect(bodies(narrow(input).spec)).toEqual([
+      'POST /token/exchange: GrantPublicClient (CodeGrant | GroupPublicClient)',
+    ]);
     const { spec } = narrow(input, undefined, OMIT);
     expect(bodies(spec)).toEqual([
       'POST /token/exchange: GrantPublicClient (CodeGrantPublicClient | GroupPublicClient)',
@@ -1059,10 +1063,9 @@ describe('#808: one narrowed operation needs the two copies when its body reache
     expect(modelLines(spec).filter((line) => / = /.test(line))).toMatchInlineSnapshot(`
       [
         "Grant = PasswordGrant | CodeGrant | Group [password: PasswordGrant, code: CodeGrant, group: Group]",
-        "GrantPublicClientAllVariants = PasswordGrantPublicClient | CodeGrantPublicClient | GroupPublicClient [password: PasswordGrantPublicClient, code: CodeGrantPublicClient, group: GroupPublicClient]",
         "GrantPublicClient = CodeGrantPublicClient | GroupPublicClient [code: CodeGrantPublicClient, group: GroupPublicClient]",
         "Group = Grant | DeviceGrant [grant: Grant, device: DeviceGrant]",
-        "GroupPublicClient = GrantPublicClientAllVariants | DeviceGrantPublicClient [grant: GrantPublicClientAllVariants, device: DeviceGrantPublicClient]",
+        "GroupPublicClient = GrantPublicClient | DeviceGrantPublicClient [grant: GrantPublicClient, device: DeviceGrantPublicClient]",
       ]
     `);
   });
