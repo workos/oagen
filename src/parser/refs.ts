@@ -106,7 +106,10 @@ function isContainer(value: unknown): value is Container {
  * holds aliases write out to a number of values that grows with each level:
  * a file of 945 characters with 10 levels of 10 aliases writes out to
  * 12,345,679,000 lists and maps. Without a limit, such a file makes the
- * loader run until the memory is full.
+ * loader run until the memory is full. Before the loader wrote the aliases
+ * out, it read such a file in a few milliseconds when the values were in a
+ * `default`: an alias was one object, and the bundler does not walk a
+ * `default`.
  *
  * The WorkOS spec (60 anchors, 253 aliases) needs 350 copies, and the limit
  * is 8,571 times that number. A document with 8 levels of 6 aliases needs
