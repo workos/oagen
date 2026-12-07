@@ -513,26 +513,40 @@ describe('modelHints for a public-client copy, through generate and verify (foll
       expect(outcome.verified).toEqual(outcome.before);
     });
 
-    it('leaves fieldHints as they are: the copy takes the domain names of its component', async () => {
+    it('gives a copy the domain names of its own fieldHints key: without a key, the copy takes the names of its component', async () => {
       const sdk = join(tmp, 'sdk');
       const spec = join(tmp, 'spec.json');
       writeFileSync(spec, JSON.stringify(grantDoc(openapi)));
+      /** The SDK that `generate` writes with the hints, in a directory of its own. */
+      const generateWith = async (output: string, fieldHints: Record<string, Record<string, string>>) => {
+        await generateCommand({
+          spec,
+          lang: LANG,
+          output,
+          publicClient: true,
+          publicClientOmitFields: SECRET,
+          fieldHints,
+        });
+        return readTree(output);
+      };
 
-      // The parser reads `fieldHints`, before the narrow step makes a copy.
-      // Thus a key with the name of a copy names no model there, and the
-      // parser does not read it, as it does not read each other unknown key.
-      await generateCommand({
-        spec,
-        lang: LANG,
-        output: sdk,
-        publicClient: true,
-        publicClientOmitFields: SECRET,
-        fieldHints: { CodeGrant: { grant_type: 'grantType' }, CodeGrantPublicClient: { grant_type: 'kind' } },
+      // The parser reads `fieldHints` before the narrow step makes a copy, so
+      // it reads the key of a copy for no model. The narrow step of
+      // `generate` reads that key, and gives the copy the names of the key.
+      // Before, the copy had `grantType` here, and the key got no message.
+      const tree = await generateWith(sdk, {
+        CodeGrant: { grant_type: 'grantType' },
+        CodeGrantPublicClient: { grant_type: 'kind' },
       });
-
-      const tree = readTree(sdk);
       expect(recordOf(tree, 'models/Tokens/CodeGrant.ts').domainNames).toEqual({ grant_type: 'grantType' });
-      expect(recordOf(tree, 'models/Tokens/CodeGrantPublicClient.ts').domainNames).toEqual({ grant_type: 'grantType' });
+      expect(recordOf(tree, 'models/Tokens/CodeGrantPublicClient.ts').domainNames).toEqual({ grant_type: 'kind' });
+
+      // Without a key of its own, the copy takes the names of its component, as before.
+      const plain = await generateWith(join(tmp, 'plain'), { CodeGrant: { grant_type: 'grantType' } });
+      expect(recordOf(plain, 'models/Tokens/CodeGrant.ts').domainNames).toEqual({ grant_type: 'grantType' });
+      expect(recordOf(plain, 'models/Tokens/CodeGrantPublicClient.ts').domainNames).toEqual({
+        grant_type: 'grantType',
+      });
     });
 
     it('stops on a split target that the run cannot read: the config names the variant, and the run names its copy', async () => {

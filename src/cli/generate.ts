@@ -5,6 +5,7 @@ import { getEmitter } from '../engine/registry.js';
 import { loadOverlayContext } from './overlay-loader.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { OperationHint, OperationNaming } from '../ir/operation-hints.js';
+import type { FieldHintTargets } from '../ir/field-hints.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 
 export async function generateCommand(opts: {
@@ -41,11 +42,17 @@ export async function generateCommand(opts: {
   sdkBehavior?: ParseOptions['sdkBehavior'];
   emitterOptions?: Record<string, unknown>;
 }): Promise<void> {
+  // The models that the parser read `fieldHints` for. `generate` checks the
+  // entries with this record (`validateFieldHints`).
+  let fieldHintTargets: FieldHintTargets | undefined;
   let ir = await parseSpec(opts.spec, {
     operationIdTransform: opts.operationIdTransform,
     schemaNameTransform: opts.schemaNameTransform,
     transformSpec: opts.transformSpec,
     fieldHints: opts.fieldHints,
+    onFieldHintTargets: (targets) => {
+      fieldHintTargets = targets;
+    },
     operationHints: opts.operationHints,
     collapseErrorBodies: opts.collapseErrorBodies,
     sdkBehavior: opts.sdkBehavior,
@@ -76,7 +83,7 @@ export async function generateCommand(opts: {
       apiSurfacePath: opts.apiSurface,
       outputDir: opts.output,
       lang: opts.lang,
-      spec: () => emittedSpecOf(ir, { operationHints: opts.operationHints, ...mode }).spec,
+      spec: () => emittedSpecOf(ir, { operationHints: opts.operationHints, fieldHints: opts.fieldHints, ...mode }).spec,
       mode,
     });
     apiSurface = ctx.apiSurface;
@@ -94,6 +101,8 @@ export async function generateCommand(opts: {
     mountRules: opts.mountRules,
     operationNaming: opts.operationNaming,
     modelHints: opts.modelHints,
+    fieldHints: opts.fieldHints,
+    fieldHintTargets,
     emitterOptions: opts.emitterOptions,
     noPrune: opts.prune === false,
     services: services && services.length > 0 ? services : undefined,

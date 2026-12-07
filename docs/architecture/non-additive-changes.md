@@ -52,6 +52,18 @@ Without `--public-client`, `verify` keeps only the models and the enums that a f
 
 The two name sets come from those specs. Thus a type is stale when the full SDK of the old spec held it and the full SDK of the new spec does not. An example is a component whose last operation left the document while the component stays. A component that no operation reads in the two specs is not stale, and that holds when it leaves the document too.
 
+### The message of a stale symbol
+
+The two name sets come from specs that can hold less than the document: the types that the run writes. A stale symbol is then a symbol that the SDK lost, and the new document can still have it. `detectStaleSymbols` and `runStalenessCheck` take the new document as their last argument (`StalenessDocument`), and each message says which case it is:
+
+| The new document         | The run                                         | Message                                                                                |
+| ------------------------ | ----------------------------------------------- | -------------------------------------------------------------------------------------- |
+| does not have the symbol | each run                                        | `Interface "Owner" is no longer defined in the OpenAPI spec`                           |
+| has the symbol           | a public-client run (`publicClient: true`)      | `Interface "Owner" is in the OpenAPI spec, but it is not on the public-client surface` |
+| has the type             | a run that keeps each operation of the document | `Interface "Orphan" is in the OpenAPI spec, but no operation reads it`                 |
+
+The document is read as `generate` reads it without `--public-client`: the full spec, with the `operationHints`, the `mountRules` and the `operationNaming` of the config. In the second row, the symbol is a class, a method, a type or a field. In the third row, the new spec holds each operation of the document, so only a model or an enum can be absent. `oagen verify` gives the document in each run. Without `--public-client` it prints the third row for a type that lost its last reader and is still a component of the document. A caller that gives no document gets the message of the first row for each stale symbol, as before. The document changes the `message` and the `candidate` of a violation. It does not change which symbols are stale.
+
 ## CLI Usage
 
 ```bash

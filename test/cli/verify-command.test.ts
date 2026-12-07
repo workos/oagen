@@ -1013,7 +1013,7 @@ describe('#567', () => {
     mockExtract.mockResolvedValue(makeSurface({ classes: {}, interfaces: petInterfaces }));
     const opts = { spec, oldSpec, lang: 'test-lang', output: tmpDir, apiSurface, rawResults: write('raw.json', []) };
 
-    const stalePet = '  [staleness] warning: Pet — Interface "Pet" is no longer defined in the OpenAPI spec';
+    const stalePet = '  [staleness] warning: Pet — Interface "Pet" is in the OpenAPI spec, but no operation reads it';
     await verifyCommand(opts);
     expect(consoleSpy).toHaveBeenCalledWith('Found 1 stale symbol(s):');
     expect(consoleSpy).toHaveBeenCalledWith(stalePet);
@@ -1578,6 +1578,8 @@ describe('#809', () => {
         mountRules: { Admin: 'Staff' },
         operationNaming: 'path' as const,
         modelHints: { Owner: 'Admin' },
+        // `generate` checks the entries, so the retry gives it the map too.
+        fieldHints: { Owner: { id: 'ownerId' } },
         emitterOptions: { flavor: 'retry' },
       };
 
@@ -1607,10 +1609,13 @@ describe('#809', () => {
         overlayLookup: dummyOverlay,
         apiSurface: makeSurface(fullSdk),
         ...settings,
+        // The models that the parser read `fieldHints` for.
+        fieldHintTargets: { Owner: ['id'] },
         publicClient: undefined,
         publicClientOmitFields: ['client_secret'],
       });
       expect(options.operationHints).toBe(settings.operationHints);
+      expect(options.fieldHints).toBe(settings.fieldHints);
       expect(options.overlayLookup).toBe(dummyOverlay);
     });
   });

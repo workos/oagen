@@ -475,8 +475,8 @@ describe('verify: the compat scope of a full SDK holds what the full run writes 
   };
   /**
    * The lines of the compat step and the staleness step that say what
-   * `verify` found. The `compat: N% (…)` line is not one of them: it counts
-   * the changes, and each change has a line of its own.
+   * `verify` found. The `compat: N% (…)` line is not one of them:
+   * `test/cli/verify-messages.test.ts` pins its counts.
    */
   const found = (): string[] =>
     log
@@ -768,8 +768,8 @@ describe('verify: the compat scope of a full SDK holds what the full run writes 
           '(scoped to spec: 2/4 baseline symbols in scope)',
           'Compat: passed',
           'Found 3 stale symbol(s):',
-          '[staleness] warning: Orphan — Interface "Orphan" is no longer defined in the OpenAPI spec',
-          '[staleness] warning: OrphanKind — Enum "OrphanKind" is no longer defined in the OpenAPI spec',
+          '[staleness] warning: Orphan — Interface "Orphan" is in the OpenAPI spec, but no operation reads it',
+          '[staleness] warning: OrphanKind — Enum "OrphanKind" is in the OpenAPI spec, but no operation reads it',
           '[staleness] warning: Pets.list_orphans — Method "Pets.list_orphans" is no longer defined in the OpenAPI spec',
         ]);
         expect(emitterRuns).toBe(0);
@@ -931,10 +931,10 @@ export default {
       expect(stale.stdout).toContain('Compat: passed');
       expect(stale.stdout).toContain('Found 2 stale symbol(s):');
       expect(stale.stdout).toContain(
-        '[staleness] warning: Orphan — Interface "Orphan" is no longer defined in the OpenAPI spec',
+        '[staleness] warning: Orphan — Interface "Orphan" is in the OpenAPI spec, but no operation reads it',
       );
       expect(stale.stdout).toContain(
-        '[staleness] warning: OrphanKind — Enum "OrphanKind" is no longer defined in the OpenAPI spec',
+        '[staleness] warning: OrphanKind — Enum "OrphanKind" is in the OpenAPI spec, but no operation reads it',
       );
 
       const full = await cli('verify', '--spec', spec, ...files, '--scope', 'full');

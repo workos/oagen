@@ -736,7 +736,7 @@ describe('generate and verify --api-surface: the overlay finds the SDK type of a
         expect(verified.found).toEqual([
           'Retry 1/3: patching 2 violation(s)...',
           '(scoped to spec: 2/3 baseline symbols in scope)',
-          'compat: 100% (4/4 symbols preserved)',
+          'compat: 100% (2/2 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);
