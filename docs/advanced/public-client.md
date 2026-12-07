@@ -505,7 +505,7 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 | `CodeGrantPublicClient`: the copy of a variant     | The wrapper stays. | The run stops.                                    |
 | `Grant`, `Token`, `Nope`: no variant of the body   | The run stops.     | The run stops.                                    |
 
-- **A name in another case.** A `targetVariant` that differs from one variant only in case names that variant in each run: in a full run, on an operation with the mark, and on an operation that the run narrows. The wrapper stays where the name of the document stays, and it keeps the name as written. Where the run points a wrapper at the copy of its variant, it does that for the two names: `CodeGrant` and `CODEGrant` each become `CodeGrantPublicClient` in the table.
+- **A name in another case.** One rule gives the model that a `targetVariant` names: a model with that name, or the one model that differs from it only in case. The check, the narrow step and the snippets use it, so the name is one model in each run: in a full run, on an operation with the mark, and on an operation that the run narrows. The wrapper stays where the name of the document stays, and it keeps the name as written. Where the run points a wrapper at the copy of its variant, it does that for the two names: `CodeGrant` and `CODEGrant` each become `CodeGrantPublicClient` in the table. A name that is the name of another model of the spec is that model: with a model `Codegrant` beside the variant `CodeGrant`, a wrapper that names `Codegrant` stops the run, because that model is no variant of the body.
 - **An operation that carries the mark.** The run keeps each wrapper of such an operation. Thus a wrapper can name a variant of the body in the surface: a copy. The run makes the copy `CodeGrantPublicClient` only with `publicClientOmitFields`. Without it, and in a full run, that name is no variant, and the run stops.
 - **An operation that the run keeps through its variants.** The run keeps a wrapper of such an operation when its `targetVariant` names a variant of the document with the mark. It then points the wrapper at the copy of that variant. The run does not keep a wrapper by the name of the copy: no variant of the document has that name. So it stops, and the message gives the names to write:
 
@@ -518,7 +518,7 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 
 So a config whose wrappers each name a variant of the document passes the full run and the public-client run, or stops the two. Each wrapper that the surface keeps names a variant of the body of its operation in the surface.
 
-Two wrappers pass the check and leave a narrowed operation with no message. One names a variant of an inner union: a variant of the body that is a `oneOf` itself. The other names the model of a media type that is not a union. The run keeps only the wrappers that name a marked variant that the union of the body lists itself.
+Two wrappers pass the check and leave a narrowed operation with no message. One names a variant of an inner union: a variant of the body that is a `oneOf` itself. The other is a wrapper of an operation with a media type that is one model and not a union: the check accepts each model there. The run keeps only the wrappers that name a marked variant that the union of the body lists itself.
 
 ## The names of an existing SDK
 
