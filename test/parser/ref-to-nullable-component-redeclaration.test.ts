@@ -686,8 +686,10 @@ describe('#768 a property redeclared as a `$ref` to a nullable union component',
 describe('#768 `bases` and `inheritedFrom`: what the component’s own model leaves different between its spellings', () => {
   // The model of `N` is not this fix's: spelled as a union it has no fields and no `bases` (the
   // reference to it carries the `null`), spelled as a type list it is `TagOutput`'s fields with `bases:
-  // [TagOutput]`. What follows from the model differs with it, and is pinned here as it is.
-  it('a field typed by the union component fits no base, and a minted model names what the wrapper wraps', async () => {
+  // [TagOutput]`. What follows from the model differs with it, and is pinned here as it is. The first
+  // row was `PetOutput bases []`: #793 reads the union through its variant where it types a field of
+  // the model's own, so the base stays as it does over the type list.
+  it('a field typed by the union component keeps the base its type-list spelling keeps (#793), and a minted model names what the wrapper wraps', async () => {
     const rows: Array<[string, unknown, unknown]> = [
       ['the issue', anyOfNull('Tag'), ref('N')],
       ['the `$ref` first', ref('N'), anyOfNull('Tag')],
@@ -703,7 +705,7 @@ describe('#768 `bases` and `inheritedFrom`: what the component’s own model lea
       }
     }
     expect(lines.join('\n')).toMatchInlineSnapshot(`
-      "the issue, union: N | null, PetOutput bases []
+      "the issue, union: N | null, PetOutput bases [Pet]
       the issue, list: N | null, PetOutput bases [Pet]
       the \`$ref\` first, union: N | null, PetOutput bases [Pet]
       the \`$ref\` first, list: N | null, PetOutput bases [Pet]
