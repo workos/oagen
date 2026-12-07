@@ -24,7 +24,11 @@ import { declaredBodyField } from '../ir/body-field.js';
  * an enum, with the models of the spec. The second call gives the result.
  */
 
-/** Each group of `x-mutually-exclusive-body-groups` that the parser built, with the label of its operation. */
+/**
+ * The label of the operation of each group of
+ * `x-mutually-exclusive-body-groups` that the parser built, for the warning.
+ * `ParameterGroup.kind` says which group is a body group, not this map.
+ */
 const bodyGroupOperations = new WeakMap<ParameterGroup, string>();
 
 /** The type of a member until its field is known, and of a member that names no field of the body. */
@@ -42,11 +46,9 @@ export function bodyGroupMember(name: string): Parameter {
 }
 
 /**
- * Record `group` as a group of `x-mutually-exclusive-body-groups` of the
- * operation `operationContext`. `settleBodyGroupMembers` types the members
- * of a recorded group only: the members of a group of
- * `x-mutually-exclusive-parameter-groups` are parameters of the operation,
- * and each has its type already.
+ * Record the label `operationContext` of the operation of the body group
+ * `group`: the `operationId` as written, or the method and the path. The
+ * warning of `settleBodyGroupMembers` names the operation by that label.
  */
 export function recordBodyGroup(group: ParameterGroup, operationContext: string): void {
   bodyGroupOperations.set(group, operationContext);
@@ -70,9 +72,12 @@ function alignMemberLimits(member: Parameter): void {
 }
 
 /**
- * Give each member of each recorded body group the type and the doc text of
- * the field of the request body that it names (`declaredBodyField`).
- * `models` holds each model that a body of `services` can name.
+ * Give each member of each body group the type and the doc text of the
+ * field of the request body that it names (`declaredBodyField`). A body
+ * group is a group with `kind: 'body'` (`ParameterGroup.kind`). The members
+ * of a group of `x-mutually-exclusive-parameter-groups` are parameters of
+ * the operation, and each has its type already. `models` holds each model
+ * that a body of `services` can name.
  *
  * A member that names no field of the body gets the type `string` and no
  * doc text. That occurs when no variant of the body declares the name, and
@@ -89,8 +94,8 @@ export function settleBodyGroupMembers(
   for (const service of services) {
     for (const op of service.operations) {
       for (const group of op.parameterGroups ?? []) {
-        const operationContext = bodyGroupOperations.get(group);
-        if (operationContext === undefined) continue;
+        if (group.kind !== 'body') continue;
+        const operationContext = bodyGroupOperations.get(group) ?? `${op.httpMethod.toUpperCase()} ${op.path}`;
         byName ??= new Map(models.map((model) => [model.name, model]));
         for (const variant of group.variants) {
           for (const member of variant.parameters) {

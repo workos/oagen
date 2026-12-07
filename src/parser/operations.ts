@@ -3535,6 +3535,9 @@ function inferDeeperContext(path: string, apiRootLength = 0, singularItem = true
  * operation extension. Cross-references grouped parameter names against the already-extracted
  * IR parameter arrays so emitters get object-identity references.
  *
+ * Each group gets `kind: 'parameter'` (`ParameterGroup.kind`): its members
+ * are parameters of the operation.
+ *
  * `ignoredHeaders` are the case-folded names of the `Accept`, `Content-Type`
  * and `Authorization` headers the operation declared and the parser dropped
  * (`isIgnoredHeaderParameter`, #414). A variant member naming one is in
@@ -3635,6 +3638,7 @@ function extractParameterGroups(
 
     groups.push({
       name: groupName,
+      kind: 'parameter',
       optional: groupDef.optional,
       variants,
     });
@@ -3650,6 +3654,8 @@ function extractParameterGroups(
  * member of a body group is an object of its own: it names a field of the
  * request body. Emitters use the group's presence to generate sum-type
  * interfaces and custom JSON marshalling instead of flat optional fields.
+ * Each group gets `kind: 'body'` (`ParameterGroup.kind`), which tells it
+ * from a group of parameters.
  *
  * This function reads the names only. Each member gets the type and the doc
  * text of the field that it names from `settleBodyGroupMembers`, which reads
@@ -3697,6 +3703,7 @@ function extractBodyParameterGroups(op: OperationObject, operationContext: strin
 
     const group: ParameterGroup = {
       name: groupName,
+      kind: 'body',
       optional: groupDef.optional,
       variants,
     };

@@ -709,7 +709,8 @@ export interface Operation {
    * The groups of `x-mutually-exclusive-body-groups` are in this list too,
    * after the groups of parameters. Such a group names fields of the request
    * body, and its members are in no parameter array (see
-   * `ParameterGroupVariant.parameters`).
+   * `ParameterGroupVariant.parameters`). `ParameterGroup.kind` says which of
+   * the two a group is.
    */
   parameterGroups?: ParameterGroup[];
   /**
@@ -744,6 +745,33 @@ export interface Operation {
 export interface ParameterGroup {
   /** Group name from the extension (e.g. "parent_resource"). */
   name: string;
+  /**
+   * What the members of the group are. The extension that declares the
+   * group gives the value:
+   *
+   * - `'parameter'`: a group of `x-mutually-exclusive-parameter-groups`.
+   *   Each member is a parameter of the operation, and a parameter array of
+   *   the operation holds it (`queryParams`, `pathParams`, `headerParams`,
+   *   `cookieParams`).
+   * - `'body'`: a group of `x-mutually-exclusive-body-groups`. Each member
+   *   names a field of the request body, and no parameter array holds it
+   *   (see `ParameterGroupVariant.parameters`).
+   *
+   * Example: `GET /pets` declares the query parameters `id` and `slug`, and
+   * the group `lookup: { by_id: [id], by_slug: [slug] }` in
+   * `x-mutually-exclusive-parameter-groups`. The group has `kind:
+   * 'parameter'`.
+   *
+   * The parser writes the key in each group. Read it to tell the two kinds
+   * apart: a parameter and a field of the body can have one name, and an IR
+   * that was written to JSON and read again does not share its objects.
+   *
+   * An IR that an older version of the parser wrote has no key. For such a
+   * group, a member that is the same object as a parameter of the operation
+   * is a parameter, and each other member is a field of the body
+   * (`isBodyGroupMember` in `ir/parameter-group-kind.ts`).
+   */
+  kind?: 'parameter' | 'body';
   /** True when the whole group may be omitted. */
   optional: boolean;
   /** Ordered variants (insertion order matches the spec). */
@@ -781,7 +809,8 @@ export interface ParameterGroupVariant {
    * objects that live in operation.queryParams / .pathParams / .headerParams --
    * shared by identity, not duplicated.
    *
-   * A group of `x-mutually-exclusive-body-groups` is different: each member
+   * A group of `x-mutually-exclusive-body-groups` is different
+   * (`ParameterGroup.kind` is `'body'`): each member
    * names a field of the request body, and is an object of its own. `name`
    * is the name of the field, and `required` is `false`. `type` and
    * `description` are those of the field of the model that declares it
