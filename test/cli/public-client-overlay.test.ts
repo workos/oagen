@@ -1058,7 +1058,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.found).toEqual([
           'Retry 1/3: patching 2 violation(s)...',
           '(scoped to spec: 14/14 baseline symbols in scope)',
-          'compat: 100% (0/0 symbols preserved)',
+          'compat: 100% (14/14 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);
@@ -1140,6 +1140,13 @@ describe('generate and verify --public-client: the overlay maps the models of th
             if (!model) continue;
             if (model.fields.length >= 2 || (manifest && bodies.has(copy))) expect(entries(sdk)).toHaveProperty(copy);
           }
+          // Each model of the SDK has the entry of its own name, with any
+          // number of fields and with no operation: a union copy, a copy
+          // with one field and the copy of a second media type too. Before,
+          // such a model had no entry.
+          expect(entries(sdk), `manifest: ${manifest}`).toEqual(
+            Object.fromEntries(sdk.client.given.map((name) => [name, name])),
+          );
         }
       });
     });
@@ -1204,9 +1211,9 @@ describe('generate and verify --public-client: the overlay maps the models of th
 
     describe('with the names of an existing SDK', () => {
       // The overlay finds a baseline type for a model in two ways: the type
-      // of the body or of the response of an operation of the manifest, and
-      // the name or the fields of a model with two fields or more. A baseline
-      // type with another name needs three fields that agree.
+      // of a body or of the response of an operation of the manifest, and
+      // the name of a model or the fields of a model with two fields or more.
+      // A baseline type with another name needs three fields that agree.
       const found = (baseline: ApiSurface, name: string, manifest: boolean): boolean => {
         const iface = baseline.interfaces[name];
         const inMethod = Object.values(baseline.classes).some((cls) =>
@@ -1317,8 +1324,11 @@ describe('generate and verify --public-client: the overlay maps the models of th
         // With no manifest, the overlay has no operation to read. No copy had an entry.
         // `Session` has each field of `UserSession`, so it gets that type.
         // Before, `AdminSession` took it: the first model that fits.
+        // `Grant` is a union, with no field. It has the type of its name: a
+        // match on the exact name needs no number of fields.
         expect(await ofFullSpec(setup, baseline, false)).toEqual({
           CodeGrant: 'CodeGrant',
+          Grant: 'Grant',
           Health: 'Health',
           PasswordGrant: 'PasswordGrant',
           Session: 'UserSession',
@@ -1332,6 +1342,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(entries(sdk)).toEqual({
           CodeGrant: 'CodeGrant',
           CodeGrantPublicClient: 'CodeGrantOptions',
+          Grant: 'Grant',
           Health: 'Health',
           PasswordGrant: 'PasswordGrant',
           PasswordGrantPublicClient: 'PasswordGrantOptions',
@@ -1346,10 +1357,11 @@ describe('generate and verify --public-client: the overlay maps the models of th
         const baseline = setup.baselines.full;
         expect(Object.keys(baseline.interfaces)).toEqual(expect.arrayContaining(['AdminSession', 'Owner']));
         for (const manifest of [true, false]) {
+          // `Grant` has its entry with no manifest too: a union takes the type of its name.
           expect(await ofFullSpec(setup, baseline, manifest)).toEqual({
             AdminSession: 'AdminSession',
             CodeGrant: 'CodeGrant',
-            ...(manifest ? { Grant: 'Grant' } : {}),
+            Grant: 'Grant',
             Health: 'Health',
             Owner: 'Owner',
             PasswordGrant: 'PasswordGrant',
@@ -1360,7 +1372,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
           const sdk = await generateWith(setup, baseline, { manifest });
           expect(entries(sdk)).toEqual({
             CodeGrant: 'CodeGrant',
-            ...(manifest ? { Grant: 'Grant' } : {}),
+            Grant: 'Grant',
             Health: 'Health',
             PasswordGrant: 'PasswordGrant',
             Session: 'Session',
@@ -1509,7 +1521,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.found).toEqual([
           'Retry 1/3: patching 2 violation(s)...',
           '(scoped to spec: 10/12 baseline symbols in scope)',
-          'compat: 91% (20/22 symbols preserved)',
+          'compat: 90% (9/10 symbols preserved)',
           '[parameter_type_narrowed] breaking: Tokens.create_token — Parameter type changed for "body" on "Tokens.create_token"',
           '[parameter_type_narrowed] breaking: Tokens.create_exchange — Parameter type changed for "body" on "Tokens.create_exchange"',
           'No patchable violations — cannot self-correct. Remaining violations require emitter code changes.',
@@ -1728,7 +1740,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(entries(await generateWith(setup, baseline))).toMatchObject({ Session: 'UserSession' });
       });
 
-      it('finds no SDK type for a copy that has no field and is the body of no operation of the manifest', async () => {
+      it('finds no SDK type with another name for a copy that has no field and is the body of no operation of the manifest', async () => {
         // With no manifest, the overlay has no operation match. A union has
         // no field, so the match on the fields does not read it. A full run
         // has the same limit for each union model.
@@ -1739,40 +1751,76 @@ describe('generate and verify --public-client: the overlay maps the models of th
           expect.arrayContaining(['models/GrantPublicClient.ts', 'models/CodeGrantOptions.ts']),
         );
         expect(files(sdk)).not.toContain('models/GrantOptions.ts');
+        // A type with the name of the copy is the type of the copy: a match
+        // on the exact name needs no number of fields. Before, the copy had
+        // no entry with the surface of its own SDK and no manifest.
+        const own = await generateWith(setup, setup.baselines.own, { manifest: false });
+        expect(entries(own)).toMatchObject({
+          Grant: 'Grant',
+          GrantPublicClient: 'GrantPublicClient',
+          GrantPublicClientAllVariants: 'GrantPublicClientAllVariants',
+        });
       });
 
-      it('does not put a baseline type in the compat scope under a name that is not the name of its model', async () => {
-        // The scope holds the names that the spec derives: `GrantPublicClient`,
-        // and not `GrantOptions`. Thus `verify` does not compare the six
-        // types that the existing SDK names in its own way, and it does not
-        // report one of them when the SDK loses it. A full run has the same
-        // limit for each model that the overlay gives another name.
+      it('puts a baseline type in the compat scope under the name that the overlay gives its model', async () => {
+        // The scope holds the names that the spec derives, and the names
+        // that the overlay gives the models: `GrantPublicClient`, and also
+        // `GrantOptions`. Thus `verify` compares the six types that the
+        // existing SDK names in its own way, and it reports each of them
+        // that the SDK does not hold. Before, the scope held the names of
+        // the spec only, and the six types were out of scope (`8/14`). A
+        // full run has the same rule.
         const setup = await setUp(doc({ markedOperation: true })(openapi), { publicClientOmitFields: SECRET });
         const baseline = setup.baselines.renamed;
         const ownNames = ['CodeGrantOptions', 'GrantOptions', 'GrantOptionsAllVariants', 'PasswordGrantOptions'];
         expect(Object.keys(baseline.interfaces)).toEqual(
           expect.arrayContaining([...ownNames, 'SessionParams', 'UserSession']),
         );
+        // The SDK in `--output` was written with no baseline, so it holds
+        // the six types below the names of the document.
+        for (const name of [...ownNames, 'SessionParams', 'UserSession']) {
+          expect(files(setup.plain)).not.toContain(`models/${name}.ts`);
+        }
         const verified = await verifyWith(setup, baseline);
         expect(verified.error).toBeUndefined();
-        // 14 symbols: 3 classes and 11 types. The six types with a name of the SDK are out of scope.
+        // 14 symbols: 3 classes and 11 types, each in scope. `verify`
+        // reports `Health`, the six types and their fields. Before, it
+        // reported `Health` and its field only: 2 violations.
         expect(verified.found).toEqual([
-          'Retry 1/3: patching 2 violation(s)...',
-          '(scoped to spec: 8/14 baseline symbols in scope)',
-          'compat: 100% (38/38 symbols preserved)',
+          'Retry 1/3: patching 21 violation(s)...',
+          '(scoped to spec: 14/14 baseline symbols in scope)',
+          'compat: 100% (14/14 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);
+        // The retry writes the six types below the names of the existing SDK.
+        for (const name of [...ownNames, 'SessionParams', 'UserSession']) {
+          expect(files(verified.sdk)).toContain(`models/${name}.ts`);
+        }
       });
 
-      it('finds no SDK type for the copy of a media type that requestBody is not read from', async () => {
-        // The operation match reads `Operation.requestBody`: the JSON body.
-        // The form body sends `FormGrantPublicClient`, which has no field.
+      it('finds no SDK type with another name for the copy of a second media type when the SDK method has one parameter', async () => {
+        // The emitter of this file writes one parameter: the body of
+        // `Operation.requestBody`, the JSON body. Thus the SDK method has no
+        // type for the form body. That body sends `FormGrantPublicClient`,
+        // which has no field. The operation match reads the body of each
+        // media type now, and one type goes to one body: `GrantOptions`
+        // stays with the JSON body. `overlay-small-models-and-each-body.test.ts`
+        // has an SDK with one parameter for each body.
         const setup = await setUp(doc({ body: 'two media types, two components' })(openapi), {});
         expect(setup.copies).toEqual(expect.arrayContaining(['GrantPublicClient', 'FormGrantPublicClient']));
         const sdk = await generateWith(setup, setup.baselines.renamed);
         expect(entries(sdk)).toMatchObject({ GrantPublicClient: 'GrantOptions' });
         expect(entries(sdk)).not.toHaveProperty('FormGrantPublicClient');
+        // With the surface of its own SDK, the copy has the type of its
+        // name, with and without the manifest. Before, it had no entry.
+        for (const manifest of [true, false]) {
+          const own = await generateWith(setup, setup.baselines.own, { manifest });
+          expect(entries(own)).toMatchObject({
+            FormGrantPublicClient: 'FormGrantPublicClient',
+            GrantPublicClient: 'GrantPublicClient',
+          });
+        }
       });
 
       it('finds no SDK type with another name for a copy that has one field', async () => {
@@ -1780,12 +1828,20 @@ describe('generate and verify --public-client: the overlay maps the models of th
           publicClientOmitFields: SECRET,
         });
         expect(setup.plain.models.find((m) => m.irName === 'BaseGrantPublicClient')?.fields).toEqual(['tenant']);
+        // The match on the fields needs three fields in common, and the copy
+        // is the body of no operation.
         const sdk = await generateWith(setup, setup.baselines.renamed);
         expect(entries(sdk)).not.toHaveProperty('BaseGrantPublicClient');
         expect(entries(sdk)).toMatchObject({
           GrantPublicClient: 'GrantOptions',
           CodeGrantPublicClient: 'CodeGrantOptions',
         });
+        // With the surface of its own SDK, the copy has the type of its
+        // name, with and without the manifest. Before, it had no entry.
+        for (const manifest of [true, false]) {
+          const own = await generateWith(setup, setup.baselines.own, { manifest });
+          expect(entries(own)).toMatchObject({ BaseGrantPublicClient: 'BaseGrantPublicClient' });
+        }
       });
     });
 

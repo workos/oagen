@@ -4,6 +4,7 @@ import type { GeneratedFile } from './types.js';
 import { mergeIntoExisting, hasGrammar, extractClassEndLines, extractStatements } from './merger.js';
 import { deepMergeJson } from './json-merge.js';
 import { getMergeAdapter } from './merge-adapters/index.js';
+import { diskOf, type Disk, type WriteJournal } from './write-journal.js';
 
 export interface WriteOptions {
   /** The emitter language (e.g., "node", "ruby"). Used to select the
@@ -11,6 +12,12 @@ export interface WriteOptions {
   language?: string;
   /** The auto-generated file header string. */
   header?: string;
+  /**
+   * The journal of the step that calls the writer. The writer keeps in it
+   * what each path holds before the first change of that path. The caller
+   * can then put each path back when a later write stops (`WriteJournal`).
+   */
+  journal?: WriteJournal;
 }
 
 export interface WriteResult {
@@ -46,6 +53,9 @@ export async function writeFiles(
   const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path));
   const language = options?.language;
   const header = options?.header ?? '';
+  // Each change of the disk goes through `disk`, which keeps the path in the
+  // journal first.
+  const disk = diskOf(options?.journal);
 
   for (const file of sorted) {
     const fullPath = path.join(outputDir, file.path);
@@ -55,7 +65,7 @@ export async function writeFiles(
     // after adding `MFA` to an acronym list). On case-insensitive filesystems
     // (APFS, NTFS) `writeFile` would otherwise reuse the existing inode and
     // preserve the stale casing — surfacing later as ktlint/eslint errors.
-    await renameMismatchedCasing(fullPath);
+    await renameMismatchedCasing(fullPath, disk);
 
     // Check if file already exists
     let existingContent: string | null = null;
@@ -67,8 +77,8 @@ export async function writeFiles(
 
     // New file → write in full
     if (existingContent === null) {
-      await fs.mkdir(path.dirname(fullPath), { recursive: true });
-      await fs.writeFile(fullPath, file.content, 'utf-8');
+      await disk.mkdir(path.dirname(fullPath));
+      await disk.writeFile(fullPath, file.content);
       result.written.push(file.path);
       continue;
     }
@@ -78,7 +88,7 @@ export async function writeFiles(
     // comment makes the file invalid JSON.
     if (file.skipIfExists) {
       if (header && !existingContent.startsWith(header) && !file.path.endsWith('.json')) {
-        await fs.writeFile(fullPath, header + '\n\n' + existingContent, 'utf-8');
+        await disk.writeFile(fullPath, header + '\n\n' + existingContent);
       }
       result.skipped.push(file.path);
       continue;
@@ -120,7 +130,7 @@ export async function writeFiles(
         existingContent.includes('@oagen-ignore-start') && language && hasGrammar(language)
           ? await overwriteWithPreservedRegions(existingContent, file.content, language)
           : file.content;
-      await fs.writeFile(fullPath, content, 'utf-8');
+      await disk.writeFile(fullPath, content);
       result.written.push(file.path);
       continue;
     }
@@ -135,12 +145,12 @@ export async function writeFiles(
         if (mergedContent === existingContent) {
           result.identical.push(file.path);
         } else {
-          await fs.writeFile(fullPath, mergedContent, 'utf-8');
+          await disk.writeFile(fullPath, mergedContent);
           result.merged.push(file.path);
         }
       } catch {
         // Parse failed — fall back to overwrite
-        await fs.writeFile(fullPath, file.content, 'utf-8');
+        await disk.writeFile(fullPath, file.content);
         result.written.push(file.path);
       }
       continue;
@@ -162,7 +172,7 @@ export async function writeFiles(
           continue;
         }
 
-        await fs.writeFile(fullPath, finalContent, 'utf-8');
+        await disk.writeFile(fullPath, finalContent);
         result.merged.push(file.path);
         continue;
       } catch (err) {
@@ -170,7 +180,7 @@ export async function writeFiles(
         console.warn(
           `[oagen] AST merge failed for ${file.path}, falling back to overwrite.${err instanceof Error ? ` ${err.message}` : ''}`,
         );
-        await fs.writeFile(fullPath, file.content, 'utf-8');
+        await disk.writeFile(fullPath, file.content);
         result.written.push(file.path);
         continue;
       }
@@ -189,7 +199,7 @@ export async function writeFiles(
  * case-insensitive filesystems (APFS on macOS, NTFS on Windows) actually
  * update the entry — `rename('Foo', 'FOO')` is a no-op on those systems.
  */
-async function renameMismatchedCasing(fullPath: string): Promise<void> {
+async function renameMismatchedCasing(fullPath: string, disk: Disk): Promise<void> {
   const dir = path.dirname(fullPath);
   const target = path.basename(fullPath);
   let entries: string[];
@@ -204,8 +214,8 @@ async function renameMismatchedCasing(fullPath: string): Promise<void> {
   if (!mismatch) return;
   const oldPath = path.join(dir, mismatch);
   const tempPath = path.join(dir, `.oagen-case-${process.pid}-${Date.now()}-${target}`);
-  await fs.rename(oldPath, tempPath);
-  await fs.rename(tempPath, fullPath);
+  await disk.rename(oldPath, tempPath);
+  await disk.rename(tempPath, fullPath);
 }
 
 /** Comprehensive fallback when no adapter is available. */

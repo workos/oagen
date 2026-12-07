@@ -965,7 +965,7 @@ describe('#f09: a model with the name of a copy that is not the copy of an earli
 
 describe('#f09: left as it is', () => {
   it.each(['3.0.3', '3.1.0'])(
-    'keeps a query parameter in queryParams when an earlier run moved it back there, OpenAPI %s',
+    'removes a query parameter that an earlier run moved back to queryParams since follow-up G02, OpenAPI %s',
     async (openapi) => {
       // The JSON body `oneOf [Cat, Bird]` has no marked variant, and each of its variants declares
       // `secret`. So the parser gives the query parameter `secret` to the body. The form body keeps
@@ -1004,12 +1004,17 @@ describe('#f09: left as it is', () => {
         const namesOf = (params: { name: string }[] | undefined): string => (params ?? []).map((p) => p.name).join(',');
         return `queryParams=[${namesOf(o.queryParams)}] bodyOwnedQueryParams=[${namesOf(o.bodyOwnedQueryParams)}]`;
       };
-      // One run with the name: the parameter stays with the body, and no emitter sends it in the URL.
-      expect(lists(surfaceOf(input, [SECRET]))).toBe('queryParams=[q] bodyOwnedQueryParams=[secret]');
-      // A run without the name moves it back: the body that stays has no such field.
-      expect(lists(surfaceOf(input, [NONE]))).toBe('queryParams=[q,secret] bodyOwnedQueryParams=[]');
-      // A later run with the name reads a query parameter that no body owns, and leaves it there.
-      expect(lists(surfaceOf(input, [NONE, SECRET]))).toBe('queryParams=[q,secret] bodyOwnedQueryParams=[]');
+      // One run with the name: the parameter leaves the operation. Before follow-up G02 it stayed
+      // with the body: `queryParams=[q] bodyOwnedQueryParams=[secret]`.
+      expect(lists(surfaceOf(input, [SECRET]))).toBe('queryParams=[q] bodyOwnedQueryParams=[]');
+      // A run without the name moves it back: the body that stays has no such field. The
+      // parameter goes to its place in the document, before `q` (#g30). Before, it went to the end.
+      expect(lists(surfaceOf(input, [NONE]))).toBe('queryParams=[secret,q] bodyOwnedQueryParams=[]');
+      // A later run with the name removes it from `queryParams`. Before follow-up G02 it stayed
+      // there, and an emitter sent it in the URL: `queryParams=[q,secret] bodyOwnedQueryParams=[]`.
+      expect(lists(surfaceOf(input, [NONE, SECRET]))).toBe('queryParams=[q] bodyOwnedQueryParams=[]');
+      // So the two runs give the result of one run now.
+      expect(surfaceOf(input, [NONE, SECRET])).toEqual(surfaceOf(input, [SECRET]));
       // Nothing else differs between the two results.
       const withoutLists = (surface: PublicClientSurface): unknown => ({
         ...surface,
@@ -1017,7 +1022,10 @@ describe('#f09: left as it is', () => {
           ...surface.spec,
           services: surface.spec.services.map((s) => ({
             ...s,
-            operations: s.operations.map(({ queryParams: _query, bodyOwnedQueryParams: _owned, ...rest }) => rest),
+            // `queryParamOrder` is the trace of the two lists (#g30): it is there only when each list has a parameter.
+            operations: s.operations.map(
+              ({ queryParams: _query, bodyOwnedQueryParams: _owned, queryParamOrder: _order, ...rest }) => rest,
+            ),
           })),
         },
       });
@@ -1038,14 +1046,20 @@ describe('#f09: left as it is', () => {
     }
   });
 
-  it('gives each copy a name of its own when a reference names a model that the document does not have', () => {
-    // A response refers to `NewPetPublicClient`, and the document has no such model. Such a
-    // reference reads no model. So pass 3 reads the copy that pass 2 made as the narrowed copy, and
-    // the copy without the omitted field gets the second name, as before.
+  it('stops when a reference names a model that the document does not have by the name of a copy, since follow-up G07', () => {
+    // A response refers to `NewPetPublicClient`, and the document has no such model. Before, the
+    // run made the copy of that name, and the response then read the copy. So the run made three
+    // models: `NewPetPublicClientAllVariants`, `NewPetPublicClient` and
+    // `NewPetPublicClientPublicClient`. A run without `omitFields` made `NewPetPublicClient`, and a
+    // second run with the same options added `NewPetPublicClientPublicClient`. Now a copy does not
+    // take a name that a reference of the document uses.
     const ghost = op('get', '/ghost', { ...PUBLIC, response: ref('NewPetPublicClient') });
     const input = api([svc('Pets', [importPet(), createPet({ response: ref('NewPet') }), ghost])], pets());
-    const copies = names(surfaceOf(input, [SECRET]).spec).filter((name) => name.startsWith('NewPetPublicClient'));
-    expect(copies).toEqual(['NewPetPublicClientAllVariants', 'NewPetPublicClient', 'NewPetPublicClientPublicClient']);
+    for (const options of [NONE, SECRET]) {
+      expect(() => toPublicClientSurface(input, undefined, options)).toThrow(
+        'public-client: NewPet is sent with its public variants only by one operation and read with every variant by another reader, and would be copied as NewPetPublicClient, but a response of GET /ghost refers to that name, and no model and no enum of the document has it',
+      );
+    }
   });
 
   it('changes nothing in a second run with the same options, as before', () => {

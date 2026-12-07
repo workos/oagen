@@ -1501,3 +1501,151 @@ describe('#g06: a document in which each model has one form keeps the names of t
     expect(furtherNames(spec)).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The other kinds of union, and what reads a body after the narrow step
+// ---------------------------------------------------------------------------
+
+describe('#g06: the forms of a model beside an alias, a composed union and the readers of a body', () => {
+  it('names a further copy by its union components, and not by an alias that changes with one', () => {
+    // `PetAlias` is an alias of `NewPet` (#837), and `Dog.buddy` is `PetAlias`. A body that sends `NewPet`
+    // reads the alias with `Dog` only, so the key of each form of `Dog` holds the alias too. The name of
+    // a further copy gives the components that the body sends: `NewPet` and `Toy`.
+    const models = pets([
+      dogWith(field('buddy', ref('PetAlias')), field('toy', ref('Toy'))),
+      model('PetAlias', [], {
+        bases: [ref('NewPet')],
+        discriminator: { property: 'kind', mapping: { dog: 'Dog', cat: 'Cat' } },
+      }),
+    ]);
+    const input = api([svc('Pets', [createPet(), adoptPet()])], models);
+    const { spec } = narrow(input);
+    expect(bodies(spec)).toEqual([
+      'POST /pets: NewPet (Dog)',
+      `POST /adoptions: ${JSON_TYPE}: NewPetPublicClientForNewPetAndToy (DogPublicClientForNewPetAndToy); ${FORM_TYPE}: ToyPublicClient (Ball)`,
+    ]);
+    expect(furtherNames(spec)).toEqual([
+      'DogPublicClientForNewPetAndToy',
+      'NewPetPublicClientForNewPetAndToy',
+      'PetAliasPublicClientForNewPetAndToy',
+    ]);
+    // The alias loses the entry of `Cat` in each of its two forms, and each form leads to its own `NewPet`.
+    expect(find(spec, 'PetAlias').discriminator?.mapping).toEqual({ dog: 'Dog' });
+    expect(find(spec, 'PetAliasPublicClientForNewPetAndToy').discriminator?.mapping).toEqual({
+      dog: 'DogPublicClientForNewPetAndToy',
+    });
+    expect(find(spec, 'PetAliasPublicClientForNewPetAndToy').bases).toEqual([ref('NewPetPublicClientForNewPetAndToy')]);
+    expect(operationsNotAlone(input)).toEqual([]);
+    // The other order of the document gives the same names.
+    const reversed = narrow(api([svc('Pets', [adoptPet(), createPet()])], [...models].reverse()));
+    expect(modelLines(reversed.spec).sort()).toEqual(modelLines(spec).sort());
+    // With `omitFields`, a later run gives the result of one run: pass 3 reads each of those names.
+    const first = narrow(input);
+    expect(toPublicClientSurface(first.spec, first.operationHints, OMIT)).toEqual(narrow(input, undefined, OMIT));
+  });
+
+  /** `PetInput` composes a union with a base (#854): an object model with a mapping and no `variants`. */
+  const composed = (): Model[] =>
+    pets([
+      dogWith(field('toy', ref('Toy'))),
+      model('Base', ['name']),
+      model('PetInput', ['name'], {
+        bases: [ref('Base')],
+        discriminator: { property: 'kind', mapping: { dog: 'Dog', cat: 'Cat' } },
+      }),
+    ]);
+  const sendInput = (extra: Partial<Operation> = {}): Operation =>
+    op('post', '/inputs', { requestBody: ref('PetInput'), ...extra });
+  const sendInputAndToy = (): Operation =>
+    op(
+      'post',
+      '/inputs/toys',
+      withBodies([
+        [JSON_TYPE, ref('PetInput')],
+        [FORM_TYPE, ref('Toy')],
+      ]),
+    );
+  const mappingOf = (spec: ApiSpec, name: string): Record<string, string> | undefined =>
+    find(spec, name).discriminator?.mapping;
+
+  it('gives a model that has its variants in its mapping only one form for each body, with its own name', () => {
+    const input = api([svc('Pets', [sendInput(), sendInputAndToy()])], composed());
+    const { spec } = narrow(input);
+    // `POST /inputs` reads `Dog.toy` with every variant of `Toy`, and `POST /inputs/toys` with `Ball` only.
+    expect(mappingOf(spec, 'PetInput')).toEqual({ dog: 'Dog' });
+    expect(mappingOf(spec, 'PetInputPublicClientForPetInputAndToy')).toEqual({ dog: 'DogPublicClient' });
+    expect(opAt(spec, 'POST /inputs').requestBody).toEqual(ref('PetInput'));
+    expect(opAt(spec, 'POST /inputs/toys').requestBody).toEqual(ref('PetInputPublicClientForPetInputAndToy'));
+    expect(line(find(spec, 'DogPublicClient'))).toBe('DogPublicClient { kind, secret, toy: ToyPublicClient }');
+    expect(bodyReach(spec, 'POST /inputs')).toEqual(['Ball', 'Base', 'Bone', 'Dog', 'PetInput', 'Toy']);
+    expect(operationsNotAlone(input)).toEqual([]);
+  });
+
+  it('reads the name of a further copy of such a model in pass 3', () => {
+    // A response reads `PetInput`, and an operation marked as a whole sends it. The copy of `PetInput` as
+    // written gets the second name, in one run and in a later run over the surface of a run without the option.
+    const input = api(
+      [
+        svc('Pets', [
+          sendInput({ response: ref('PetInput') }),
+          sendInputAndToy(),
+          importPet({ requestBody: ref('PetInput') }),
+        ]),
+      ],
+      composed(),
+    );
+    const { spec } = narrow(input, undefined, OMIT);
+    expect(spec.models.filter((m) => m.name.startsWith('PetInput')).map((m) => m.name)).toEqual([
+      'PetInput',
+      'PetInputPublicClientAllVariants',
+      'PetInputPublicClient',
+      'PetInputPublicClientForPetInputAndToy',
+    ]);
+    expect(new Set(spec.models.map((m) => m.name)).size).toBe(spec.models.length);
+    const first = narrow(input);
+    expect(toPublicClientSurface(first.spec, first.operationHints, OMIT)).toEqual({ spec, operationHints: undefined });
+  });
+
+  it('gives each operation the query parameters that the body of its own form owns', () => {
+    // `Toy` carries the mark and is a variant of `NewPet`. `Dog` and `Ball` declare `size`, and `Bone`
+    // does not. `createPet` sends `NewPet` with `Dog` and `Toy (Ball | Bone)`: not each value has `size`.
+    // `adoptPet` sends `NewPet` with `Dog` and `Toy (Ball)`: each value has `size`, so its body owns the
+    // query parameter `size` (#840). Until G06 the two read `Toy (Ball)`, and the two bodies owned it.
+    const size = (): Operation['queryParams'] => [{ name: 'size', type: STRING, required: false }];
+    const models = pets([
+      dogWith(field('size')),
+      ballWith(field('size')),
+      union('NewPet', ['Dog', 'Cat', 'Toy']),
+      union('Toy', ['Ball', 'Bone'], PUBLIC),
+    ]);
+    const input = api([svc('Pets', [createPet({ queryParams: size() }), adoptPet({ queryParams: size() })])], models);
+    const { spec } = narrow(input);
+    expect(bodies(spec)).toEqual([
+      'POST /pets: NewPet (Dog | Toy)',
+      `POST /adoptions: ${JSON_TYPE}: NewPetPublicClientForNewPetAndToy (Dog | ToyPublicClient); ${FORM_TYPE}: ToyPublicClient (Ball)`,
+    ]);
+    const lists = (key: string): string =>
+      `query: ${opAt(spec, key)
+        .queryParams.map((p) => p.name)
+        .join(', ')}; owned: ${(opAt(spec, key).bodyOwnedQueryParams ?? []).map((p) => p.name).join(', ')}`;
+    expect(lists('POST /pets')).toBe('query: size; owned: ');
+    expect(lists('POST /adoptions')).toBe('query: ; owned: size');
+    // Each operation has the two lists that it has as the only kept operation of the document.
+    for (const operation of [createPet({ queryParams: size() }), adoptPet({ queryParams: size() })]) {
+      const single = narrow(api([svc('Pets', [operation])], models)).spec;
+      const key = keyOf(operation);
+      expect(opAt(spec, key).queryParams).toEqual(opAt(single, key).queryParams);
+      expect(opAt(spec, key).bodyOwnedQueryParams).toEqual(opAt(single, key).bodyOwnedQueryParams);
+    }
+  });
+
+  it('stops when a reference of the document uses the name of a further copy', () => {
+    // No model and no enum has the name, and a response refers to it (#834). A copy of that name is then
+    // the model that the response reads.
+    const dangling = op('get', '/ghost', { ...PUBLIC, response: ref('NewPetPublicClientForNewPetAndToy') });
+    const input = api([svc('Pets', [createPet(), adoptPet(), dangling])]);
+    expect(() => toPublicClientSurface(input, undefined)).toThrow(
+      'public-client: NewPet has a further form for the narrowed bodies, which reads NewPet and Toy with the public variants only, and would be copied as NewPetPublicClientForNewPetAndToy, but a response of GET /ghost refers to that name, and no model and no enum of the document has it',
+    );
+  });
+});

@@ -1,6 +1,7 @@
 import type {
   ApiSpec,
   Extensions,
+  Field,
   Model,
   Operation,
   Parameter,
@@ -11,10 +12,22 @@ import type {
   TypeRef,
   UnionType,
 } from './types.js';
-import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
+import { collectModelTypeRefs, collectOperationTypeRefs, collectWebhookTypeRefs, mapTypeRef } from './types.js';
 import { declaredBodyField, type DeclaredField } from './body-field.js';
+import { bodyOwnedQueryParamNames, settleQueryParamOrder, splitQueryParams } from './body-owned-query-params.js';
+import {
+  declaresField,
+  ownFieldsOf,
+  unionBehind,
+  unionComponentOf,
+  unionVariantsOf,
+  type UnionComponent,
+} from './union-component.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
+import { inOperationKeyOrder } from './operation-key-order.js';
+import { isBodyGroupMember, listedParameters } from './parameter-group-kind.js';
+import { matchSplitTarget } from './split-target.js';
 
 /**
  * The Operation Object and Schema Object extension that marks public-client
@@ -22,7 +35,13 @@ import type { OperationHint, SplitHint } from './operation-hints.js';
  * no API key may call it. On a request-body `oneOf` or `anyOf` variant it means the
  * operation may be called that way with that variant only; the operation's
  * other variants stay confidential. The parser keeps the key in the node's
- * `extensions`; nothing else in oagen reads it.
+ * `extensions`. The parser reads the key for one purpose: a request body
+ * keeps its union when a variant carries the key, so that the variant has
+ * a model for the mark. Thus the parser does not fold a `oneOf` request
+ * body into one object (`flattenDiscriminatedUnionBody`), and it does not
+ * read one variant beside `null` as that variant under a nullable wrapper
+ * (`loneVariantBesideNull`, `keepMarkedPointerVariants`). Outside this
+ * module, nothing else in oagen reads it.
  */
 export const PUBLIC_CLIENT_EXTENSION = 'x-public-client';
 
@@ -119,6 +138,19 @@ export interface PublicClientOptions {
    * A run over a narrowed surface can have more names than the run that
    * made the surface. The result is then the result of one run with the
    * names of the two runs.
+   *
+   * A union that a request body reaches does not keep a `discriminator` on
+   * a field of `omitFields`: the variants that the body sends do not have
+   * that field (`discriminatesByOmittedField`). That is a union that a body
+   * or a field writes inline, and a union component.
+   *
+   * A public client does not send a parameter with such a name either. So
+   * each kept operation loses its query, header and cookie parameters of
+   * that name: from `queryParams`, `bodyOwnedQueryParams`, `headerParams`,
+   * `cookieParams`, and from each group of
+   * `x-mutually-exclusive-parameter-groups` (`omitParameters`). A name is
+   * compared as written, as the name of a field. A path parameter stays,
+   * and so does a query parameter that `Operation.pagination` names.
    */
   omitFields?: string[];
 }
@@ -136,7 +168,15 @@ export interface PublicClientSurface {
  * An operation is kept when it carries `x-public-client: true`, or when its
  * request body is a union (a `oneOf`, an `anyOf`, a `type` list) in at least one of its media types — written
  * inline, or as a `$ref` to a union component, under a `nullable` wrapper
- * or not — and at least one variant model carries it. An operation that
+ * or not — and at least one variant model carries it. A `$ref` to a model
+ * that composes a union is a `$ref` to that union (`unionComponentOf`): an
+ * alias (`Alias: { $ref: NewPet }`), a component that adds a property or a
+ * base to a union component, and a component that the parser reads as an
+ * object model with a discriminator mapping (`allOf: [{ $ref: Base }, {
+ * oneOf: [...] }]`, for example). `null` is not a variant: one
+ * marked variant beside `null` (`oneOf: [{ $ref: Dog }, { type: 'null' }]`)
+ * is a union of that variant under a `nullable` wrapper, because the parser
+ * does not collapse such a wrapper. An operation that
  * carries the mark itself keeps its body as written, with every variant, in
  * every media type.
  *
@@ -163,6 +203,11 @@ export interface PublicClientSurface {
  * `requestBodyDescription` is then the doc text of that form body
  * (`RequestBodyContent.description`).
  *
+ * The run writes each operation that it changes with its keys in the order
+ * of the parser (`inOperationKeyOrder`). So a key that the run adds has the
+ * place that the parser gives it: `requestBodyDescription` is before
+ * `requestBodyContentTypes`, for example.
+ *
  * The parser reads two more properties of an operation from the body that
  * `requestBody` is read from. In an operation kept through its variants
  * they follow the narrowed body too (`narrowBodyReaders`):
@@ -178,16 +223,38 @@ export interface PublicClientSurface {
  *   `pet: { dog: [breed] }`. A changed group gets a wrapper name of its own
  *   when a group of the surface with the same wrapper name has other
  *   members (`separateChangedGroups`).
- * - `bodyOwnedQueryParams`. A query parameter that the body owned goes
- *   back to `queryParams` when the narrowed body has no field of its name
- *   (`releaseBodyOwnedQueryParams`). That occurs when the run drops the
- *   media type that `requestBody` was read from. A parameter with a name of
- *   `omitFields` never goes back.
+ * - `queryParams` and `bodyOwnedQueryParams`. A query parameter that the
+ *   narrowed body gets or loses moves to the other list
+ *   (`followBodyOwnedQueryParams`). A parameter that the full body owned
+ *   goes back to `queryParams` when the narrowed body has no field of its
+ *   name. A parameter of `queryParams` goes to `bodyOwnedQueryParams` when
+ *   each value of the narrowed body has a field of its name, and the full
+ *   body had a value without that field. A parameter that moves gets its
+ *   place in the document (`queryParamOrder`). A parameter with a name of
+ *   `omitFields` never goes back to `queryParams`: it leaves the operation
+ *   (`omitParameters`).
  *
  * So each group has the variants and the members that it has on the surface
  * of the same document with the unmarked variants deleted by hand from the
  * body. An operation that carries the mark itself keeps the two properties
  * as written.
+ *
+ * Two more things follow the narrowed body, by the same document by hand:
+ *
+ * - The own `fields` of a union component that the body sends. The parser
+ *   gives such a component the properties of its inline variants as
+ *   optional fields. A field that only variants that left declare leaves
+ *   the narrowed component (`variantFieldsOf`). For example, `NewPet` is
+ *   `oneOf` of an inline object with `breed`, which carries the mark, and
+ *   of one with `indoor`. The narrowed `NewPet` has the field `breed` only.
+ * - The hint of an operation kept through its variants. A name of a
+ *   field that only variants that left declare leaves each list of names
+ *   of the hint, when no parameter of the operation has that name
+ *   (`unsentHintNames`). For example, only the unmarked variant `Cat`
+ *   declares `indoor`. A hint with `defaults: { indoor: true }` and
+ *   `inferFromClient: ['indoor']` then has no `indoor`. A name that no
+ *   variant of the document declares stays, and so does the hint of an
+ *   operation that carries the mark itself.
  *
  * A body kept through its variants reads each model as its operation reads
  * it when it is the only kept operation of the document (`BodyViews`). A
@@ -244,9 +311,38 @@ export interface PublicClientSurface {
  * in that way gets a wrapper name of its own by the rule of pass 2
  * (`separateChangedGroups`).
  *
+ * A union that a request body reaches does not keep a discriminator on an
+ * omitted field (`discriminatesByOmittedField`): its variants do not have
+ * that field. That holds for a union component, and for a union that a
+ * body entry, a field or a variant writes inline. For example, the body is
+ * `AnyPet = oneOf [Dog, Bird]`, with the discriminator `kind`. With
+ * `omitFields: ['kind']`, `Dog` and `Bird` have no field `kind`, and the
+ * `AnyPet` of the body has no discriminator. A response that reads `AnyPet`
+ * keeps the discriminator: the body then reads a copy. A model that has a
+ * discriminator and no `variants` keeps it (`withoutOmitted`).
+ *
+ * A public client does not send a parameter with a name of `omitFields`
+ * either. Each kept operation loses its query, header and cookie
+ * parameters of that name (`omitParameters`): from `queryParams`,
+ * `bodyOwnedQueryParams`, `headerParams` and `cookieParams`, and from each
+ * group of `x-mutually-exclusive-parameter-groups`. So no emitter writes
+ * such a value into the URL, a header or a cookie. For example, `GET
+ * /token` declares the query parameters `client_secret` and `code`. With
+ * `omitFields: ['client_secret']`, its `queryParams` is `[code]`. Two
+ * kinds of parameter stay: a path parameter, and a query parameter that
+ * `pagination` names. The operation cannot build its URL or its iterator
+ * without them. A parameter that leaves is not a reader of a model: the
+ * run reads each model as it reads the model for the same document without
+ * that parameter.
+ *
  * The run stops when a copy needs a name that a type of the document has:
  * a model or an enum (`documentTypeNames`). The message gives the model
  * that needs the copy, the name, and the kind of the type that has it.
+ * It also gives the first place of the document that refers to that type:
+ * the parser derives the name of an inline schema, and such a name is not
+ * a key of the document. The run also stops when a reference of the
+ * document uses the name and no model and no enum has it. The message
+ * then gives the place of that reference.
  *
  * The result is stable: narrowing a narrowed surface again, with the same
  * options, changes nothing.
@@ -264,21 +360,43 @@ export interface PublicClientSurface {
  * one run. A model of the document with that name and with other content
  * stops the run, as before.
  *
- * One property does not follow that rule. A run without a name in
- * `omitFields` can move a query parameter of that name back to
- * `queryParams` (`releaseBodyOwnedQueryParams`). A later run cannot tell
- * that parameter from a query parameter that no body owns, so the
- * parameter stays in `queryParams`. To keep such a parameter out of the
- * URL, give each name of `omitFields` to the run that narrows the full
- * spec.
+ * A parameter follows that rule too. A run without a name in `omitFields`
+ * can move a query parameter of that name back to `queryParams`
+ * (`followBodyOwnedQueryParams`). A later run with the name removes the
+ * parameter there, and one run removes it from `bodyOwnedQueryParams`. The
+ * two results have the same lists.
  *
- * One model can differ too, and no kept operation reads it. A body can
+ * Two kinds of model do not follow the rule. The first one is a model that
+ * a parameter with an omitted name reads: a query parameter
+ * `client_secret` of type `Leaf`. A run without that name reads the
+ * parameter as a reader of `Leaf`, and gives the request bodies a copy of
+ * `Leaf`. A later run with the name removes the parameter, and the copy
+ * stays. One run with the name reads no such reader, and changes `Leaf` in
+ * place. The bodies of the two results then have the same content, and the
+ * names of their models differ.
+ *
+ * The second one is a model that no kept operation reads. A body can
  * reach a model only through a field that a later run omits: `Safe.secret`
  * has the type `Key`. A run with `['note']` reaches `Key` and removes
  * `Key.note`. A later run with `['secret']` removes `Safe.secret`, and no
  * body reaches `Key` then. One run with the two names does not reach
  * `Key`, and leaves it as written. The models that the kept operations
  * reach are the same in the two results.
+ *
+ * A model that only a mapping names is such a model too, when the mapping
+ * names it outside the variants of its union. A run with the name of the
+ * discriminator property removes the omitted fields from that model, and
+ * then it removes the discriminator with its mapping. A later run with
+ * another name does not reach the model, and one run with the two names
+ * does. In the two results no request body refers to that model.
+ *
+ * The wrapper name of a group can differ too. A group of parameters keeps
+ * a path parameter with an omitted name and loses another member, and a
+ * body group with the same wrapper name loses the two. One run changes the
+ * two groups, and each gets a name of its own. With one name in each run,
+ * the first run changes the body group only, and the group of parameters
+ * keeps its wrapper name (`separateChangedGroups`). In the two results,
+ * one wrapper name has one list of members.
  */
 export function toPublicClientSurface(
   spec: ApiSpec,
@@ -295,10 +413,8 @@ export function toPublicClientSurface(
   // type: the one `requestBody` was read from, or another. The hint keeps
   // the wrappers that target a marked variant of any of its media types,
   // since each entry is narrowed by its own marks in pass 2.
-  const markedVariantsOf = (ref: TypeRef | undefined): string[] => {
-    const union = bodyUnionOf(ref, modelsByName);
-    return union ? modelNamesOf(union.variants).filter((name) => publicModels.has(name)) : [];
-  };
+  // The names that the `targetVariant` of a `split` wrapper is read against (`matchSplitTarget`).
+  const modelNames = spec.models.map((m) => m.name);
   const keptByService: { service: Service; kept: KeptOperation[] }[] = [];
   for (const service of spec.services) {
     const kept: KeptOperation[] = [];
@@ -306,11 +422,11 @@ export function toPublicClientSurface(
       const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
       let variantNames: Set<string> | undefined;
       if (!isPublicClient(op)) {
-        variantNames = new Set(bodyTypeRefsOf(op).flatMap(markedVariantsOf));
+        variantNames = new Set(markedVariantNamesOf(op, modelsByName, publicModels));
         if (variantNames.size === 0) continue;
       }
       const hint = hints?.[key];
-      if (nextHints && hint) nextHints[key] = narrowHint(hint, variantNames, omit);
+      if (nextHints && hint) nextHints[key] = narrowHint(hint, variantNames, modelNames, omit);
       kept.push({ op, variantNames });
     }
     if (kept.length > 0) keptByService.push({ service, kept });
@@ -337,8 +453,9 @@ export function toPublicClientSurface(
       return { kept: k, op, view: views.viewOf(op) };
     }),
   }));
+  // A parameter that pass 3 removes is not a reader (`omitParameters`).
   const readAsWritten = namesReadAsWritten(
-    keptByService.flatMap(({ kept }) => kept),
+    keptByService.flatMap(({ kept }) => kept.map((k) => ({ ...k, op: omitParameters(k.op, omit) }))),
     modelsByName,
   );
   let models = views.apply(spec.models, readAsWritten, copyNames);
@@ -352,6 +469,8 @@ export function toPublicClientSurface(
   // of the result are complete here, so the run reads each variant as the
   // narrowed bodies read it.
   const narrowedModels = new Map(models.map((m) => [m.name, m]));
+  // The names that a `targetVariant` is read against in this pass: the models of `spec` and the copies of this pass.
+  const namesWithCopies = [...new Set([...modelNames, ...narrowedModels.keys()])];
   const groupChanges: GroupChanges = new Map();
   // Each entry of each body kept through its variants, as the surface has it.
   const narrowedEntries: TypeRef[] = [];
@@ -361,10 +480,17 @@ export function toPublicClientSurface(
       if (!view) return op;
       const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
       const hint = nextHints?.[key];
-      if (nextHints && hint) nextHints[key] = renameSplitTargets(hint, view.renames);
+      if (nextHints && hint) nextHints[key] = renameSplitTargets(hint, view.renames, namesWithCopies);
       const body = renameBodyRefs(op, (ref) => renameEntryRef(renameRef(ref, view.renames), view.sentAsWritten));
       narrowedEntries.push(...bodyTypeRefsOf(body));
-      return narrowBodyReaders(kept.op, body, modelsByName, narrowedModels, view.renames, groupChanges, omit);
+      const narrowed = narrowBodyReaders(kept.op, body, modelsByName, narrowedModels, view.renames, groupChanges, omit);
+      // A hint names fields of the body. A name of a field that left with
+      // a variant leaves the hint too (`unsentHintNames`).
+      if (nextHints && hint) {
+        const unsent = unsentHintNames(nextHints[key], kept.op, modelsByName, narrowed, narrowedModels);
+        nextHints[key] = narrowHint(nextHints[key], undefined, [], unsent);
+      }
+      return narrowed;
     }),
   }));
   services = separateChangedGroups(services, groupChanges);
@@ -378,40 +504,83 @@ export function toPublicClientSurface(
   // names. This pass reads the narrowed copies from the models
   // (`narrowedCopiesIn`): those that pass 2 made, and those that an earlier
   // run made when `spec` is a narrowed surface.
+  //
+  // A public client does not send a parameter with such a name either. So
+  // each kept operation loses its query, header and cookie parameters of
+  // that name (`omitParameters`). A parameter that leaves is not a reader
+  // of a model, for pass 2 and for this pass: `readers` holds each kept
+  // operation without those parameters.
   if (omit.size > 0) {
+    const readers = services.map((s) => ({ ...s, operations: s.operations.map((op) => omitParameters(op, omit)) }));
     const bodyNames = modelNamesIn(services.flatMap((s) => s.operations.flatMap(bodyTypeRefsOf)));
     let renames: ReadonlyMap<string, string> = NO_RENAMES;
     if (bodyNames.length > 0) {
+      // The models before this pass makes a copy: a `targetVariant` names one of them.
+      const beforeStrip = models;
       const stripped = stripOmittedFields(
         models,
         bodyNames,
         omit,
-        responseReachableNames(services, models),
+        responseReachableNames(readers, models),
         copyNames,
         narrowedCopiesIn(models, narrowedEntries, readAsWritten, publicModels),
       );
       models = stripped.models;
       renames = stripped.renames;
       if (renames.size > 0) {
+        if (nextHints) {
+          // The names before the rename, and the names of the copies of this pass.
+          const names = [...new Set([...beforeStrip, ...models].map((m) => m.name))];
+          nextHints = renameHintTargets(nextHints, renames, names);
+        }
         services = services.map((s) => ({
           ...s,
           operations: s.operations.map((op) => renameBodyRefs(op, (ref) => renameRef(ref, renames))),
         }));
-        if (nextHints) nextHints = renameHintTargets(nextHints, renames);
       }
     }
     // A member of a body group is a field of the body. So an omitted field
     // leaves the groups of each kept operation too, and a member that stays
-    // follows the copies as the field of its model does. Each body group
-    // loses the same names. A group of parameters loses none, so a body
-    // group that had its wrapper name gets a name of its own.
+    // follows the copies as the field of its model does. A group of
+    // parameters loses each member whose parameter leaves its operation. So
+    // each group loses the same names, and two groups that had one wrapper
+    // name keep it. One kind of member with an omitted name stays: a
+    // parameter that `omitParameters` keeps. A group of another operation
+    // that had the same wrapper name and that loses that member gets a name
+    // of its own. The group step reads the parameter lists of the
+    // operation, so the lists lose the parameters after it.
     const omitChanges: GroupChanges = new Map();
     services = services.map((s) => ({
       ...s,
-      operations: s.operations.map((op) => omitGroupMembers(op, omit, renames, omitChanges)),
+      operations: s.operations.map((op) => omitParameters(omitGroupMembers(op, omit, renames, omitChanges), omit)),
     }));
     services = separateChangedGroups(services, omitChanges);
+    // A discriminator names a field of each variant of a union. An omitted
+    // field leaves each model that a body reaches. So no union that a body
+    // reaches keeps a discriminator on such a field
+    // (`discriminatesByOmittedField`). A union component and a union in a
+    // field lost it with the omitted fields (`stripOmittedFields`). A union
+    // that a body entry writes inline loses it here, in each media type.
+    // Each other key of the union stays.
+    services = services.map((s) => ({
+      ...s,
+      operations: s.operations.map((op) => renameBodyRefs(op, (ref) => withoutOmittedDiscriminators(ref, omit))),
+    }));
   }
+
+  // The key order of each operation that the run made. A pass writes an
+  // operation as a copy of the one before, so a key that the pass adds is
+  // the last key of the copy: `requestBodyDescription`, when the run reads
+  // it again for an operation that had none. Each such operation gets the
+  // key order of the parser here, after the last pass
+  // (`inOperationKeyOrder`). So the JSON text of an operation is the text
+  // that the parser gives for the surface written by hand. An operation
+  // that the run did not change stays the object of the input.
+  const asWritten = new Set(keptByService.flatMap(({ kept }) => kept.map(({ op }) => op)));
+  services = services.map((service) => ({
+    ...service,
+    operations: service.operations.map((op) => (asWritten.has(op) ? op : inOperationKeyOrder(op))),
+  }));
 
   const { webhooks: _webhooks, ...rest } = spec;
   return { spec: { ...rest, services, models }, operationHints: nextHints };
@@ -446,8 +615,12 @@ function unwrapNullable(ref: TypeRef): TypeRef {
 
 /**
  * The union a request body is (a `oneOf`, an `anyOf`, a `type` list), through a `nullable` wrapper and a `$ref`
- * to a union component. A union with no variant is a union too: a
- * component that is `oneOf: []`, for example. The result is `undefined` for
+ * to a union component. A `$ref` to a model that composes a union is a
+ * `$ref` to that union (`unionComponentOf`): an alias of a union
+ * component, or a component that the parser reads as an object model with
+ * a discriminator mapping. `named` is then the model that has the
+ * variants. A union with no variant is a union too: a
+ * `oneOf` of `null` variants alone, for example. The result is `undefined` for
  * a body that is not a union: an object, an array, a primitive.
  */
 function bodyUnionOf(ref: TypeRef | undefined, modelsByName: ReadonlyMap<string, Model>): BodyUnion | undefined {
@@ -455,10 +628,85 @@ function bodyUnionOf(ref: TypeRef | undefined, modelsByName: ReadonlyMap<string,
   const inner = unwrapNullable(ref);
   if (inner.kind === 'union') return { variants: inner.variants, inline: inner };
   if (inner.kind === 'model') {
-    const model = modelsByName.get(inner.name);
-    if (model?.variants) return { variants: model.variants, named: model };
+    const component = unionComponentOf(inner.name, modelsByName);
+    if (component) return { variants: component.variants, named: component.union };
   }
   return undefined;
+}
+
+/**
+ * Model `alias`, which leads to the union `union` through its bases
+ * (`unionBehind`), for a reader that reads the union as `narrowed`: with
+ * its marked variants only. The model has what the parser copied from the
+ * union, so it loses what the union loses:
+ *
+ * - The discriminator mapping loses each entry that names a model that
+ *   `union` names and `narrowed` does not: a variant that left, or the
+ *   target of a mapping entry that left (`narrowNamedUnion`).
+ * - The fields lose those of the variants that left. The parser gives a
+ *   model that leads to a union without a discriminator mapping the
+ *   properties of each variant as optional fields. A field of a variant
+ *   that left is not a field that the body can send. The fields of the
+ *   variants that stay are in the order in which the variants of
+ *   `narrowed` declare them, as the fields of the component are
+ *   (`variantFieldsOf`, `inVariantOrder`).
+ *
+ * A field stays when one of these is true:
+ *
+ * - The model has the mapping of the union: `union` has its variants in
+ *   its mapping only (`unionVariantsOf`), or an entry of the mapping of
+ *   the model names a variant of `union`. The parser found a mapping for
+ *   the union there, so the model has no property of a variant as a field.
+ * - The field has `inheritedFrom`: it is the declaration of a base.
+ * - No variant of `union` declares a field of its name (`declared`): the
+ *   model adds the field to the union.
+ * - A variant of `narrowed` declares a field of its name. `placeOf` gives
+ *   the place of the field among those variants (`variantPlaceOf`), or
+ *   `undefined` when none of them declares it.
+ *
+ * So a field leaves only when a variant that left declares it and no
+ * variant that stays does. The IR does not tell a property that the
+ * component declares from a property of a variant. Thus a property that
+ * the component declares itself, with the name of a property of a variant
+ * that left, leaves too, when the model has no mapping.
+ *
+ * A model loses nothing when its union loses nothing. Thus a second run,
+ * which finds no variant to remove, changes no such model. `nameOf` gives
+ * the name by which two references are compared. The result is `alias`
+ * itself when nothing leaves.
+ */
+function narrowAlias(
+  alias: Model,
+  union: Model,
+  narrowed: Model,
+  placeOf: (field: string) => VariantPlace | undefined,
+  declared: (field: string) => boolean,
+  nameOf: (name: string) => string = (name) => name,
+): Model {
+  const namesIn = (model: Model): string[] =>
+    [...modelNamesOf(model.variants ?? []), ...Object.values(model.discriminator?.mapping ?? {})].map(nameOf);
+  const written = new Set(namesIn(union));
+  const stays = new Set(namesIn(narrowed));
+  const left = new Set([...written].filter((name) => !stays.has(name)));
+  if (left.size === 0) return alias;
+  const entries = Object.entries(alias.discriminator?.mapping ?? {});
+  const mapping = entries.filter(([, target]) => !left.has(nameOf(target)));
+  const hasMapping = !union.variants || entries.some(([, target]) => written.has(nameOf(target)));
+  // A field that the model adds to the union stays, and it keeps its place.
+  const added = (f: Field): boolean => f.inheritedFrom !== undefined || !declared(f.name);
+  const fields = hasMapping
+    ? alias.fields
+    : inVariantOrder(
+        alias.fields.filter((f) => added(f) || placeOf(f.name) !== undefined),
+        (f) => (added(f) ? undefined : placeOf(f.name)),
+      );
+  const sameFields = fields.length === alias.fields.length && fields.every((f, i) => f === alias.fields[i]);
+  if (sameFields && mapping.length === entries.length) return alias;
+  return {
+    ...alias,
+    fields,
+    ...(alias.discriminator ? { discriminator: { ...alias.discriminator, mapping: Object.fromEntries(mapping) } } : {}),
+  };
 }
 
 function variantModelName(ref: TypeRef): string | undefined {
@@ -500,12 +748,141 @@ type DocumentTypeKind = 'a model' | 'an enum';
  * No other name of the document is in that namespace. A model can have the
  * name of a service or of a parameter group: the parser does not keep
  * those names apart. Thus a copy can have such a name too.
+ *
+ * A reference uses a name of that namespace too. So the map also has the
+ * name of each reference of the document, with the first place that
+ * refers to it (`eachTypeReference`). That place serves two messages:
+ *
+ * - A type has the name. The parser derives the name of an inline schema:
+ *   the inline enum of the property `public_client` of `App` is
+ *   `AppPublicClient`. Such a name is not a key of the document. The
+ *   message gives the place, and the reader finds the schema there.
+ * - No type has the name: `kind` is absent. A discriminator mapping can
+ *   name a schema that the document does not have, for example. A copy of
+ *   that name is then the model that the reference reads, and a second
+ *   run makes a copy of that copy. So a copy must not take such a name
+ *   either.
+ *
+ * The references are read in full, as the two lists are: those of each
+ * model, of each operation and of each webhook, kept or not. A name that
+ * the document uses is not free, wherever the document uses it. So the
+ * run stops for the same documents when the document gets the type that
+ * the reference names: a type that only a dropped operation reads stops
+ * the run too.
  */
-function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
-  const names = new Map<string, DocumentTypeKind>();
-  for (const e of spec.enums) names.set(e.name, 'an enum');
-  for (const model of spec.models) names.set(model.name, 'a model');
+function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeName> {
+  const names = new Map<string, DocumentTypeName>();
+  for (const e of spec.enums) names.set(e.name, { kind: 'an enum' });
+  for (const model of spec.models) names.set(model.name, { kind: 'a model' });
+  eachTypeReference(spec, (name, place) => {
+    const known = names.get(name);
+    if (known === undefined) names.set(name, { place });
+    else known.place ??= place;
+  });
   return names;
+}
+
+/**
+ * What the document says about one name of its types (`documentTypeNames`).
+ *
+ * - `kind` is the kind of the type that has the name. It is absent when no
+ *   model and no enum of the document has the name: only a reference uses
+ *   it.
+ * - `place` is the first place of the document that refers to the name, as
+ *   an error message names it: `the field public_client of App`, for
+ *   example. It is absent when no place refers to the type of that name.
+ */
+type DocumentTypeName = { kind: DocumentTypeKind; place?: string } | { kind?: undefined; place: string };
+
+/**
+ * The name of each type that `ref` refers to, at any depth of `nullable`,
+ * array, map and union wrapper: each model, each enum, and each model that
+ * the discriminator mapping of an inline union names.
+ */
+function typeNamesIn(ref: TypeRef): string[] {
+  return mapTypeRef<string[]>(ref, {
+    primitive: () => [],
+    literal: () => [],
+    model: (r) => [r.name],
+    enum: (r) => [r.name],
+    array: (_, items) => items,
+    nullable: (_, inner) => inner,
+    map: (_, value, key) => [...(key ?? []), ...value],
+    union: (r, variants) => [...variants.flat(), ...Object.values(r.discriminator?.mapping ?? {})],
+  });
+}
+
+/**
+ * Each reference of `spec` to a type, with the place that it is in, as an
+ * error message names it. The references of the models come first, then
+ * those of the operations, then those of the webhooks, each in the order
+ * of the document:
+ *
+ * - Of a model: the type of each field and its `inheritedFrom`, each
+ *   variant, each base, each entry of the discriminator mapping, and the
+ *   default of each type parameter. A model that refers to itself is not
+ *   such a place: that reference does not say where the name comes from.
+ * - Of an operation: each parameter, each member of a parameter group (a
+ *   member of a body group has a type of its own), each media type of the
+ *   request body, each callback, and each other reference
+ *   (`collectOperationTypeRefs`). Each such other reference is one of a
+ *   response: a body, an error, a header, the iterator. A reference of an
+ *   operation is given one time, with the first of those places.
+ * - Of a webhook: each reference (`collectWebhookTypeRefs`).
+ *
+ * A reference names a model or an enum at any depth of its type, and the
+ * discriminator mapping of an inline union names models too
+ * (`typeNamesIn`).
+ */
+function eachTypeReference(spec: ApiSpec, see: (name: string, place: string) => void): void {
+  const read = (refs: readonly (TypeRef | undefined)[], place: string, self?: string): void => {
+    for (const ref of refs) {
+      if (ref === undefined) continue;
+      for (const name of typeNamesIn(ref)) if (name !== self) see(name, place);
+    }
+  };
+  for (const model of spec.models) {
+    const self = model.name;
+    for (const f of model.fields) read([f.type, f.inheritedFrom], `the field ${f.name} of ${self}`, self);
+    read(model.variants ?? [], `a variant of ${self}`, self);
+    read(model.bases ?? [], `a base of ${self}`, self);
+    for (const name of Object.values(model.discriminator?.mapping ?? {})) {
+      if (name !== self) see(name, `the discriminator mapping of ${self}`);
+    }
+    read(
+      (model.typeParams ?? []).map((p) => p.default),
+      `a type parameter of ${self}`,
+      self,
+    );
+  }
+  for (const service of spec.services) {
+    for (const op of service.operations) {
+      const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
+      // The parts of the operation share TypeRef objects with the full list
+      // of its references, so each part reads only what no part before it read.
+      const done = new Set<TypeRef>();
+      const part = (refs: readonly TypeRef[], place: string): void => {
+        read(
+          refs.filter((ref) => !done.has(ref)),
+          place,
+        );
+        for (const ref of refs) done.add(ref);
+      };
+      for (const p of listedParameters(op)) part([p.type], `the parameter ${p.name} of ${key}`);
+      for (const group of op.parameterGroups ?? []) {
+        const members = group.variants.flatMap((variant) => variant.parameters);
+        part(
+          members.map((p) => p.type),
+          `the parameter group ${group.name} of ${key}`,
+        );
+      }
+      part(bodyTypeRefsOf(op), `the request body of ${key}`);
+      part((op.callbacks ?? []).flatMap(collectWebhookTypeRefs), `a callback of ${key}`);
+      // Each reference that is left is one of a response.
+      part(collectOperationTypeRefs(op), `a response of ${key}`);
+    }
+  }
+  for (const webhook of spec.webhooks ?? []) read(collectWebhookTypeRefs(webhook), `the webhook ${webhook.name}`);
 }
 
 /**
@@ -547,6 +924,12 @@ function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
  * earlier run made has the first name of its model, so the stripped copy
  * of that model gets the second name, and the run does not stop.
  *
+ * The same check stops the run when a reference of the document uses the
+ * name and no type has it. Thus each copy name is free in the document:
+ * only the references that the run writes read a copy. A second run with
+ * the same options then finds no copy that another reader reads, and
+ * changes nothing.
+ *
  * Two models of the result never have the same name. The two suffixes end
  * differently, so only the two copies of one component can get one name,
  * and the stripped copy of a component that has a narrowed copy takes the
@@ -559,7 +942,7 @@ function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
  */
 class CopyNames {
   /** `documentTypes` holds the type names of the input (`documentTypeNames`), before the run adds a copy. */
-  constructor(private readonly documentTypes: ReadonlyMap<string, DocumentTypeKind>) {}
+  constructor(private readonly documentTypes: ReadonlyMap<string, DocumentTypeName>) {}
 
   /**
    * The name of the copy of model `name` that the narrowed bodies read.
@@ -630,14 +1013,24 @@ class CopyNames {
   }
 
   /**
-   * Stop the run when a type of the document is named `copy`: a model or an
-   * enum. `why` says which model needs the copy, and for what. The message
-   * names the kind of the type that has the name.
+   * Stop the run when the document uses the name `copy`. `why` says which
+   * model needs the copy, and for what.
+   *
+   * - A type of the document is named `copy`: a model or an enum. The
+   *   message names the kind of that type. It also names the first place
+   *   that refers to the type, when the document has one: the name can be
+   *   one that the parser derived from that place.
+   * - No type is named `copy`, and a reference uses the name. The message
+   *   names the place of the first such reference.
    */
   private refuseDocumentName(copy: string, why: string): void {
-    const holder = this.documentTypes.get(copy);
-    if (holder === undefined) return;
-    throw new Error(`public-client: ${why} and would be copied as ${copy}, but ${holder} of that name already exists`);
+    const taken = this.documentTypes.get(copy);
+    if (taken === undefined) return;
+    const holder =
+      taken.kind === undefined
+        ? `${taken.place} refers to that name, and no model and no enum of the document has it`
+        : `${taken.kind} of that name already exists${taken.place === undefined ? '' : `: ${taken.place} refers to it`}`;
+    throw new Error(`public-client: ${why} and would be copied as ${copy}, but ${holder}`);
   }
 }
 
@@ -648,13 +1041,17 @@ class CopyNames {
  *
  * In a view, each component of `sent` has its marked variants only, at
  * each reference to it: in the body, in a field of a variant, in a base, in
- * a discriminator mapping. Each other model is as written. Those are the
- * models that the operation reads when it is the only kept operation of
- * the document: the run then narrows each component of `sent` in place.
+ * a discriminator mapping. A model that leads to such a component through
+ * its bases loses what the component loses (`BodyViews.modelIn`). Each
+ * other model is as written. Those are the models that the operation reads
+ * when it is the only kept operation of the document: the run then narrows
+ * each component of `sent` in place.
  */
 interface BodyView {
-  /** The union components that a body entry of the view refers to. The view reads each of them with its marked variants only. */
+  /** The union components that a body entry of the view refers to: by name, or through a model that leads to one (`unionComponentOf`). */
   readonly sent: ReadonlySet<string>;
+  /** The components of `sent` that a body entry of the view names. A component that each entry reaches through another model is not here. */
+  readonly named: Set<string>;
   /** The models that the body entries of the view name, after `narrowBodies`. */
   readonly roots: Set<string>;
   /** The models that the bodies of the view reach, each read as the view reads it. */
@@ -662,10 +1059,11 @@ interface BodyView {
   /**
    * The models that have a narrowed form in the view, each with the key of
    * that form: the components of `sent` that lose a variant and that
-   * the model reaches in the view. Such a component reaches itself. Two
+   * the model reaches in the view, with the aliases that change with them
+   * (`BodyViews.changesIn`). Such a component reaches itself. Two
    * views read one form of a model when the two keys are equal, and two
    * forms when the keys differ (`BodyViews.apply`). A component
-   * of `sent` that loses no variant, and that reaches no component that
+   * of `named` that loses no variant, and that reaches no component that
    * does, has the key `LOSES_NO_VARIANT`.
    */
   forms: Map<string, string>;
@@ -681,10 +1079,12 @@ interface BodyView {
 }
 
 /**
- * The key of the form of a component that a body sends and that loses no
- * variant: each of its variants carries the mark. The form has the content
- * of the component, and it is a copy only for a reader of
- * `namesReadAsWritten`.
+ * The key of the form of a component that a body entry names and that
+ * loses no variant: each of its variants carries the mark. The form has
+ * the content of the component, and it is a copy only for a reader of
+ * `namesReadAsWritten`. An entry that names an alias of such a component
+ * gets no such form: the alias and the component stay as written
+ * (`BodyView.named`).
  */
 const LOSES_NO_VARIANT = 'loses no variant';
 
@@ -692,33 +1092,44 @@ const LOSES_NO_VARIANT = 'loses no variant';
 const NO_RENAMES: ReadonlyMap<string, string> = new Map();
 
 /**
- * The union components of the key of a narrowed form (`BodyView.forms`), in
- * the order of their names. The form reads each of them with its marked
- * variants only. The key `LOSES_NO_VARIANT` has none.
+ * One narrowed form of a model, as `BodyViews.apply` places it: its key
+ * (`BodyView.forms`), and the union components of that key. The key holds
+ * each model that the form reads in another way than the document has it:
+ * the components that its view sends and that lose a variant, and each
+ * model that changes with such a component (an alias of it, for example).
+ * `components` holds the first kind only, in the order of their names: the
+ * form reads each of them with its marked variants only. The second kind
+ * follows from the first one, so `components` says which form it is.
  */
-function componentsOf(key: string): string[] {
-  return key === LOSES_NO_VARIANT ? [] : (JSON.parse(key) as string[]);
+interface PlacedForm {
+  key: string;
+  components: string[];
+}
+
+/** The models of the key of a narrowed form, in the order of their names. */
+function membersOf(key: string): string[] {
+  return JSON.parse(key) as string[];
 }
 
 /**
  * The order of the forms of one model in the result: the form with fewer
- * components in its key comes first, and then the form whose components
- * come first in the order of their names. Thus the order comes from the
- * names of the models only, and two different keys never have one place.
+ * components comes first, and then the form whose components come first in
+ * the order of their names. Thus the order comes from the names of the
+ * models only, and two different forms never have one place.
  */
-function compareForms(a: string, b: string): number {
-  const [x, y] = [componentsOf(a), componentsOf(b)];
+function compareForms(a: PlacedForm, b: PlacedForm): number {
+  const [x, y] = [a.components, b.components];
   if (x.length !== y.length) return x.length - y.length;
   for (let i = 0; i < x.length; i++) {
     if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
   }
-  return 0;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
-/** Whether each component of the key `part` is a component of the key `whole`. */
-function isPartOf(part: string, whole: string): boolean {
-  const components = new Set(componentsOf(whole));
-  return componentsOf(part).every((name) => components.has(name));
+/** Whether each component of the form `part` is a component of the form `whole`. */
+function isPartOf(part: PlacedForm, whole: PlacedForm): boolean {
+  const components = new Set(whole.components);
+  return part.components.every((name) => components.has(name));
 }
 
 /**
@@ -756,10 +1167,11 @@ function isPartOf(part: string, whole: string): boolean {
  * `createPet` sends `NewPet`, `adoptPet` sends `NewPet` and `Toy`, and
  * `Dog` has a field of type `Toy`. `createPet` reads that field with every
  * variant of `Toy`, and `adoptPet` reads it with the marked variants only:
- * two forms of `NewPet`. The key of a form says which form it is: the
- * components that the form reads with their marked variants only
- * (`BodyView.forms`). A model then has one form for each key, and each
- * form is a model of its own (`apply`):
+ * two forms of `NewPet`. The key of a form says which form it is
+ * (`BodyView.forms`): the components that the form reads with their marked
+ * variants only, and each model that changes with one of them (an alias,
+ * for example). A model then has one form for each key, and each form is a
+ * model of its own (`apply`):
  *
  * - The first form is the form of the question above: in place, or
  *   `<Name>PublicClient`. It is the form whose components are part of the
@@ -767,8 +1179,8 @@ function isPartOf(part: string, whole: string): boolean {
  *   form narrows what it narrows, and more. In the example, that is the
  *   form of `createPet`, with the key `NewPet`.
  * - Each further form is a copy named `<Name>PublicClientFor<A>And<B>`
- *   (`CopyNames.furtherCopyOf`). `<A>` and `<B>` are the components of its
- *   key. In the example, the form of `adoptPet` is
+ *   (`CopyNames.furtherCopyOf`). `<A>` and `<B>` are the union components
+ *   of its key (`PlacedForm`). In the example, the form of `adoptPet` is
  *   `NewPetPublicClientForNewPetAndToy`.
  * - A model can be without a first form. For example, `Den` has a field of
  *   each of the two components, one operation sends `NewPet`, and another
@@ -796,6 +1208,8 @@ function isPartOf(part: string, whole: string): boolean {
 class BodyViews {
   private readonly views = new Map<string, BodyView>();
   private readonly narrowedForms = new Map<string, Model>();
+  /** The aliases of which `modelIn` builds the form at this time. */
+  private readonly aliasesInWork = new Set<string>();
 
   constructor(
     private readonly byName: ReadonlyMap<string, Model>,
@@ -817,21 +1231,28 @@ class BodyViews {
   /**
    * The view of operation `op`, whose body entries are those that
    * `narrowBodies` kept. An entry that refers to a union component sends
-   * that component with its marked variants only. The operations that send
-   * the same components share one view.
+   * that component with its marked variants only. An entry that refers to
+   * a model which is a union component through another model sends that
+   * component too (`unionComponentOf`): an alias, for example. The
+   * operations that send the same components share one view.
    */
   viewOf(op: Operation): BodyView {
     const entries = bodyTypeRefsOf(op);
     const sent = new Set<string>();
+    const named = new Set<string>();
     for (const entry of entries) {
       const inner = unwrapNullable(entry);
-      if (inner.kind === 'model' && (this.byName.get(inner.name)?.variants?.length ?? 0) > 0) sent.add(inner.name);
+      const component = inner.kind === 'model' ? unionComponentOf(inner.name, this.byName) : undefined;
+      if (!component || component.variants.length === 0) continue;
+      sent.add(component.union.name);
+      if (component.aliases.length === 0) named.add(component.union.name);
     }
     const id = JSON.stringify([...sent].sort());
     let view = this.views.get(id);
     if (!view) {
       view = {
         sent,
+        named: new Set(),
         roots: new Set(),
         reached: new Set(),
         forms: new Map(),
@@ -840,6 +1261,7 @@ class BodyViews {
       };
       this.views.set(id, view);
     }
+    for (const name of named) view.named.add(name);
     for (const name of modelNamesIn(entries)) view.roots.add(name);
     return view;
   }
@@ -892,15 +1314,21 @@ class BodyViews {
       const forms = formsOf.get(name);
       if (!forms) continue;
       const keys = [...forms.keys()];
-      const narrowedKeys = keys.filter((key) => key !== LOSES_NO_VARIANT).sort(compareForms);
+      const narrowedForms = keys
+        .filter((key) => key !== LOSES_NO_VARIANT)
+        .map((key): PlacedForm => ({
+          key,
+          components: membersOf(key).filter((member) => forms.get(key)!.sent.has(member)),
+        }))
+        .sort(compareForms);
       // A view sends the model, and its form has the content of the model.
-      const sentUnchanged = narrowedKeys.length < keys.length;
+      const sentUnchanged = narrowedForms.length < keys.length;
       // Such a form needs no copy for a narrowed body: the two read the
       // same thing. It is a model of its own only for a reader of
       // `namesReadAsWritten`, or when the model has no other form.
       let first: string | undefined;
-      if (sentUnchanged && (narrowedKeys.length === 0 || readAsWritten.has(name))) first = LOSES_NO_VARIANT;
-      else if (narrowedKeys.every((key) => isPartOf(narrowedKeys[0], key))) first = narrowedKeys[0];
+      if (sentUnchanged && (narrowedForms.length === 0 || readAsWritten.has(name))) first = LOSES_NO_VARIANT;
+      else if (narrowedForms.every((form) => isPartOf(narrowedForms[0], form))) first = narrowedForms[0].key;
       const names = new Map<string, string>(keys.map((key) => [key, name]));
       if (first !== undefined) {
         changed.add(name);
@@ -912,9 +1340,9 @@ class BodyViews {
           names.set(first, copyNames.narrowedCopyOf(name, isSent(name)));
         }
       }
-      const further = narrowedKeys.filter((key) => key !== first);
-      for (const key of further) names.set(key, copyNames.furtherCopyOf(name, componentsOf(key)));
-      placed.set(name, { first, further, names });
+      const further = narrowedForms.filter((form) => form.key !== first);
+      for (const form of further) names.set(form.key, copyNames.furtherCopyOf(name, form.components));
+      placed.set(name, { first, further: further.map((form) => form.key), names });
     }
 
     // The copies of a view: those of the models that it changes, or those
@@ -934,8 +1362,7 @@ class BodyViews {
     // that form reads it. Each view with that key reads the same form.
     const formOf = (model: Model, key: string): Model => {
       const view = formsOf.get(model.name)!.get(key)!;
-      const form = view.sent.has(model.name) ? this.narrowedForm(model.name) : model;
-      return renameModelRefs(form, view.renames);
+      return renameModelRefs(this.modelIn(view, model.name) ?? model, view.renames);
     };
     return withNewForms(
       models,
@@ -954,7 +1381,7 @@ class BodyViews {
   private narrowedForm(name: string): Model {
     let form = this.narrowedForms.get(name);
     if (!form) {
-      form = narrowNamedUnion(this.byName.get(name)!, this.publicModels);
+      form = narrowNamedUnion(this.byName.get(name)!, this.publicModels, this.byName);
       this.narrowedForms.set(name, form);
     }
     return form;
@@ -964,18 +1391,70 @@ class BodyViews {
   private losesVariant(name: string): boolean {
     const model = this.byName.get(name)!;
     const form = this.narrowedForm(name);
+    const variants = (m: Model): number => (unionVariantsOf(m) ?? []).length;
     const entries = (m: Model): number => Object.keys(m.discriminator?.mapping ?? {}).length;
-    return form.variants!.length !== model.variants!.length || entries(form) !== entries(model);
+    return variants(form) !== variants(model) || entries(form) !== entries(model);
+  }
+
+  /**
+   * Model `name` as `view` reads it. A component of `sent` has its
+   * marked variants only. A model that leads to such a component through
+   * its bases loses what the component loses (`narrowAlias`): an alias, a
+   * component that adds a property or a base to the union, and a variant
+   * that extends its own union (`unionBehind`). Each other model is as
+   * written.
+   *
+   * A field of a variant stays in such a model when a variant that stays
+   * declares it, and the view reads that variant too. A model that the
+   * call reads again on that walk is read as written, so a union that names
+   * its own alias as a variant ends.
+   */
+  private modelIn(view: BodyView, name: string): Model | undefined {
+    if (view.sent.has(name)) return this.narrowedForm(name);
+    const model = this.byName.get(name);
+    if (!model || model.variants || this.aliasesInWork.has(name)) return model;
+    const component = unionBehind(name, this.byName);
+    if (!component || !view.sent.has(component.union.name)) return model;
+    const narrowed = this.narrowedForm(component.union.name);
+    const declaredIn = (variants: readonly TypeRef[], field: string, read: (other: string) => Model | undefined) =>
+      variants.some((variant) => declaresField(variant, field, read, new Set()));
+    this.aliasesInWork.add(name);
+    try {
+      const read = (other: string): Model | undefined => this.modelIn(view, other);
+      return narrowAlias(
+        model,
+        component.union,
+        narrowed,
+        (field) =>
+          variantPlaceOf(unionVariantsOf(narrowed) ?? [], field, read, (variant) =>
+            declaresField(variant, field, read, new Set()),
+          ),
+        (field) => declaredIn(component.variants, field, (other) => this.byName.get(other)),
+      );
+    } finally {
+      this.aliasesInWork.delete(name);
+    }
+  }
+
+  /**
+   * Whether `view` reads model `name` in another form than the document
+   * has, apart from the names of the copies: a component of `sent` that
+   * loses a variant, or a model that leads to that component and loses a
+   * field or an entry of its mapping with it.
+   */
+  private changesIn(view: BodyView, name: string): boolean {
+    if (view.sent.has(name)) return this.losesVariant(name);
+    return this.modelIn(view, name) !== this.byName.get(name);
   }
 
   /**
    * Fill `reached` and `forms` of a view. The walk reads each component of
    * `sent` with its marked variants only, so it does not reach a model
-   * that only a variant that left refers to.
+   * that only a variant that left refers to. It reads a model that leads
+   * to such a component in the same way (`modelIn`).
    */
   private read(view: BodyView): void {
-    const read = (name: string): Model | undefined =>
-      view.sent.has(name) ? this.narrowedForm(name) : this.byName.get(name);
+    const read = (name: string): Model | undefined => this.modelIn(view, name);
     const refs = new Map<string, string[]>();
     const refsOf = (name: string): string[] => {
       let names = refs.get(name);
@@ -987,13 +1466,13 @@ class BodyViews {
       return names;
     };
     view.reached = reachableModelNames(view.roots, read);
-    const members = [...view.sent].filter((name) => this.losesVariant(name)).sort();
+    const members = [...new Set([...view.sent, ...view.reached])].filter((name) => this.changesIn(view, name)).sort();
     const reaching = members.map((member) => dependents(view.reached, (name) => name === member, refsOf));
     view.forms = new Map();
     for (const name of view.reached) {
       const key = members.filter((_, index) => reaching[index].has(name));
       if (key.length > 0) view.forms.set(name, JSON.stringify(key));
-      else if (view.sent.has(name)) view.forms.set(name, LOSES_NO_VARIANT);
+      else if (view.named.has(name)) view.forms.set(name, LOSES_NO_VARIANT);
     }
   }
 }
@@ -1140,9 +1619,28 @@ function narrowUnion(union: UnionType, variants: TypeRef[]): UnionType {
   return next;
 }
 
-function narrowNamedUnion(model: Model, publicModels: Set<string>): Model {
-  const variants = markedVariants(model.variants ?? [], publicModels);
-  const next: Model = { ...model, variants };
+/**
+ * The union `model` with its marked variants only (`unionVariantsOf`).
+ * Three things of a union component follow its variants:
+ *
+ * - `variants` keeps the variants whose model carries the mark.
+ * - The discriminator mapping keeps the entries that name a variant that
+ *   stays.
+ * - `fields` keeps the fields that the narrowed component can send
+ *   (`variantFieldsOf`).
+ *
+ * An object model that has its variants in its mapping only keeps the
+ * entries that name a marked model. It gets no `variants`, and its fields
+ * stay: they are the fields that the model adds to the union.
+ *
+ * `models` holds the models that the variants name, as the document has
+ * them.
+ */
+function narrowNamedUnion(model: Model, publicModels: Set<string>, models: ModelLookup): Model {
+  const variants = markedVariants(unionVariantsOf(model) ?? [], publicModels);
+  const next: Model = model.variants
+    ? { ...model, variants, fields: variantFieldsOf(model, variants, models) }
+    : { ...model };
   if (model.discriminator) {
     const kept = new Set(modelNamesOf(variants));
     const mapping = Object.fromEntries(
@@ -1151,6 +1649,111 @@ function narrowNamedUnion(model: Model, publicModels: Set<string>): Model {
     next.discriminator = { ...model.discriminator, mapping };
   }
   return next;
+}
+
+/**
+ * The own `fields` of union component `model`, for a reader that reads the
+ * component with `variants` only. The parser gives a union component the
+ * properties of each of its inline object variants as optional fields, for
+ * an emitter that does not read `Model.variants`. So a field of the
+ * component is a field of a variant that is an object model, and it leaves
+ * with the variants that declare it:
+ *
+ * - A field stays when one of `variants` is an object model that declares
+ *   a field of its name. It stays as the document has it.
+ * - A field leaves when only variants that left declare a field of its
+ *   name. The narrowed component has no place for its value.
+ * - A field that no variant of the component declares stays in its place.
+ *   The parser makes no such field. An IR that was made by hand can have
+ *   one, and that field is then a property of the component itself. A
+ *   variant that is a union gives the component no field, as in the
+ *   parser, so the run does not read the variants of such a variant.
+ *
+ * The fields that stay are in the order in which `variants` declare them:
+ * the fields of the first variant, then the new fields of the next one. The
+ * parser merges the properties in that order. A variant that left can
+ * declare a property first, so the order of the document can be another
+ * one.
+ *
+ * Thus the component has the fields that the parser gives for the same
+ * document with the other variants deleted by hand from the union. The
+ * result is `model.fields` itself when no variant left.
+ *
+ * The IR does not say which variants the parser merged: it merges the
+ * properties of an inline variant, and not those of a `$ref`. So a field
+ * that only an inline variant that left gave stays when a variant that
+ * stays declares its name too. The narrowed component can send that field.
+ *
+ * Example: `NewPet` is `oneOf` of two inline objects. One declares `breed`
+ * and carries the mark, and the other one declares `indoor`. The parser
+ * gives `NewPet` the fields `breed` and `indoor`. With the first variant
+ * only, `NewPet` has the field `breed`.
+ */
+function variantFieldsOf(model: Model, variants: readonly TypeRef[], models: ModelLookup): Field[] {
+  const written = model.variants ?? [];
+  if (variants.length === written.length) return model.fields;
+  const read = (name: string): Model | undefined => models.get(name);
+  // Only a variant that is an object model gives the component a field.
+  const placeAmong = (among: readonly TypeRef[], name: string): VariantPlace | undefined =>
+    variantPlaceOf(among, name, read, (variant) => placeInVariant(variant, name, read) >= 0);
+  const kept = model.fields.filter(
+    (f) => placeAmong(variants, f.name) !== undefined || placeAmong(written, f.name) === undefined,
+  );
+  const fields = inVariantOrder(kept, (f) => placeAmong(variants, f.name));
+  const same = fields.length === model.fields.length && fields.every((f, i) => f === model.fields[i]);
+  return same ? model.fields : fields;
+}
+
+/** The place of a field among the variants of a union: the index of the variant that declares it, and the place of the field in that variant. */
+type VariantPlace = readonly [variant: number, field: number];
+
+/**
+ * The place of field `name` in the object model that `variant` names, or
+ * `-1`: the model does not declare it, or `variant` names no object model
+ * (a union, a model that the document does not have, a type that is no
+ * model). `read` gives the model of a name.
+ */
+function placeInVariant(variant: TypeRef, name: string, read: (name: string) => Model | undefined): number {
+  const declarer = read(variantModelName(variant) ?? '');
+  return declarer && !declarer.variants ? declarer.fields.findIndex((f) => f.name === name) : -1;
+}
+
+/**
+ * The place of field `name` among `variants`: the first variant that
+ * declares it (`declares`), and the place of the field in the object model
+ * of that variant (`placeInVariant`). The result is `undefined` when no
+ * variant declares the field. A field that its variant does not declare
+ * itself has the place `0` there: a field of a base, for example.
+ */
+function variantPlaceOf(
+  variants: readonly TypeRef[],
+  name: string,
+  read: (name: string) => Model | undefined,
+  declares: (variant: TypeRef) => boolean,
+): VariantPlace | undefined {
+  const at = variants.findIndex(declares);
+  return at < 0 ? undefined : [at, Math.max(0, placeInVariant(variants[at], name, read))];
+}
+
+/**
+ * `fields` in the order in which the variants of a union declare them: the
+ * fields of the first variant, then the new fields of the next one. That is
+ * the order in which the parser merges the properties of the variants into
+ * a union component, and into an alias of it. `placeOf` gives the place of
+ * a field (`variantPlaceOf`). A field without a place stays where it is,
+ * and two fields with one place keep their order.
+ */
+function inVariantOrder(fields: readonly Field[], placeOf: (field: Field) => VariantPlace | undefined): Field[] {
+  const places = new Map<Field, VariantPlace>();
+  for (const f of fields) {
+    const place = placeOf(f);
+    if (place) places.set(f, place);
+  }
+  const ordered = fields
+    .filter((f) => places.has(f))
+    .sort((a, b) => places.get(a)![0] - places.get(b)![0] || places.get(a)![1] - places.get(b)![1]);
+  let next = 0;
+  return fields.map((f) => (places.has(f) ? ordered[next++] : f));
 }
 
 // ---------------------------------------------------------------------------
@@ -1189,7 +1792,7 @@ type GroupChanges = Map<ParameterGroup, { operation: string; edits: string }>;
  * - the members of the groups of `x-mutually-exclusive-body-groups`
  *   (`narrowBodyGroups`);
  * - the query parameters that the body owns
- *   (`releaseBodyOwnedQueryParams`).
+ *   (`followBodyOwnedQueryParams`).
  *
  * `written` is the operation of the document, and `op` is the same
  * operation after `narrowBodies`, with its body references on the copies
@@ -1221,10 +1824,10 @@ function narrowBodyReaders(
     },
     changes,
   );
-  return releaseBodyOwnedQueryParams(
+  return followBodyOwnedQueryParams(
     groups,
-    sharedFieldNames(written.requestBody, documentModels),
-    sharedFieldNames(op.requestBody, narrowedModels),
+    bodyOwnedQueryParamNames(written, documentModels),
+    bodyOwnedQueryParamNames(groups, narrowedModels),
     omit,
   );
 }
@@ -1232,10 +1835,16 @@ function narrowBodyReaders(
 /**
  * Whether a request body has a field named `name`: a field of its model,
  * or a field of a variant of the union that it is. A union component is
- * read by its variants: its own `fields` can hold a field of a variant
- * that left. A body that is not a model or a union has no field, and an
+ * read by its variants: its own `fields` hold the properties of its inline
+ * variants only, and they follow its variants (`variantFieldsOf`). A model
+ * that composes a union has its own fields too (`BodyModel.own`). A body
+ * that is not a model or a union has no field, and an
  * operation without `requestBody` has none. A model on the path is not read
  * again, so a union that names itself ends.
+ *
+ * Two readers ask this one function what a body can send: the members of a
+ * body group (`narrowBodyGroups`), and the names of a hint
+ * (`unsentHintNames`).
  */
 function bodyHasField(
   ref: TypeRef | undefined,
@@ -1246,40 +1855,62 @@ function bodyHasField(
   if (!ref) return false;
   const inner = unwrapNullable(ref);
   if (inner.kind === 'union') return inner.variants.some((v) => bodyHasField(v, name, models, path));
-  if (inner.kind !== 'model' || path.has(inner.name)) return false;
-  const model = models.get(inner.name);
-  if (!model) return false;
-  if (!model.variants) return model.fields.some((f) => f.name === name);
-  const next = new Set([...path, model.name]);
-  return model.variants.some((v) => bodyHasField(v, name, models, next));
+  if (inner.kind !== 'model') return false;
+  const read = bodyModelOf(inner.name, models, path);
+  if (!read) return false;
+  if (!read.variants) return read.model.fields.some((f) => f.name === name);
+  return read.own.some((f) => f.name === name) || read.variants.some((v) => bodyHasField(v, name, models, read.path));
 }
 
 /**
- * The parameters that an operation lists in a location, as objects. The
- * parser puts those same objects into the variants of a group of
- * `x-mutually-exclusive-parameter-groups`. A member of a group of
- * `x-mutually-exclusive-body-groups` is an object of its own: it is a field
- * of the body, and no list holds it. So a member that is not in this set is
- * a field of the body.
- *
- * The name does not tell the two apart: a query parameter and a field of a
- * variant can have one name. An IR that does not share the objects has no
- * parameter in a group, and the run then reads each member as a field of
- * the body. An IR that was written to JSON and read again is such an IR.
+ * How a walk over a body reads one model: by its fields, or by the variants
+ * of the union component that it is. `own` holds the fields that the models
+ * of such a body have themselves, beside the fields of the variants.
  */
-function listedParameters(op: Operation): Set<Parameter> {
-  return new Set([
-    ...op.pathParams,
-    ...op.queryParams,
-    ...(op.bodyOwnedQueryParams ?? []),
-    ...op.headerParams,
-    ...(op.cookieParams ?? []),
-  ]);
+type BodyModel =
+  | { model: Model; variants?: undefined }
+  | { model: Model; variants: readonly TypeRef[]; path: ReadonlySet<string>; own: readonly Field[] };
+
+/**
+ * How a walk over a body reads the model named `name`. A union component
+ * is read by its variants, and so is each other model that is a union for
+ * a body (`unionComponentOf`): `model` is then the model that has the
+ * variants, and `path` is the path of the walk with that model and the
+ * models that lead to it. Each other model is read by its fields.
+ *
+ * A model that composes a union can add fields to it: `id` of
+ * `allOf: [{ $ref: Base }, { oneOf: [...] }]`, for example. `own` holds
+ * those fields (`ownFieldsOf`): each value of the body has a place for a
+ * field that the model adds. `sharedBodyFieldNames` reads the same list,
+ * so the members of a body group and the query parameters that a body owns
+ * get one answer. The own `fields` of a union component are not in `own`:
+ * they hold the properties of its inline variants only.
+ *
+ * `path` holds the models that the walk is in. The result is `undefined`
+ * for a model on the path, for a model that leads to a component on the
+ * path, and for a name that has no model. Thus a union that names itself
+ * ends, with or without an alias on the way.
+ */
+function bodyModelOf(name: string, models: ModelLookup, path: ReadonlySet<string>): BodyModel | undefined {
+  if (path.has(name)) return undefined;
+  const model = models.get(name);
+  if (!model) return undefined;
+  const component = unionComponentOf(name, models);
+  if (!component) return { model };
+  if (path.has(component.union.name)) return undefined;
+  const names = [...component.aliases.map((alias) => alias.name), component.union.name];
+  return {
+    model: component.union,
+    variants: component.variants,
+    path: new Set([...path, ...names]),
+    own: ownFieldsOf(component, models),
+  };
 }
 
 /**
  * The operation with each variant of each of its groups given to `narrow`.
- * `narrow` returns the members that stay, or `undefined` for a variant that
+ * `narrow` gets the variant and its group. It
+ * returns the members that stay, or `undefined` for a variant that
  * leaves. A variant without a member leaves too. A variant keeps the
  * `optionalParameters` that name a member that stays. A group without a
  * variant leaves, and an operation without a group has no `parameterGroups`.
@@ -1287,14 +1918,14 @@ function listedParameters(op: Operation): Set<Parameter> {
  */
 function narrowGroups(
   op: Operation,
-  narrow: (variant: ParameterGroupVariant) => Parameter[] | undefined,
+  narrow: (variant: ParameterGroupVariant, group: ParameterGroup) => Parameter[] | undefined,
   changes: GroupChanges,
 ): Operation {
   if (!op.parameterGroups) return op;
   let touched = false;
   const groups = op.parameterGroups.flatMap((group) => {
     const variants = group.variants.flatMap((variant): ParameterGroupVariant[] => {
-      const members = narrow(variant);
+      const members = narrow(variant, group);
       if (members === undefined || members.length === 0) return [];
       if (members.length === variant.parameters.length && members.every((m, i) => m === variant.parameters[i])) {
         return [variant];
@@ -1346,7 +1977,9 @@ function shapeChanges(written: ParameterGroup, next: ParameterGroup): unknown[] 
  * The operation with the groups of `x-mutually-exclusive-body-groups` that
  * its narrowed body can send. A group of
  * `x-mutually-exclusive-parameter-groups` stays as written: its members are
- * parameters of the operation (`listedParameters`).
+ * parameters of the operation. `ParameterGroup.kind` says which of the two
+ * a group is (`isBodyGroupMember`), so an IR that was written to JSON and
+ * read again gives the same groups.
  *
  * A member that is a field of the body stays only when the body that
  * `requestBody` is read from has a field of its name (`BodyFields.sends`).
@@ -1372,14 +2005,13 @@ function shapeChanges(written: ParameterGroup, next: ParameterGroup): unknown[] 
  * keeps `dog: [breed]` only.
  */
 function narrowBodyGroups(op: Operation, body: BodyFields, changes: GroupChanges): Operation {
-  const parameters = listedParameters(op);
   return narrowGroups(
     op,
-    (variant) => {
+    (variant, group) => {
       const optional = new Set(variant.optionalParameters ?? []);
       let complete = true;
       const members = variant.parameters.flatMap((member): Parameter[] => {
-        if (parameters.has(member)) return [member];
+        if (!isBodyGroupMember(op, group, member)) return [member];
         if (!body.sends(member.name)) {
           if (!optional.has(member.name)) complete = false;
           return [];
@@ -1413,8 +2045,8 @@ function narrowBodyGroups(op: Operation, body: BodyFields, changes: GroupChanges
  * - In each other case a group of another shape has that wrapper name: a
  *   group that the pass did not change, or a group that got other changes.
  *   In pass 2 the first one is the group of an operation marked as a
- *   whole, for example. In pass 3 it is a group of parameters, which keeps
- *   a member with an omitted name. The changed group then gets the wrapper
+ *   whole, for example. In pass 3 it is a group that keeps a member with an
+ *   omitted name: a path parameter. The changed group then gets the wrapper
  *   name `<operation>_<group>`, the name that the parser gives to a group
  *   that differs from the group of another operation. When a group of the
  *   surface has that name already, the name gets a number: `_2`, `_3`.
@@ -1467,9 +2099,22 @@ function separateChangedGroups(services: Service[], changes: GroupChanges): Serv
  * without the field. A member that stays has the type of the field of the
  * stripped model: a model that its type names follows the copy without the
  * omitted fields (`renames`), as pass 2 does for the copies of the narrowed
- * body (`BodyFields.typeNow`). A parameter of the operation stays as
- * written, with an omitted name too: it is not a field of the body
- * (`listedParameters`).
+ * body (`BodyFields.typeNow`). A union that its type writes inline loses a
+ * discriminator on an omitted field, as the union of the field does
+ * (`withoutOmittedDiscriminators`).
+ *
+ * A member of a group of `x-mutually-exclusive-parameter-groups` is a
+ * parameter of the operation, not a field of the body
+ * (`isBodyGroupMember`). Its type stays as written. It leaves the group
+ * when its parameter leaves the operation (`omittedParameters`), by the
+ * same rule: the variant stays with its other members. A member that is a
+ * parameter that stays, a path parameter for example, stays with an
+ * omitted name too.
+ *
+ * `op` is the operation with its parameters as pass 2 leaves them. The
+ * run removes the parameters from the lists after this step
+ * (`omitParameters`), because this step reads the lists to find the
+ * parameter of a member (`parameterOfMember`).
  */
 function omitGroupMembers(
   op: Operation,
@@ -1477,14 +2122,18 @@ function omitGroupMembers(
   renames: ReadonlyMap<string, string>,
   changes: GroupChanges,
 ): Operation {
-  const parameters = listedParameters(op);
+  const leaving = omittedParameters(op, omit);
   return narrowGroups(
     op,
-    (variant) =>
+    (variant, group) =>
       variant.parameters.flatMap((member): Parameter[] => {
-        if (parameters.has(member)) return [member];
+        if (!isBodyGroupMember(op, group, member)) {
+          if (!omit.has(member.name)) return [member];
+          const parameter = parameterOfMember(op, member);
+          return parameter === undefined || leaving.has(parameter) ? [] : [member];
+        }
         if (omit.has(member.name)) return [];
-        const type = renameRef(member.type, renames);
+        const type = withoutOmittedDiscriminators(renameRef(member.type, renames), omit);
         return [type === member.type ? member : { ...member, type }];
       }),
     changes,
@@ -1492,110 +2141,289 @@ function omitGroupMembers(
 }
 
 /**
- * The names of the fields of a request body that each of its values can
- * have: the fields of a model, and for a union the fields that each of its
- * variants has. A union component is read by its variants: its own `fields`
- * hold the fields of some variants only. A model on the path is not read
- * again.
+ * The operation with each query parameter that its narrowed body gets or
+ * loses in the other list. On a `POST`, `PUT` or `PATCH`, the parser moves
+ * a query parameter to `bodyOwnedQueryParams` when each value of the body
+ * has a property of its name: the value then goes in the body only. The
+ * parser reads the schema for that. The run has the models, and it asks
+ * them the same question two times (`bodyOwnedQueryParamNames`): `wasOwned`
+ * holds the names for the body of the document, and `nowOwned` those for
+ * the narrowed body.
  *
- * The parser reads such names from the schema of the body, to find the
- * query parameters that the body owns (`Operation.bodyOwnedQueryParams`).
- * This set can hold more names than the parser reads. A model that is an
- * `allOf` with a `oneOf` member, for example, has the fields of each branch
- * of that `oneOf`, and the IR does not tell such a field from a property of
- * the model. The parser does not read a field of one branch as a field of
- * the body. So a name that is not in this set is not a name of the parser,
- * and a name that is in this set can be one or not.
- */
-function sharedFieldNames(
-  ref: TypeRef | undefined,
-  models: ModelLookup,
-  path: ReadonlySet<string> = new Set(),
-): Set<string> {
-  if (!ref) return new Set();
-  const inner = unwrapNullable(ref);
-  const inEach = (variants: readonly TypeRef[], on: ReadonlySet<string>): Set<string> => {
-    let shared: Set<string> | undefined;
-    for (const variant of variants) {
-      const names = sharedFieldNames(variant, models, on);
-      shared = shared ? new Set([...shared].filter((name) => names.has(name))) : names;
-    }
-    return shared ?? new Set();
-  };
-  if (inner.kind === 'union') return inEach(inner.variants, path);
-  if (inner.kind !== 'model' || path.has(inner.name)) return new Set();
-  const model = models.get(inner.name);
-  if (!model) return new Set();
-  if (model.variants) return inEach(model.variants, new Set([...path, model.name]));
-  return new Set(model.fields.map((f) => f.name));
-}
-
-/**
- * The operation with the query parameters that its body does not own now
- * back in `queryParams`. On a `POST`, `PUT` or `PATCH`, the parser moves a
- * query parameter to `bodyOwnedQueryParams` when each value of the body has
- * a place for a property of its name: the value then goes in the body only.
- * `wasOwned` holds the field names of the body that the parser read, and
- * `nowOwned` those of the narrowed body (`sharedFieldNames`).
+ * Only a parameter whose answer changes moves:
  *
- * A parameter of `bodyOwnedQueryParams` whose name is in `wasOwned` and not
- * in `nowOwned` goes back to `queryParams`: the narrowed body has no field
- * for its value. That occurs when the run drops the media type that
- * `requestBody` was read from. Example: the JSON body `oneOf: [Cat, Bird]`
- * owns the query parameter `indoor`, and the run drops that body. The form
- * body `Dog` has no field `indoor`, so `indoor` is a query parameter again.
- * The two lists do not hold the place of a parameter in the document, so
- * the parameter goes to the end of `queryParams`.
+ * - A name in `wasOwned` and not in `nowOwned`: the parameter of
+ *   `bodyOwnedQueryParams` goes back to `queryParams`. The narrowed body
+ *   has no field for its value. Example: the run drops the JSON body
+ *   `oneOf: [Cat, Bird]`, which owns the query parameter `indoor`. The form
+ *   body `Dog` has no field `indoor`, so `indoor` is a query parameter
+ *   again.
+ * - A name in `nowOwned` and not in `wasOwned`: the parameter of
+ *   `queryParams` goes to `bodyOwnedQueryParams`. Example: the body is
+ *   `oneOf: [Dog, Cat]`, only `Dog` declares `breed`, and only `Dog`
+ *   stays. Each value of the narrowed body has the field `breed`, so the
+ *   value of `breed` goes in the body only.
  *
- * The run does not move a parameter in the other direction. A narrowed body
- * can own a query parameter that the full body did not own: `breed`, when
- * only `Dog` declares it and only `Dog` stays. But `nowOwned` can hold a
- * name that the parser does not read as a field of each value of the body
- * (`sharedFieldNames`), and a parameter that moves by error is not sent
- * in the URL. So such a parameter stays in `queryParams`, as the parser
- * wrote it.
+ * A parameter that moves gets its place in the document in the other list
+ * (`splitQueryParams`, which reads `Operation.queryParamOrder`).
  *
- * A parameter whose name is in `omit` (`omitFields`) never goes back. A
- * public client must not send that value, and an emitter does not write a
- * parameter of `bodyOwnedQueryParams` into the URL. Pass 3 removes an
- * omitted name from the body models and from the groups, not from
- * `queryParams`. So the parameter stays where the parser put it. Example:
+ * A parameter whose answer does not change stays where the parser put it.
+ * That holds where the models do not give the answer of the schema
+ * (`sharedBodyFieldNames`): a body model that holds the fields of each
+ * branch of a `oneOf` keeps its lists while it is the body before and after
+ * the narrow step. It holds for a run over a surface of an earlier run too:
+ * pass 3 of that run removed an omitted field from the body, and that is
+ * not a change of this run.
+ *
+ * The limit: the models do not tell a field of one branch of such a model
+ * from a field of each value. When the narrow step leaves such a model as
+ * the body, and the body of the document was another body, the run moves a
+ * parameter with the name of a field of one branch to
+ * `bodyOwnedQueryParams`. The parser leaves that parameter in `queryParams`
+ * for the same document with the unmarked variants deleted by hand.
+ *
+ * A parameter that the iterator of the operation sends stays in
+ * `queryParams` (`iteratorParameterNames`). The parser reads the pagination
+ * from the query parameters of the document, and the run does not read it
+ * again. An emitter sends those parameters in the URL of each page, so the
+ * run does not move them to the body, as pass 3 does not remove them.
+ *
+ * A parameter that pass 3 removes from the operation never goes back to
+ * `queryParams` (`omittedParameters`, the one function that says which
+ * parameters leave): a parameter of `bodyOwnedQueryParams` whose name is in
+ * `omit` (`omitFields`). A public client must not send that value, and an
+ * emitter does not write a parameter of `bodyOwnedQueryParams` into the
+ * URL. So this function puts no such name into a list that an emitter
+ * sends, and pass 3 then removes the parameter (`omitParameters`). Example:
  * the dropped JSON body owns the query parameter `client_secret`, and the
  * form body that stays has no such field. With
  * `omitFields: ['client_secret']`, `client_secret` stays in
- * `bodyOwnedQueryParams`.
+ * `bodyOwnedQueryParams` here, and the operation of the result has no such
+ * parameter.
  */
-function releaseBodyOwnedQueryParams(
+function followBodyOwnedQueryParams(
   op: Operation,
-  wasOwned: Set<string>,
-  nowOwned: Set<string>,
+  wasOwned: ReadonlySet<string>,
+  nowOwned: ReadonlySet<string>,
   omit: ReadonlySet<string>,
 ): Operation {
-  const owned = op.bodyOwnedQueryParams ?? [];
-  const released = owned.filter((p) => wasOwned.has(p.name) && !nowOwned.has(p.name) && !omit.has(p.name));
-  if (released.length === 0) return op;
-  const stillOwned = owned.filter((p) => !released.includes(p));
-  return {
-    ...op,
-    queryParams: [...op.queryParams, ...released],
-    bodyOwnedQueryParams: stillOwned.length > 0 ? stillOwned : undefined,
-  };
+  const iterator = iteratorParameterNames(op);
+  const leaving = omittedParameters(op, omit);
+  return splitQueryParams(op, (param, owned) => {
+    const { name } = param;
+    if (wasOwned.has(name) === nowOwned.has(name)) return owned;
+    if (nowOwned.has(name)) return owned || !iterator.has(name);
+    return owned && leaving.has(param);
+  });
 }
 
 // ---------------------------------------------------------------------------
 // Hints
 // ---------------------------------------------------------------------------
 
-function narrowHint(hint: OperationHint, keptVariantNames: Set<string> | undefined, omit: Set<string>): OperationHint {
+/**
+ * The marked variants of each union that a request body of `op` is, in each
+ * media type (`bodyTypeRefsOf`). `publicModels` holds the names of the
+ * models that carry the mark.
+ *
+ * A public-client run keeps an operation with no mark of its own when this
+ * list is not empty (pass 1). In such an operation, `narrowHint` keeps the
+ * `split` wrappers whose `targetVariant` names one of these names, and no
+ * other. `validateSplitTargets` asks the same function, so the check and the
+ * narrow step read one list.
+ */
+export function markedVariantNamesOf(
+  op: Operation,
+  modelsByName: ReadonlyMap<string, Model>,
+  publicModels: ReadonlySet<string>,
+): string[] {
+  return bodyTypeRefsOf(op).flatMap((ref) => {
+    const union = bodyUnionOf(ref, modelsByName);
+    return union ? modelNamesOf(union.variants).filter((name) => publicModels.has(name)) : [];
+  });
+}
+
+/**
+ * Whether the IR holds each variant of the union that a body is: an inline
+ * union, or a union component with `variants`, by its name or through a
+ * model that leads to it. An object model that has its variants in its
+ * discriminator mapping only is the other union of `bodyUnionOf`
+ * (`unionVariantsOf`). The public-client run narrows it by that mapping.
+ * But the mapping can name a part of the variants only: a second union of
+ * the component has its variants in the fields, and a `mapping` of the
+ * keyword can leave a variant out.
+ */
+function holdsEachVariant(union: BodyUnion): boolean {
+  return union.inline !== undefined || union.named?.variants !== undefined;
+}
+
+/**
+ * The models that a request body of `op` is, in a media type where the body
+ * is one model and the IR does not hold each variant of it
+ * (`holdsEachVariant`).
+ *
+ * The parser reads some unions as one object model: `allOf` with a `oneOf`
+ * member, `properties` beside `oneOf`, `oneOf` beside `allOf`. The variants
+ * are then in `discriminator.mapping` only, or the model holds their fields
+ * and no name of a variant. So no reader of the IR can tell each variant of
+ * such a body from another model. `validateSplitTargets` thus accepts each
+ * model of the spec as the `targetVariant` of a wrapper of an operation
+ * with such a body.
+ */
+export function wholeModelBodiesOf(op: Operation, modelsByName: ReadonlyMap<string, Model>): string[] {
+  return bodyTypeRefsOf(op).flatMap((ref) => {
+    const union = bodyUnionOf(ref, modelsByName);
+    if (union && holdsEachVariant(union)) return [];
+    const name = variantModelName(ref);
+    return name === undefined ? [] : [name];
+  });
+}
+
+/**
+ * The models that a request body of `op` sends as a variant, by name, as the
+ * IR holds them. A `split` wrapper of `op` names one of them in its
+ * `targetVariant`.
+ *
+ * - A body that is a union (`bodyUnionOf`) gives the model of each variant.
+ *   A variant that is a union too gives its name and the models of its own
+ *   variants. The name of the union component that the body refers to is
+ *   not a variant of the body.
+ * - A body that is one model and not a union gives that model. The IR holds
+ *   no other variant of such a body (`wholeModelBodiesOf`).
+ * - Each other body gives no name: an array, a primitive, a union with no
+ *   variant that is a model.
+ *
+ * The function reads each media type of the body (`bodyTypeRefsOf`), as
+ * `markedVariantNamesOf` does. Thus each name of that list is in the result.
+ * `validateSplitTargets` reads the result to find a wrapper that names no
+ * variant.
+ */
+export function splitTargetNamesOf(op: Operation, modelsByName: ReadonlyMap<string, Model>): string[] {
+  const names = new Set<string>();
+  // The unions already read. A union component can name itself through a variant.
+  const read = new Set<Model | UnionType>();
+  const readVariants = (union: BodyUnion): void => {
+    const self = union.named ?? union.inline;
+    if (!self || read.has(self)) return;
+    read.add(self);
+    for (const variant of union.variants) {
+      const name = variantModelName(variant);
+      if (name !== undefined) names.add(name);
+      const nested = bodyUnionOf(variant, modelsByName);
+      if (nested) readVariants(nested);
+    }
+  };
+  for (const ref of bodyTypeRefsOf(op)) {
+    const union = bodyUnionOf(ref, modelsByName);
+    if (union && holdsEachVariant(union)) {
+      readVariants(union);
+      continue;
+    }
+    const name = variantModelName(ref);
+    if (name !== undefined) names.add(name);
+  }
+  return [...names];
+}
+
+/**
+ * The hint of a kept operation. `keptVariantNames` is absent for an
+ * operation that carries the mark: it keeps each wrapper as written. Each
+ * other operation keeps the wrappers whose `targetVariant` names one of
+ * `keptVariantNames`.
+ *
+ * `modelNames` holds the name of each model of the spec. `matchSplitTarget`
+ * reads the `targetVariant` against them, as the check of the wrappers and
+ * the snippets do: a model with that name, or the one model that differs
+ * from it only in case. Thus a marked variant in another case stays, as in
+ * a full run, and the wrapper keeps the name as written. A name that is
+ * the name of another model of the spec names that model, and not the
+ * variant: an exact name comes before a name in another case. The copies
+ * of the run have no name in this pass, so the function reads the models
+ * of the spec only: the check of the wrappers, which has the surface,
+ * stops a wrapper of such an operation that names a copy.
+ */
+function narrowHint(
+  hint: OperationHint,
+  keptVariantNames: Set<string> | undefined,
+  modelNames: readonly string[],
+  omit: Set<string>,
+): OperationHint {
   const next: OperationHint = { ...hint };
   if (hint.split) {
-    next.split = hint.split
-      .filter((s) => keptVariantNames === undefined || keptVariantNames.has(s.targetVariant))
-      .map((s) => narrowSplit(s, omit));
+    const stays = (s: SplitHint): boolean => {
+      if (keptVariantNames === undefined) return true;
+      const model = matchSplitTarget(s.targetVariant, modelNames);
+      return model !== undefined && keptVariantNames.has(model);
+    };
+    next.split = hint.split.filter(stays).map((s) => narrowSplit(s, omit));
   }
   if (hint.inferFromClient) next.inferFromClient = hint.inferFromClient.filter((f) => !omit.has(f));
   if (hint.defaults) next.defaults = withoutKeys(hint.defaults, omit);
   return next;
+}
+
+/**
+ * The names of `hint` that left the operation with its unmarked variants.
+ * `written` is an operation kept through its variants as the document has
+ * it, with the models of the document. `op` is the same operation after
+ * pass 2, with the models of that pass.
+ *
+ * A hint names fields and parameters of its operation in six lists:
+ * `defaults` and `inferFromClient` of the hint, and `defaults`,
+ * `inferFromClient`, `exposedParams` and `optionalParams` of each `split`
+ * wrapper. An emitter sends a value for a name of `defaults` and of
+ * `inferFromClient` with each call, and it writes a method parameter for a
+ * name of `exposedParams`. A name is in the result when these two
+ * statements are true:
+ *
+ * - A request body of `written` has a field of the name, in one of its
+ *   media types (`bodyHasField`). For a union, that is a field of one of
+ *   its variants.
+ * - `op` has no place for the name. No request body of `op` has a field of
+ *   the name, in a media type that stays: for a union, no variant that
+ *   stays declares it. And no parameter of `op` has the name, in each
+ *   location (`listedParameters`): a path parameter, a query parameter, a
+ *   header, a cookie.
+ *
+ * So the name is the name of a field that only variants that left declare,
+ * or only a media type that the run dropped. Its value is a value of a
+ * variant that is not public. Each such name leaves the hint as a name of
+ * `omitFields` does (`narrowHint`), in each of the six lists.
+ *
+ * A name that no request body of `written` declares stays. The consumer
+ * wrote it for a value that the document does not declare, and no variant
+ * that left declares it. The hint of an operation that carries the mark
+ * itself stays as written: its body has every variant.
+ *
+ * A second run finds no such name: the body of its input has the variants
+ * that stay only.
+ *
+ * Example: the body is `oneOf: [Dog, Cat]`, only `Dog` carries the mark,
+ * and only `Cat` declares `indoor`. The hint has
+ * `defaults: { indoor: true, breed: 'x' }` and
+ * `inferFromClient: ['indoor', 'client_id']`. The narrowed body is `Dog`,
+ * so the result is `indoor`. The hint becomes `defaults: { breed: 'x' }`
+ * and `inferFromClient: ['client_id']`.
+ */
+function unsentHintNames(
+  hint: OperationHint,
+  written: Operation,
+  documentModels: ModelLookup,
+  op: Operation,
+  narrowedModels: ModelLookup,
+): Set<string> {
+  const listed = (lists: OperationHint | SplitHint): string[] => [
+    ...Object.keys(lists.defaults ?? {}),
+    ...(lists.inferFromClient ?? []),
+    ...('exposedParams' in lists ? (lists.exposedParams ?? []) : []),
+    ...('optionalParams' in lists ? (lists.optionalParams ?? []) : []),
+  ];
+  const sends = (sender: Operation, models: ModelLookup, name: string): boolean =>
+    bodyTypeRefsOf(sender).some((body) => bodyHasField(body, name, models));
+  const parameters = new Set([...listedParameters(op)].map((p) => p.name));
+  const left = (name: string): boolean =>
+    sends(written, documentModels, name) && !sends(op, narrowedModels, name) && !parameters.has(name);
+  return new Set([hint, ...(hint.split ?? [])].flatMap(listed).filter(left));
 }
 
 function narrowSplit(split: SplitHint, omit: Set<string>): SplitHint {
@@ -1611,19 +2439,39 @@ function withoutKeys<T>(record: Record<string, T>, omit: Set<string>): Record<st
   return Object.fromEntries(Object.entries(record).filter(([key]) => !omit.has(key)));
 }
 
+/** Each hint with its `split` wrappers on the copies of `renames` (`renameSplitTargets`). */
 function renameHintTargets(
   hints: Record<string, OperationHint>,
   renames: ReadonlyMap<string, string>,
+  modelNames: readonly string[],
 ): Record<string, OperationHint> {
-  return Object.fromEntries(Object.entries(hints).map(([key, hint]) => [key, renameSplitTargets(hint, renames)]));
+  return Object.fromEntries(
+    Object.entries(hints).map(([key, hint]) => [key, renameSplitTargets(hint, renames, modelNames)]),
+  );
 }
 
-/** The hint with each `split` wrapper on the copy of its target variant, when `renames` has one. */
-function renameSplitTargets(hint: OperationHint, renames: ReadonlyMap<string, string>): OperationHint {
+/**
+ * The hint with each `split` wrapper on the copy of its target variant, when
+ * `renames` has one. `modelNames` holds the name of each model before the
+ * rename, and the name of each copy that the rename makes. `matchSplitTarget`
+ * reads the `targetVariant` against them. So a wrapper that names its
+ * variant in another case moves to the copy as the name of the document
+ * does, and a wrapper that names a copy keeps that name: the name of a model
+ * comes before a model that differs from it only in case. A wrapper whose
+ * variant has no copy keeps its `targetVariant` as written.
+ */
+function renameSplitTargets(
+  hint: OperationHint,
+  renames: ReadonlyMap<string, string>,
+  modelNames: readonly string[],
+): OperationHint {
   if (!hint.split) return hint;
   return {
     ...hint,
-    split: hint.split.map((s) => ({ ...s, targetVariant: renames.get(s.targetVariant) ?? s.targetVariant })),
+    split: hint.split.map((s) => {
+      const copy = renames.get(matchSplitTarget(s.targetVariant, modelNames) ?? s.targetVariant);
+      return copy === undefined ? s : { ...s, targetVariant: copy };
+    }),
   };
 }
 
@@ -1640,14 +2488,41 @@ function nonBodyTypeRefsOf(op: Operation): TypeRef[] {
   return collectOperationTypeRefs(rest as Operation);
 }
 
-/** Every model that `refs` name, at any depth of `nullable`, union, array and map wrapper. */
+/**
+ * Every model that `refs` name, at any depth of `nullable`, union, array
+ * and map wrapper. A union names the models of its variants, and each model
+ * that its discriminator mapping names. A mapping can name a model that is
+ * no variant of the union: the document can send a value of the
+ * discriminator to another schema. Such an entry is a reference too, as an
+ * entry of the mapping of a union component is (`referencedModelNames`). So
+ * each walk of the run reads one list of references: the readers as
+ * written, the views of pass 2, and the closure of pass 3. A reference of
+ * a new form then follows a copy (`renameRef`) exactly where a walk read
+ * it.
+ */
 function modelNamesIn(refs: readonly TypeRef[]): string[] {
   const names: string[] = [];
-  for (const ref of refs) walkTypeRef(ref, { model: (r) => names.push(r.name) });
+  const read = (ref: TypeRef): void => {
+    if (ref.kind === 'model') names.push(ref.name);
+    else if (ref.kind === 'nullable') read(ref.inner);
+    else if (ref.kind === 'array') read(ref.items);
+    else if (ref.kind === 'map') {
+      if (ref.keyType) read(ref.keyType);
+      read(ref.valueType);
+    } else if (ref.kind === 'union') {
+      for (const variant of ref.variants) read(variant);
+      names.push(...Object.values(ref.discriminator?.mapping ?? {}));
+    }
+  };
+  for (const ref of refs) read(ref);
   return names;
 }
 
-/** The models that `model` refers to: in its fields, its variants, its bases and its discriminator mapping. */
+/**
+ * The models that `model` refers to: in its fields, its variants, its bases
+ * and its discriminator mapping. The mapping of a union that a field or a
+ * variant writes inline is in the list too (`modelNamesIn`).
+ */
 function referencedModelNames(model: Model): string[] {
   return [
     ...modelNamesIn([...collectModelTypeRefs(model), ...(model.bases ?? [])]),
@@ -1778,6 +2653,10 @@ function responseReachableNames(services: Service[], models: Model[]): Set<strin
  * discriminator mappings of those. A union component in this set must not
  * lose a variant in place.
  *
+ * `kept` holds each operation without the parameters that pass 3 removes
+ * (`omitParameters`). Such a parameter is not on the surface, so it is not
+ * a reader.
+ *
  * A body kept through its variants is not in this set. It reads a model as
  * its view reads it (`BodyViews`): a component that the body sends has the
  * marked variants only, and a model that reaches such a component refers to
@@ -1806,6 +2685,121 @@ function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: Readon
 // ---------------------------------------------------------------------------
 
 /**
+ * The names of the query parameters that the iterator of the operation
+ * sends: `param` and `limitParam` of `Operation.pagination`. The parser
+ * read `response` for that iterator, and an emitter sends the two in the
+ * URL of each page. So such a parameter stays a query parameter: pass 2
+ * does not move it to the body (`followBodyOwnedQueryParams`), and pass 3
+ * does not remove it (`omittedParameters`).
+ */
+function iteratorParameterNames(op: Operation): Set<string | undefined> {
+  return new Set([op.pagination?.param, op.pagination?.limitParam]);
+}
+
+/**
+ * The parameters of `op` that a public client never sends: each query,
+ * header and cookie parameter with a name of `omitFields` (`omit`), in
+ * `queryParams`, `bodyOwnedQueryParams`, `headerParams` and `cookieParams`.
+ * A required parameter is one of them, as a required field of a body is.
+ * This function is the one place that says which parameters leave: the
+ * lists (`omitParameters`) and the groups (`omitGroupMembers`) ask it.
+ *
+ * A name is compared as pass 3 compares the name of a field: as written, in
+ * each location. So the header `Client-Secret` does not have the name
+ * `client-secret`.
+ *
+ * Two kinds of parameter stay, also with such a name. The operation cannot
+ * do its work without them:
+ *
+ * - A path parameter. The URL has no value without it.
+ * - A query parameter that `pagination` names: `param` or `limitParam`. The
+ *   iterator of the operation sends it, and the parser read `response` for
+ *   that iterator.
+ */
+function omittedParameters(op: Operation, omit: ReadonlySet<string>): Set<Parameter> {
+  const leaving = new Set<Parameter>();
+  if (omit.size === 0) return leaving;
+  const pages = iteratorParameterNames(op);
+  for (const p of op.queryParams) if (omit.has(p.name) && !pages.has(p.name)) leaving.add(p);
+  for (const p of [...(op.bodyOwnedQueryParams ?? []), ...op.headerParams, ...(op.cookieParams ?? [])]) {
+    if (omit.has(p.name)) leaving.add(p);
+  }
+  return leaving;
+}
+
+/**
+ * The parameter of `op` that a member of a group of
+ * `x-mutually-exclusive-parameter-groups` is. The parser puts the object of
+ * the parameter into the group, so the member is that parameter when a list
+ * of `op` holds the object (`listedParameters`).
+ *
+ * An IR that was written to JSON and read again does not share the objects:
+ * the member is a copy. The parameter is then the one that the parser gives
+ * a member of that name: the last parameter of the name, in the order path,
+ * query, header, cookie. So the run gives such an IR the groups that it
+ * gives the IR of the parser. The result is `undefined` when `op` has no
+ * parameter of that name.
+ */
+function parameterOfMember(op: Operation, member: Parameter): Parameter | undefined {
+  if (listedParameters(op).includes(member)) return member;
+  return [...op.pathParams, ...op.queryParams, ...op.headerParams, ...(op.cookieParams ?? [])]
+    .filter((p) => p.name === member.name)
+    .pop();
+}
+
+/**
+ * The operation without the parameters that a public client never sends
+ * (`omittedParameters`). Such a parameter leaves `queryParams`,
+ * `bodyOwnedQueryParams`, `headerParams` and `cookieParams`, so no emitter
+ * writes it into the URL, a header or a cookie.
+ *
+ * The operation is returned as it is when no parameter leaves. An optional
+ * list that loses each parameter is `undefined`, as the parser writes it.
+ * `queryParamOrder` loses the name of a query parameter that leaves, and
+ * the key leaves when one of the two lists of query parameters is empty
+ * (`settleQueryParamOrder`). So the key holds no name of `omitFields` that
+ * no list holds.
+ *
+ * A parameter of the operation can be a member of a group of
+ * `x-mutually-exclusive-parameter-groups`. The member leaves its group in
+ * `omitGroupMembers`, which the run asks before this function.
+ *
+ * The run also asks this function for the readers of a model, in pass 2
+ * (`namesReadAsWritten`) and in pass 3 (`responseReachableNames`). So the
+ * run reads each model as it reads the model for the same document without
+ * those parameters.
+ *
+ * Example: `GET /token` declares the query parameters `client_secret` and
+ * `code`, and the header `client_secret`. With
+ * `omitFields: ['client_secret']`, `queryParams` is `[code]` and
+ * `headerParams` is `[]`.
+ */
+function omitParameters(op: Operation, omit: ReadonlySet<string>): Operation {
+  const leaving = omittedParameters(op, omit);
+  if (leaving.size === 0) return op;
+  const without = (list: Parameter[]): Parameter[] => {
+    const kept = list.filter((p) => !leaving.has(p));
+    return kept.length === list.length ? list : kept;
+  };
+  const queryParams = without(op.queryParams);
+  const bodyOwned = op.bodyOwnedQueryParams && without(op.bodyOwnedQueryParams);
+  const headerParams = without(op.headerParams);
+  const cookieParams = op.cookieParams && without(op.cookieParams);
+  if (
+    queryParams === op.queryParams &&
+    bodyOwned === op.bodyOwnedQueryParams &&
+    headerParams === op.headerParams &&
+    cookieParams === op.cookieParams
+  ) {
+    return op;
+  }
+  const next: Operation = { ...op, queryParams, headerParams };
+  if (bodyOwned !== op.bodyOwnedQueryParams) next.bodyOwnedQueryParams = bodyOwned?.length ? bodyOwned : undefined;
+  if (cookieParams !== op.cookieParams) next.cookieParams = cookieParams?.length ? cookieParams : undefined;
+  return settleQueryParamOrder(next);
+}
+
+/**
  * The models of which `models` hold a narrowed copy, read from the models
  * themselves. `models` are the models after pass 2. Pass 3 asks this
  * function in each run, to give the copy without the omitted fields of
@@ -1820,7 +2814,9 @@ function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: Readon
  *   reaches it (`narrowedEntries` holds the entries of those bodies), and
  *   no reader as written reads it (`readAsWritten`).
  * - It has the content of `<Name>`, with every variant or with the marked
- *   variants only (`narrowNamedUnion`).
+ *   variants only (`narrowNamedUnion`). The copy of a model that leads to
+ *   a union component has the content of the model, less what the
+ *   component of the copy lost (`narrowAlias`).
  * - Each of its references names the model that `<Name>` names in that
  *   place, a copy suffix aside (`writtenNames`).
  *
@@ -1872,9 +2868,34 @@ function narrowedCopiesIn(
   const reached = reachableModelNames(modelNamesIn(narrowedEntries), (name) => byName.get(name));
   const written = writtenNames(byName);
   const contentOf = (model: Model): Model => renameModelRefs({ ...model, name: '' }, written);
+  const writtenName = (name: string): string => written.get(name) ?? name;
+  // Model `alias`, which leads to the union `union`, as a reader that reads the union as `to` reads it (`BodyViews.modelIn`).
+  const declaredIn = (variants: readonly TypeRef[], field: string): boolean =>
+    variants.some((v) => declaresField(v, field, (name) => byName.get(name), new Set()));
+  const aliasFor = (alias: Model, union: Model, to: UnionComponent): Model =>
+    narrowAlias(
+      alias,
+      union,
+      to.union,
+      (field) =>
+        variantPlaceOf(
+          to.variants,
+          field,
+          (name) => byName.get(name),
+          (v) => declaresField(v, field, (name) => byName.get(name), new Set()),
+        ),
+      (field) => declaredIn(unionVariantsOf(union) ?? [], field),
+      writtenName,
+    );
   for (const [copy, model] of candidates) {
     if (!reached.has(copy.name)) continue;
-    const forms = model.variants ? [narrowNamedUnion(model, publicModels), model] : [model];
+    const behind = unionBehind(model.name, byName);
+    const forms = [model];
+    if (behind?.union === model) forms.push(narrowNamedUnion(model, publicModels, byName));
+    // The copy of a model that leads to a union leads to the form of the
+    // union that its body reads, so the model loses what that form lost.
+    const to = behind && behind.union !== model ? unionBehind(copy.name, byName) : undefined;
+    if (behind && to) forms.push(aliasFor(model, behind.union, to));
     if (forms.some((form) => sameContent(contentOf(form), contentOf(copy)))) narrowed.add(model.name);
   }
   return narrowed;
@@ -1928,11 +2949,13 @@ function furtherCopyOrigin(name: string, byName: ReadonlyMap<string, Model>): st
 /**
  * Whether `text` is the names of one or more union components of `byName`,
  * with the word of `FURTHER_COPY_AND` between two names: `NewPetAndToy`.
- * The walk reads each place of `text` where a name can start one time, so
- * it ends for each text.
+ * A union component is a model that is a union by itself
+ * (`unionVariantsOf`): a body sends no other model with its marked variants
+ * only. The walk reads each place of `text` where a name can start one
+ * time, so it ends for each text.
  */
 function namesComponents(text: string, byName: ReadonlyMap<string, Model>): boolean {
-  const components = [...byName.values()].filter((model) => model.variants).map((model) => model.name);
+  const components = [...byName.values()].filter((model) => unionVariantsOf(model)).map((model) => model.name);
   const starts = [0];
   const seen = new Set(starts);
   while (starts.length > 0) {
@@ -1969,6 +2992,108 @@ function sameContent(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * Whether a union discriminates by a field that pass 3 removes:
+ * `discriminator` names a property of `omit` (`omitFields`). A discriminator
+ * names a field that each variant of its union has. Pass 3 removes that
+ * field from each variant that a request body reaches, so the union of such
+ * a body must not keep the discriminator. This is the one test for each
+ * kind of union: a union component (`Model.discriminator` of a model with
+ * `variants`), and a union that a body entry, a field or a variant writes
+ * inline (`UnionType.discriminator`).
+ */
+function discriminatesByOmittedField(
+  discriminator: { property: string } | undefined,
+  omit: ReadonlySet<string>,
+): boolean {
+  return discriminator !== undefined && omit.has(discriminator.property);
+}
+
+/**
+ * `ref` without the discriminator of each union that discriminates by an
+ * omitted field (`discriminatesByOmittedField`), at each depth: through
+ * `nullable`, array and map wrappers, and in a variant of a union. The
+ * `discriminator` leaves with its mapping. Each other key of the union
+ * stays: its variants, `compositionKind`, its limits. A type that has no
+ * such union is returned as it is.
+ */
+function withoutOmittedDiscriminators(ref: TypeRef, omit: ReadonlySet<string>): TypeRef {
+  if (ref.kind === 'nullable') {
+    const inner = withoutOmittedDiscriminators(ref.inner, omit);
+    return inner === ref.inner ? ref : { ...ref, inner };
+  }
+  if (ref.kind === 'array') {
+    const items = withoutOmittedDiscriminators(ref.items, omit);
+    return items === ref.items ? ref : { ...ref, items };
+  }
+  if (ref.kind === 'map') {
+    const valueType = withoutOmittedDiscriminators(ref.valueType, omit);
+    const keyType = ref.keyType && withoutOmittedDiscriminators(ref.keyType, omit);
+    if (valueType === ref.valueType && keyType === ref.keyType) return ref;
+    return { ...ref, valueType, ...(keyType ? { keyType } : {}) };
+  }
+  if (ref.kind === 'union') {
+    const variants = ref.variants.map((v) => withoutOmittedDiscriminators(v, omit));
+    const leaves = discriminatesByOmittedField(ref.discriminator, omit);
+    if (!leaves && variants.every((v, i) => v === ref.variants[i])) return ref;
+    const next: UnionType = { ...ref, variants };
+    if (leaves) delete next.discriminator;
+    return next;
+  }
+  return ref;
+}
+
+/**
+ * `model` without each field with a name of `omit` (`omitFields`). This is
+ * the form in which pass 3 reads a model to find the models that a body
+ * reaches (`stripOmittedFields`): a field that leaves is not a reference.
+ * The result is `model` itself when it declares no such field.
+ */
+function withoutOmittedFields(model: Model, omit: ReadonlySet<string>): Model {
+  const fields = model.fields.filter((f) => !omit.has(f.name));
+  return fields.length === model.fields.length ? model : { ...model, fields };
+}
+
+/**
+ * `model` as a request body has it with `omit` (`omitFields`):
+ *
+ * - without each field with an omitted name (`withoutOmittedFields`);
+ * - without its `discriminator`, when the model is a union component that
+ *   discriminates by an omitted field (`discriminatesByOmittedField`). The
+ *   mapping leaves with it, and the union keeps its `variants`;
+ * - without the discriminator of each such union that a field that stays,
+ *   or a variant, writes inline (`withoutOmittedDiscriminators`).
+ *
+ * The result is `model` itself when it loses nothing, and each key that
+ * stays keeps its place.
+ *
+ * A mapping that leaves still says which models a value of the body can
+ * be. So pass 3 finds the models that a body reaches with the mapping
+ * (`stripOmittedFields`), and each model that the mapping names loses the
+ * omitted fields, as it does without this rule.
+ *
+ * A model without `variants` can have a discriminator too: it dispatches
+ * to the models that its mapping names (an `allOf` with a `oneOf` member).
+ * Such a model keeps its discriminator. The mapping is the one place that
+ * names its variants, so without it a request body has no variant, and a
+ * later run does not reach those models.
+ */
+function withoutOmitted(model: Model, omit: ReadonlySet<string>): Model {
+  const bare = (ref: TypeRef): TypeRef => withoutOmittedDiscriminators(ref, omit);
+  const kept = withoutOmittedFields(model, omit);
+  const types = kept.fields.map((f) => bare(f.type));
+  const sameTypes = types.every((type, i) => type === kept.fields[i].type);
+  const variants = model.variants?.map(bare);
+  const sameVariants = variants === undefined || variants.every((v, i) => v === model.variants![i]);
+  const leaves = model.variants !== undefined && discriminatesByOmittedField(model.discriminator, omit);
+  if (sameTypes && sameVariants && !leaves) return kept;
+  const next: Model = { ...kept };
+  if (!sameTypes) next.fields = kept.fields.map((f, i) => (types[i] === f.type ? f : { ...f, type: types[i] }));
+  if (!sameVariants) next.variants = variants;
+  if (leaves) delete next.discriminator;
+  return next;
+}
+
+/**
  * Remove the omitted fields from each model that a request body of the
  * surface reaches. `bodyNames` holds the models that the body entries name,
  * in each media type. A body reaches those models and, transitively, each
@@ -1980,6 +3105,13 @@ function sameContent(a: unknown, b: unknown): boolean {
  * The walk reads each model without its omitted fields, as the result has
  * it. So it does not reach a model that only an omitted field refers to:
  * that field leaves, and the body then does not read the model.
+ *
+ * A model also loses a discriminator on an omitted field, and so does a
+ * union that one of its fields or variants writes inline (`withoutOmitted`).
+ * The variants of the union lose that field, so the discriminator names a
+ * field that no variant has. The walk still reads the mapping of such a
+ * discriminator: a value of the body can be a value of each model that the
+ * mapping names, so each of those models loses the omitted fields too.
  *
  * A model that is also response surface is copied and the copy is stripped
  * instead; `renames` says which, and gives the name of the copy. Each
@@ -1997,10 +3129,10 @@ function sameContent(a: unknown, b: unknown): boolean {
  * body that reaches the model as written reads that one copy.
  *
  * The models that change are one closure (`dependents`): a model that
- * declares an omitted field, and each model that refers to a model that
- * changes. Each of them is copied or changed in place by the step that
- * pass 2 uses too (`withNewForms`). A model that only request bodies read
- * is changed in place and keeps its name.
+ * loses an omitted field or a discriminator on such a field, and each model
+ * that refers to a model that changes. Each of them is copied or changed in
+ * place by the step that pass 2 uses too (`withNewForms`). A model that
+ * only request bodies read is changed in place and keeps its name.
  *
  * Example: `importPet` carries the mark and sends `NewPet = oneOf [Dog,
  * Cat]`, `Dog` has a field `home: Home`, and `Home` declares `secret`. A
@@ -2017,27 +3149,28 @@ function stripOmittedFields(
   narrowed: ReadonlySet<string>,
 ): { models: Model[]; renames: Map<string, string> } {
   const byName = new Map(models.map((m) => [m.name, m]));
-  const declaresOmitted = (model: Model): boolean => model.fields.some((f) => omit.has(f.name));
-  const withoutOmitted = (model: Model): Model =>
-    declaresOmitted(model) ? { ...model, fields: model.fields.filter((f) => !omit.has(f.name)) } : model;
 
   // The models that the bodies reach, each read without its omitted
-  // fields. A name without a model is a reference that the document does
-  // not resolve: it has no field to lose.
-  const stripped = new Map<string, Model>();
+  // fields (`withoutOmittedFields`). A name without a model is a reference
+  // that the document does not resolve: it has no field to lose.
+  const walked = new Map<string, Model>();
   const read = (name: string): Model | undefined => {
     const model = byName.get(name);
-    if (model && !stripped.has(name)) stripped.set(name, withoutOmitted(model));
-    return stripped.get(name);
+    if (model && !walked.has(name)) walked.set(name, withoutOmittedFields(model, omit));
+    return walked.get(name);
   };
   const reached = [...reachableModelNames(bodyNames, read)].filter((name) => byName.has(name));
+  // The form of each of those models in a request body: also without a
+  // discriminator on an omitted field (`withoutOmitted`).
+  const stripped = new Map(reached.map((name) => [name, withoutOmitted(byName.get(name)!, omit)]));
 
-  // A model changes when it declares an omitted field, or when it refers to
-  // a model that changes (the reference must then follow the copy).
-  const refs = new Map(reached.map((name) => [name, referencedModelNames(stripped.get(name)!)]));
+  // A model changes when it loses an omitted field or a discriminator, or
+  // when it refers to a model that changes (the reference must then follow
+  // the copy). The references are those that the walk read.
+  const refs = new Map(reached.map((name) => [name, referencedModelNames(walked.get(name)!)]));
   const needs = dependents(
     reached,
-    (name) => declaresOmitted(byName.get(name)!),
+    (name) => stripped.get(name) !== byName.get(name),
     (name) => refs.get(name)!,
   );
 
