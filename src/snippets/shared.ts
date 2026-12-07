@@ -131,7 +131,8 @@ export function collectWrapperArgs(
   // Policies may preserve an SDK acronym such as `MFA` while the parser's
   // canonical IR name uses `Mfa`. Accept a unique case-only difference, but
   // never guess when multiple models collide under case folding. The check
-  // of the `split` wrappers reads a name in the same way (`matchSplitTarget`).
+  // of the `split` wrappers and the narrow step of a public-client run read a
+  // name in the same way, against each model of the spec (`matchSplitTarget`).
   const variantName = matchSplitTarget(
     wrapper.targetVariant,
     ctx.spec.models.map((m) => m.name),
