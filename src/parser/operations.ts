@@ -166,6 +166,7 @@ import {
   registerInlineModels,
   reserveEnumNames,
   type InlineModelRegistry,
+  type InlineSchemaTyper,
   type KeptDefinition,
   type InlineModelOwner,
   type SiblingSites,
@@ -5095,6 +5096,7 @@ function extractRequestBody(
     selected?.contentType,
     primary.body,
     requestModelStem(op, pathModelBaseName),
+    Boolean(op?.operationId),
     ctx,
   );
   const description = requestBodyDescriptionOf(body, selected);
@@ -5117,6 +5119,8 @@ function extractRequestBodyContents(
   primaryContentType: string | undefined,
   primaryType: TypeRef | undefined,
   stem: string,
+  /** Whether `stem` comes from an `operationId` (`DeferredInlineType.fromOperationId`). */
+  fromOperationId: boolean,
   ctx: RequestTypingContext,
 ): { contentTypes: string[]; contents: RequestBodyContent[] } | undefined {
   const content = mediaTypesOf<{ schema?: SchemaObject }>(declared);
@@ -5133,7 +5137,15 @@ function extractRequestBodyContents(
     entry.type =
       primaryType !== undefined && contentType === primaryContentType
         ? primaryType
-        : typeSecondaryRequestContent(contentType, content[contentType]?.schema, stem, ctx, entry, contentTypes);
+        : typeSecondaryRequestContent(
+            contentType,
+            content[contentType]?.schema,
+            stem,
+            fromOperationId,
+            ctx,
+            entry,
+            contentTypes,
+          );
   }
   return { contentTypes, contents };
 }
@@ -5145,7 +5157,10 @@ function extractRequestBodyContents(
  * (`ReplaceWidgetTextCsvRequest`), named once every primary model is known
  * (`resolveDeferredInlineTypes`), so the schema is deferred and the
  * placeholder returned here is filled in then — else as
- * `schemalessRequestContentType` types it. The media type's fragment is
+ * `schemalessRequestContentType` types it. The function that types the pick
+ * types the deferred schema too (`typeRequestBodySchema`, through
+ * `deferredSiteTyper`). So a `oneOf` there is the union, or the one folded
+ * object, that the same `oneOf` is as `requestBody`. The media type's fragment is
  * decided among its `siblings`, the body's content keys
  * (`mediaTypeNameFragment`): two spellings of one media type declared side
  * by side take separate names by the parameters `oagen diff` compares, or by
@@ -5157,6 +5172,7 @@ function typeSecondaryRequestContent(
   contentType: string,
   schema: SchemaObject | undefined,
   stem: string,
+  fromOperationId: boolean,
   ctx: RequestTypingContext,
   target: RequestBodyContent,
   siblings: readonly string[],
@@ -5166,6 +5182,7 @@ function typeSecondaryRequestContent(
     kind: 'request',
     schema,
     name: `${stem}${mediaTypeNameFragment(contentType, siblings)}Request`,
+    fromOperationId,
     operationQualifier: ctx.operationQualifier,
     componentSchemas: ctx.componentSchemas,
     targets: [target],
@@ -5191,7 +5208,47 @@ function typeRequestBody(
 
 /**
  * The picked content entry's type: a primitive for a schema-less binary or
- * text body, else typed from its schema. An inline object is the model
+ * text body, else the type of its schema under the name `<Op>Request`
+ * (`typeRequestBodySchema`, `requestModelName`).
+ */
+function typePickedRequestBody(
+  selected: SelectedRequestBodyContent,
+  op: OperationObject | undefined,
+  pathModelBaseName: string,
+  inlineModels: Model[],
+  componentSchemas: Record<string, SchemaObject> | undefined,
+): TypeRef | undefined {
+  // Only a binary or text pick comes without a schema; it is a primitive.
+  if (!selected.schema) return schemalessRequestBodyType(selected.encoding);
+  return typeRequestBodySchema(
+    selected.schema,
+    requestModelName(op, pathModelBaseName),
+    Boolean(op?.operationId),
+    inlineModels,
+    componentSchemas,
+  );
+}
+
+/**
+ * The type of the schema of one media type of a request body. The function
+ * adds the inline models of the schema to `inlineModels`. This is the one
+ * function that types such a schema. `Operation.requestBody` comes from it
+ * (`typePickedRequestBody`). The `requestBodyContents` entry of a media type
+ * outside the pick comes from it too (`deferredSiteTyper`). So one schema
+ * has one type in the two places, and only the names differ.
+ *
+ * `contextName` is `<Op>Request` for the pick and `<Op><MediaType>Request`
+ * for another media type. `fromOperationId` tells where `contextName` comes
+ * from (`deriveOneOfVariantName`). `reserved` holds the names that belong
+ * to another shape in the shape registry (`InlineSchemaTyper`). A variant
+ * steps around such a name as it steps around a model of its own operation.
+ * The pick gives no reserved name.
+ *
+ * Before, the parser typed a media type outside the pick as it types a
+ * field. A `oneOf` there had a `compositionKind`, a discriminator that the
+ * parser found, no fold into one object, and other variant names.
+ *
+ * An inline object is the model
  * `<Op>Request`; a `oneOf` of inline objects, `$ref`s or other variants is
  * built as a union, variant by variant, its inline object variants named
  * from the body (`deriveOneOfVariantName`); everything else — an `anyOf`,
@@ -5212,19 +5269,15 @@ function typeRequestBody(
  * object, a bare `type: 'string'`, a number const — is a union, here as
  * everywhere.
  */
-function typePickedRequestBody(
-  selected: SelectedRequestBodyContent,
-  op: OperationObject | undefined,
-  pathModelBaseName: string,
+function typeRequestBodySchema(
+  declared: SchemaObject,
+  contextName: string,
+  fromOperationId: boolean,
   inlineModels: Model[],
   componentSchemas: Record<string, SchemaObject> | undefined,
-): TypeRef | undefined {
-  let schema = selected.schema;
-
-  // Only a binary or text pick comes without a schema; it is a primitive.
-  if (!schema) return schemalessRequestBodyType(selected.encoding);
-
-  const contextName = requestModelName(op, pathModelBaseName);
+  reserved?: ReadonlySet<string>,
+): TypeRef {
+  let schema = declared;
 
   // `properties` written beside a typing `allOf`/`oneOf`/`anyOf` are folded
   // into the composition, as `schemaToTypeRef` and the field extractor read
@@ -5237,6 +5290,25 @@ function typePickedRequestBody(
   warnOnUnreadUnion(schema, contextName);
   schema = foldSiblingProperties(schema);
 
+  // A body that writes a `$ref` is the reference, as a schema with a `$ref`
+  // is at each other site: the parser does not read `properties` or a
+  // `oneOf` beside it (#618). The three branches below build a body from
+  // those keywords, so such a body does not go into them. It goes to the
+  // end of the function, where `schemaToTypeRef` types it as the reference.
+  // Before, the pick built the object or the union and lost the `$ref`,
+  // and a media type outside the pick kept it.
+  const reference = typeof schema.$ref === 'string';
+  // A body can write `null` beside a `type`: a type list with `null`, or
+  // OAS 3.0 `nullable: true`. The type builder reads the two as a nullable
+  // wrapper. The branches below read `null` from a `null` variant, or from
+  // the flag beside a `oneOf` that has no `type` (`unionFlaggedNullable`).
+  // So they read this `null` too: an object with the flag goes to the end
+  // of the function, as `type: ['object', 'null']` does, and a `oneOf` is a
+  // nullable union that does not fold into one object. Before, the pick
+  // lost this `null`, and a media type outside the pick kept it.
+  const flagged = schema.nullable === true && schema.type !== undefined;
+  const typedNull = flagged || (Array.isArray(schema.type) && schema.type.includes('null'));
+
   // A discriminated-union request body (`oneOf` + an explicit `discriminator`)
   // compiles to a `oneOf` that code generators can't spread into named method
   // arguments — the caller is handed an opaque union and the generated snippets
@@ -5244,7 +5316,7 @@ function typePickedRequestBody(
   // string-const discriminator, the union is equivalent to a single object, so
   // fold it into that object and let the normal object path below emit
   // ergonomic, spread-able arguments. See flattenDiscriminatedUnionBody.
-  if (schema.oneOf && schema.discriminator) {
+  if (!reference && !typedNull && schema.oneOf && schema.discriminator) {
     const merged = flattenDiscriminatedUnionBody(schema, componentSchemas);
     if (merged) schema = merged;
   }
@@ -5253,7 +5325,13 @@ function typePickedRequestBody(
   // model. An empty `properties: {}` beside a composition that types the
   // body is not its object (`composedWithoutFields`): the `oneOf` branch or
   // the fall-through reads the composition, as for a response body.
-  if (schema.properties && !composedWithoutFields(schema) && (schema.type === 'object' || !schema.type)) {
+  if (
+    !reference &&
+    !flagged &&
+    schema.properties &&
+    !composedWithoutFields(schema) &&
+    (schema.type === 'object' || !schema.type)
+  ) {
     const requiredSet = new Set(schema.required ?? []);
     const siblings = collectProperties(schema);
     const fields: Field[] = [];
@@ -5309,7 +5387,8 @@ function typePickedRequestBody(
   // as everywhere (`unionFlaggedNullable`; #677), so `{ oneOf: [{ $ref: Pet
   // }], nullable: true }` is the wrapper `oneOf: [{ $ref: Pet }, { type:
   // 'null' }]` is, and takes the fall-through with it.
-  const admitsNull = schema.oneOf !== undefined && (schema.oneOf.some(isNullSchema) || unionFlaggedNullable(schema));
+  const admitsNull =
+    schema.oneOf !== undefined && (schema.oneOf.some(isNullSchema) || unionFlaggedNullable(schema) || typedNull);
   const nullableWrapper =
     schema.allOf === undefined &&
     schema.oneOf !== undefined &&
@@ -5332,7 +5411,12 @@ function typePickedRequestBody(
 
   // If the request body is a oneOf, extract each variant as an inline model
   // and build a union type pointing to them by name.
-  if (schema.oneOf && !constUnion && (!nullableWrapper || (branch !== undefined && isInlineObjectSchema(branch)))) {
+  if (
+    !reference &&
+    schema.oneOf &&
+    !constUnion &&
+    (!nullableWrapper || (branch !== undefined && isInlineObjectSchema(branch)))
+  ) {
     const variants: TypeRef[] = [];
     // The inline object variants of this union and the names its const-less
     // variants have taken so far, for `deriveOneOfVariantName`.
@@ -5352,7 +5436,8 @@ function typePickedRequestBody(
         inlineModels,
         inlineObjectVariants,
         contentNamed,
-        Boolean(op?.operationId),
+        fromOperationId,
+        reserved,
       );
       const variantName = named.name;
       if (named.fromContent) contentNamed.push(variantName);
@@ -5390,15 +5475,16 @@ function typePickedRequestBody(
       undefined,
       undefined,
       objectVariantNames,
+      reserved,
     );
-    for (const [variant, { context, reserved }] of variantContexts) {
+    for (const [variant, entry] of variantContexts) {
       extractInlineModelsFromProperties(
-        { properties: { [context]: unwrapNullableField(variant) } },
+        { properties: { [entry.context]: unwrapNullableField(variant) } },
         inlineModels,
         undefined,
         componentSchemas,
         undefined,
-        reserved,
+        entry.reserved,
       );
     }
 
@@ -5467,8 +5553,10 @@ function typePickedRequestBody(
     inlineModels,
     undefined,
     componentSchemas,
+    undefined,
+    reserved,
   );
-  return schemaToTypeRef(schema, contextName);
+  return schemaToTypeRef(schema, contextName, undefined, undefined, reserved);
 }
 
 /**
@@ -5697,9 +5785,11 @@ function deriveOneOfVariantName(
   siblings: readonly SchemaObject[],
   contentNamed: readonly string[],
   fromOperationId: boolean,
+  /** The names that belong to another shape in the shape registry (`typeRequestBodySchema`). A variant steps around them as around the name of an existing model. */
+  reserved?: ReadonlySet<string>,
 ): { name: string; fromContent: boolean } {
   const finalize = (name: string): string => (fromOperationId ? resolveSchemaName(name) : name);
-  const existingNames = new Set(existingModels.map((m) => m.name));
+  const existingNames = new Set([...existingModels.map((m) => m.name), ...(reserved ?? [])]);
   // `name`, or `stem` numbered from 2 (numberedName) while a model of that name exists.
   const unique = (name: string, stem: string): string => {
     let candidate = name;
@@ -5710,7 +5800,11 @@ function deriveOneOfVariantName(
   if (variant.properties) {
     for (const [, propSchema] of Object.entries(variant.properties)) {
       if (propSchema?.const && typeof propSchema.const === 'string') {
-        const derivedName = finalize(toPascalCase(propSchema.const) + baseName.replace(/Request$/, '') + 'Request');
+        // The base ends in `Request` (`requestModelName`), or in the number
+        // that a secondary body gets when its name steps
+        // (`…TextCsvRequest2`). The const goes before the base, so the
+        // number stays at the end.
+        const derivedName = finalize(toPascalCase(propSchema.const) + baseName);
         return { name: unique(derivedName, derivedName), fromContent: false };
       }
     }
@@ -5835,6 +5929,13 @@ interface DeferredInlineType {
    * body is the component's wherever it is mounted and is never this.
    */
   later?: boolean;
+  /**
+   * Set for a secondary request body (`kind: 'request'`): whether `name`
+   * comes from an `operationId`, and not from the path. The function that
+   * types a request body reads it to name the variants of a `oneOf`
+   * (`typeRequestBodySchema`, `deriveOneOfVariantName`).
+   */
+  fromOperationId?: boolean;
   /**
    * Set for the secondary media-type body of the operation's own 2xx or 3xx
    * entry: the definitions its Operation Object keeps for those bodies
@@ -6280,6 +6381,7 @@ function materializeDeferredType(
   /** The names a component response's site gives up with its component (`ResponseTypingContext.componentYields`); none for an operation's own site, which steps past every body's name instead. */
   yields?: BodyNameYields,
 ): TypeRef {
+  const typer = deferredSiteTyper(item);
   return materializeInlineSchema(item.schema, {
     stem: deferredNamingStem(item),
     siblings,
@@ -6291,8 +6393,37 @@ function materializeDeferredType(
     sent: isSentSite(item),
     ...(item.kept && { kept: item.kept }),
     ...(yields && { yields }),
+    ...(typer && { typer }),
     models,
   });
+}
+
+/**
+ * The function that types the schema of a deferred site that is not typed
+ * as a field is (`MaterializeInlineOptions.typer`). The result is
+ * `undefined` for each other site. The function that types
+ * `Operation.requestBody` types a secondary request body too
+ * (`typeRequestBodySchema`), under the model name that the candidate
+ * property cases to. So the schema of a media type has one type, with the
+ * pick or without it. Each reader of the type of a deferred site asks
+ * here: the trials that name the site (`materializeDeferredType`) and the
+ * rehearsal that reads its enum names (`deferredEnumNames`).
+ */
+function deferredSiteTyper(item: DeferredInlineType): InlineSchemaTyper | undefined {
+  if (item.kind !== 'request') return undefined;
+  return (schema, propertyName, reserved) => {
+    const models: Model[] = [];
+    const type = typeRequestBodySchema(
+      schema,
+      // The name that every trial gives the root model (`InlineSchemaTyper`).
+      toPascalCase(propertyName),
+      item.fromOperationId === true,
+      models,
+      item.componentSchemas,
+      reserved,
+    );
+    return { type, models };
+  };
 }
 
 /** Whether a deferred schema is one the SDK sends — a secondary request body or a parameter — rather than receives. */
@@ -6321,7 +6452,8 @@ function registryOwner(item: DeferredInlineType): string | undefined {
  * a variant's, array items'), the site's parent qualifying them as a
  * header's does. Read off a silent rehearsal of the site's first trial
  * (`rehearse`) — the extractor for the models and `schemaToTypeRef` for the
- * type, as `materializeInlineSchema` runs them — so the names are the ones
+ * type, as `materializeInlineSchema` runs them, or the typer of a site that
+ * has one (`deferredSiteTyper`: a secondary request body) — so the names are the ones
  * the site lifts, with no second copy of the naming rules to keep in step. A
  * name one of the site's own models takes too (an `a.b` enum beside an `aB`
  * object, both `GetPetError404AB`) is left to the merge passes, which move
@@ -6334,18 +6466,25 @@ function registryOwner(item: DeferredInlineType): string | undefined {
  */
 function deferredEnumNames(item: DeferredInlineType): string[] {
   const stem = deferredNamingStem(item)(0, []);
+  const typer = deferredSiteTyper(item);
   return rehearse(() => {
     const models: Model[] = [];
-    extractInlineModelsFromProperties(
-      { properties: { [stem]: item.schema } },
-      models,
-      item.parentName,
-      item.componentSchemas,
-    );
+    let type: TypeRef;
+    if (typer) {
+      const typed = typer(item.schema, stem, undefined);
+      type = typed.type;
+      models.push(...typed.models);
+    } else {
+      extractInlineModelsFromProperties(
+        { properties: { [stem]: item.schema } },
+        models,
+        item.parentName,
+        item.componentSchemas,
+      );
+      type = schemaToTypeRef(item.schema, stem, item.parentName);
+    }
     const own = new Set(models.map((model) => model.name));
-    return [schemaToTypeRef(item.schema, stem, item.parentName), ...models.flatMap(collectModelTypeRefs)]
-      .flatMap(collectEnumRefs)
-      .filter((name) => !own.has(name));
+    return [type, ...models.flatMap(collectModelTypeRefs)].flatMap(collectEnumRefs).filter((name) => !own.has(name));
   });
 }
 

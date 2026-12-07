@@ -77,7 +77,9 @@ Some properties of an operation come from the media type that the parser read, a
 - `requestBodyDescription` keeps the text of the dropped schema when the Request Body Object has no `description` of its own.
 - A query parameter that the dropped body also declares stays in `bodyOwnedQueryParams`.
 - The `parameterGroups` of `x-mutually-exclusive-body-groups` keep the types of the dropped body.
-- An inline `oneOf` that becomes `requestBody` keeps the type that the parser gives to a body outside `requestBody`: its `compositionKind`, its `discriminator`, and the names of its inline variants (`<Op><MediaType>Request`).
+- An inline `oneOf` that becomes `requestBody` keeps the names that the parser gives to its inline variants outside `requestBody` (`<Op><MediaType>Request`). The type is the type that the same schema has as `requestBody`, with those names.
+
+A request body can be an inline `oneOf` with a `discriminator`. When each variant is an inline object that pins the discriminator property to one string, the parser makes one object of the body, in each media type. Such a body has no variant, so a mark on a variant keeps nothing. To keep the union, write a variant as a `$ref` to a component. As an alternative, put `x-public-client: true` on the operation.
 
 A body that is a `$ref` to a component has one type in each place.
 
