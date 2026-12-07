@@ -13,6 +13,7 @@ import type { CompatSnapshot, CompatSymbol, LanguageId } from './ir.js';
 import type { CompatPolicyHints } from './policy.js';
 import type { ClassifiedChange, ClassificationResult } from './classify.js';
 import {
+  canonicalUnionMembers,
   classifySymbolChanges,
   classifyAddedSymbol,
   classifyFieldMadeOptional,
@@ -271,6 +272,20 @@ export function diffSnapshots(
     }
   }
 
+  // Two type texts are one type when the classifier reports no retype
+  // between two members that have them. The classifier compares a field
+  // that changed in place, and it knows the spellings that a language has
+  // for one type. This is the one comparison for the two texts of a kept
+  // field: for the code that supplies the field
+  // (`retypeTakesSuppliedValues`) and for the code that reads it
+  // (`forkKeepsWhatWasRead`).
+  const sameType = (oldText: string, newText: string): boolean =>
+    !classifySymbolChanges(
+      memberOfType(oldText),
+      memberOfType(newText),
+      effectivePolicy,
+      baseline.source.language,
+    ).some((change) => change.category === 'field_type_changed');
   // What the two snapshots say of the types a retype names. The old type is
   // read from the whole baseline: a field the scope leaves out of the
   // comparison is still one callers pass.
@@ -278,6 +293,10 @@ export function diffSnapshots(
     structural: (effectivePolicy as Partial<CompatPolicyHints> | null | undefined)?.parameterTypesAreStructural,
     baselineTypes: wholeBaselineTypes,
     candidateTypes,
+    sameType,
+    // The members of a union come from the reader that `sameType` uses,
+    // for the same language. Thus the two cannot disagree.
+    unionMembers: (typeText) => canonicalUnionMembers(typeText, baseline.source.language),
   };
   // The baseline fields callers supply, to tell them from the ones they only
   // read (see `retypeTakesSuppliedValues`): a field of a type a callable
@@ -320,17 +339,7 @@ export function diffSnapshots(
       baselineTypes,
       wholeBaselineTypes,
       candidateTypes,
-      // Two type texts are one type where the classifier reports no retype
-      // between two members that carry them: it is what compares a field
-      // that changed in place, and knows the spellings a language has for
-      // one type.
-      sameType: (oldText, newText) =>
-        !classifySymbolChanges(
-          memberOfType(oldText),
-          memberOfType(newText),
-          effectivePolicy,
-          baseline.source.language,
-        ).some((change) => change.category === 'field_type_changed'),
+      sameType,
       leftOutReadsAsAbsent,
     },
     verdicts: new Map(),
@@ -475,11 +484,15 @@ interface SuppliedFields {
  *
  * So on a field callers supply, the new type has to take what they supply
  * for the old one (`takesSuppliedValues`): by its shape where the language
- * accepts a value by its shape, and elsewhere by requiring no field the old
- * type did not require. A new type that only adds optional fields keeps the
- * downgrade; one that adds a required field, makes an optional one required,
- * or does not record which of its fields are required, does not, and is not
- * credited as a change of name.
+ * accepts a value by its shape. Elsewhere the new type must require no field
+ * that the old type did not require, and must keep each field under a type
+ * that takes the values of the old field. A new type that only adds optional
+ * fields keeps the downgrade. So does a new type that keeps a field under a
+ * union with more members (`name: str` → `name: str | None`). A new type
+ * does not keep the downgrade when it adds a required field, makes an
+ * optional field required, keeps a field under a different type (`name: str`
+ * → `name: int`), or does not record which of its fields are required. Such
+ * a retype is not credited as a change of name.
  *
  * The declared-subtype rule is asked it as the other two are. Its
  * declaration says what a reader gets and nothing of what a writer may give,

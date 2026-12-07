@@ -83,6 +83,19 @@ export interface ParameterTypeContext {
    *  texts use no such name, which is what a snapshot written before the key
    *  says of every text. */
   localNames?: LocalNamesOfBoth;
+  /** Tells if the differ reads two type texts of one member as one type. It
+   *  is the comparison that the classifier makes for a field that changed in
+   *  place, and it knows the spellings that a language has for one type. The
+   *  question of the reader gets the same comparison
+   *  (`ReadTypeContext.sameType`). `keptFieldTakes` asks it for the two texts
+   *  of a kept field. When a caller gives none, the question compares the two
+   *  texts as written. */
+  sameType?: (oldText: string, newText: string) => boolean;
+  /** Returns the members of the union that a type text is, as the classifier
+   *  reads the text (`canonicalUnionMembers`). `holdsEveryMember` uses it to
+   *  learn if the new type of a kept field holds each member of the old type.
+   *  When a caller gives none, no union is read: a text is its one member. */
+  unionMembers?: (typeText: string) => string[];
 }
 
 /**
@@ -176,9 +189,12 @@ export function acceptsEveryValue(
  *    by naming its type, and has to name the new one whatever it holds: that
  *    is the migration the downgraded line stands for. What it built the old
  *    type from still has to build the new one (`requiresNoMore`): the type
- *    the new text names has every field of the type the old text names and
- *    requires none it did not require, and so has each model nested in the
- *    two under another name than before.
+ *    the new text names has every field of the type the old text names,
+ *    requires none it did not require, and keeps each field under a type
+ *    that takes the values of the old field (`keptFieldTakes`). That type is
+ *    the same type, a union with more members, or a model that the two hold
+ *    under a different name and that gets the same question in turn.
+ *    `name: str` kept as `name: int` gets a "no", as it does for a reader.
  *
  * An enum has no field to require. Two enums are asked, under either rule
  * and without one, whether the new one has every value of the old one, by
@@ -210,19 +226,10 @@ export function takesSuppliedValues(oldText: unknown, newText: unknown, context:
  * baseline and the new one's in the candidate, and they say so when the new
  * type
  *
- *  - has every field of the old one, and
- *  - requires none the old one did not require (`fieldsTake`).
- *
- * A field's own type is read for the type it names (`bareTypeName`) and
- * nothing else of its text: these languages spell one type several ways
- * (`Optional[str]`, `str | None`), and no text here is read for what it
- * accepts. So a field is weighed further only where the two sides name two
- * types of the SDK: a model nested in the old type that the new one holds
- * under another name is asked this same question (`home: Home` → `home:
- * HomeWithZip`, whose required `zip` a caller has to come up with as well),
- * and two enums are asked for their values. One name on both sides is one
- * type here, whose own changes are reported on its own lines; two names
- * neither snapshot declares (`str` → `int`) are not weighed.
+ *  - has every field of the old one,
+ *  - requires none the old one did not require (`fieldsTake`), and
+ *  - keeps each field under a type that takes the values that callers
+ *    supply for the old field (`keptFieldTakes`).
  *
  * "No" where either type lists no fields the snapshot can vouch for
  * (`listedMembers`). Each pair is asked once: a "no" ends the whole question
@@ -236,15 +243,313 @@ function requiresNoMore(oldType: string, newType: string, context: ParameterType
   const pair = JSON.stringify([oldType, newType]);
   if (asked.has(pair)) return true;
   asked.add(pair);
-  return fieldsTake(oldFields, newFields, (oldMember, newMember) => {
-    const oldField = bareTypeName(oldMember.type);
-    const newField = bareTypeName(newMember.type);
-    if (oldField === newField) return true;
-    const keepsValues = enumKeepsEveryValue(oldField, newField, context);
-    if (keepsValues !== undefined) return keepsValues;
-    const declared = context.baselineTypes.has(oldField) || context.candidateTypes.has(newField);
-    return !declared || requiresNoMore(oldField, newField, context, asked);
-  });
+  return fieldsTake(oldFields, newFields, (oldMember, newMember) =>
+    keptFieldTakes(oldMember.type, newMember.type, context, asked),
+  );
+}
+
+/**
+ * Tells if a field that the new type keeps still takes the values that
+ * callers supply for it: each value of the type of the old field must be a
+ * value of the type of the new field. A reader gets the opposite question
+ * for the same field (`memberHandsBack`), from the same two type texts and
+ * with the same comparison (`ParameterTypeContext.sameType`).
+ *
+ * The answer is "yes" in two cases.
+ *
+ *  - The new text holds each member of the old text (`holdsEveryMember`).
+ *    The two are one type to the differ, or the new type is a union with
+ *    more members. `Optional[str]` kept as `str | None` is one type.
+ *    `name: str` kept as `name: str | int`, and `nick: str` kept as
+ *    `nick: str | None`, take each value that callers pass.
+ *  - The new text holds each member of the old text after the name of one
+ *    declared type is swapped (`swappedTypes`), and the new type of that
+ *    pair takes the values of the old type. Two enums get the question
+ *    about their values (`enumKeepsEveryValue`). All other pairs get
+ *    `requiresNoMore`. Thus a model that the two types hold under different
+ *    names gets the same question as the two types: `home: Home` →
+ *    `home: HomeWithZip` needs the required `zip` from a caller too. The
+ *    name can stand in any text (`dict[str, Home]` →
+ *    `dict[str, HomeWithZip]`) and near more members (`Home` →
+ *    `HomeWithZip | None`).
+ *
+ * When more than one name can be the swapped name (`Home` →
+ * `HomeB | HomeC`), each of the types must take the values of the old type.
+ * Then the answer does not change with the order of the members of a union.
+ * A "no" also stops the full question, and thus `requiresNoMore` can ask
+ * each pair one time.
+ *
+ * All other kept fields get a "no": fewer members or different members
+ * (`str | int` kept as `str`, `str` kept as `int`), a list in the place of
+ * one value, a wider type in an argument, and two swapped names.
+ * `list[str]` kept as `list[str | int]` is such an argument: code writes to
+ * a list and reads it, so a list is not a list of the wider type. The
+ * function reads a text for its members only. `str` does not go into `Any`
+ * or `object`, and `int` does not go into `float`. The differ calls each of
+ * these a different type in place too.
+ *
+ * The form that tells if a key is optional is not a part of the type of the
+ * key (`withoutKeyRequirement`). The snapshot records it as the `optional`
+ * of the field, and `fieldsTake` reads that.
+ */
+function keptFieldTakes(oldText: string, newText: string, context: ParameterTypeContext, asked: Set<string>): boolean {
+  const declares = (name: string): boolean => context.baselineTypes.has(name) || context.candidateTypes.has(name);
+  const oldType = withoutKeyRequirement(oldText, declares);
+  const newType = withoutKeyRequirement(newText, declares);
+  const holds = (oldSide: string, newSide: string): boolean => holdsEveryMember(oldSide, newSide, context);
+  if (holds(oldType, newType)) return true;
+  const swapped = [
+    ...swappedTypes(
+      oldType,
+      newType,
+      (name) => context.baselineTypes.has(name),
+      (name) => context.candidateTypes.has(name),
+      holds,
+      context.sameType ?? sameText,
+    ),
+  ];
+  return (
+    swapped.length > 0 &&
+    swapped.every((pair) => enumKeepsEveryValue(...pair, context) ?? requiresNoMore(...pair, context, asked))
+  );
+}
+
+/** The comparison for a caller that gives none: two texts are one type only
+ *  when they are the same text. */
+const sameText = (oldText: string, newText: string): boolean => oldText === newText;
+
+/**
+ * Tells if the type of `newText` holds each member of the type of
+ * `oldText`. This is true when the two are one type to the differ
+ * (`ParameterTypeContext.sameType`). It is also true when each member of
+ * the union of the old text is a member of the union of the new text
+ * (`ParameterTypeContext.unionMembers`). A text that is no union is its one
+ * member. Thus `str | int` and `Optional[str]` hold `str`, and `str` does
+ * not hold `str | int`.
+ *
+ * The function compares the members as the reader gives them: each is a
+ * text in the one form that the reader has for a type. It does not give
+ * them to `sameType` again. A member that is read without the text around
+ * it can be a different type than the part that it was. When a caller gives
+ * no reader of a union, a text holds a second text only when the two are one
+ * type.
+ */
+function holdsEveryMember(oldText: string, newText: string, context: ParameterTypeContext): boolean {
+  if (oldText === newText || (context.sameType?.(oldText, newText) ?? false)) return true;
+  if (context.unionMembers === undefined) return false;
+  const oldMembers = context.unionMembers(oldText);
+  const newMembers = new Set(context.unionMembers(newText));
+  // No type holds a text that gives no member.
+  return oldMembers.length > 0 && oldMembers.every((member) => newMembers.has(member));
+}
+
+/** The forms that PEP 655 puts around the type of a `TypedDict` key. They
+ *  tell if the key is optional. */
+const KEY_REQUIREMENT_FORMS = new Set(['Required', 'NotRequired']);
+
+/** The module paths under which a name is the `typing` form of that name: no
+ *  path (the text imports the name), and the two modules that define it. */
+const TYPING_MODULES = new Set(['', 'typing', 'typing_extensions']);
+
+/**
+ * Returns the type text of a key without the form that tells if the key is
+ * optional: `NotRequired[str]` and `Required[str]` give `str`.
+ *
+ * The Python extractor keeps the form in the type text of a `TypedDict`
+ * key, and records its meaning as the `optional` of the field. Thus, for
+ * the code that builds the type, the form is not a part of the type of the
+ * key. `name: str` kept as `name: NotRequired[str]` asks less of a builder
+ * and takes the same values, and `fieldsTake` reads the first part.
+ *
+ * The function reads the form only where it is around the full text, with
+ * no module path or with `typing.` or `typing_extensions.`. It does not
+ * read the form when a snapshot declares a type of that name: a
+ * `Required[T]` of the SDK is a type as all others. In all other positions
+ * the text stays as written, with the form: in `ReadOnly[...]` or
+ * `Annotated[..., …]`, in a quoted annotation, with a module alias. Two
+ * such texts are one type only when they are the same text.
+ */
+function withoutKeyRequirement(typeText: string, declares: (name: string) => boolean): string {
+  let text = typeText.trim();
+  for (;;) {
+    const form = text.endsWith(']') ? singleArgumentGeneric(text) : undefined;
+    if (form === undefined) return text;
+    const dot = form.generic.lastIndexOf('.');
+    const name = form.generic.slice(dot + 1);
+    if (!KEY_REQUIREMENT_FORMS.has(name) || !TYPING_MODULES.has(form.generic.slice(0, Math.max(dot, 0)))) return text;
+    if (declares(name)) return text;
+    // The argument is shorter than the text it stood in, so this ends.
+    text = form.argument.trim();
+  }
+}
+
+/**
+ * Gives the pairs of declared types whose names make the difference between
+ * two type texts. A pair fits when the two texts are `alike` after `oldType`
+ * replaces `newType` in `newText`. A reader asks for one type (`sameType`).
+ * A writer asks for a type that holds each member of the old type
+ * (`holdsEveryMember`).
+ *
+ * `home: Home` → `home: HomeB` gives `Home` and `HomeB`. So do `list[Home]`
+ * → `list[HomeB]`, `[]Home` → `[]HomeB` and `Optional[Home]` →
+ * `HomeB | None`. `Home` → `list[HomeB]` gives no pair, and neither do two
+ * swapped names.
+ *
+ * The function tries each name that the two texts contain (`everyNameIn`).
+ * Thus it reads through the spelling that each language has for a list or a
+ * map: only the text around the name must be alike on the two sides.
+ * `isOldType` and `isNewType` tell which names are types that the question
+ * can ask about, in the baseline and in the candidate.
+ *
+ * A name is swapped only where the name of a type can stand
+ * (`typePositions`). `Literal["Home"]` → `Literal["HomeB"]` is a change of a
+ * value: it gives no pair, with or without declared types `Home` and
+ * `HomeB`. `sameType` tells if the language reads a quoted name as the name.
+ *
+ * Each pair that fits comes one time, in the order in which the new text
+ * has its names. Two texts that must be one type have one such pair. A text
+ * that must only hold the members of the other text can have more (`Home` →
+ * `HomeB | HomeC`).
+ */
+function* swappedTypes(
+  oldText: string,
+  newText: string,
+  isOldType: (name: string) => boolean,
+  isNewType: (name: string) => boolean,
+  alike: (oldText: string, newText: string) => boolean,
+  sameType: (oldText: string, newText: string) => boolean,
+): Generator<[oldType: string, newType: string]> {
+  const oldTypes = everyNameIn(oldText).filter(isOldType);
+  const named = typePositions(newText, sameType, (name) => isOldType(name) || isNewType(name));
+  for (const newType of everyNameIn(newText).filter(isNewType)) {
+    const around = piecesAround(newText, newType, (at) => named[at]);
+    // The name stands only in values: there is no name to swap.
+    if (around.length === 1) continue;
+    for (const oldType of oldTypes) {
+      if (oldType !== newType && alike(oldText.trim(), around.join(oldType))) yield [oldType, newType];
+    }
+  }
+}
+
+/** The characters that open a bracket pair, each with the character that
+ *  closes it. */
+const BRACKETS = new Map([
+  ['[', ']'],
+  ['(', ')'],
+  ['<', '>'],
+  ['{', '}'],
+]);
+
+/** The form whose arguments are values (PEP 586), and the form whose
+ *  arguments after the first are values (PEP 593). */
+const LITERAL_FORM = 'Literal';
+const ANNOTATED_FORM = 'Annotated';
+
+/** The characters of type syntax. A run between two quote characters that
+ *  has one of them is not a string literal: the two quote characters are
+ *  apostrophes of a different meaning (Rust lifetimes, `&'a Foo, &'b Bar`).
+ *  `type-names.ts` reads a string literal with the same rule. */
+const TYPE_SYNTAX = /[<>()[\]{}&,]/;
+
+/**
+ * Tells, for each index of a type text, if the name of a type can stand
+ * there. `swappedTypes` swaps a name only at such an index.
+ *
+ * The name of a type cannot stand in a value:
+ *
+ *  - in the arguments of `Literal[...]`, which are values and not types:
+ *    `Literal["Home"]`, `typing.Literal[Color.RED]`;
+ *  - in the metadata of `Annotated[T, ...]`, which are all arguments after
+ *    the first: `Annotated[str, "Home"]`, `Annotated[str, Field(alias="x")]`;
+ *  - in a string literal, unless the language reads a quoted name as the
+ *    name. `sameType` gives the answer: it tells if `"T"` and `T` are one
+ *    type. In Python `"Home"` is the forward reference to `Home`, so the
+ *    quote characters are ignored there and the name can stand in the
+ *    quoted text. In TypeScript `'Home'` is the type of one string value.
+ *
+ * A form is one of the two only when no snapshot declares a type of that
+ * name (`declares`): a `Literal[T]` of the SDK is a generic as all others.
+ * The form has its name with or without a module path (`typing.Literal`),
+ * and white space can stand between the name and its bracket.
+ *
+ * A value can contain each character. In a value, a quote character always
+ * opens a string literal, and the brackets in that string literal open and
+ * close nothing: `Literal["a]", "Home"]` is one form with two values. A
+ * closing bracket closes only the bracket pair that it belongs to.
+ */
+function typePositions(
+  text: string,
+  sameType: (oldText: string, newText: string) => boolean,
+  declares: (name: string) => boolean,
+): boolean[] {
+  const positions = Array.from({ length: text.length }, () => true);
+  // One frame for each open bracket: `closing` is the character that closes
+  // it, and `value` tells if its content is a value.
+  const frames: { closing: string; value: boolean; annotated: boolean }[] = [];
+  const inValue = (): boolean => frames.some((frame) => frame.value);
+  // A quoted name is the name of a type in this language (a forward
+  // reference), or it is a value.
+  const quotedNameIsName = sameType('"T"', 'T');
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    // A string literal is a value in a value form, and in a language whose
+    // quoted names are values. In the two cases no name can stand in it.
+    const isValue = (char === '"' || char === "'") && (inValue() || !quotedNameIsName);
+    const end = isValue ? stringLiteralEnd(text, i, inValue()) : undefined;
+    if (end !== undefined) {
+      positions.fill(false, i, end);
+      i = end - 1;
+      continue;
+    }
+    const closing = BRACKETS.get(char);
+    if (closing !== undefined) {
+      const form = char === '[' ? nameBefore(text, i) : '';
+      const typingForm = form !== '' && !declares(form);
+      frames.push({
+        closing,
+        value: typingForm && form === LITERAL_FORM,
+        annotated: typingForm && form === ANNOTATED_FORM,
+      });
+    } else if (char === frames.at(-1)?.closing) {
+      // The `>` of an arrow (`=>`, `->`) closes no bracket.
+      if (!(char === '>' && (text[i - 1] === '=' || text[i - 1] === '-'))) frames.pop();
+    } else if (char === ',') {
+      // The first argument of `Annotated[T, ...]` is the type. All arguments after it are values.
+      const frame = frames.at(-1);
+      if (frame?.annotated) frame.value = true;
+    }
+    positions[i] = !inValue();
+  }
+  return positions;
+}
+
+/** White space, which can stand between the name of a form and its bracket. */
+const WHITE_SPACE = /\s/;
+
+/** Returns the name immediately before index `at` of a text, without its
+ *  module path: `Literal` for the `[` of `typing.Literal[`. White space
+ *  between the name and `at` is ignored. Returns an empty text when no name
+ *  is there. */
+function nameBefore(text: string, at: number): string {
+  let end = at;
+  while (end > 0 && WHITE_SPACE.test(text[end - 1])) end--;
+  let start = end;
+  while (start > 0 && IDENTIFIER_CHARACTER.test(text[start - 1])) start--;
+  return text.slice(start, end);
+}
+
+/** Returns the index after the string literal that opens at `start`.
+ *  Returns undefined when the quote character there opens no string literal:
+ *  it has no partner, or the run between the two has type syntax
+ *  (`TYPE_SYNTAX`). With `inValue`, the quote character stands in a value,
+ *  where it always opens a string literal: the run can have each character. */
+function stringLiteralEnd(text: string, start: number, inValue: boolean): number | undefined {
+  const quote = text[start];
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === quote) return !inValue && TYPE_SYNTAX.test(text.slice(start + 1, i)) ? undefined : i + 1;
+  }
+  return undefined;
 }
 
 /**
@@ -316,8 +621,10 @@ function sameTextAround(oldText: string, oldName: string, newText: string, newNa
 }
 
 /** `text` cut at each whole-word occurrence of `name`: the pieces that stand
- *  before, between and after them. */
-function piecesAround(text: string, name: string): string[] {
+ *  before, between and after them. With `isName`, an occurrence is a cut only
+ *  when `isName` gives `true` for its index: the caller tells where the name
+ *  of a type can stand (`typePositions`). */
+function piecesAround(text: string, name: string, isName?: (at: number) => boolean): string[] {
   const pieces: string[] = [];
   let piece = '';
   let from = 0;
@@ -326,7 +633,8 @@ function piecesAround(text: string, name: string): string[] {
     const end = at + name.length;
     const wholeWord =
       !(at > 0 && IDENTIFIER_CHARACTER.test(text[at - 1])) &&
-      !(end < text.length && IDENTIFIER_CHARACTER.test(text[end]));
+      !(end < text.length && IDENTIFIER_CHARACTER.test(text[end])) &&
+      (isName?.(at) ?? true);
     piece += text.slice(from, at);
     if (wholeWord) {
       pieces.push(piece);
@@ -1322,20 +1630,17 @@ function withLeftOut(members: UnionMember[] | undefined, leftOut: boolean): Unio
  * accepted by the type it was declared as, no text is read for what it
  * holds. The new one hands back what the old one did when
  *
- *  - the two are one text with a type's name swapped: with the name of a
- *    type the baseline lists fields for written back where the new text has
- *    the name of one the candidate lists fields for, the differ reads the
- *    two as one type (`sameType`). `home: Home` → `home: HomeB` is, and so
- *    are `list[Home]` → `list[HomeB]`, `[]Home` → `[]HomeB` and
+ *  - the two are one text with a type's name swapped (`swappedTypes`),
+ *    between a type the baseline lists fields for and one the candidate
+ *    lists fields for. `home: Home` → `home: HomeB` is, and so are
+ *    `list[Home]` → `list[HomeB]`, `[]Home` → `[]HomeB` and
  *    `Optional[Home]` → `HomeB | None`; `Home` → `list[HomeB]` hands the
  *    reader a list, and `Home` → `HomeB | None` a value that may be missing;
  *  - and of the two types, the new one keeps what was read on the old one
  *    (`fieldsHandBack`), each pair asked once.
  *
- * The names are every name the two texts mention (`everyNameIn`), so that
- * each language's spelling of a list or a map is read through: the text
- * around the name only has to be the same on both sides. What it is, is not
- * weighed, as it is not for the two texts of the retype itself.
+ * What stands around the name is not weighed, as it is not for the two texts
+ * of the retype itself.
  *
  * Two names neither snapshot lists a field for cannot be compared: two
  * primitives (`str` → `int`, `str` → `str | int`), and two enums, which are
@@ -1344,16 +1649,18 @@ function withLeftOut(members: UnionMember[] | undefined, leftOut: boolean): Unio
 function namedTypesHandBack(oldText: string, newText: string, walk: ReadWalk): boolean {
   const { context } = walk;
   const listsFields = (types: TypeLookup) => (name: string) => (types.get(name)?.members.length ?? 0) > 0;
-  const oldTypes = everyNameIn(oldText).filter(listsFields(context.baselineTypes));
-  for (const newType of everyNameIn(newText).filter(listsFields(context.candidateTypes))) {
-    const around = piecesAround(newText, newType);
-    for (const oldType of oldTypes) {
-      if (oldType === newType || !context.sameType(oldText.trim(), around.join(oldType))) continue;
-      const pair = JSON.stringify([oldType, newType]);
-      if (walk.asked.has(pair)) return true;
-      walk.asked.add(pair);
-      return fieldsHandBack(oldType, newType, walk) === true;
-    }
-  }
-  return false;
+  // The first pair gives the answer, as before. The walk asks no second pair.
+  const [swapped] = swappedTypes(
+    oldText,
+    newText,
+    listsFields(context.baselineTypes),
+    listsFields(context.candidateTypes),
+    context.sameType,
+    context.sameType,
+  );
+  if (swapped === undefined) return false;
+  const pair = JSON.stringify(swapped);
+  if (walk.asked.has(pair)) return true;
+  walk.asked.add(pair);
+  return fieldsHandBack(swapped[0], swapped[1], walk) === true;
 }
