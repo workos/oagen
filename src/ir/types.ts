@@ -688,6 +688,10 @@ export interface Operation {
    * `-`), or from the path when none has one, as for an untagged operation;
    * the list is kept so an emitter can group or document the method by every
    * tag.
+   *
+   * The service does not always have the name of that entry. The parser
+   * splits a tag by the first path segment of its operations, so one tag can
+   * give more than one service (`splitTaggedServices`).
    */
   tags?: string[];
   /**
@@ -709,7 +713,8 @@ export interface Operation {
    * The groups of `x-mutually-exclusive-body-groups` are in this list too,
    * after the groups of parameters. Such a group names fields of the request
    * body, and its members are in no parameter array (see
-   * `ParameterGroupVariant.parameters`).
+   * `ParameterGroupVariant.parameters`). `ParameterGroup.kind` says which of
+   * the two a group is.
    */
   parameterGroups?: ParameterGroup[];
   /**
@@ -744,6 +749,33 @@ export interface Operation {
 export interface ParameterGroup {
   /** Group name from the extension (e.g. "parent_resource"). */
   name: string;
+  /**
+   * What the members of the group are. The extension that declares the
+   * group gives the value:
+   *
+   * - `'parameter'`: a group of `x-mutually-exclusive-parameter-groups`.
+   *   Each member is a parameter of the operation, and a parameter array of
+   *   the operation holds it (`queryParams`, `pathParams`, `headerParams`,
+   *   `cookieParams`).
+   * - `'body'`: a group of `x-mutually-exclusive-body-groups`. Each member
+   *   names a field of the request body, and no parameter array holds it
+   *   (see `ParameterGroupVariant.parameters`).
+   *
+   * Example: `GET /pets` declares the query parameters `id` and `slug`, and
+   * the group `lookup: { by_id: [id], by_slug: [slug] }` in
+   * `x-mutually-exclusive-parameter-groups`. The group has `kind:
+   * 'parameter'`.
+   *
+   * The parser writes the key in each group. Read it to tell the two kinds
+   * apart: a parameter and a field of the body can have one name, and an IR
+   * that was written to JSON and read again does not share its objects.
+   *
+   * An IR that an older version of the parser wrote has no key. For such a
+   * group, a member that is the same object as a parameter of the operation
+   * is a parameter, and each other member is a field of the body
+   * (`isBodyGroupMember` in `ir/parameter-group-kind.ts`).
+   */
+  kind?: 'parameter' | 'body';
   /** True when the whole group may be omitted. */
   optional: boolean;
   /** Ordered variants (insertion order matches the spec). */
@@ -781,7 +813,8 @@ export interface ParameterGroupVariant {
    * objects that live in operation.queryParams / .pathParams / .headerParams --
    * shared by identity, not duplicated.
    *
-   * A group of `x-mutually-exclusive-body-groups` is different: each member
+   * A group of `x-mutually-exclusive-body-groups` is different
+   * (`ParameterGroup.kind` is `'body'`): each member
    * names a field of the request body, and is an object of its own. `name`
    * is the name of the field, and `required` is `false`. `type` and
    * `description` are those of the field of the model that declares it
@@ -1357,9 +1390,13 @@ export interface UnionType {
    * with and without the keyword, as the same union with a `mapping:`
    * naming the pointer does (#682); a pointer that settles to no model
    * leaves its variant unnamed.
-   * A request body's union carries only the spec's own mapping; a body
+   * A request body union has the same discriminator. A derived mapping
+   * names an inline variant by the model of the body
+   * (`DogCreatePetRequest`). A body
    * that is a `oneOf` of inline objects under the keyword, each pinning the
    * property by the same reading, is folded into one object instead.
+   * A variant that carries `x-public-client: true` stops that fold: the
+   * body is then this union, and the model of the variant has the mark.
    */
   discriminator?: { property: string; mapping: Record<string, string> };
   /** Which OAS composition keyword produced this union. Emitters can use this to
@@ -2573,7 +2610,7 @@ export function validateModelHints(models: Model[], services: Service[], hints: 
     }
     if (!serviceNames.has(serviceName)) {
       const err = new Error(
-        `modelHints: unknown service "${serviceName}" for model "${modelName}". Hint values must match an IR service name (PascalCase, derived from the operation's first tag).`,
+        `modelHints: unknown service "${serviceName}" for model "${modelName}". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. \`oagen resolve\` prints the service of each operation.`,
       );
       err.name = 'ConfigError';
       throw err;

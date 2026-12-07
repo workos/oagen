@@ -998,14 +998,17 @@ describe('#672 array bodies whose items differ only in `deprecated` share one it
           arrayOf({ type: 'object', properties: { owners: arrayOf(item(deprecated)) } });
         const documents = laterEdits(nested);
         const old = await parseJson(documents.old);
+        // The items of an array body have the name of the body with `Item`,
+        // as the items of the JSON body have. They have no status code.
+        // Before: `…Response201` and `…Response201Owner`.
         expect(modelNames(old)).toEqual([
           'ListPetsApplicationYamlResponse',
-          'ListPetsApplicationYamlResponse201',
-          'ListPetsApplicationYamlResponse201Owner',
+          'ListPetsApplicationYamlItem',
+          'ListPetsApplicationYamlItemOwner',
         ]);
         expect(yamlBodies(old).slice(1)).toEqual([
-          '201: ListPetsApplicationYamlResponse201[]',
-          '202: ListPetsApplicationYamlResponse201[]',
+          '201: ListPetsApplicationYamlItem[]',
+          '202: ListPetsApplicationYamlItem[]',
         ]);
         await expectNoTrace(documents);
       });
@@ -1098,14 +1101,15 @@ describe('#672 array bodies whose items differ only in `deprecated` share one it
             ),
           );
           const op = operationOf(spec, 'listPets');
+          // Before: `ListPetsDefaultResponse` and `ListPetsSuccessResponse`.
           expect(spec.models.map(({ name }) => name)).toEqual([
             'ListPetsItem',
-            'ListPetsDefaultResponse',
-            'ListPetsSuccessResponse',
+            'ListPetsDefaultItem',
+            'ListPetsSuccessItem',
           ]);
           expect(show(op.response)).toBe('ListPetsItem[]');
-          expect(show(op.defaultResponse?.type)).toBe('ListPetsDefaultResponse[]');
-          expect(op.rangeResponses?.map(({ type }) => show(type))).toEqual(['ListPetsSuccessResponse[]']);
+          expect(show(op.defaultResponse?.type)).toBe('ListPetsDefaultItem[]');
+          expect(op.rangeResponses?.map(({ type }) => show(type))).toEqual(['ListPetsSuccessItem[]']);
         }
       });
 
@@ -1173,7 +1177,7 @@ describe('#672 array bodies whose items differ only in `deprecated` share one it
           `${model!.name}[]`,
         ]);
         expect(warnings()).toEqual([
-          `[oagen] Warning: The shared error body "${model!.name}" is declared deprecated by "ListPetsError400" and live by "ListPetsError404" — keeping it live`,
+          `[oagen] Warning: The shared error body "${model!.name}" is declared deprecated by "ListPetsError400Item" and live by "ListPetsError404Item" — keeping it live`,
         ]);
       });
 
