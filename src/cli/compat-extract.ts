@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { getExtractor } from '../compat/extractor-registry.js';
-import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
+import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
 import { apiSurfaceToSnapshot } from '../compat/ir.js';
 import { readManifest } from '../engine/manifest.js';
 import type { Manifest } from '../engine/manifest.js';
@@ -135,6 +135,7 @@ export async function compatExtractCommand(opts: {
   fieldHints?: Record<string, Record<string, string>>;
   operationHints?: Record<string, OperationHint>;
   collapseErrorBodies?: boolean;
+  sdkBehavior?: ParseOptions['sdkBehavior'];
   /**
    * What the engine resolves operations with, beside `operationHints`: the
    * class and method `generate` writes each operation as. Callables are
@@ -179,6 +180,7 @@ export async function compatExtractCommand(opts: {
       fieldHints: opts.fieldHints,
       operationHints: opts.operationHints,
       collapseErrorBodies: opts.collapseErrorBodies,
+      sdkBehavior: opts.sdkBehavior,
     });
     enrichWithSpecContext(snapshot, parsedSpec, {
       operationHints: opts.operationHints,

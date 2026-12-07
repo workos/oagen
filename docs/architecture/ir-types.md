@@ -93,7 +93,7 @@ The specification extensions (`x-*` keys) an OpenAPI object declares, each under
 
 Source: `src/ir/sdk-behavior.ts`
 
-Language-agnostic runtime policies consumed by emitters via `ctx.spec.sdk`. Always populated by the parser with `defaultSdkBehavior()`. Override per-SDK via `oagen.config.ts`.
+Language-agnostic runtime policies consumed by emitters via `ctx.spec.sdk`. Always populated by the parser: `defaultSdkBehavior()`, with the `sdkBehavior` key of `oagen.config.ts` merged over it (`ParseOptions.sdkBehavior`).
 
 ```typescript
 interface SdkBehavior {
@@ -109,7 +109,7 @@ interface SdkBehavior {
 }
 ```
 
-Use `defaultSdkBehavior()` for canonical defaults. Use `mergeSdkBehavior(overrides)` for partial overrides (arrays replace, objects merge recursively).
+Use `defaultSdkBehavior()` for canonical defaults. Use `mergeSdkBehavior(overrides)` for partial overrides (arrays replace, objects merge recursively). The parser refuses an override that is not valid (`sdkBehaviorOverrideFaults`): a key that no policy has, or a value that does not have the type of the key. It does not read the entries of an array.
 
 ## TypeRef (discriminated union)
 
