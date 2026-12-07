@@ -1,7 +1,15 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { makeDocumentFromString, bundleDocument, createConfig, BaseResolver, Oas3_1Types } from '@redocly/openapi-core';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  makeDocumentFromString,
+  bundleDocument,
+  createConfig,
+  escapePointerFragment,
+  BaseResolver,
+  Oas3_1Types,
+} from '@redocly/openapi-core';
 import { SpecParseError } from '../errors.js';
 import { schemaRefTokens } from './schema-refs.js';
 
@@ -14,13 +22,23 @@ export async function loadAndBundleSpec(specPath: string): Promise<BundledSpec> 
   const absolutePath = resolve(specPath);
   const content = await readFile(absolutePath, 'utf-8');
   const document = makeDocumentFromString(content, pathToFileURL(absolutePath).href);
-  // The bundler rewrites the document in place, so what it rewrites is
-  // recorded first and written back once it is done (see `SchemaMappingTarget`).
+  // The bundler rewrites the document in place, and a YAML alias makes one
+  // object stand in two places. So each place gets a value of its own first,
+  // and an alias is one object again after the bundle (see `AliasCopies`).
+  const copies: AliasCopies = new Map();
+  try {
+    writeOutAliases(document.parsed, copies, absolutePath);
+  } catch (error) {
+    if (!(error instanceof AliasWriteOutError)) throw error;
+    throw new SpecParseError(`Failed to parse spec: ${error.message}`, error.hint);
+  }
+  // What the bundler rewrites is recorded first and written back once it is
+  // done (see `SchemaMappingTarget`).
   const mappingTargets = recordSchemaMappingTargets(document.parsed);
   const ownSchemaKeys = new Set(Object.keys(componentSchemasOf(document.parsed) ?? {}));
 
   const config = await createConfig({});
-  const resolver = new BaseResolver();
+  const resolver = new WrittenOutResolver(copies);
 
   const result = await bundleDocument({
     document,
@@ -43,7 +61,184 @@ export async function loadAndBundleSpec(specPath: string): Promise<BundledSpec> 
 
   const parsed = result.bundle.parsed as Record<string, unknown>;
   restoreSchemaMappingTargets(parsed, mappingTargets, ownSchemaKeys);
+  restoreAliases(parsed, copies);
   return { parsed, specPath: absolutePath };
+}
+
+/**
+ * The copies of the objects that a YAML alias puts in two places, each with
+ * the object it is a copy of. The YAML parser gives one object for an anchor
+ * and for each alias of it, and the bundler writes into the objects that it
+ * reads. It copies the target of a `$ref` over a `$ref` that is the value of
+ * an `example`, or of a key of an `x-` value, and it leaves the `$ref` of a
+ * schema as written (`replaceRef` in `@redocly/openapi-core`). With
+ * `a: &s { $ref: '#/components/schemas/Owner' }` and `b: { example: *s }`,
+ * the write for the `example` took the `$ref` from the property `a`. The
+ * property was a model of its own (`NoteA`), where the same document with
+ * the two values written out gives `Owner`.
+ *
+ * So the bundler reads a document in which each place holds a value of its
+ * own (`writeOutAliases`). The bundled document is then the one that the
+ * written-out text gives, value for value. After the bundle, a copy that the
+ * bundler left equal to its object is that object again (`restoreAliases`).
+ * Thus the parser finds an alias as one object where the bundler wrote the
+ * same in each place. The parser tells an Operation Object by identity, and
+ * one Path Item that an alias puts under two paths stays one object.
+ *
+ * A document with no alias gets no copy, and a JSON file cannot hold an
+ * alias: the bundler reads both as they are. The loader does not read a
+ * document that a `transformSpec` hook returns, so the objects that such a
+ * document shares stay shared.
+ */
+type AliasCopies = Map<object, object>;
+
+/** A list or a map of the YAML parser. Each other value is one value: a scalar, a `!!set`, a `!!binary`. */
+type Container = unknown[] | Record<string, unknown>;
+
+function isContainer(value: unknown): value is Container {
+  if (Array.isArray(value)) return true;
+  return typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+/**
+ * The largest number of lists and maps that `writeOutAliases` copies for
+ * the document and its external files together. Aliases of a value that
+ * holds aliases write out to a number of values that grows with each level:
+ * a file of 945 characters with 10 levels of 10 aliases writes out to
+ * 12,345,679,000 lists and maps. Without a limit, such a file makes the
+ * loader run until the memory is full.
+ *
+ * The WorkOS spec (60 anchors, 253 aliases) needs 350 copies, and the limit
+ * is 8,571 times that number. A document with 8 levels of 6 aliases needs
+ * 2,418,636 copies and loads in about 2 s. The stop at the limit comes in
+ * about 2 s, and the process then holds about 600 MB.
+ */
+export const MAX_ALIAS_COPIES = 3_000_000;
+
+/**
+ * A document that `writeOutAliases` cannot write out, with the `hint` of
+ * the `SpecParseError` for it. The loader fails the parse.
+ *
+ * - A value holds itself: `&a [*a]`, or a map with a key that names the
+ *   anchor of the map. Such a value has no written-out form and no JSON
+ *   form, and the bundler follows it until the stack overflows.
+ * - The aliases write out to more than `MAX_ALIAS_COPIES` lists and maps.
+ */
+class AliasWriteOutError extends Error {
+  constructor(
+    message: string,
+    readonly hint: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Give each place under `root` a value of its own (see `AliasCopies`). The
+ * first place of an object, in document order, keeps the object. Each later
+ * place gets a copy of the object and of each list and map below it, and
+ * `copies` records each copy with its object. A document with no alias gets
+ * no copy. The walk stops with an `AliasWriteOutError` on a value that holds
+ * itself, and when `copies` holds more than `MAX_ALIAS_COPIES` copies. The
+ * message names `file`, the file that `root` is the content of.
+ */
+function writeOutAliases(root: unknown, copies: AliasCopies, file: string): void {
+  const placed = new Set<object>();
+  // The lists and maps around the place at hand, and the reference tokens that lead to it.
+  const around: Container[] = [];
+  const tokens: string[] = [];
+  const pointer = (depth: number): string => `#/${tokens.slice(0, depth).map(escapePointerFragment).join('/')}`;
+
+  const below = (value: unknown, token: string, copy: boolean): unknown => {
+    tokens.push(token);
+    const standing = valueAt(value, copy);
+    tokens.pop();
+    return standing;
+  };
+  /** The value that stands at the place at hand: `value`, or a copy when `value` stands in an earlier place too. */
+  const valueAt = (value: unknown, copy: boolean): unknown => {
+    if (!isContainer(value)) return value;
+    const holder = around.indexOf(value);
+    if (holder !== -1) {
+      throw new AliasWriteOutError(
+        `the YAML alias at "${pointer(tokens.length)}" in "${file}" names the value at "${pointer(holder)}", which holds the alias. A value that holds itself has no JSON form.`,
+        'Write the value out in the place of the alias. An OpenAPI document is a tree of values.',
+      );
+    }
+    const copied = copy || placed.has(value);
+    placed.add(value);
+    around.push(value);
+    let standing: Container = value;
+    if (copied) {
+      standing = Array.isArray(value)
+        ? value.map((item, index) => below(item, String(index), true))
+        : Object.fromEntries(Object.entries(value).map(([key, held]) => [key, below(held, key, true)]));
+      copies.set(standing, copies.get(value) ?? value);
+      if (copies.size > MAX_ALIAS_COPIES) {
+        throw new AliasWriteOutError(
+          `the YAML aliases of the document write out to more than ${MAX_ALIAS_COPIES.toLocaleString('en-US')} lists and maps. The loader stopped in "${file}".`,
+          'Use fewer aliases of a value that holds aliases. Each alias of such a value is a copy of each list and map below it.',
+        );
+      }
+    } else {
+      const slots = value as Record<string, unknown>;
+      for (const key of Object.keys(slots)) {
+        const held = below(slots[key], key, false);
+        if (held !== slots[key]) slots[key] = held;
+      }
+    }
+    around.pop();
+    return standing;
+  };
+  valueAt(root, false);
+}
+
+/**
+ * Put back each object that `writeOutAliases` copied where the bundler left
+ * the copy equal to it (see `AliasCopies`). A copy that the bundler wrote
+ * differently stays: each of the two places then holds what the bundler
+ * gave it, as in the written-out document. The bundler can make a value
+ * that holds itself (`Note: { example: { $ref: '#/components/schemas/Note' } }`),
+ * and `isDeepStrictEqual` ends on such a value.
+ */
+function restoreAliases(document: unknown, copies: AliasCopies): void {
+  if (copies.size === 0) return;
+  // The bundler can put one object in two places too, so the walk reads each holder one time.
+  const seen = new Set<object>();
+  const restore = (holder: Container): void => {
+    if (seen.has(holder)) return;
+    seen.add(holder);
+    const slots = holder as Record<string, unknown>;
+    for (const key of Object.keys(slots)) {
+      const held = slots[key];
+      if (!isContainer(held)) continue;
+      const original = copies.get(held);
+      if (original !== undefined && isDeepStrictEqual(held, original)) slots[key] = original;
+      restore(slots[key] as Container);
+    }
+  };
+  if (isContainer(document)) restore(document);
+}
+
+/**
+ * The resolver of the files that an external `$ref` names. It reads each
+ * file as `loadAndBundleSpec` reads the document: each place holds a value
+ * of its own (`writeOutAliases`), and the copies of each file count
+ * against the one limit (`MAX_ALIAS_COPIES`). A file that the walk stops on
+ * answers no `$ref`, and the bundler reports the `$ref` with the reason.
+ */
+class WrittenOutResolver extends BaseResolver {
+  constructor(private readonly copies: AliasCopies) {
+    super();
+  }
+
+  override parseDocument(
+    ...args: Parameters<BaseResolver['parseDocument']>
+  ): ReturnType<BaseResolver['parseDocument']> {
+    const document = super.parseDocument(...args);
+    writeOutAliases(document.parsed, this.copies, document.source.absoluteRef);
+    return document;
+  }
 }
 
 /**
@@ -138,7 +333,7 @@ function componentSchemasOf(document: unknown): Record<string, unknown> | undefi
   return isRecord(document.components.schemas) ? document.components.schemas : undefined;
 }
 
-/** Call `visit` on every object under `node`, each once: the document is a tree, and a node two aliases share is visited once. */
+/** Call `visit` on every object under `node`, each once: the document is a tree, and a node that stands in two places is visited once. */
 function walkObjects(
   node: unknown,
   visit: (object: Record<string, unknown>) => void,
