@@ -27,12 +27,15 @@ import {
 import { compatibleShape, type DocumentShapes } from './shapes.js';
 import type {
   Change,
+  OperationModified,
+  OperationRemoved,
   ParamChange,
   ParamLocation,
   ResponseContentTypesChange,
   ResponseHeaderChange,
   ServerChange,
 } from './types.js';
+import { OPERATION_MODIFIED, WHOLE, classified, flagParts, listParts } from './breaking-parts.js';
 import { jsonEncodedOnBothSides, locatedParams, paramKey, parameterContentTypeShift } from './params.js';
 import { constraintsShift, constraintsSides } from './constraints.js';
 import {
@@ -99,12 +102,9 @@ export function diffOperations(
 
   for (const [name] of oldByName) {
     if (!newByName.has(name)) {
-      changes.push({
-        kind: 'operation-removed',
-        serviceName,
-        operationName: name,
-        classification: 'breaking',
-      });
+      changes.push(
+        classified<OperationRemoved>({ kind: 'operation-removed', serviceName, operationName: name }, WHOLE),
+      );
     }
   }
 
@@ -327,103 +327,112 @@ export function diffOperations(
       const requestBodyEncodingBreaking =
         requestBodyEncodingChanged && !ownRepresentationKept(oldOp, newOp, 'caller', shapes);
       const errorsBreaking = errorsDiff === 'breaking';
-      // A media type callers could ask for that is gone, or a secondary body
-      // that changed shape in a way a reader notices, breaks them; one they
-      // can newly ask for, or one that only changed a parameter, does not.
-      const responseContentTypesBreaking = responseContentTypeChanges.some((c) => c.classification === 'breaking');
-      // A header the SDK exposed that is gone, retyped or no longer always
-      // sent breaks the code that read it; one added, respelled, deprecated
-      // or now always sent does not.
-      const responseHeadersBreaking = responseHeaderChanges.some((c) => c.classification === 'breaking');
       // A media type callers could send that is gone, or a secondary body
       // that changed shape in a way a writer notices, breaks them; one they
       // can newly send does not.
       const requestBodyContentTypesBreaking = requestBodyContentTypeChange?.classification === 'breaking';
       const fallbackBreaking = fallbackDiff === 'breaking';
-      // servers: breaking exactly when the same edit to the document's
-      // `servers` would be — a server the callers could use is gone or its
-      // resolved URL moved; an entry, a variable or an enum value added, an
-      // enum lifted, or a variable the template never references changed, is
-      // additive (#299).
-      const serversBreaking = serverChanges.some((c) => c.classification === 'breaking');
       // security: breaking when a request built for the old requirements no
       // longer satisfies the new ones, read from the caller's side.
       const securityBreaking =
         security !== undefined &&
         classifySecurityChange(security.oldSecurity, security.newSecurity, 'caller') === 'breaking';
-      // envelope fields: breaking when an entry is (a field removed or
-      // retyped, say), as a model is for its fields.
-      const envelopeFieldsBreaking = envelopeFieldChanges.some((c) => c.classification === 'breaking');
 
-      const hasBreaking =
-        responseBreaking ||
-        responseStatusCodeBreaking ||
-        requestBodyBreaking ||
-        requestBodyRequiredBreaking ||
-        requestBodyEncodingBreaking ||
-        httpMethodChanged ||
-        pathChanged ||
-        paginatedBreaking ||
-        // The iterator sends a different parameter, page size or first page,
-        // or reads a different array: a behavior change for every caller.
-        paginationStrategyChanged ||
-        paginationParamChanged ||
-        paginationLimitParamChanged ||
-        paginationDataPathChanged ||
-        paginationPageStartChanged ||
-        paginationEndOfIterationBreaking ||
-        injectIdempotencyKeyBreaking ||
-        errorsBreaking ||
-        responseContentTypesBreaking ||
-        responseHeadersBreaking ||
-        requestBodyContentTypesBreaking ||
-        fallbackBreaking ||
-        serversBreaking ||
-        securityBreaking ||
-        envelopeFieldsBreaking ||
-        paramChanges.some((pc) => pc.classification === 'breaking');
-      changes.push({
-        kind: 'operation-modified',
-        serviceName,
-        operationName: name,
-        paramChanges,
-        responseChanged,
-        requestBodyChanged,
-        requestBodyRequiredChanged,
-        requestBodyEncodingChanged,
-        ...encoding,
-        requestBodyContentTypesChanged,
-        ...(requestBodyContentTypeChange ? { requestBodyContentTypeChange } : {}),
-        httpMethodChanged,
-        pathChanged,
-        paginatedChanged,
-        paginationStrategyChanged,
-        paginationParamChanged,
-        paginationLimitParamChanged,
-        paginationDataPathChanged,
-        paginationPageStartChanged,
-        paginationEndOfIterationChanged,
-        injectIdempotencyKeyChanged,
-        errorsChanged,
-        responseContentTypesChanged,
-        responseContentTypeChanges,
-        responseHeadersChanged,
-        responseHeaderChanges,
-        responseStatusCodeChanged,
-        ...status,
-        fallbackResponsesChanged,
-        deprecatedChanged,
-        ...deprecation,
-        serversChanged,
-        serverChanges,
-        securityChanged,
-        ...security,
-        tagsChanged,
-        ...tags,
-        ...(extensions ? { extensionsChanged: true, ...extensions } : {}),
-        ...(envelopeFieldsChanged ? { envelopeFieldChanges } : {}),
-        classification: hasBreaking ? 'breaking' : 'additive',
-      });
+      // What makes the operation breaking, part by part: each flag that
+      // breaks, and each entry that breaks of each list. The classification
+      // is read from this list (`classified`), so the two cannot disagree,
+      // and an approval names its entries (#754). A flag that is set is not
+      // a part by that alone: `responseChanged` can be additive.
+      const parts = [
+        ...flagParts<(typeof OPERATION_MODIFIED.flags)[number]>({
+          responseChanged: responseBreaking,
+          responseStatusCodeChanged: responseStatusCodeBreaking,
+          requestBodyChanged: requestBodyBreaking,
+          requestBodyRequiredChanged: requestBodyRequiredBreaking,
+          requestBodyEncodingChanged: requestBodyEncodingBreaking,
+          requestBodyContentTypesChanged: requestBodyContentTypesBreaking,
+          httpMethodChanged,
+          pathChanged,
+          paginatedChanged: paginatedBreaking,
+          // The iterator sends a different parameter, page size or first page,
+          // or reads a different array: a behavior change for every caller.
+          paginationStrategyChanged,
+          paginationParamChanged,
+          paginationLimitParamChanged,
+          paginationDataPathChanged,
+          paginationPageStartChanged,
+          paginationEndOfIterationChanged: paginationEndOfIterationBreaking,
+          injectIdempotencyKeyChanged: injectIdempotencyKeyBreaking,
+          errorsChanged: errorsBreaking,
+          fallbackResponsesChanged: fallbackBreaking,
+          securityChanged: securityBreaking,
+        }),
+        ...listParts(OPERATION_MODIFIED, 'paramChanges', paramChanges),
+        // A media type callers could ask for that is gone, or a secondary body
+        // that changed shape in a way a reader notices, breaks them; one they
+        // can newly ask for, or one that only changed a parameter, does not.
+        ...listParts(OPERATION_MODIFIED, 'responseContentTypeChanges', responseContentTypeChanges),
+        // A header the SDK exposed that is gone, retyped or no longer always
+        // sent breaks the code that read it; one added, respelled, deprecated
+        // or now always sent does not.
+        ...listParts(OPERATION_MODIFIED, 'responseHeaderChanges', responseHeaderChanges),
+        // servers: breaking exactly when the same edit to the document's
+        // `servers` would be — a server the callers could use is gone or its
+        // resolved URL moved; an entry, a variable or an enum value added, an
+        // enum lifted, or a variable the template never references changed, is
+        // additive (#299). A `server-modified` entry brings its own parts:
+        // the variable changes that break.
+        ...listParts(OPERATION_MODIFIED, 'serverChanges', serverChanges),
+        // envelope fields: breaking when an entry is (a field removed or
+        // retyped, say), as a model is for its fields.
+        ...listParts(OPERATION_MODIFIED, 'envelopeFieldChanges', envelopeFieldChanges),
+      ];
+      changes.push(
+        classified<OperationModified>(
+          {
+            kind: 'operation-modified',
+            serviceName,
+            operationName: name,
+            paramChanges,
+            responseChanged,
+            requestBodyChanged,
+            requestBodyRequiredChanged,
+            requestBodyEncodingChanged,
+            ...encoding,
+            requestBodyContentTypesChanged,
+            ...(requestBodyContentTypeChange ? { requestBodyContentTypeChange } : {}),
+            httpMethodChanged,
+            pathChanged,
+            paginatedChanged,
+            paginationStrategyChanged,
+            paginationParamChanged,
+            paginationLimitParamChanged,
+            paginationDataPathChanged,
+            paginationPageStartChanged,
+            paginationEndOfIterationChanged,
+            injectIdempotencyKeyChanged,
+            errorsChanged,
+            responseContentTypesChanged,
+            responseContentTypeChanges,
+            responseHeadersChanged,
+            responseHeaderChanges,
+            responseStatusCodeChanged,
+            ...status,
+            fallbackResponsesChanged,
+            deprecatedChanged,
+            ...deprecation,
+            serversChanged,
+            serverChanges,
+            securityChanged,
+            ...security,
+            tagsChanged,
+            ...tags,
+            ...(extensions ? { extensionsChanged: true, ...extensions } : {}),
+            ...(envelopeFieldsChanged ? { envelopeFieldChanges } : {}),
+          },
+          parts,
+        ),
+      );
     }
     // The operation's callbacks, right after its own change or where it
     // would be: compared as webhooks are, from the receiver's side (#382).

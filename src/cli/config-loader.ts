@@ -6,6 +6,7 @@ import type { OperationHint, OperationNaming } from '../ir/operation-hints.js';
 import type { DeepPartial, SdkBehavior } from '../ir/sdk-behavior.js';
 import type { Extractor } from '../compat/types.js';
 import type { CompatConfig } from '../compat/config.js';
+import type { DiffConfig } from '../differ/types.js';
 import type { OpenApiDocument } from '../parser/parse.js';
 import { ConfigLoadError } from '../errors.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
@@ -15,6 +16,14 @@ export interface OagenConfig {
   extractors?: Extractor[];
   /** Compatibility verification policy. See docs/core/compatibility-policy.md. */
   compat?: CompatConfig;
+  /**
+   * Approvals for `oagen diff`: `allow` lists the breaking changes of the
+   * spec diff that are accepted, one entry for each change, each with a
+   * `reason`. An approved change no longer makes `oagen diff` exit `2`; an
+   * entry that approves nothing does. See `DiffApproval` and "Approvals" in
+   * docs/cli.md.
+   */
+  diff?: DiffConfig;
   /** Path to the emitter project (where skills scaffold new emitters, tests, smoke runners). */
   emitterProject?: string;
   /** Map from language key to custom smoke runner script path. */

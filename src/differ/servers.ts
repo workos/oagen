@@ -7,7 +7,8 @@ import {
   serverUrlPlaceholders,
   serversOrDefault,
 } from '../ir/server-url.js';
-import type { ServerChange, ServerVariableChange } from './types.js';
+import type { BaseUrlChanged, ServerChange, ServerModified, ServerRemoved, ServerVariableChange } from './types.js';
+import { SERVER_MODIFIED, WHOLE, classified, listParts, wholeIf } from './breaking-parts.js';
 
 /**
  * Compare the two documents' `baseUrl` and `servers`.
@@ -91,17 +92,17 @@ export function diffServers(
   const newBaseUrl = baseUrlBeyondDefault(newSpec.baseUrl);
 
   if (normalizeServerUrl(oldBaseUrl) !== normalizeServerUrl(newBaseUrl)) {
-    changes.push({
-      kind: 'base-url-changed',
-      oldBaseUrl: oldSpec.baseUrl,
-      newBaseUrl: newSpec.baseUrl,
-      // A default host appearing where the old list meant only the default
-      // leaves every existing caller — who had to name a host — working. One
-      // moving or disappearing does not, and neither does a host taking the
-      // front from a `/` the old list named beside another server: that `/`
-      // was the address a caller got without naming one (#405).
-      classification: oldBaseUrl === '' && oldImplied ? 'additive' : 'breaking',
-    });
+    changes.push(
+      classified<BaseUrlChanged>(
+        { kind: 'base-url-changed', oldBaseUrl: oldSpec.baseUrl, newBaseUrl: newSpec.baseUrl },
+        // A default host appearing where the old list meant only the default
+        // leaves every existing caller — who had to name a host — working. One
+        // moving or disappearing does not, and neither does a host taking the
+        // front from a `/` the old list named beside another server: that `/`
+        // was the address a caller got without naming one (#405).
+        wholeIf(!(oldBaseUrl === '' && oldImplied)),
+      ),
+    );
   }
 
   const oldByUrl = groupByUrl(oldServers);
@@ -129,7 +130,7 @@ export function diffServers(
   if (!oldImplied) {
     for (const url of oldByUrl.keys()) {
       for (const server of pairings.get(url)!.surplusOld) {
-        changes.push({ kind: 'server-removed', url: server.url, classification: 'breaking' });
+        changes.push(classified<ServerRemoved>({ kind: 'server-removed', url: server.url }, WHOLE));
       }
     }
   }
@@ -138,13 +139,14 @@ export function diffServers(
     for (const [oldServer, newServer] of pairings.get(url)!.pairs) {
       const variableChanges = diffServerVariables(oldServer, newServer);
       if (variableChanges.length > 0) {
-        const hasBreaking = variableChanges.some((vc) => vc.classification === 'breaking');
-        changes.push({
-          kind: 'server-modified',
-          url: newServer.url,
-          variableChanges,
-          classification: hasBreaking ? 'breaking' : 'additive',
-        });
+        // The server breaks exactly when a variable change does: each one
+        // that breaks is a part (#754).
+        changes.push(
+          classified<ServerModified>(
+            { kind: 'server-modified', url: newServer.url, variableChanges },
+            listParts(SERVER_MODIFIED, 'variableChanges', variableChanges),
+          ),
+        );
       }
     }
   }

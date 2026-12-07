@@ -248,6 +248,8 @@ interface DiffReport {
 }
 ```
 
+With the `diff` section of `oagen.config.ts` as a third argument (`diffSpecs(oldSpec, newSpec, { allow })`), the differ returns a `DiffReportWithApprovals`: each breaking change has an `approval` that says which entries of `allow` cover each part of it that breaks, `summary` has `approvedBreaking` and `unapprovedBreaking` beside `breaking`, and `approvals` lists the entries that approve nothing and those that are not valid. `oagen diff` then exits `2` only for what the list does not accept. See [Approvals](../cli.md#approvals).
+
 ### Exit codes from `oagen verify`
 
 | Exit code | Meaning                                       | Findings file               |
