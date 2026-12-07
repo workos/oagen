@@ -728,9 +728,12 @@ describe('modelHints for a public-client copy (follow-up of #812)', () => {
         async ({ options, operationHints, omit, expected }) => {
           const fullSpec = await parse(doc(options)(openapi), operationHints);
           const settings = { operationHints, publicClientOmitFields: omit, publicClient: false };
-          // The full run itself is not changed: it gets no copy.
+          // The full run itself is not changed: it gets no copy. Its context
+          // holds the models that the run writes, and no other.
           const full = (await run(fullSpec, settings)) as Given;
-          expect(full.allModels).toEqual(namesOf(fullSpec));
+          expect(full.allModels).toEqual(namesOf(reachableSpecOf(fullSpec)));
+          expect(full.allModels).toEqual(full.models);
+          expect(namesOf(fullSpec)).toEqual(expect.arrayContaining(full.allModels));
 
           for (const copy of expected) {
             // Before: `ConfigError: modelHints: unknown model "<copy>"`. The

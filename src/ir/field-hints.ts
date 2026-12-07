@@ -1,4 +1,5 @@
 import type { ApiSpec, Field, Model, TypeRef } from './types.js';
+import { collectModelRefs, collectModelTypeRefs } from './types.js';
 import { configError } from './operation-hints.js';
 
 /**
@@ -109,6 +110,15 @@ export function modelsAddedTo(fullSpec: ApiSpec, emittedSpec: ApiSpec): Model[] 
  * result for the base relation: `CodeGrantPublicClient` keeps the field
  * without the new name, and drops the base.
  *
+ * The two fields are different fields too when their types name two models
+ * and a new domain name makes those models differ (`newNameParts`). The
+ * parser gives an inline object below a field a model for each model that
+ * has the field: `BaseGrantMeta` and `CodeGrantMeta`. A run can copy the
+ * two. An entry for `CodeGrantMetaPublicClient` only then gives
+ * `CodeGrantPublicClient.meta` another type than the field of its base has,
+ * and `CodeGrantPublicClient` drops the base. If not, an emitter that takes
+ * `meta` from the base loses the new name.
+ *
  * A base that is a union is read through the fields of its variants too.
  * The step drops such a base when a field of one variant has another domain
  * name. The parser can keep a union base when a second variant has the same
@@ -144,12 +154,13 @@ export function applyFieldHintsToCopies(fullSpec: ApiSpec, emittedSpec: ApiSpec,
  * Each model of `models` without the bases that a new domain name ended.
  * `renamed` holds the fields that got a new domain name. A model drops a
  * base when a field of the model and a field of that name that the base is
- * read through (`fieldsReadThrough`) have different domain names, and one of
- * the two is in `renamed`. Each base is decided on the models as they are
- * before a base is dropped, so the order of the models has no effect.
+ * read through (`fieldsReadThrough`) are different fields after the step
+ * (`newNameParts`). Each base is decided on the models as they are before a
+ * base is dropped, so the order of the models has no effect.
  */
 function dropBasesWithOtherDomainNames(models: Model[], renamed: ReadonlySet<Field>): Model[] {
   const byName = new Map(models.map((m) => [m.name, m]));
+  const parts = newNameParts(byName, renamed);
   return models.map((model) => {
     if (!model.bases) return model;
     const own = new Map<string, Field>();
@@ -160,8 +171,7 @@ function dropBasesWithOtherDomainNames(models: Model[], renamed: ReadonlySet<Fie
       if (!target) continue;
       const ended = fieldsReadThrough(target, byName).some((field) => {
         const mine = own.get(field.name);
-        if (mine === undefined || mine.domainName === field.domainName) return false;
-        return renamed.has(mine) || renamed.has(field);
+        return mine !== undefined && parts(mine, field);
       });
       if (ended) dropped.add(target.name);
     }
@@ -178,6 +188,77 @@ function dropBasesWithOtherDomainNames(models: Model[], renamed: ReadonlySet<Fie
     if (next.bases?.length === 0) delete next.bases;
     return next;
   });
+}
+
+/**
+ * The test for two fields of one name, of a model and of its base: whether
+ * a new domain name makes them different fields. `renamed` holds the fields
+ * that got a new domain name. The test reads a new name only, because
+ * before the step each such pair was one field for the parser.
+ *
+ * - The two have different domain names, and one of them is in `renamed`.
+ * - Their types name two models at one place, and those two models have a
+ *   pair of fields that the test parts. The walk pairs the fields of the
+ *   two models by name and their variants by position, as `settleBases`
+ *   compares two inline models. One model at one place is the same model on
+ *   the two sides, so a new name in it parts nothing.
+ * - Their types have two forms that the walk cannot pair: a model declares
+ *   a field of its base again with one model where the base has a union.
+ *   A new name in a model that one of the two types reaches then parts
+ *   them. This is more than the parser needs, and a base that is dropped
+ *   with no need costs an emitter nothing.
+ */
+function newNameParts(
+  byName: ReadonlyMap<string, Model>,
+  renamed: ReadonlySet<Field>,
+): (a: Field, b: Field) => boolean {
+  // The pairs of models that one walk compares. A model can reach itself through a field.
+  type Pairs = Map<Model, Set<Model>>;
+  const reachesNewName = (type: TypeRef, seen: Set<Model>): boolean =>
+    collectModelRefs(type).some((name) => {
+      const model = byName.get(name);
+      if (!model || seen.has(model)) return false;
+      seen.add(model);
+      if (model.fields.some((field) => renamed.has(field))) return true;
+      return collectModelTypeRefs(model).some((inner) => reachesNewName(inner, seen));
+    });
+  const anyReaches = (types: readonly TypeRef[]): boolean => {
+    const seen = new Set<Model>();
+    return types.some((type) => reachesNewName(type, seen));
+  };
+  const fieldsPart = (a: Field, b: Field, pairs: Pairs): boolean =>
+    (a.domainName !== b.domainName && (renamed.has(a) || renamed.has(b))) || typesPart(a.type, b.type, pairs);
+  const listsPart = (a: readonly TypeRef[], b: readonly TypeRef[], pairs: Pairs): boolean =>
+    a.length === b.length ? a.some((type, index) => typesPart(type, b[index]!, pairs)) : anyReaches([...a, ...b]);
+  const typesPart = (a: TypeRef, b: TypeRef, pairs: Pairs): boolean => {
+    if (a.kind === 'model' && b.kind === 'model') {
+      if (a.name === b.name) return false;
+      const left = byName.get(a.name);
+      const right = byName.get(b.name);
+      return left !== undefined && right !== undefined && modelsPart(left, right, pairs);
+    }
+    if (a.kind === 'nullable' && b.kind === 'nullable') return typesPart(a.inner, b.inner, pairs);
+    if (a.kind === 'array' && b.kind === 'array') return typesPart(a.items, b.items, pairs);
+    if (a.kind === 'map' && b.kind === 'map') {
+      if (typesPart(a.valueType, b.valueType, pairs)) return true;
+      return a.keyType !== undefined && b.keyType !== undefined && typesPart(a.keyType, b.keyType, pairs);
+    }
+    if (a.kind === 'union' && b.kind === 'union') return listsPart(a.variants, b.variants, pairs);
+    // Two forms that the walk cannot pair.
+    return anyReaches([a, b]);
+  };
+  const modelsPart = (left: Model, right: Model, pairs: Pairs): boolean => {
+    const compared = pairs.get(left) ?? new Set<Model>();
+    if (compared.has(right)) return false;
+    pairs.set(left, compared.add(right));
+    const fields = new Map(right.fields.map((field) => [field.name, field]));
+    for (const field of left.fields) {
+      const other = fields.get(field.name);
+      if (other !== undefined && fieldsPart(field, other, pairs)) return true;
+    }
+    return listsPart(left.variants ?? [], right.variants ?? [], pairs);
+  };
+  return (a, b) => fieldsPart(a, b, new Map());
 }
 
 /**

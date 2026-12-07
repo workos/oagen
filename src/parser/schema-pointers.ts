@@ -412,9 +412,10 @@ function collectDiscriminatedUnions(ref: TypeRef, context: string, out: Discrimi
  * success entry's own type, the iterator's, the errors', the headers',
  * every secondary media type's, and the members of its mutually-exclusive
  * parameter groups — a query group's are the operation's own parameters,
- * settled with them; a body group's are built afresh from the body's
- * variant schemas (`extractBodyParameterGroups`), so a member written as a
- * pointer holds a pending reference of its own. A parameter, a group member
+ * settled with them; a body group's has the type of the field of the body
+ * that it names (`settleBodyGroupMembers`), so the member of a field
+ * written as a pointer holds the reference of that field, settled with the
+ * field, and gets its limits here. A parameter, a group member
  * or an envelope field goes through `visitSite`, which aligns its own
  * limits with its settled type's too. The iterator's item type an explicit
  * `dataPath` deferred (`deferDataPathItemType`) is decided once the

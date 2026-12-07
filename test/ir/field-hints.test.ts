@@ -498,3 +498,164 @@ describe('applyFieldHintsToCopies: a new domain name and the bases of a model', 
     expect(applyFieldHintsToCopies(full, once, hints)).toBe(once);
   });
 });
+
+describe('applyFieldHintsToCopies: a new domain name in a model below a field', () => {
+  // The parser gives an inline object below a field a model for each model
+  // that has the field: `BaseGrantMeta` and `CodeGrantMeta`. A run can copy
+  // the two, so the copy and its base name two models for one field.
+  const BASE_META = 'BaseGrantMetaPublicClient';
+  const CODE_META = 'CodeGrantMetaPublicClient';
+  const base = (type: TypeRef = modelRef(BASE_META)): Model =>
+    model('BaseGrantPublicClient', [field('grant_type'), field('meta', { type })]);
+  const code = (type: TypeRef = modelRef(CODE_META), declaredAgain = false): Model =>
+    model(
+      'CodeGrantPublicClient',
+      [
+        inherited('grant_type', 'BaseGrantPublicClient'),
+        declaredAgain ? field('meta', { type }) : inherited('meta', 'BaseGrantPublicClient', { type }),
+        field('code'),
+      ],
+      { bases: [modelRef('BaseGrantPublicClient')] },
+    );
+  const metas = (fields: () => Field[] = () => [field('tag')]): Model[] => [
+    model(BASE_META, fields()),
+    model(CODE_META, fields()),
+  ];
+  const full = specOf([]);
+  /** What the copy `CodeGrantPublicClient` holds after the step. */
+  const run = (models: Model[], hints: FieldHints): string =>
+    shape(applyFieldHintsToCopies(full, specOf(models), hints).models).CodeGrantPublicClient;
+  const KEPT = 'extends BaseGrantPublicClient, grant_type <BaseGrantPublicClient>, meta <BaseGrantPublicClient>, code';
+  const DROPPED = 'grant_type, meta, code';
+
+  it('drops the base when the model below the field gets a name on one side only', () => {
+    const models = (): Model[] => [base(), code(), ...metas()];
+    // The copy takes `meta` from its base. With a name on `CodeGrantMetaPublicClient`
+    // only, an emitter that takes the field from the base loses that name.
+    expect(run(models(), { [CODE_META]: { tag: 'label' } })).toBe(DROPPED);
+    expect(run(models(), { [BASE_META]: { tag: 'label' } })).toBe(DROPPED);
+    expect(run(models(), { [BASE_META]: { tag: 'label' }, [CODE_META]: { tag: 'other' } })).toBe(DROPPED);
+    // One name on the two sides: the two models are equal again.
+    expect(run(models(), { [BASE_META]: { tag: 'label' }, [CODE_META]: { tag: 'label' } })).toBe(KEPT);
+    // A name that the model had before is no new name.
+    const named = (): Model[] => [base(), code(), ...metas(() => [field('tag', { domainName: 'label' })])];
+    expect(run(named(), { [CODE_META]: { tag: 'label' } })).toBe(KEPT);
+  });
+
+  it('keeps the base when the two fields name one model: a new name there is on the two sides', () => {
+    const shared = model('MetaPublicClient', [field('tag')]);
+    const models = [base(modelRef('MetaPublicClient')), code(modelRef('MetaPublicClient')), shared];
+    const result = applyFieldHintsToCopies(full, specOf(models), { MetaPublicClient: { tag: 'label' } });
+    expect(shape(result.models)).toEqual({
+      BaseGrantPublicClient: 'grant_type, meta',
+      CodeGrantPublicClient: KEPT,
+      MetaPublicClient: 'tag as label',
+    });
+  });
+
+  it.each<[string, (name: string) => TypeRef]>([
+    ['a list', (name) => ({ kind: 'array', items: modelRef(name) })],
+    ['a nullable type', (name) => ({ kind: 'nullable', inner: modelRef(name) })],
+    ['the values of a map', (name) => ({ kind: 'map', valueType: modelRef(name) })],
+    ['the keys of a map', (name) => ({ kind: 'map', valueType: STRING, keyType: modelRef(name) })],
+    ['a union', (name) => ({ kind: 'union', variants: [STRING, modelRef(name)] })],
+    ['a list of nullable types', (name) => ({ kind: 'array', items: { kind: 'nullable', inner: modelRef(name) } })],
+  ])('reads the two models through %s', (_name, wrap) => {
+    const models = (): Model[] => [base(wrap(BASE_META)), code(wrap(CODE_META)), ...metas()];
+    expect(run(models(), { [CODE_META]: { tag: 'label' } })).toBe(DROPPED);
+    expect(run(models(), { [BASE_META]: { tag: 'label' }, [CODE_META]: { tag: 'label' } })).toBe(KEPT);
+    // A name for a field of the copy itself parts no pair.
+    expect(run(models(), { CodeGrantPublicClient: { code: 'authCode' } })).toBe(
+      'extends BaseGrantPublicClient, grant_type <BaseGrantPublicClient>, meta <BaseGrantPublicClient>, code as authCode',
+    );
+  });
+
+  it('reads a model two levels below the field, and the variants of a model', () => {
+    const deep = (): Model[] => [
+      base(),
+      code(),
+      model(BASE_META, [field('limit', { type: modelRef('BaseLimitPublicClient') })]),
+      model(CODE_META, [field('limit', { type: modelRef('CodeLimitPublicClient') })]),
+      model('BaseLimitPublicClient', [field('unit')]),
+      model('CodeLimitPublicClient', [field('unit')]),
+    ];
+    expect(run(deep(), { CodeLimitPublicClient: { unit: 'per' } })).toBe(DROPPED);
+    expect(run(deep(), { CodeLimitPublicClient: { unit: 'per' }, BaseLimitPublicClient: { unit: 'per' } })).toBe(KEPT);
+
+    // The two models below the field are unions, and each names its own variant.
+    const unions = (): Model[] => [
+      base(),
+      code(),
+      model(BASE_META, [], { variants: [modelRef('BaseLimitPublicClient')], compositionKind: 'oneOf' }),
+      model(CODE_META, [], { variants: [modelRef('CodeLimitPublicClient')], compositionKind: 'oneOf' }),
+      model('BaseLimitPublicClient', [field('unit')]),
+      model('CodeLimitPublicClient', [field('unit')]),
+    ];
+    expect(run(unions(), { CodeLimitPublicClient: { unit: 'per' } })).toBe(DROPPED);
+    expect(run(unions(), { BaseLimitPublicClient: { unit: 'per' } })).toBe(DROPPED);
+    expect(run(unions(), {})).toBe(KEPT);
+  });
+
+  it('drops the base for a new name below a field that has two forms on the two sides', () => {
+    // The copy declares `meta` again, with one model where the base has a
+    // nullable type or a union. The step cannot pair the two types, so a new
+    // name in a model that one of them reaches parts them.
+    const again = 'extends BaseGrantPublicClient, grant_type <BaseGrantPublicClient>, meta, code';
+    for (const baseType of [
+      { kind: 'nullable', inner: modelRef(BASE_META) },
+      { kind: 'union', variants: [modelRef(BASE_META), STRING] },
+    ] as TypeRef[]) {
+      const models = (): Model[] => [base(baseType), code(modelRef(CODE_META), true), ...metas()];
+      expect(run(models(), {})).toBe(again);
+      expect(run(models(), { [CODE_META]: { tag: 'label' } })).toBe(DROPPED);
+      expect(run(models(), { [BASE_META]: { tag: 'label' } })).toBe(DROPPED);
+      // A name in a model that the two types do not reach parts nothing.
+      const other = model('OtherPublicClient', [field('tag')]);
+      expect(run([...models(), other], { OtherPublicClient: { tag: 'label' } })).toBe(again);
+    }
+    // Two unions with two numbers of variants are two forms too.
+    const wide: TypeRef = { kind: 'union', variants: [modelRef(BASE_META), STRING] };
+    const narrow: TypeRef = { kind: 'union', variants: [modelRef(CODE_META)] };
+    const models = (): Model[] => [base(wide), code(narrow, true), ...metas()];
+    expect(run(models(), { [BASE_META]: { tag: 'label' } })).toBe(DROPPED);
+    expect(run(models(), {})).toBe(again);
+  });
+
+  it('stops at a model that reaches itself, and reads a field that only one of the two models has as no pair', () => {
+    const loop = (name: string, more: Field[] = []): Model =>
+      model(name, [field('tag'), field('next', { type: modelRef(name) }), ...more]);
+    const models = (): Model[] => [base(), code(), loop(BASE_META), loop(CODE_META, [field('extra')])];
+    expect(run(models(), {})).toBe(KEPT);
+    expect(run(models(), { [CODE_META]: { extra: 'more' } })).toBe(KEPT);
+    expect(run(models(), { [CODE_META]: { tag: 'label' } })).toBe(DROPPED);
+    // The two models name each other: the walk ends.
+    const cross = (): Model[] => [
+      base(),
+      code(),
+      model(BASE_META, [field('tag'), field('next', { type: modelRef(CODE_META) })]),
+      model(CODE_META, [field('tag'), field('next', { type: modelRef(BASE_META) })]),
+    ];
+    expect(run(cross(), {})).toBe(KEPT);
+    expect(run(cross(), { [CODE_META]: { tag: 'label' } })).toBe(DROPPED);
+    // A type that names a model that the spec does not hold parts nothing.
+    expect(run([base(modelRef('Missing')), code(), ...metas()], { [CODE_META]: { tag: 'label' } })).toBe(KEPT);
+  });
+
+  it('reads the field of a variant of a base that is a union in the same way', () => {
+    const variant = model('DevicePublicClient', [field('meta', { type: modelRef(BASE_META) })]);
+    const origin = model('OriginPublicClient', [], {
+      variants: [modelRef('DevicePublicClient')],
+      compositionKind: 'oneOf',
+    });
+    const grant = (): Model =>
+      model('CodeGrantPublicClient', [field('meta', { type: modelRef(CODE_META) }), field('code')], {
+        bases: [modelRef('OriginPublicClient')],
+      });
+    const models = (): Model[] => [variant, origin, grant(), ...metas()];
+    expect(run(models(), {})).toBe('extends OriginPublicClient, meta, code');
+    expect(run(models(), { [CODE_META]: { tag: 'label' } })).toBe('meta, code');
+    expect(run(models(), { [BASE_META]: { tag: 'label' }, [CODE_META]: { tag: 'label' } })).toBe(
+      'extends OriginPublicClient, meta, code',
+    );
+  });
+});

@@ -164,6 +164,21 @@ const WITH_BASE: DocOptions = {
     PasswordGrant: derived('BaseGrant', { password: str }),
   },
 };
+/**
+ * The base has a field `meta` with an inline object that refers to `Grant`.
+ * The parser gives that object one model for each model that has the field
+ * (`BaseGrantMeta`, `CodeGrantMeta`), and a public-client run copies each.
+ */
+const WITH_NESTED_OBJECT: DocOptions = {
+  schemas: {
+    BaseGrant: object(
+      { client_secret: str, grant_type: str, meta: object({ tag: str, next: ref('Grant') }) },
+      { required: ['client_secret', 'grant_type'] },
+    ),
+    CodeGrant: derived('BaseGrant', { code: str }, PUBLIC),
+    PasswordGrant: derived('BaseGrant', { password: str }),
+  },
+};
 /** `Grant` writes its variants inline, so the union component has the fields of its variants itself. */
 const INLINE_VARIANTS: DocOptions = {
   schemas: {
@@ -287,6 +302,24 @@ const DOCS: [string, DocOptions][] = [
       schemas: {
         BaseGrant: baseGrant,
         CodeGrant: derived('BaseGrant', { code: str, next: ref('Grant') }, PUBLIC),
+        PasswordGrant: derived('BaseGrant', { password: str }),
+      },
+    },
+  ],
+  ['an inherited field with an inline object that reaches the union', WITH_NESTED_OBJECT],
+  [
+    'an inherited field with a list of inline objects, two levels deep',
+    {
+      schemas: {
+        BaseGrant: object(
+          {
+            client_secret: str,
+            grant_type: str,
+            scopes: { type: 'array', items: object({ name: str, limit: object({ unit: str, next: ref('Grant') }) }) },
+          },
+          { required: ['client_secret', 'grant_type'] },
+        ),
+        CodeGrant: derived('BaseGrant', { code: str }, PUBLIC),
         PasswordGrant: derived('BaseGrant', { password: str }),
       },
     },
@@ -771,6 +804,41 @@ describe('#g20 generate checks fieldHints before the emitter runs, and a copy ta
           CodeGrantPublicClient: 'extends BaseGrantPublicClient, grant_type as kind <BaseGrantPublicClient>, code',
           PasswordGrantPublicClient:
             'extends BaseGrantPublicClient, grant_type as kind <BaseGrantPublicClient>, password',
+        });
+      });
+
+      it('drops the base when a model below an inherited field gets a name on one side only', async () => {
+        const build = doc(WITH_NESTED_OBJECT);
+        const kept =
+          'extends BaseGrantPublicClient, client_secret <BaseGrantPublicClient>, grant_type <BaseGrantPublicClient>, meta <BaseGrantPublicClient>, code';
+        expect(await run(build, openapi, {}, PUBLIC_RUN)).toMatchObject({
+          CodeGrantPublicClient: kept,
+          CodeGrantMetaPublicClient: 'tag, next',
+          BaseGrantMetaPublicClient: 'tag, next',
+        });
+
+        // The copy takes `meta` from its base, and the two name two models:
+        // `CodeGrantMetaPublicClient` and `BaseGrantMetaPublicClient`. With a
+        // name on one of them only, the two fields have two types. An emitter
+        // that takes `meta` from the base then loses the name, so the copy
+        // drops the base, as the parser does for a model of the document.
+        for (const key of ['CodeGrantMetaPublicClient', 'BaseGrantMetaPublicClient']) {
+          const outcome = await run(build, openapi, { [key]: { tag: 'label' } }, PUBLIC_RUN);
+          expect(outcome).toMatchObject({ CodeGrantPublicClient: 'client_secret, grant_type, meta, code' });
+          expect(outcome).not.toHaveProperty('BaseGrantPublicClient');
+        }
+        expect(await run(build, openapi, { CodeGrantMetaPublicClient: { tag: 'label' } }, PUBLIC_RUN)).toMatchObject({
+          CodeGrantMetaPublicClient: 'tag as label, next',
+        });
+        // One name for the two models: the copy keeps the base.
+        const both = {
+          CodeGrantMetaPublicClient: { tag: 'label' },
+          BaseGrantMetaPublicClient: { tag: 'label' },
+        };
+        expect(await run(build, openapi, both, PUBLIC_RUN)).toMatchObject({
+          CodeGrantPublicClient: kept,
+          CodeGrantMetaPublicClient: 'tag as label, next',
+          BaseGrantMetaPublicClient: 'tag as label, next',
         });
       });
 

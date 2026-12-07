@@ -24,6 +24,8 @@ oagen generate --spec openapi.yml --lang node --output ./sdk --namespace Acme
 
 With `--public-client`, the compat overlay of `--api-surface` maps the models of the public-client SDK, and not the models of the full document. Thus a copy such as `GrantPublicClient` keeps the name that the existing SDK has for its type. See [The compat overlay of a public-client SDK](#the-compat-overlay-of-a-public-client-sdk).
 
+The compat overlay of `--api-surface` gives a type of the existing SDK to one model at most, and to the model that fits it best. See [One SDK type for one model](#one-sdk-type-for-one-model).
+
 ### The check of `fieldHints`
 
 The parser applies `fieldHints`: it gives a field the domain name of its entry. An entry that names no field does nothing there, and the parser gives no message. Thus `oagen generate` and the retry of `oagen verify` check each entry before they write or delete a file, as they check `modelHints`. An entry that names no field stops the command with exit code `1`. The message names the key, or the field and the fields of the model:
@@ -367,17 +369,34 @@ A write that stops comes after other writes, and the retry does not undo those. 
 | 1    | Findings — CRITICAL smoke mismatches, compat violations, or missing ops | `smoke-diff-findings.json`  |
 | 2    | Compile error — SDK failed type check                                   | `smoke-compile-errors.json` |
 
+### One SDK type for one model
+
+The compat overlay gives a model the name that its type has in the existing SDK (`--api-surface`), and an emitter writes the model below that name. A type of the existing SDK goes to one model at most. Thus an emitter does not write two models below one name. The rule holds in each run of `generate` and of `verify`, with and without `--public-client`.
+
+The overlay finds the type of a model in three ways, in this order:
+
+1. The type of the body or of the response of an operation, when `--output` holds the `.oagen-manifest.json` of an earlier run.
+2. A type with the name of the model, or with a name that the language derives from it. The model and the type must have two fields or more.
+3. A type with the fields of the model. The two must have three fields or more in common, and 60 % or more of the fields of the two. The score of a model and a type is that part: the fields in common, divided by the fields of the two.
+
+Two models can fit one type. The type then goes to the model that fits it best:
+
+- **Two operations take one type.** The existing SDK has one type, `UserOptions`, for the body of `POST /users` and of `PUT /users/{id}`. The document has two models, `CreateUser` and `UpdateUser`. The model with the better score gets the name `UserOptions`, and the other model keeps its own name. When the two scores are equal, the first model of the document gets the name. A model or an enum of the document that has the name `UserOptions` as its own name keeps it, before each other model.
+- **Two models have almost the same fields.** The existing SDK names the type of `Session` `UserSession`. The document gets a new model, `AdminSession`, before `Session`, with the fields of `Session` and one more. `Session` has each field of `UserSession`, so `Session` gets the name. The overlay takes the pairs of a model and a type in the order of their scores, the best first, and a pair gets its type when the model and the type are free. Thus `AdminSession` gets the next type that fits it, or it keeps its own name. When two models have the same score for one type, the first model of the document gets it.
+
+`oagen verify` compares the SDK with the baseline after the names are given. For the first example, it reports the type of the body of `update_user` as changed: the existing SDK has one type where the document has two models.
+
 ### The compat overlay of a public-client SDK
 
 The compat overlay gives a model the name that its type has in the existing SDK (`--api-surface`). With `--public-client`, `generate` and `verify` build it from the surface, and it holds a name for the types of the compat scope only: the models that the public-client SDK holds. One function builds the overlay of `generate`, the overlay of `verify` and the overlay of the retry, so the three read one spec.
 
 - A copy that the narrow step made keeps the name of its type in the existing SDK. For example, the existing SDK names the body of `POST /token/exchange` `ExchangeOptions`. The run then writes the copy `GrantPublicClient` as `ExchangeOptions`.
 - A request body that lost a field of `publicClientOmitFields` is matched by the fields that it keeps.
-- A model that the SDK does not hold gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its type of the baseline does not go to a model of the SDK with the same fields, and a model that the document and the surface hold unchanged gets the name that the full document gives it.
+- A model that the SDK does not hold gets no name. It still takes part in the match, as each model of the document does in a full run. Thus its type of the baseline does not go to a model of the SDK with the same fields, and a model that the document and the surface hold unchanged gets the name that the full document gives it. One case is different: the model gets a type that has the name of a model that the SDK does not hold. A full run writes that second model, so the first model keeps its own name there.
 - The model that a copy replaces in a body keeps its own name. It does not get the name of the SDK type of that body.
 - A model that keeps a field of `publicClientOmitFields`, because a response reads it, does not get by its fields a type of the baseline without that field. The copy without the field gets that type. Thus a type of the existing SDK does not get the field back.
 
-In a public-client run, the overlay gives one name to one model. A copy and the model that it copies have almost the same fields, and a baseline can hold one type for the two: the surface of the full SDK holds `Grant` only, and its methods take `Grant`. The model `Grant` then keeps the name, and each copy keeps its own name (`GrantPublicClient`). When two models get one name of the baseline and none of them has that name in the document, none of the two gets it. Thus no two models share a name, and the type of a request body does not get a variant or a field that the narrow step removed through a name of the baseline. See [The names of an existing SDK](./advanced/public-client.md#the-names-of-an-existing-sdk).
+The overlay gives one name to one model, as in each run (see [One SDK type for one model](#one-sdk-type-for-one-model)). A copy and the model that it copies have almost the same fields, and a baseline can hold one type for the two: the surface of the full SDK holds `Grant` only, and its methods take `Grant`. The model `Grant` then keeps the name, and each copy keeps its own name (`GrantPublicClient`). When two models get one name of the baseline and none of them has that name in the document, the model that fits the type best keeps it, and the first model of the document when the two fit it equally. A model that keeps a field of `publicClientOmitFields` does not keep a type without that field in this way. Thus no two models share a name, and the type of a request body does not get a variant or a field that the narrow step removed through a name of the baseline. See [The names of an existing SDK](./advanced/public-client.md#the-names-of-an-existing-sdk).
 
 Without `--public-client`, the overlay reads the spec of the run.
 

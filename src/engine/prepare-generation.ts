@@ -37,7 +37,11 @@ export interface PrepareGenerationOptions {
 
 /** What `generate` knows after its checks, before it calls the emitter. */
 export interface PreparedGeneration {
-  /** The spec the emitter gets: the full spec, or its public-client surface. */
+  /**
+   * The spec of the run: the full spec, or its public-client surface. The
+   * emitter gets it with the types that the run writes, and no other
+   * (`reachableSpecOf`).
+   */
   spec: ApiSpec;
   /** The hints the emitter context resolves the operations with. */
   operationHints: Record<string, OperationHint> | undefined;
@@ -180,6 +184,10 @@ export async function prepareGeneration(
  * spec of the emitter before `generate` runs calls it too, with the same
  * options: the compat overlay of `generate --api-surface`, and each check of
  * `verify`. Thus each of them reads the surface that the emitter gets.
+ *
+ * The spec holds each model and each enum of the document. The engine gives
+ * the emitter the ones that the run writes, and no other: the emitter
+ * context holds the result of `reachableSpecOf` for this spec.
  */
 export function emittedSpecOf(
   fullSpec: ApiSpec,

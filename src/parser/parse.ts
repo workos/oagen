@@ -33,6 +33,7 @@ import {
   collectInlineEnumsFromWebhooks,
 } from './collect-inline-enums.js';
 import { assignParameterGroupWrapperNames } from './parameter-group-names.js';
+import { settleBodyGroupMembers } from './body-group-members.js';
 import { validateModelRefs } from './normalize-model-refs.js';
 import { settleBases } from './settle-bases.js';
 import { resolveSchemaPointers } from './schema-pointers.js';
@@ -572,6 +573,12 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
     security: extractSecurityRequirements(spec.security, 'the document'),
     sdk: defaultSdkBehavior(),
   };
+
+  // A member of a body group has the type of the field of the request body
+  // that it names. The merge passes and the enum collectors above gave each
+  // model and each enum its last name, so the member is read now: it names
+  // the model or the enum that the field names, and one that the spec holds.
+  settleBodyGroupMembers(result.services, result.models, { report: true });
 
   // Needs the finished models and enums: divergence is decided on member
   // shape, so this can only run once every referenced type is resolvable.
