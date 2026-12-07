@@ -1,6 +1,9 @@
 import type { ApiSpec, Model } from '../ir/types.js';
 import { validateModelHints } from '../ir/types.js';
 import type { OperationHint } from '../ir/operation-hints.js';
+import { validateSplitTargets } from '../ir/operation-hints.js';
+import type { FieldHints, FieldHintTargets } from '../ir/field-hints.js';
+import { applyFieldHintsToCopies, modelsAddedTo, validateFieldHints } from '../ir/field-hints.js';
 import { toPublicClientSurface } from '../ir/public-client.js';
 import { CommandError } from '../errors.js';
 import { resolveScopedServices } from './scoped-services.js';
@@ -13,6 +16,19 @@ export interface PrepareGenerationOptions {
   operationHints?: Record<string, OperationHint>;
   mountRules?: Record<string, string>;
   modelHints?: Record<string, string>;
+  /**
+   * The `fieldHints` of the config, as `parseSpec` got them. The parser
+   * applied them to the models of the document. `prepareGeneration` checks
+   * each entry (`validateFieldHints`), and a public-client run gives each
+   * copy the domain names of its own key (`applyFieldHintsToCopies`).
+   */
+  fieldHints?: FieldHints;
+  /**
+   * The record that `parseSpec` gave for `fieldHints`
+   * (`ParseOptions.onFieldHintTargets`). With it, the check accepts a key
+   * that names an error body that the parser folded onto a shared model.
+   */
+  fieldHintTargets?: FieldHintTargets;
   noPrune?: boolean;
   services?: string[];
   publicClient?: boolean;
@@ -39,7 +55,8 @@ export interface PreparedGeneration {
 
 /**
  * Do each step of `generate` that comes before the emitter runs: narrow a
- * public-client spec, check `modelHints`, check `--services`, read the
+ * public-client spec, check `modelHints`, check `fieldHints`, check the
+ * `split` wrappers of `operationHints`, check `--services`, read the
  * manifests and compare their mode with the mode of this run. The function
  * writes nothing.
  *
@@ -66,6 +83,30 @@ export async function prepareGeneration(
   // Thus a document that the narrow step refuses stops the run first.
   if (options.modelHints) {
     validateModelHints(hintableModels(fullSpec, spec), fullSpec.services, options.modelHints);
+  }
+
+  // The same kind of check for `fieldHints`: a key that names no model, or a
+  // field name that its model does not have, stops the run. The parser reads
+  // such an entry for no field and gives no message. The models are those of
+  // `hintableModels`, as for `modelHints`: each model of the FULL spec, and
+  // each copy of the surface. Thus a hint for a model that the run does not
+  // write stays valid, and a key can name a copy. See `validateFieldHints`.
+  if (options.fieldHints) {
+    validateFieldHints(hintableModels(fullSpec, spec), options.fieldHints, options.fieldHintTargets);
+  }
+
+  // The same kind of check for the `split` wrappers of `operationHints`: a
+  // `targetVariant` that names no variant of the request body of its
+  // operation stops the run. The check reads the hints of the config, not
+  // the narrowed hints: the narrow step drops a wrapper of a narrowed
+  // operation by its `targetVariant`, so a typing error would leave no
+  // wrapper to check. The variants are those of the FULL spec. Thus a hint
+  // for an operation that the surface narrows or drops is checked as in a
+  // full run. The check reads the spec that the emitter gets too: a wrapper
+  // of an operation with the mark can name a copy that is a variant of the
+  // body in the surface. See `validateSplitTargets`.
+  if (options.operationHints) {
+    validateSplitTargets(options.operationHints, fullSpec, spec);
   }
 
   // Scoped generation: validate + expand the selection to POST-MOUNT names. The
@@ -116,6 +157,11 @@ export async function prepareGeneration(
  * the IR itself is filtered: the output is a different, smaller SDK, and
  * nothing outside the kept operations may be wired into it.
  *
+ * With `fieldHints`, each copy that the narrow step made gets the domain
+ * names of its own key (`applyFieldHintsToCopies`). The parser applied the
+ * other entries before the narrow step. The function does not check the
+ * entries: `prepareGeneration` does.
+ *
  * `prepareGeneration` calls this function first. A step that must read the
  * spec of the emitter before `generate` runs calls it too, with the same
  * options: the compat overlay of `generate --api-surface`, and each check of
@@ -127,17 +173,21 @@ export async function prepareGeneration(
  */
 export function emittedSpecOf(
   fullSpec: ApiSpec,
-  options: Pick<PrepareGenerationOptions, 'operationHints' | 'publicClient' | 'publicClientOmitFields'>,
+  options: Pick<PrepareGenerationOptions, 'operationHints' | 'publicClient' | 'publicClientOmitFields' | 'fieldHints'>,
 ): { spec: ApiSpec; operationHints?: Record<string, OperationHint> } {
-  return options.publicClient
-    ? toPublicClientSurface(fullSpec, options.operationHints, { omitFields: options.publicClientOmitFields })
-    : { spec: fullSpec, operationHints: options.operationHints };
+  if (!options.publicClient) return { spec: fullSpec, operationHints: options.operationHints };
+  const surface = toPublicClientSurface(fullSpec, options.operationHints, {
+    omitFields: options.publicClientOmitFields,
+  });
+  if (!options.fieldHints) return surface;
+  const spec = applyFieldHintsToCopies(fullSpec, surface.spec, options.fieldHints);
+  return spec === surface.spec ? surface : { ...surface, spec };
 }
 
 /**
- * The models that a `modelHints` key can name in one run: each model of
- * `fullSpec`, and each model that only `emittedSpec` holds. `emittedSpec` is
- * the spec that the emitter gets.
+ * The models that a `modelHints` key or a `fieldHints` key can name in one
+ * run: each model of `fullSpec`, and each model that only `emittedSpec`
+ * holds (`modelsAddedTo`). `emittedSpec` is the spec that the emitter gets.
  *
  * Without `--public-client` the two specs are one, and the result is the
  * models of the full spec. With `--public-client`, `emittedSpec` is the
@@ -153,13 +203,13 @@ export function emittedSpecOf(
  * make is such a key: `GrantPublicClientAllVariants` in a run with no
  * `publicClientOmitFields`, or `GrantPublicClient` in a full run.
  *
- * A copy has no hint but its own. It does not take the hint of the model
- * that it copies.
+ * A copy has no `modelHints` entry but its own. It does not take the entry
+ * of the model that it copies. A copy has the domain names of the model
+ * that it copies, and a `fieldHints` key of its own gives it other names.
  */
 export function hintableModels(fullSpec: ApiSpec, emittedSpec: ApiSpec): Model[] {
   if (emittedSpec === fullSpec) return fullSpec.models;
-  const inFullSpec = new Set(fullSpec.models.map((m) => m.name));
-  return [...fullSpec.models, ...emittedSpec.models.filter((m) => !inFullSpec.has(m.name))];
+  return [...fullSpec.models, ...modelsAddedTo(fullSpec, emittedSpec)];
 }
 
 /**

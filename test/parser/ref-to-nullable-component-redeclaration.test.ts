@@ -1648,7 +1648,8 @@ describe('#768 a document that parsed still parses', () => {
         PetOutputTag / PetOutputTag: a component that composes itself
       the union:
         fails / fails: true, false, a number, a string, a list of \`null\`, {}, a \`$ref\` that is a number, a \`$ref\` to nothing, a component that composes itself, a \`$ref\` to a boolean schema
-        Tag | null / N: null, an empty list
+        Tag | null / N: null
+        Tag | null / unknown: an empty list
       the variant:
         Tag | null / unknown | null: true, a number, a string, an empty list, a list of \`null\`, {}, a \`$ref\` to a boolean schema
         Tag | null / N | null: false, a \`$ref\` that is a number

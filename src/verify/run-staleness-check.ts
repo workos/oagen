@@ -1,5 +1,6 @@
 import { getExtractor } from '../compat/extractor-registry.js';
 import { detectStaleSymbols } from '../compat/staleness.js';
+import type { StalenessDocument } from '../compat/staleness.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationResolution } from '../ir/operation-hints.js';
 import type { ApiSurface, OverlayLookup } from '../compat/types.js';
@@ -20,6 +21,12 @@ import type { StalenessCheckResult } from './types.js';
  * then stale when the SDK of the old spec held it and the SDK of the new
  * spec does not. This function does not prune: with two specs as `generate`
  * read them, a type that is in the two documents is not stale.
+ *
+ * A stale symbol can still be in the new document. Give the document as
+ * `document`, and the message of each stale symbol says why the symbol is
+ * stale: it left the spec, or the spec has it and the SDK of the run does
+ * not hold it (`StalenessDocument`). Without `document`, each message says
+ * that the symbol is no longer defined in the spec, as before.
  */
 export function runStalenessCheck(
   baseline: ApiSurface,
@@ -28,8 +35,9 @@ export function runStalenessCheck(
   lang: string,
   resolution?: OperationResolution,
   overlay?: Pick<OverlayLookup, 'methodByOperation'>,
+  document?: StalenessDocument,
 ): StalenessCheckResult {
   const extractor = getExtractor(lang);
-  const violations = detectStaleSymbols(baseline, oldSpec, newSpec, extractor.hints, resolution, overlay);
+  const violations = detectStaleSymbols(baseline, oldSpec, newSpec, extractor.hints, resolution, overlay, document);
   return { violations };
 }

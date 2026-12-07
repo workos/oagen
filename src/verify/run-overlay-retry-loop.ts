@@ -13,9 +13,12 @@ import {
 import * as path from 'node:path';
 import { patchOverlay, isPatchableChange } from '../compat/overlay.js';
 import { getExtractor } from '../compat/extractor-registry.js';
+import { resolveCompatFailPolicy } from '../compat/policy.js';
+import type { CompatFailPolicy } from '../compat/policy.js';
 import type { ApiSurface } from '../compat/types.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
+import type { FieldHints, FieldHintTargets } from '../ir/field-hints.js';
 import { getEmitter } from '../engine/registry.js';
 import { generate } from '../engine/orchestrator.js';
 import { prepareGeneration } from '../engine/prepare-generation.js';
@@ -136,6 +139,16 @@ function restoreDeletedFiles(deleted: DeletedFile[]): void {
  * step 1, or a stop of the emitter in step 3, `outputDir` is byte for byte
  * as it was. A write that stops in step 3 can leave other changes: see
  * `restoreDeletedFiles`.
+ *
+ * The fail policy of the run decides when the loop starts and when it stops
+ * (`failPolicy`). A check passes when no change fails it by the policy, and
+ * the loop then makes no retry. Thus a run with the fail level `none` does
+ * not regenerate the SDK. The same holds for a run whose changes at the fail
+ * level each have an approval. A retry patches the changes that it can patch
+ * and that have no approval. An approved change is in the SDK on purpose: a
+ * patch gives the SDK the name of the baseline again, and that removes the
+ * change. The regeneration itself writes each generated file again, with or
+ * without an approval.
  */
 export async function runOverlayRetryLoop(opts: {
   baseline: ApiSurface;
@@ -177,6 +190,15 @@ export async function runOverlayRetryLoop(opts: {
   mountRules?: Record<string, string>;
   operationNaming?: OperationNaming;
   modelHints?: Record<string, string>;
+  /**
+   * The `fieldHints` of the config and the record that the parser gave for
+   * them (`ParseOptions.onFieldHintTargets`). The retry gives `generate` the
+   * two, as `oagen generate` does. Thus the retry stops on an entry that
+   * names no field before it deletes a file, and a copy of a public-client
+   * SDK gets the domain names of its own key again.
+   */
+  fieldHints?: FieldHints;
+  fieldHintTargets?: FieldHintTargets;
   emitterOptions?: Record<string, unknown>;
   /** Regenerate the public-client surface, as `generate --public-client` wrote it. */
   publicClient?: boolean;
@@ -199,9 +221,16 @@ export async function runOverlayRetryLoop(opts: {
    * spec.
    */
   generateFrom?: { spec: ApiSpec; operationHints?: Record<string, OperationHint> };
+  /**
+   * The fail policy of the run: the fail level and the approvals
+   * (`resolveCompatFailPolicy`). Each check of the loop gets it. Without it,
+   * each breaking change fails a check, as before.
+   */
+  failPolicy?: CompatFailPolicy;
   onRetry?: (attemptNumber: number, maxRetries: number, patchableCount: number) => void;
 }): Promise<OverlayRetryResult> {
   const { baseline, parsedSpec, outputDir, lang, maxRetries, namespace, onRetry } = opts;
+  const failPolicy = opts.failPolicy ?? resolveCompatFailPolicy();
   // What `generate` read when it wrote the SDK. Unless the caller sets
   // `generateFrom`, that is the spec and the hints of the compat scope.
   const generateFrom = opts.generateFrom ?? { spec: parsedSpec, operationHints: opts.operationHints };
@@ -239,11 +268,14 @@ export async function runOverlayRetryLoop(opts: {
     publicClient: opts.publicClient,
     publicClientOmitFields: opts.publicClientOmitFields,
   });
-  let prevPreserved = -1;
+  let prevFailing = -1;
   const patchedPerIteration: number[] = [];
+  // Each check reads the overlay of its attempt and the fail policy of the run.
+  const check = (current: typeof overlay) =>
+    runCompatCheck(baseline, outputDir, lang, scopeSpec, undefined, resolution, current, failPolicy);
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const compatResult = await runCompatCheck(baseline, outputDir, lang, scopeSpec, undefined, resolution, overlay);
+    const compatResult = await check(overlay);
     if (compatResult.passed) {
       return {
         status: 'passed',
@@ -262,7 +294,9 @@ export async function runOverlayRetryLoop(opts: {
       };
     }
 
-    const patchable = compatResult.diff.changes.filter(isPatchableChange);
+    // The loop does not patch an approved change. See the fail policy above.
+    const approved = new Set(compatResult.approved);
+    const patchable = compatResult.diff.changes.filter((c) => isPatchableChange(c) && !approved.has(c));
     if (patchable.length === 0) {
       return {
         status: 'no-patchable',
@@ -272,9 +306,11 @@ export async function runOverlayRetryLoop(opts: {
       };
     }
 
-    const currentBreaking = compatResult.diff.summary.breaking;
-    // Stall detection: if breaking count hasn't decreased, we're not making progress
-    if (attempt > 0 && currentBreaking >= prevPreserved) {
+    // Stall detection: if the count of the changes that fail the check has
+    // not decreased, the loop makes no progress. With the default policy,
+    // that count is the count of the breaking changes, as before.
+    const currentFailing = compatResult.failing.length;
+    if (attempt > 0 && currentFailing >= prevFailing) {
       return {
         status: 'stalled',
         attempts: attempt,
@@ -282,7 +318,7 @@ export async function runOverlayRetryLoop(opts: {
         compatResult,
       };
     }
-    prevPreserved = currentBreaking;
+    prevFailing = currentFailing;
     patchedPerIteration.push(patchable.length);
     onRetry?.(attempt + 1, maxRetries, patchable.length);
 
@@ -298,6 +334,8 @@ export async function runOverlayRetryLoop(opts: {
       mountRules: opts.mountRules,
       operationNaming: opts.operationNaming,
       modelHints: opts.modelHints,
+      fieldHints: opts.fieldHints,
+      fieldHintTargets: opts.fieldHintTargets,
       emitterOptions: opts.emitterOptions,
       publicClient: opts.publicClient,
       publicClientOmitFields: opts.publicClientOmitFields,
@@ -305,7 +343,8 @@ export async function runOverlayRetryLoop(opts: {
 
     // Check before the delete. `prepareGeneration` holds each step of
     // `generate` that comes before the emitter: it narrows a public-client
-    // spec, checks `modelHints` and compares the mode with the manifest.
+    // spec, checks `modelHints`, `fieldHints` and the `split` wrappers of
+    // `operationHints`, and compares the mode with the manifest.
     // `generate` calls the same function, so a check it gets later applies
     // here with no second edit. If a check stops, no file is deleted. Before,
     // the SDK was gone when `generate` read the config.
@@ -332,7 +371,7 @@ export async function runOverlayRetryLoop(opts: {
     }
   }
 
-  const compatResult = await runCompatCheck(baseline, outputDir, lang, scopeSpec, undefined, resolution, overlay);
+  const compatResult = await check(overlay);
   return {
     status: 'max-retries',
     attempts: maxRetries,

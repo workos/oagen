@@ -425,7 +425,8 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       'GET /admin/owners': { name: 'list_everyone', mountOn: 'Staff' },
       'POST /admin/owners': {
         split: [
-          { name: 'create_owner_with_code', targetVariant: 'CodeGrant', inferFromClient: ['client_secret'] },
+          // Each wrapper names a variant of the body of its operation, or the run stops.
+          { name: 'create_owner', targetVariant: 'Owner', inferFromClient: ['client_secret'] },
           { name: 'create_owner_with_password', targetVariant: 'PasswordGrant', inferFromClient: ['client_secret'] },
         ],
         defaults: { client_secret: 'none' },
@@ -578,7 +579,12 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
             "Owner": "Admin"
           },
           "emitterOptions": null,
-          "modelNameByIR": []
+          "modelNameByIR": [
+            [
+              "Pet",
+              "Pet"
+            ]
+          ]
         };
         "
       `);
@@ -682,7 +688,14 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       const [token, device] = authentication.methods;
       // The wrapper for the confidential variant is gone, the other one
       // follows the stripped copy, and no hint reads `client_secret`.
-      expect(token.body).toEqual({ kind: 'union', variants: [{ kind: 'model', name: 'CodeGrantPublicClient' }] });
+      // The union has the two keys of a `oneOf` body (#g22), and the mapping
+      // names the copy that stays.
+      expect(token.body).toEqual({
+        kind: 'union',
+        variants: [{ kind: 'model', name: 'CodeGrantPublicClient' }],
+        compositionKind: 'oneOf',
+        discriminator: { property: 'grant_type', mapping: { authorization_code: 'CodeGrantPublicClient' } },
+      });
       expect(token.wrappers).toEqual([
         {
           name: 'authenticate_with_code',
@@ -863,7 +876,7 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       [
         'a service no spec has',
         { modelHints: { Owner: 'Nope' } },
-        'ConfigError: modelHints: unknown service "Nope" for model "Owner". Hint values must match an IR service name (PascalCase, derived from the operation\'s first tag).',
+        'ConfigError: modelHints: unknown service "Nope" for model "Owner". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. `oagen resolve` prints the service of each operation.',
       ],
       [
         'a model no spec has',

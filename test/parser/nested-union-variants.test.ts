@@ -354,7 +354,8 @@ describe('every other variant that mints a name under the field context is typed
         [`B${base}Variant2`]: ['type', 'b'],
       }),
       // An array response body's items are `<Op>Item` whatever their shape (#282).
-      bases: { response: 'CreateThingItem' },
+      // The items of an array error body are `<Op>Error<code>Item` by the same rule.
+      bases: { response: 'CreateThingItem', error: 'CreateThingError400Item' },
     },
   ];
 

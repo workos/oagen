@@ -1,22 +1,23 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { CommandError } from '../errors.js';
-import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
+import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
 import { emittedSpecOf } from '../engine/prepare-generation.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
+import type { FieldHintTargets } from '../ir/field-hints.js';
 import type { ApiSurface } from '../compat/types.js';
-import type { CompatConfig, CompatFailLevel } from '../compat/config.js';
-import { severityMeetsThreshold } from '../compat/config.js';
+import type { CompatConfig } from '../compat/config.js';
+import { resolveCompatFailPolicy } from '../compat/policy.js';
+import type { CompatFailPolicy } from '../compat/policy.js';
 import { generateReport, formatHumanSummary } from '../compat/report.js';
-import { unapprovedChanges } from '../compat/approvals.js';
-import type { LanguageId } from '../compat/ir.js';
 import { runCompatCheck, manifestOverlay, compatScopeSpec } from '../verify/run-compat-check.js';
 import { runOverlayRetryLoop } from '../verify/run-overlay-retry-loop.js';
 import { runStalenessCheck } from '../verify/run-staleness-check.js';
 import { runSmokeCheck } from '../verify/run-smoke-check.js';
 import { summarizeCompatCheck, setRetryDiagnostics, writeDiagnostics } from '../verify/write-diagnostics.js';
-import type { VerifyDiagnostics } from '../verify/types.js';
+import { symbolCount } from '../verify/preserved-symbols.js';
+import type { CompatCheckResult, VerifyDiagnostics } from '../verify/types.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 
 export type { VerifyDiagnostics } from '../verify/types.js';
@@ -34,7 +35,8 @@ interface ParsedSpec {
    * this spec. It checks `modelHints` against the services of this spec, and
    * against its models and the copies of the surface (`hintableModels`). The
    * retry gives `generate` this spec, with the `operationHints` of the
-   * config.
+   * config. The staleness check gets it as the document, to tell a symbol
+   * that left the spec from a symbol that left only the SDK.
    */
   fullSpec: ApiSpec;
   /**
@@ -62,21 +64,48 @@ interface ParsedSpec {
    * `--public-client`, the same call narrows them together with `emittedSpec`.
    */
   emittedHints: Record<string, OperationHint> | undefined;
+  /**
+   * The models that the parser read `fieldHints` for
+   * (`ParseOptions.onFieldHintTargets`). The retry gives `generate` this
+   * record with the `fieldHints` of the config, so that `generate` checks
+   * the entries as `oagen generate` does.
+   */
+  fieldHintTargets: FieldHintTargets | undefined;
 }
 
+/**
+ * The two lines that count the baseline symbols. One function counts each
+ * set (`symbolCount`): the whole baseline, the symbols in scope, and the
+ * symbols that the SDK preserves. Thus the count of the `compat:` line is
+ * the count in scope of the line before it. Without a scope, each baseline
+ * symbol is in scope.
+ */
 function printCompatResult(result: ReturnType<typeof summarizeCompatCheck>, baseline: ApiSurface): void {
   if (result.scopedToSpec) {
-    const totalBefore =
-      Object.keys(baseline.interfaces).length +
-      Object.keys(baseline.classes).length +
-      Object.keys(baseline.typeAliases).length +
-      Object.keys(baseline.enums).length;
-    console.log(`(scoped to spec: ${result.scopedSymbolCount}/${totalBefore} baseline symbols in scope)`);
+    console.log(`(scoped to spec: ${result.scopedSymbolCount}/${symbolCount(baseline)} baseline symbols in scope)`);
   }
 
+  // A percentage of no symbol says nothing, so the line has none.
   console.log(
-    `compat: ${result.preservationScore}% (${result.preservedSymbols}/${result.totalBaselineSymbols} symbols preserved)`,
+    result.totalBaselineSymbols === 0
+      ? 'compat: no baseline symbol in scope'
+      : `compat: ${result.preservationScore}% (${result.preservedSymbols}/${result.totalBaselineSymbols} symbols preserved)`,
   );
+}
+
+/**
+ * The line that says how the fail policy decided the compat step, or nothing
+ * when the policy decided as the default policy does: each breaking change
+ * fails the step, and no other change does. A run without a compat setting
+ * thus prints no such line.
+ */
+function failPolicyLine(policy: CompatFailPolicy, result: CompatCheckResult): string | undefined {
+  const { failing, approved, diff } = result;
+  const asDefault = failing.length === diff.summary.breaking && failing.every((c) => c.severity === 'breaking');
+  if (asDefault) return undefined;
+  if (policy.failOn === 'none') return "Fail threshold 'none': compat changes do not fail the run";
+  const approvedPart = approved.length > 0 ? `, ${approved.length} approved` : '';
+  return `${failing.length} unapproved change(s) at or above '${policy.failOn}' threshold${approvedPart}`;
 }
 
 export async function verifyCommand(opts: {
@@ -96,6 +125,7 @@ export async function verifyCommand(opts: {
   transformSpec?: (spec: OpenApiDocument) => OpenApiDocument;
   fieldHints?: Record<string, Record<string, string>>;
   collapseErrorBodies?: boolean;
+  sdkBehavior?: ParseOptions['sdkBehavior'];
   // What `generate` reads beyond the parse. The spec is expanded with `docUrl`
   // as `generate` expands it; the rest goes to the overlay retry's
   // regeneration (#567).
@@ -113,8 +143,15 @@ export async function verifyCommand(opts: {
   publicClient?: boolean;
   /** Config `publicClientOmitFields`. */
   publicClientOmitFields?: string[];
+  /**
+   * Config `compat`. With `compatFailOn`, it gives the fail policy of the
+   * compat step (`resolveCompatFailPolicy`): the step fails, with exit code
+   * 1, when a change is at the fail level and `compat.allow` does not
+   * approve it.
+   */
   compatConfig?: CompatConfig;
   compatReport?: string;
+  /** From `--compat-fail-on`: the fail level. It comes before `compat.failOn`. */
   compatFailOn?: string;
   compatBaseline?: string;
   compatExplain?: boolean;
@@ -135,6 +172,7 @@ export async function verifyCommand(opts: {
     transformSpec,
     fieldHints,
     collapseErrorBodies,
+    sdkBehavior,
     docUrl,
     operationHints,
     mountRules,
@@ -166,17 +204,25 @@ export async function verifyCommand(opts: {
   // holds only the ones that the engine gives the emitter. The compat scope
   // and the staleness check read those types only (`compatScopeSpec`).
   const parseAsGenerate = async (path: string): Promise<ParsedSpec> => {
+    let fieldHintTargets: FieldHintTargets | undefined;
     const ir = await parseSpec(path, {
       operationIdTransform,
       schemaNameTransform,
       transformSpec,
       fieldHints,
+      onFieldHintTargets: (targets) => {
+        fieldHintTargets = targets;
+      },
       operationHints,
       collapseErrorBodies,
+      sdkBehavior,
     });
     const fullSpec = docUrl ? expandDocUrls(ir, docUrl) : ir;
+    // A copy of the surface has the domain names of its own `fieldHints`
+    // key, as in the SDK that `generate --public-client` wrote.
     const emitted = emittedSpecOf(fullSpec, {
       operationHints,
+      fieldHints,
       publicClient: opts.publicClient,
       publicClientOmitFields: opts.publicClientOmitFields,
     });
@@ -185,6 +231,7 @@ export async function verifyCommand(opts: {
       emittedSpec: emitted.spec,
       emittedHints: emitted.operationHints,
       scopeSpec: compatScopeSpec(emitted.spec, { publicClient: opts.publicClient }),
+      fieldHintTargets,
     };
   };
   // `--spec`, parsed once for every step that reads it.
@@ -201,8 +248,6 @@ export async function verifyCommand(opts: {
   const resolution: OperationResolution = { operationHints: emittedHints, mountRules, operationNaming };
 
   // Resolve compat options: CLI flags take precedence over config
-  const effectiveFailOn: CompatFailLevel =
-    (opts.compatFailOn as CompatFailLevel | undefined) ?? compatConfig?.failOn ?? 'breaking';
   const effectiveReportPath = compatReport ?? compatConfig?.reportPath;
   const effectiveExplain = compatExplain ?? compatConfig?.explain ?? false;
 
@@ -229,6 +274,16 @@ export async function verifyCommand(opts: {
     console.log(`Step ${stepNum}: Compat verification`);
     console.log(separator);
 
+    // The fail policy decides the exit code of this step: the fail level
+    // (`--compat-fail-on`, then `compat.failOn`, then `breaking`) and the
+    // approvals of `compat.allow`. A level or an approval that is not valid
+    // stops the run here, before the first check and before a retry. Each
+    // check below gets the policy, so the retry and the exit code agree.
+    const failPolicy = resolveCompatFailPolicy({
+      flag: { name: '--compat-fail-on', value: opts.compatFailOn },
+      config: compatConfig,
+    });
+
     const effectiveScope = scope ?? (spec ? 'spec-only' : 'full');
     if (effectiveScope === 'spec-only' && !emittedSpec) {
       throw new CommandError('error: --scope spec-only requires --spec <path>', '', 1);
@@ -249,6 +304,8 @@ export async function verifyCommand(opts: {
             mountRules,
             operationNaming,
             modelHints,
+            fieldHints,
+            fieldHintTargets: scoped.fieldHintTargets,
             emitterOptions,
             publicClient: opts.publicClient,
             publicClientOmitFields: opts.publicClientOmitFields,
@@ -256,6 +313,7 @@ export async function verifyCommand(opts: {
             // full spec and the hints of the config. Under `--public-client`,
             // `generate` narrows them itself (#809).
             generateFrom: { spec: scoped.fullSpec, operationHints },
+            failPolicy,
             onRetry: (attemptNumber, retryLimit, patchableCount) => {
               console.log(`\nRetry ${attemptNumber}/${retryLimit}: patching ${patchableCount} violation(s)...`);
             },
@@ -264,15 +322,28 @@ export async function verifyCommand(opts: {
             status: 'passed' as const,
             attempts: 0,
             patchedPerIteration: [],
-            compatResult: await runCompatCheck(baseline, output, lang, scopeSpec, undefined, resolution, overlay),
+            compatResult: await runCompatCheck(
+              baseline,
+              output,
+              lang,
+              scopeSpec,
+              undefined,
+              resolution,
+              overlay,
+              failPolicy,
+            ),
           };
 
     const compatSummary = summarizeCompatCheck(compatFlow.compatResult);
     printCompatResult(compatSummary, baseline);
     const classifiedDiff = compatFlow.compatResult.diff;
+    // A change that `compat.allow` approves does not fail the step. Its line
+    // says so.
+    const approved = new Set(compatFlow.compatResult.approved);
     for (const c of classifiedDiff.changes) {
       if (c.severity !== 'additive') {
-        console.log(`  [${c.category}] ${c.severity}: ${c.symbol} — ${c.message}`);
+        const mark = approved.has(c) ? ' (approved)' : '';
+        console.log(`  [${c.category}] ${c.severity}: ${c.symbol} — ${c.message}${mark}`);
       }
     }
     const additiveCount = classifiedDiff.summary.additive;
@@ -293,13 +364,33 @@ export async function verifyCommand(opts: {
       }
     }
 
-    if (compatFlow.status === 'passed' && compatFlow.compatResult.passed) {
+    const policyLine = failPolicyLine(failPolicy, compatFlow.compatResult);
+    if (policyLine) console.log(policyLine);
+
+    const compatPassed = compatFlow.status === 'passed' && compatFlow.compatResult.passed;
+    if (compatPassed) {
       if (compatFlow.attempts > 0) {
         console.log(`Compat: converged after ${compatFlow.attempts} retry iteration(s)`);
       } else {
         console.log('Compat: passed');
       }
-    } else {
+    }
+
+    // The explanation and the report tell about each change of the last
+    // check. They come before the exit of a step that fails, as `compat-diff`
+    // writes its report before it sets its exit code.
+    if (effectiveExplain) {
+      console.log('');
+      console.log(formatHumanSummary(classifiedDiff, { explain: true }));
+    }
+
+    if (effectiveReportPath) {
+      const report = generateReport(classifiedDiff);
+      writeFileSync(effectiveReportPath, JSON.stringify(report, null, 2) + '\n');
+      console.log(`Compat report written to ${effectiveReportPath}`);
+    }
+
+    if (!compatPassed) {
       if (diagnostics) {
         writeDiagnostics(diagData);
         console.log('Diagnostics written to verify-diagnostics.json');
@@ -316,31 +407,6 @@ export async function verifyCommand(opts: {
       throw new CommandError('\nCompat violations found — fix the emitter and re-run `oagen verify`.', '', 1);
     }
 
-    // Classified compat analysis — approvals, reports, and explanations
-    // The diff is already classified from runCompatCheck/runOverlayRetryLoop
-    if (effectiveReportPath || effectiveExplain || (compatConfig?.allow?.length ?? 0) > 0) {
-      const langId = lang as LanguageId;
-      const approvals = compatConfig?.allow ?? [];
-      const remaining = unapprovedChanges(classifiedDiff.changes, approvals, langId);
-      const hasFailure = remaining.some((c) => severityMeetsThreshold(c.severity, effectiveFailOn));
-
-      if (effectiveExplain) {
-        console.log('');
-        console.log(formatHumanSummary(classifiedDiff, { explain: true }));
-      }
-
-      if (effectiveReportPath) {
-        const report = generateReport(classifiedDiff);
-        writeFileSync(effectiveReportPath, JSON.stringify(report, null, 2) + '\n');
-        console.log(`Compat report written to ${effectiveReportPath}`);
-      }
-
-      if (hasFailure && effectiveFailOn !== 'none') {
-        const unapprovedBreaking = remaining.filter((c) => severityMeetsThreshold(c.severity, effectiveFailOn));
-        console.log(`\n${unapprovedBreaking.length} unapproved change(s) at or above '${effectiveFailOn}' threshold`);
-      }
-    }
-
     stepNum++;
   }
 
@@ -352,8 +418,16 @@ export async function verifyCommand(opts: {
     // The two specs are read as the compat scope reads `--spec`. Under
     // `--public-client`, a type is stale when the SDK of the old surface held
     // it and the SDK of the new surface does not hold it.
+    // The scope can hold less than the document. The check thus gets the
+    // document too, read as `generate` reads it without `--public-client`:
+    // the full spec and the hints of the config. The message of a stale
+    // symbol then says if the symbol left the spec, or only the SDK.
     const oldScopeSpec = (await parseAsGenerate(oldSpec)).scopeSpec;
-    const stalenessResult = runStalenessCheck(baseline, oldScopeSpec, parsed.scopeSpec, lang, resolution, overlay);
+    const stalenessResult = runStalenessCheck(baseline, oldScopeSpec, parsed.scopeSpec, lang, resolution, overlay, {
+      spec: parsed.fullSpec,
+      resolution: { operationHints, mountRules, operationNaming },
+      publicClient: opts.publicClient,
+    });
 
     if (stalenessResult.violations.length > 0) {
       console.log(`Found ${stalenessResult.violations.length} stale symbol(s):`);

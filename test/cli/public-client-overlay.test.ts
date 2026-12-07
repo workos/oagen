@@ -1058,7 +1058,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.found).toEqual([
           'Retry 1/3: patching 2 violation(s)...',
           '(scoped to spec: 14/14 baseline symbols in scope)',
-          'compat: 100% (0/0 symbols preserved)',
+          'compat: 100% (14/14 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);
@@ -1140,6 +1140,13 @@ describe('generate and verify --public-client: the overlay maps the models of th
             if (!model) continue;
             if (model.fields.length >= 2 || (manifest && bodies.has(copy))) expect(entries(sdk)).toHaveProperty(copy);
           }
+          // Each model of the SDK has the entry of its own name, with any
+          // number of fields and with no operation: a union copy, a copy
+          // with one field and the copy of a second media type too. Before,
+          // such a model had no entry.
+          expect(entries(sdk), `manifest: ${manifest}`).toEqual(
+            Object.fromEntries(sdk.client.given.map((name) => [name, name])),
+          );
         }
       });
     });
@@ -1204,9 +1211,9 @@ describe('generate and verify --public-client: the overlay maps the models of th
 
     describe('with the names of an existing SDK', () => {
       // The overlay finds a baseline type for a model in two ways: the type
-      // of the body or of the response of an operation of the manifest, and
-      // the name or the fields of a model with two fields or more. A baseline
-      // type with another name needs three fields that agree.
+      // of a body or of the response of an operation of the manifest, and
+      // the name of a model or the fields of a model with two fields or more.
+      // A baseline type with another name needs three fields that agree.
       const found = (baseline: ApiSurface, name: string, manifest: boolean): boolean => {
         const iface = baseline.interfaces[name];
         const inMethod = Object.values(baseline.classes).some((cls) =>
@@ -1315,23 +1322,31 @@ describe('generate and verify --public-client: the overlay maps the models of th
         const setup = await setUp(kinds, config);
         const baseline = setup.baselines.renamed;
         // With no manifest, the overlay has no operation to read. No copy had an entry.
+        // `Session` has each field of `UserSession`, so it gets that type.
+        // Before, `AdminSession` took it: the first model that fits.
+        // `Grant` is a union, with no field. It has the type of its name: a
+        // match on the exact name needs no number of fields.
         expect(await ofFullSpec(setup, baseline, false)).toEqual({
-          AdminSession: 'UserSession',
           CodeGrant: 'CodeGrant',
+          Grant: 'Grant',
           Health: 'Health',
           PasswordGrant: 'PasswordGrant',
+          Session: 'UserSession',
           SessionRequest: 'SessionParams',
           Token: 'Token',
         });
         const sdk = await generateWith(setup, baseline, { manifest: false });
         // Each copy with fields has its entry. `AdminSession`, which the SDK
-        // does not hold, has none. Each other model has the entry of before.
+        // does not hold, has none. Each other model has the entry that the
+        // full spec gives it.
         expect(entries(sdk)).toEqual({
           CodeGrant: 'CodeGrant',
           CodeGrantPublicClient: 'CodeGrantOptions',
+          Grant: 'Grant',
           Health: 'Health',
           PasswordGrant: 'PasswordGrant',
           PasswordGrantPublicClient: 'PasswordGrantOptions',
+          Session: 'UserSession',
           SessionRequest: 'SessionParams',
           Token: 'Token',
         });
@@ -1342,10 +1357,11 @@ describe('generate and verify --public-client: the overlay maps the models of th
         const baseline = setup.baselines.full;
         expect(Object.keys(baseline.interfaces)).toEqual(expect.arrayContaining(['AdminSession', 'Owner']));
         for (const manifest of [true, false]) {
+          // `Grant` has its entry with no manifest too: a union takes the type of its name.
           expect(await ofFullSpec(setup, baseline, manifest)).toEqual({
             AdminSession: 'AdminSession',
             CodeGrant: 'CodeGrant',
-            ...(manifest ? { Grant: 'Grant' } : {}),
+            Grant: 'Grant',
             Health: 'Health',
             Owner: 'Owner',
             PasswordGrant: 'PasswordGrant',
@@ -1356,7 +1372,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
           const sdk = await generateWith(setup, baseline, { manifest });
           expect(entries(sdk)).toEqual({
             CodeGrant: 'CodeGrant',
-            ...(manifest ? { Grant: 'Grant' } : {}),
+            Grant: 'Grant',
             Health: 'Health',
             PasswordGrant: 'PasswordGrant',
             Session: 'Session',
@@ -1439,20 +1455,20 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(baseline.classes.Tokens.methods.create_exchange[0].params[0].type).toBe('Grant');
         expect(Object.keys(baseline.interfaces.CodeGrant.fields)).toContain('client_secret');
 
-        // Without the rule, the overlay of the surface gives `Grant` to three
-        // models: the model itself and its two copies. An emitter then writes
-        // the three below one name.
+        // Before, a build with no option gave `Grant` to three models of the
+        // surface: the model itself and its two copies. An emitter then wrote
+        // the three below one name. Now each build keeps the rule.
         // That spec is the spec of the compat scope: the types that the SDK holds.
         const spec = compatScopeSpec(
           toPublicClientSurface(await parseSpec(setup.spec, {}), undefined, { omitFields: SECRET }).spec,
           { publicClient: true },
         );
-        const unguarded = buildOverlayLookup(baseline, readManifestSync(setup.dir), spec, nodeHints);
-        expect(Object.fromEntries(unguarded.modelNameByIR)).toMatchObject({
-          Grant: 'Grant',
-          GrantPublicClient: 'Grant',
-          GrantPublicClientAllVariants: 'Grant',
-        });
+        const unguarded = Object.fromEntries(
+          buildOverlayLookup(baseline, readManifestSync(setup.dir), spec, nodeHints).modelNameByIR,
+        );
+        expect(unguarded).toMatchObject({ Grant: 'Grant' });
+        expect(unguarded).not.toHaveProperty('GrantPublicClient');
+        expect(unguarded).not.toHaveProperty('GrantPublicClientAllVariants');
 
         const sdk = await generateWith(setup, baseline);
         expect(entries(sdk)).toEqual({
@@ -1505,7 +1521,7 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.found).toEqual([
           'Retry 1/3: patching 2 violation(s)...',
           '(scoped to spec: 10/12 baseline symbols in scope)',
-          'compat: 91% (20/22 symbols preserved)',
+          'compat: 90% (9/10 symbols preserved)',
           '[parameter_type_narrowed] breaking: Tokens.create_token — Parameter type changed for "body" on "Tokens.create_token"',
           '[parameter_type_narrowed] breaking: Tokens.create_exchange — Parameter type changed for "body" on "Tokens.create_exchange"',
           'No patchable violations — cannot self-correct. Remaining violations require emitter code changes.',
@@ -1609,6 +1625,13 @@ describe('generate and verify --public-client: the overlay maps the models of th
           copy: 'BaseGrantPublicClient',
           fields: ['tenant', 'region', 'next'],
         },
+        {
+          // Since follow-up G01, a copy behind a field loses the omitted field too.
+          label: 'a copy of a model in a field',
+          options: { fieldModel: true } as DocOptions,
+          copy: 'HomePublicClient',
+          fields: ['address', 'city', 'country', 'grant'],
+        },
       ])('gives the SDK type to $label, and not to the model that keeps the omitted field', async (row) => {
         const setup = await setUp(doc(row.options)(openapi), { publicClientOmitFields: SECRET });
         const component = row.copy.replace('PublicClient', '');
@@ -1665,11 +1688,14 @@ describe('generate and verify --public-client: the overlay maps the models of th
 
     describe('left as it is', () => {
       it('gives a baseline type that a model and its copy fit with the same fields to the model, as the full spec does', async () => {
-        // A response reads `Home`, so `Home` and its copy keep each field,
-        // and the two have the same field names. The existing SDK has one
-        // type, `HomeOptions`, and no `Home`. The match on the fields reads
-        // the names of the fields only, and the model is before its copy.
-        const setup = await setUp(doc({ fieldModel: true })(openapi), { publicClientOmitFields: SECRET });
+        // Without `publicClientOmitFields`, `Home` and its copy keep each
+        // field, and the two have the same field names. The existing SDK has
+        // one type, `HomeOptions`, and no `Home`. The match on the fields
+        // reads the names of the fields only, and the model is before its
+        // copy. With the option, the copy has no `client_secret` since
+        // follow-up G01, and the copy gets the type (see `each copy of a
+        // deeper reference`).
+        const setup = await setUp(doc({ fieldModel: true })(openapi));
         const fieldsOf = (sdk: Sdk, irName: string) => sdk.models.find((m) => m.irName === irName)?.fields;
         expect(fieldsOf(setup.plain, 'HomePublicClient')).toEqual(fieldsOf(setup.plain, 'Home'));
         const baseline = setup.baselines.shapes;
@@ -1688,31 +1714,33 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(fieldsOfBodies(sdk)).toEqual(fieldsOfBodies(setup.plain));
       });
 
-      it('gives a baseline type to the first model of the document that fits it, as the full spec does', async () => {
+      it('gives a baseline type to the model that fits it best, and not to the first model of the document that fits it', async () => {
         // `AdminSession` is before `Session` in the document, and it has the
         // three fields of `Session` and one more. The existing SDK names the
-        // type of `Session` `UserSession`. With no manifest, the match on the
-        // fields gives `UserSession` to `AdminSession`, which the SDK does
-        // not hold. `Session` keeps its own name, as with the full spec.
+        // type of `Session` `UserSession`. Before, with no manifest, the
+        // match on the fields gave `UserSession` to `AdminSession`, which the
+        // SDK does not hold, and `Session` kept its own name. Now `Session`
+        // gets the type: it has each field of `UserSession`. The full spec
+        // gives the same entry.
         const setup = await setUp(doc({ markedOperation: true, lookAlike: true })(openapi), {
           publicClientOmitFields: SECRET,
         });
         const baseline = setup.baselines.renamed;
         const fullSpec = await parseSpec(setup.spec, {});
         const before = buildOverlayLookup(baseline, undefined, fullSpec, nodeHints).modelNameByIR;
-        expect(before.get('AdminSession')).toBe('UserSession');
-        expect(before.has('Session')).toBe(false);
+        expect(before.get('Session')).toBe('UserSession');
+        expect(before.has('AdminSession')).toBe(false);
 
         const sdk = await generateWith(setup, baseline, { manifest: false });
-        expect(entries(sdk)).not.toHaveProperty('Session');
+        expect(entries(sdk)).toMatchObject({ Session: 'UserSession' });
         expect(entries(sdk)).not.toHaveProperty('AdminSession');
-        expect(files(sdk)).toContain('models/Session.ts');
-        expect(files(sdk)).not.toContain('models/UserSession.ts');
+        expect(files(sdk)).toContain('models/UserSession.ts');
+        expect(files(sdk)).not.toContain('models/Session.ts');
         // With the manifest, the method that returns `Session` gives the type.
         expect(entries(await generateWith(setup, baseline))).toMatchObject({ Session: 'UserSession' });
       });
 
-      it('finds no SDK type for a copy that has no field and is the body of no operation of the manifest', async () => {
+      it('finds no SDK type with another name for a copy that has no field and is the body of no operation of the manifest', async () => {
         // With no manifest, the overlay has no operation match. A union has
         // no field, so the match on the fields does not read it. A full run
         // has the same limit for each union model.
@@ -1723,6 +1751,15 @@ describe('generate and verify --public-client: the overlay maps the models of th
           expect.arrayContaining(['models/GrantPublicClient.ts', 'models/CodeGrantOptions.ts']),
         );
         expect(files(sdk)).not.toContain('models/GrantOptions.ts');
+        // A type with the name of the copy is the type of the copy: a match
+        // on the exact name needs no number of fields. Before, the copy had
+        // no entry with the surface of its own SDK and no manifest.
+        const own = await generateWith(setup, setup.baselines.own, { manifest: false });
+        expect(entries(own)).toMatchObject({
+          Grant: 'Grant',
+          GrantPublicClient: 'GrantPublicClient',
+          GrantPublicClientAllVariants: 'GrantPublicClientAllVariants',
+        });
       });
 
       it('does not put a baseline type in the compat scope under a name that is not the name of its model', async () => {
@@ -1743,20 +1780,34 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.found).toEqual([
           'Retry 1/3: patching 2 violation(s)...',
           '(scoped to spec: 8/14 baseline symbols in scope)',
-          'compat: 100% (38/38 symbols preserved)',
+          'compat: 100% (8/8 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);
       });
 
-      it('finds no SDK type for the copy of a media type that requestBody is not read from', async () => {
-        // The operation match reads `Operation.requestBody`: the JSON body.
-        // The form body sends `FormGrantPublicClient`, which has no field.
+      it('finds no SDK type with another name for the copy of a second media type when the SDK method has one parameter', async () => {
+        // The emitter of this file writes one parameter: the body of
+        // `Operation.requestBody`, the JSON body. Thus the SDK method has no
+        // type for the form body. That body sends `FormGrantPublicClient`,
+        // which has no field. The operation match reads the body of each
+        // media type now, and one type goes to one body: `GrantOptions`
+        // stays with the JSON body. `overlay-small-models-and-each-body.test.ts`
+        // has an SDK with one parameter for each body.
         const setup = await setUp(doc({ body: 'two media types, two components' })(openapi), {});
         expect(setup.copies).toEqual(expect.arrayContaining(['GrantPublicClient', 'FormGrantPublicClient']));
         const sdk = await generateWith(setup, setup.baselines.renamed);
         expect(entries(sdk)).toMatchObject({ GrantPublicClient: 'GrantOptions' });
         expect(entries(sdk)).not.toHaveProperty('FormGrantPublicClient');
+        // With the surface of its own SDK, the copy has the type of its
+        // name, with and without the manifest. Before, it had no entry.
+        for (const manifest of [true, false]) {
+          const own = await generateWith(setup, setup.baselines.own, { manifest });
+          expect(entries(own)).toMatchObject({
+            FormGrantPublicClient: 'FormGrantPublicClient',
+            GrantPublicClient: 'GrantPublicClient',
+          });
+        }
       });
 
       it('finds no SDK type with another name for a copy that has one field', async () => {
@@ -1764,12 +1815,20 @@ describe('generate and verify --public-client: the overlay maps the models of th
           publicClientOmitFields: SECRET,
         });
         expect(setup.plain.models.find((m) => m.irName === 'BaseGrantPublicClient')?.fields).toEqual(['tenant']);
+        // The match on the fields needs three fields in common, and the copy
+        // is the body of no operation.
         const sdk = await generateWith(setup, setup.baselines.renamed);
         expect(entries(sdk)).not.toHaveProperty('BaseGrantPublicClient');
         expect(entries(sdk)).toMatchObject({
           GrantPublicClient: 'GrantOptions',
           CodeGrantPublicClient: 'CodeGrantOptions',
         });
+        // With the surface of its own SDK, the copy has the type of its
+        // name, with and without the manifest. Before, it had no entry.
+        for (const manifest of [true, false]) {
+          const own = await generateWith(setup, setup.baselines.own, { manifest });
+          expect(entries(own)).toMatchObject({ BaseGrantPublicClient: 'BaseGrantPublicClient' });
+        }
       });
     });
 
