@@ -781,6 +781,8 @@ The emitter gets the models and the enums of step 2, and no other. The emitter c
 
 The two checks hold the models and the enums of step 2, and no other. A baseline can hold more: the surface of the full SDK holds each type of a confidential operation. Such a type is out of scope, so `oagen verify --public-client` does not report it as removed. With `--old-spec`, a type is stale only when the public-client SDK of the old spec held it. See [`oagen verify`](../cli.md#oagen-verify).
 
+A stale symbol can still be in the spec: an operation that lost `x-public-client: true`, or a type that only such an operation reads. The message of the staleness check then says `is in the OpenAPI spec, but it is not on the public-client surface`. For a symbol that left the spec, the message is `is no longer defined in the OpenAPI spec`, as for a full SDK.
+
 `oagen resolve --public-client` prints the narrowed operation table, so the surface can be reviewed before an SDK is generated.
 
 ## What it does not do

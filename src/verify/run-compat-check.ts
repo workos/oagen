@@ -17,6 +17,7 @@ import type { ApiSurface, LanguageHints, OverlayLookup } from '../compat/types.j
 import { buildOverlayLookup, type ManifestEntry } from '../compat/overlay.js';
 import { readManifestSync } from '../engine/manifest-reader.js';
 import { reachableSpecOf } from '../engine/generate-files.js';
+import { countPreservedSymbols, symbolCount } from './preserved-symbols.js';
 import type { CompatCheckResult } from './types.js';
 
 /**
@@ -198,6 +199,10 @@ export function compatScopeSpec(emittedSpec: ApiSpec, mode: { publicClient?: boo
  * the result is `passed` when no change is at the fail level without an
  * approval. Without `failPolicy`, each breaking change fails the check, as
  * before.
+ *
+ * `symbols` of the result counts the symbols of the compared baseline, and
+ * how many of them the SDK preserves (`countPreservedSymbols`). With a
+ * `spec`, `symbols.compared` is `scopedSymbolCount`.
  */
 export async function runCompatCheck(
   baseline: ApiSurface,
@@ -222,11 +227,7 @@ export async function runCompatCheck(
     const enumVals = specDerivedEnumValues(spec);
     scopedBaseline = filterSurface(baseline, allowed, { fieldPaths, methodPaths, enumValues: enumVals });
     scopedToSpec = true;
-    scopedSymbolCount =
-      Object.keys(scopedBaseline.interfaces).length +
-      Object.keys(scopedBaseline.classes).length +
-      Object.keys(scopedBaseline.typeAliases).length +
-      Object.keys(scopedBaseline.enums).length;
+    scopedSymbolCount = symbolCount(scopedBaseline);
   }
 
   const baseSnap = apiSurfaceToSnapshot(scopedBaseline);
@@ -246,6 +247,9 @@ export async function runCompatCheck(
     scopedToSpec ? { unscopedBaseline: apiSurfaceToSnapshot(baseline) } : undefined,
   );
   const verdict = applyCompatFailPolicy(diff.changes, failPolicy, lang);
+  // The symbols of the compared baseline, and how many of them the SDK
+  // preserves. The count reads the baseline that the diff reads.
+  const symbols = countPreservedSymbols(scopedBaseline, { baseline: baseSnap, candidate: candSnap }, diff.changes);
 
-  return { passed: verdict.failing.length === 0, ...verdict, diff, scopedToSpec, scopedSymbolCount };
+  return { passed: verdict.failing.length === 0, ...verdict, diff, scopedToSpec, scopedSymbolCount, symbols };
 }
