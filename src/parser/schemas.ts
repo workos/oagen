@@ -2928,7 +2928,11 @@ function leadsBackTo(schema: SchemaObject, host: SchemaObject, seen: Set<SchemaO
  * [{ $ref: Owner }] }` over a nullable `Owner` is `Owner`. So is `{ allOf:
  * [{ $ref: Owner }, { not: { type: 'null' } }] }`, a common way to write a
  * use of a nullable component that is never `null`. The member the `allOf`
- * is read as is not asked: its type says what it admits.
+ * is read as is not asked: its type says what it admits. So a reader that
+ * goes from that member to the component its `$ref` names asks the
+ * keywords beside the `$ref` itself (`referenceSiblingsRejectNull`), as
+ * the type builder does: `isNullableModelComponentEntry`,
+ * `declarationPin`, `referencedPinnedValues`.
  *
  * #716: no `not` was read, so the second was `nullable<Owner>`.
  * workos/oagen#785: no `type` was asked, so the first was
@@ -5909,6 +5913,22 @@ function ownPinnedValues(schema: SchemaObject): readonly unknown[] | undefined {
  * already read (a cycle of references, which runs through a `$ref`: the
  * copy `allOfReadAsMember` makes of a lone inline member is never reached
  * twice).
+ *
+ * The reader asks a `$ref` for the keywords beside it in each place that a
+ * declaration writes one. The places are the declaration itself, and the
+ * member that its `allOf` is read as. So `{ allOf: [{ $ref: CatKind, type:
+ * 'string' }] }` over a nullable `CatKind` pins no `null`, as `{ $ref:
+ * CatKind, type: 'string' }` and `{ type: 'string', allOf: [{ $ref:
+ * CatKind }] }` pin none. The type builder reads that member the same way
+ * (`buildTypeRef`). workos/oagen#785 review (Greptile): the reader went
+ * from the member to its component, and read no keyword beside the `$ref`.
+ * `allOfVetoesNull` does not ask the member that the `allOf` is read as,
+ * so the `allOf` kept the `null`. Then a variant that declares its
+ * property so did not narrow an own `{ type: 'string' }`
+ * (`narrowsDeclaration`), and the field was the broad string.
+ *
+ * The reader does not ask the branch of a nullable union wrapper: the
+ * wrapper admits `null` by its own word, whatever its branch rejects.
  */
 function referencedPinnedValues(schema: SchemaObject, seen: ReadonlySet<SchemaObject>): readonly unknown[] | undefined {
   const kind = classifyInlineSchema(schema);
@@ -5923,7 +5943,11 @@ function referencedPinnedValues(schema: SchemaObject, seen: ReadonlySet<SchemaOb
   const next = reached?.$ref ? componentSchemaOf(reached.$ref) : reached;
   if (next === undefined || seen.has(next)) return undefined;
   const values = pinnedValues(next, new Set([...seen, next]));
-  const vetoed = kind === 'allOf' ? allOfVetoesNull(schema) : kind === 'ref' && referenceSiblingsRejectNull(schema);
+  // Ask the `$ref` for the keywords beside it: the declaration itself, or the member that its `allOf` is read as.
+  const reference = kind === 'union' ? undefined : reached;
+  const vetoed =
+    (kind === 'allOf' && allOfVetoesNull(schema)) ||
+    (reference !== undefined && referenceSiblingsRejectNull(reference));
   return vetoed ? values?.filter((value) => value !== null) : values;
 }
 
