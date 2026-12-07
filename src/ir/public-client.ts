@@ -11,7 +11,13 @@ import type {
   TypeRef,
   UnionType,
 } from './types.js';
-import { collectModelTypeRefs, collectOperationTypeRefs, walkTypeRef } from './types.js';
+import {
+  collectModelTypeRefs,
+  collectOperationTypeRefs,
+  collectWebhookTypeRefs,
+  mapTypeRef,
+  walkTypeRef,
+} from './types.js';
 import { declaredBodyField, type DeclaredField } from './body-field.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
@@ -217,6 +223,11 @@ export interface PublicClientSurface {
  * The run stops when a copy needs a name that a type of the document has:
  * a model or an enum (`documentTypeNames`). The message gives the model
  * that needs the copy, the name, and the kind of the type that has it.
+ * It also gives the first place of the document that refers to that type:
+ * the parser derives the name of an inline schema, and such a name is not
+ * a key of the document. The run also stops when a reference of the
+ * document uses the name and no model and no enum has it. The message
+ * then gives the place of that reference.
  *
  * The result is stable: narrowing a narrowed surface again, with the same
  * options, changes nothing.
@@ -468,12 +479,141 @@ type DocumentTypeKind = 'a model' | 'an enum';
  * No other name of the document is in that namespace. A model can have the
  * name of a service or of a parameter group: the parser does not keep
  * those names apart. Thus a copy can have such a name too.
+ *
+ * A reference uses a name of that namespace too. So the map also has the
+ * name of each reference of the document, with the first place that
+ * refers to it (`eachTypeReference`). That place serves two messages:
+ *
+ * - A type has the name. The parser derives the name of an inline schema:
+ *   the inline enum of the property `public_client` of `App` is
+ *   `AppPublicClient`. Such a name is not a key of the document. The
+ *   message gives the place, and the reader finds the schema there.
+ * - No type has the name: `kind` is absent. A discriminator mapping can
+ *   name a schema that the document does not have, for example. A copy of
+ *   that name is then the model that the reference reads, and a second
+ *   run makes a copy of that copy. So a copy must not take such a name
+ *   either.
+ *
+ * The references are read in full, as the two lists are: those of each
+ * model, of each operation and of each webhook, kept or not. A name that
+ * the document uses is not free, wherever the document uses it. So the
+ * run stops for the same documents when the document gets the type that
+ * the reference names: a type that only a dropped operation reads stops
+ * the run too.
  */
-function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
-  const names = new Map<string, DocumentTypeKind>();
-  for (const e of spec.enums) names.set(e.name, 'an enum');
-  for (const model of spec.models) names.set(model.name, 'a model');
+function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeName> {
+  const names = new Map<string, DocumentTypeName>();
+  for (const e of spec.enums) names.set(e.name, { kind: 'an enum' });
+  for (const model of spec.models) names.set(model.name, { kind: 'a model' });
+  eachTypeReference(spec, (name, place) => {
+    const known = names.get(name);
+    if (known === undefined) names.set(name, { place });
+    else known.place ??= place;
+  });
   return names;
+}
+
+/**
+ * What the document says about one name of its types (`documentTypeNames`).
+ *
+ * - `kind` is the kind of the type that has the name. It is absent when no
+ *   model and no enum of the document has the name: only a reference uses
+ *   it.
+ * - `place` is the first place of the document that refers to the name, as
+ *   an error message names it: `the field public_client of App`, for
+ *   example. It is absent when no place refers to the type of that name.
+ */
+type DocumentTypeName = { kind: DocumentTypeKind; place?: string } | { kind?: undefined; place: string };
+
+/**
+ * The name of each type that `ref` refers to, at any depth of `nullable`,
+ * array, map and union wrapper: each model, each enum, and each model that
+ * the discriminator mapping of an inline union names.
+ */
+function typeNamesIn(ref: TypeRef): string[] {
+  return mapTypeRef<string[]>(ref, {
+    primitive: () => [],
+    literal: () => [],
+    model: (r) => [r.name],
+    enum: (r) => [r.name],
+    array: (_, items) => items,
+    nullable: (_, inner) => inner,
+    map: (_, value, key) => [...(key ?? []), ...value],
+    union: (r, variants) => [...variants.flat(), ...Object.values(r.discriminator?.mapping ?? {})],
+  });
+}
+
+/**
+ * Each reference of `spec` to a type, with the place that it is in, as an
+ * error message names it. The references of the models come first, then
+ * those of the operations, then those of the webhooks, each in the order
+ * of the document:
+ *
+ * - Of a model: the type of each field and its `inheritedFrom`, each
+ *   variant, each base, each entry of the discriminator mapping, and the
+ *   default of each type parameter. A model that refers to itself is not
+ *   such a place: that reference does not say where the name comes from.
+ * - Of an operation: each parameter, each member of a parameter group (a
+ *   member of a body group has a type of its own), each media type of the
+ *   request body, each callback, and each other reference
+ *   (`collectOperationTypeRefs`). Each such other reference is one of a
+ *   response: a body, an error, a header, the iterator. A reference of an
+ *   operation is given one time, with the first of those places.
+ * - Of a webhook: each reference (`collectWebhookTypeRefs`).
+ *
+ * A reference names a model or an enum at any depth of its type, and the
+ * discriminator mapping of an inline union names models too
+ * (`typeNamesIn`).
+ */
+function eachTypeReference(spec: ApiSpec, see: (name: string, place: string) => void): void {
+  const read = (refs: readonly (TypeRef | undefined)[], place: string, self?: string): void => {
+    for (const ref of refs) {
+      if (ref === undefined) continue;
+      for (const name of typeNamesIn(ref)) if (name !== self) see(name, place);
+    }
+  };
+  for (const model of spec.models) {
+    const self = model.name;
+    for (const f of model.fields) read([f.type, f.inheritedFrom], `the field ${f.name} of ${self}`, self);
+    read(model.variants ?? [], `a variant of ${self}`, self);
+    read(model.bases ?? [], `a base of ${self}`, self);
+    for (const name of Object.values(model.discriminator?.mapping ?? {})) {
+      if (name !== self) see(name, `the discriminator mapping of ${self}`);
+    }
+    read(
+      (model.typeParams ?? []).map((p) => p.default),
+      `a type parameter of ${self}`,
+      self,
+    );
+  }
+  for (const service of spec.services) {
+    for (const op of service.operations) {
+      const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
+      // The parts of the operation share TypeRef objects with the full list
+      // of its references, so each part reads only what no part before it read.
+      const done = new Set<TypeRef>();
+      const part = (refs: readonly TypeRef[], place: string): void => {
+        read(
+          refs.filter((ref) => !done.has(ref)),
+          place,
+        );
+        for (const ref of refs) done.add(ref);
+      };
+      for (const p of listedParameters(op)) part([p.type], `the parameter ${p.name} of ${key}`);
+      for (const group of op.parameterGroups ?? []) {
+        const members = group.variants.flatMap((variant) => variant.parameters);
+        part(
+          members.map((p) => p.type),
+          `the parameter group ${group.name} of ${key}`,
+        );
+      }
+      part(bodyTypeRefsOf(op), `the request body of ${key}`);
+      part((op.callbacks ?? []).flatMap(collectWebhookTypeRefs), `a callback of ${key}`);
+      // Each reference that is left is one of a response.
+      part(collectOperationTypeRefs(op), `a response of ${key}`);
+    }
+  }
+  for (const webhook of spec.webhooks ?? []) read(collectWebhookTypeRefs(webhook), `the webhook ${webhook.name}`);
 }
 
 /**
@@ -510,6 +650,12 @@ function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
  * earlier run made has the first name of its model, so the stripped copy
  * of that model gets the second name, and the run does not stop.
  *
+ * The same check stops the run when a reference of the document uses the
+ * name and no type has it. Thus each copy name is free in the document:
+ * only the references that the run writes read a copy. A second run with
+ * the same options then finds no copy that another reader reads, and
+ * changes nothing.
+ *
  * Two models of the result never have the same name. The two suffixes end
  * differently, so only the two copies of one component can get one name,
  * and the stripped copy of a component that has a narrowed copy takes the
@@ -518,7 +664,7 @@ function documentTypeNames(spec: ApiSpec): Map<string, DocumentTypeKind> {
  */
 class CopyNames {
   /** `documentTypes` holds the type names of the input (`documentTypeNames`), before the run adds a copy. */
-  constructor(private readonly documentTypes: ReadonlyMap<string, DocumentTypeKind>) {}
+  constructor(private readonly documentTypes: ReadonlyMap<string, DocumentTypeName>) {}
 
   /**
    * The name of the copy of model `name` that the narrowed bodies read.
@@ -552,14 +698,24 @@ class CopyNames {
   }
 
   /**
-   * Stop the run when a type of the document is named `copy`: a model or an
-   * enum. `why` says which model needs the copy, and for what. The message
-   * names the kind of the type that has the name.
+   * Stop the run when the document uses the name `copy`. `why` says which
+   * model needs the copy, and for what.
+   *
+   * - A type of the document is named `copy`: a model or an enum. The
+   *   message names the kind of that type. It also names the first place
+   *   that refers to the type, when the document has one: the name can be
+   *   one that the parser derived from that place.
+   * - No type is named `copy`, and a reference uses the name. The message
+   *   names the place of the first such reference.
    */
   private refuseDocumentName(copy: string, why: string): void {
-    const holder = this.documentTypes.get(copy);
-    if (holder === undefined) return;
-    throw new Error(`public-client: ${why} and would be copied as ${copy}, but ${holder} of that name already exists`);
+    const taken = this.documentTypes.get(copy);
+    if (taken === undefined) return;
+    const holder =
+      taken.kind === undefined
+        ? `${taken.place} refers to that name, and no model and no enum of the document has it`
+        : `${taken.kind} of that name already exists${taken.place === undefined ? '' : `: ${taken.place} refers to it`}`;
+    throw new Error(`public-client: ${why} and would be copied as ${copy}, but ${holder}`);
   }
 }
 
