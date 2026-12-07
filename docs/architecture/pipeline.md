@@ -112,6 +112,8 @@ Every generator method receives:
 - Respects `skipIfExists` flag — won't overwrite files marked as hand-editable
 - Creates directories as needed
 
+The write step is all or nothing. `generate` gives one journal (`WriteJournal`, `src/engine/write-journal.ts`) to each function of the step: the writer, the prune, the manifest write and the target pass. Each function changes the disk through `diskOf(journal)`, which keeps what a path holds before the first change of that path. If the step stops, `generate` puts each path back and throws the error of the step. The overlay retry of `verify` keeps the files that it deletes in a journal of the same class.
+
 ## Emitter Registry (`src/engine/registry.ts`)
 
 Simple map from language name → `Emitter` instance. Emitters are registered at startup via `oagen.config.ts`:
