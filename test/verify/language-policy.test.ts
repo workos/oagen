@@ -228,6 +228,26 @@ describe('#G13 the language policy in a compat check and in the retry loop', () 
       );
     });
 
+    it('reads only the policy of the run when the run has an override', async () => {
+      // A baseline can name another language than the run: `verify` does not
+      // compare the two. Without an override, a snapshot has the name
+      // sensitivity of the language that its surface names, as before: the
+      // PHP default says that the name is public API.
+      const checkWith = async (overrides?: Partial<CompatPolicyHints>) => {
+        extract.mockResolvedValue(surfaceOf('node'));
+        const spec = openapi ? await parse(openapi) : undefined;
+        const baseline = surfaceOf('php', { parameter: ['max', 'string'] });
+        return lines(await runCompatCheck(baseline, tmp, 'node', spec, overrides));
+      };
+      expect(await checkWith()).toEqual(renamed('breaking'));
+      expect(await checkWith({})).toEqual(renamed('breaking'));
+      // With an override, each snapshot gets the policy of the run: the Node
+      // default, with the hints of the entry.
+      expect(await checkWith({ arityIsPublicApi: true })).toEqual(renamed('soft-risk'));
+      expect(await checkWith({ methodParameterNamesArePublicApi: false })).toEqual(renamed('soft-risk'));
+      expect(await checkWith({ methodParameterNamesArePublicApi: true })).toEqual(renamed('breaking'));
+    });
+
     it('applies each hint of one entry', async () => {
       const both: [Shape, Shape] = [{ parameter: ['max', 'string'] }, { parameter: ['limit', 'string | number'] }];
       // The default of Node: the two changes are soft-risk.
