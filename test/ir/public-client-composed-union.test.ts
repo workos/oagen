@@ -1373,6 +1373,70 @@ describe.each(VERSIONS)('#g33: the body groups and the query parameters of the b
     expect(groupsOf(opAt(spec))).toEqual(['pet.dog: breed: string', 'pet.both: name: string', 'pet.base: id: string']);
   });
 
+  it('a query parameter that the model owns itself goes back to the URL when the run drops the body', async () => {
+    // `W` declares `indoor` itself, and `Cat` declares a property of that name too. No variant carries the mark.
+    const indoor = { parameters: [{ name: 'indoor', in: 'query', schema: STRING }] };
+    const schemas = { W: { ...object({ indoor: { type: 'boolean' } }), ...oneOf('Cat', 'Bird') } };
+    const content = { [JSON_TYPE]: schemaRef('W'), [FORM_TYPE]: schemaRef('Other') };
+    const input = await parse(petsDoc({ openapi, content, operation: indoor, schemas }));
+    expect(modelLine(find(input, 'W'))).toBe('W {indoor} mapping {cat: Cat, bird: Bird}');
+    expect(params(opAt(input))).toBe('query [] owned by the body [indoor]');
+    const { spec } = narrow(input);
+    // The form body `Other (Puppy)` has no field `indoor`, so the value goes in the URL again.
+    expect(bodies(spec)).toEqual([`POST /pets: ${FORM_TYPE}: Other`]);
+    expect(params(opAt(spec))).toBe('query [indoor] owned by the body []');
+  });
+
+  it('a query parameter that the model owns itself stays with the narrowed body', async () => {
+    // `Cat` leaves, and `W` keeps the property that it declares itself.
+    const indoor = { parameters: [{ name: 'indoor', in: 'query', schema: STRING }] };
+    const schemas = { W: { ...object({ indoor: { type: 'boolean' } }), ...oneOf('Dog', 'Cat') } };
+    for (const beside of [{}, { [FORM_TYPE]: schemaRef('Other') }]) {
+      const content = { [JSON_TYPE]: schemaRef('W'), ...beside };
+      const input = await parse(petsDoc({ openapi, content, operation: indoor, schemas }));
+      expect(params(opAt(input))).toBe('query [] owned by the body [indoor]');
+      const { spec } = narrow(input);
+      expect(modelLine(find(spec, 'W'))).toBe('W {indoor} mapping {dog: Dog}');
+      expect(params(opAt(spec))).toBe('query [] owned by the body [indoor]');
+    }
+  });
+
+  it('a model without a mapping: a query parameter that the model owns itself is never lost', async () => {
+    // `W` declares `password` and `extra` itself. `Password` declares a property `password` too.
+    const operation = {
+      parameters: [
+        { name: 'password', in: 'query', schema: STRING },
+        { name: 'extra', in: 'query', schema: STRING },
+      ],
+    };
+    const docOf = (u: Doc) =>
+      petsDoc({
+        openapi,
+        content: { [JSON_TYPE]: schemaRef('W'), [FORM_TYPE]: schemaRef('Other') },
+        operation,
+        schemas: {
+          NoMark: object({ token: STRING }),
+          U: u,
+          W: { allOf: [schemaRef('U'), object({ password: STRING, extra: STRING })] },
+        },
+      });
+    // No variant carries the mark: the run drops the JSON body, and the two values go in the URL again.
+    const dropped = await parse(docOf(oneOf('Password', 'NoMark')));
+    expect(find(dropped, 'W').bases).toEqual([{ kind: 'model', name: 'U' }]);
+    expect(params(opAt(dropped))).toBe('query [] owned by the body [password, extra]');
+    expect(params(opAt(narrow(dropped).spec))).toBe('query [password, extra] owned by the body []');
+    // `Password` leaves. The IR does not tell the two declarations of `password` apart, so `W` loses the
+    // field, and the value goes in the URL again. `extra` stays with the body.
+    const narrowed = await parse(docOf(oneOf('Password', 'Code')));
+    const { spec } = narrow(narrowed);
+    expect(
+      find(spec, 'W')
+        .fields.map((f) => f.name)
+        .sort(),
+    ).toEqual(['client_id', 'code', 'extra']);
+    expect(params(opAt(spec))).toBe('query [password] owned by the body [extra]');
+  });
+
   it('a query parameter that the dropped body owned goes back to the URL', async () => {
     const schemas = { W: { allOf: [schemaRef('Base'), oneOf('Cat', 'Bird')] } };
     const content = { [JSON_TYPE]: schemaRef('W'), [FORM_TYPE]: schemaRef('Other') };

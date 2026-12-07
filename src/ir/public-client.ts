@@ -1471,8 +1471,8 @@ function narrowBodyReaders(
  * Whether a request body has a field named `name`: a field of its model,
  * or a field of a variant of the union that it is. A union component is
  * read by its variants: its own `fields` can hold a field of a variant
- * that left. A model that composes a union has the fields that it adds to
- * the union too (`BodyModel.own`). A body that is not a model or a union has no field, and an
+ * that left. A model that composes a union has its own fields too
+ * (`BodyModel.own`). A body that is not a model or a union has no field, and an
  * operation without `requestBody` has none. A model on the path is not read
  * again, so a union that names itself ends.
  */
@@ -1494,8 +1494,8 @@ function bodyHasField(
 
 /**
  * How a walk over a body reads one model: by its fields, or by the variants
- * of the union component that it is. `own` holds the fields that each value
- * of such a union has beside the fields of its variant.
+ * of the union component that it is. `own` holds the fields that the models
+ * of such a body have themselves, beside the fields of the variants.
  */
 type BodyModel =
   | { model: Model; variants?: undefined }
@@ -1510,10 +1510,15 @@ type BodyModel =
  *
  * A model that composes a union can add fields to it: `id` of
  * `allOf: [{ $ref: Base }, { oneOf: [...] }]`, for example. `own` holds
- * those fields: the fields of the models that lead to the union, and of an
- * object model that has its variants in its mapping only, that no variant
- * declares. The own `fields` of a union component are not in `own`: they
- * can hold a field of a variant that left.
+ * each field of the models that lead to the union, and of an object model
+ * that has its variants in its mapping only. Each value of the body has a
+ * place for a field that the model adds. A model without a mapping has the
+ * properties of the variants as fields too, and the IR does not tell the
+ * two apart (`narrowAlias`). So `own` can hold a field of one variant, and
+ * it never lacks a field that the component declares itself: a field with
+ * the name of a field of a variant, for example. The own `fields` of a
+ * union component are not in `own`: they hold fields of the variants only,
+ * and can hold a field of a variant that left.
  *
  * `path` holds the models that the walk is in. The result is `undefined`
  * for a model on the path, for a model that leads to a component on the
@@ -1529,13 +1534,11 @@ function bodyModelOf(name: string, models: ModelLookup, path: ReadonlySet<string
   if (path.has(component.union.name)) return undefined;
   const names = [...component.aliases.map((alias) => alias.name), component.union.name];
   const holders = component.union.variants ? component.aliases : [...component.aliases, component.union];
-  const declared = (field: Field): boolean =>
-    component.variants.some((variant) => declaresField(variant, field.name, (other) => models.get(other), new Set()));
   return {
     model: component.union,
     variants: component.variants,
     path: new Set([...path, ...names]),
-    own: holders.flatMap((holder) => holder.fields).filter((field) => !declared(field)),
+    own: holders.flatMap((holder) => holder.fields),
   };
 }
 
@@ -1816,8 +1819,8 @@ function omitGroupMembers(op: Operation, omit: Set<string>, changes: GroupChange
  * have: the fields of a model, and for a union the fields that each of its
  * variants has. A union component is read by its variants: its own `fields`
  * hold the fields of some variants only. A model that composes a union has
- * the fields that it adds to the union too (`BodyModel.own`). A model on
- * the path is not read again.
+ * its own fields too (`BodyModel.own`): each value has a place for a field
+ * that the model adds to the union. A model on the path is not read again.
  *
  * The parser reads such names from the schema of the body, to find the
  * query parameters that the body owns (`Operation.bodyOwnedQueryParams`).
