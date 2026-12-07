@@ -544,28 +544,21 @@ describe('#711 a type list’s variants carry none of the limits an `allOf` memb
     it('to a component of limits alone: every spelling of the members agrees, the union carrying them', async () => {
       const limits = { Limits: { minItems: 2 }, StrLimits: { minLength: 2 } };
       for (const [label, expected, spellings] of [
-        // workos/oagen#769 parted these five spellings, which stood in one group, each read as the first
-        // was: `(unknown | string)`, the array copy typed by the reference to `Limits`. Where `items` is
-        // written as a member beside the `$ref`, the member says what an instance is and the `$ref` is the
-        // limit written in its place, so those three read as the limit written inline does (the first of
-        // their group): `(array<string> | string)`. Where `items` is written beside the `allOf` the `$ref`
-        // is the reference still, as before. The limit is the union's alone in all five, as it was.
+        // One group again, led by the limit written inline. workos/oagen#769 parted these spellings: where
+        // `items` is written as a member beside the `$ref` the `$ref` is the limit in its place, and where it
+        // is written beside the `allOf` the `$ref` stayed the reference, `(unknown | string)`.
+        // workos/oagen#790 asks the keywords beside the `allOf` too, so each reads as the limit written
+        // inline does: `(array<string> | string)`. The limit is the union's alone in all six, as it was.
         [
-          'beside `items` written beside the `allOf`',
-          { minItems: 2 },
-          [
-            { type: LIST, items: string, allOf: [ref('Limits')] },
-            { type: LIST, items: string, allOf: [{ allOf: [ref('Limits')] }] },
-          ],
-        ],
-        [
-          'beside `items` written as a member',
+          'beside `items`',
           { minItems: 2 },
           [
             { type: LIST, allOf: [{ items: string }, { minItems: 2 }] },
+            { type: LIST, items: string, allOf: [ref('Limits')] },
             { type: LIST, allOf: [{ items: string }, ref('Limits')] },
             { type: LIST, allOf: [ref('Limits'), { items: string }] },
             { type: LIST, allOf: [{ allOf: [{ items: string }, ref('Limits')] }] },
+            { type: LIST, items: string, allOf: [{ allOf: [ref('Limits')] }] },
           ],
         ],
         [
@@ -588,11 +581,11 @@ describe('#711 a type list’s variants carry none of the limits an `allOf` memb
           expectNoDiff(written, read, `${label}: ${JSON.stringify(schema)}`);
         }
       }
-      // What each group reads as: the reference beside `items` on the schema, as before, and the array where
-      // `items` is a member (#769).
+      // What the group reads as: the array, where `items` is a member (#769) and where it stands beside the
+      // `allOf` (#790: it was `(unknown | string) {"minItems":2}`, the reference to `Limits`).
       const typeOf = async (schema: unknown) => show(tags(await parseJson(document('3.1.0', schema, limits))).type);
       expect(await typeOf({ type: LIST, items: string, allOf: [ref('Limits')] })).toBe(
-        '(unknown | string) {"minItems":2}',
+        '(array<string> | string) {"minItems":2}',
       );
       expect(await typeOf({ type: LIST, allOf: [{ items: string }, ref('Limits')] })).toBe(
         '(array<string> | string) {"minItems":2}',

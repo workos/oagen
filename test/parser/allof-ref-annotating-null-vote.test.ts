@@ -303,9 +303,11 @@ describe('#715 an `allOf` member that is a `$ref` to a component that only annot
       `);
       // A `type` beside the `$ref`. In an OAS 3.0 document nothing beside a `$ref` is read, so it gives the
       // member no vote, as before. In an OAS 3.1 document the keywords beside a `$ref` apply with it (JSON
-      // Schema 2020-12 §8.2.3.1), so the `type` votes as it does beside `allOf: [{ $ref }]`: `object` names
-      // no `null`, and the merge admits none. This row stood in the table above for both versions
-      // (workos/oagen#785 review: the `allOf` spelling and this one must give one vote).
+      // Schema 2020-12 §8.2.3.1): the `$ref` to `Described` still has no vote, and the `type` beside it votes
+      // as it does beside `allOf: [{ $ref }]` and written inline. `object` names no `null`, so the merge
+      // admits none. This row stood in the table above for both versions (workos/oagen#785 review: the
+      // `allOf` spelling and this one must give one vote; workos/oagen#790: the document is read with such a
+      // member written as that `allOf`).
       const besideRef = await table(openapi, [
         ['a `type` beside the `$ref`', { allOf: [Owner, Tag, { ...Described, type: 'object' }] }],
       ]);
@@ -314,6 +316,18 @@ describe('#715 an `allOf` member that is a `$ref` to a component that only annot
           ? 'a `type` beside the `$ref`: nullable<PetOwner> { name, label }'
           : 'a `type` beside the `$ref`: PetOwner { name, label }',
       );
+      expect(
+        await table(openapi, [
+          [
+            'the `type` beside an `allOf` of the `$ref`',
+            { allOf: [Owner, Tag, { type: 'object', allOf: [Described] }] },
+          ],
+          ['the same keywords inline', { allOf: [Owner, Tag, { type: 'object', description: 'Any owner.' }] }],
+        ]),
+      ).toMatchInlineSnapshot(`
+        "the \`type\` beside an \`allOf\` of the \`$ref\`: PetOwner { name, label }
+        the same keywords inline: PetOwner { name, label }"
+      `);
       expect(warnings()).toEqual([]);
     });
 

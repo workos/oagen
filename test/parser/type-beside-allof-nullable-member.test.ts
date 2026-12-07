@@ -1918,11 +1918,28 @@ describe('#785 review: in an OAS 3.1 document the keywords beside a `$ref` rejec
       a type list that names \`null\` beside the \`$ref\` of the member: Tag[] | null; on 3.0.3 Tag[] | null
       a \`description\` beside the \`$ref\` of the member: Tag[] | null; on 3.0.3 Tag[] | null"
     `);
-    // A component written that way, named by a member: the walk follows the `$ref` to it.
-    const named = (openapi: Version) =>
-      site(openapi, { allOf: [ref('Tags'), ref('Typed')] }, { Typed: { ...ref('Described'), type: 'array' } });
-    expect(valueOf(await parse(named('3.1.0')))).toBe('Tag[]');
+    // A component written that way, named by a member. On OAS 3.0.3 the walk follows the `$ref` to it, and
+    // the component is the plain `$ref`: the `null` stays.
+    const named = (openapi: Version, Typed: unknown = { ...ref('Described'), type: 'array' }) =>
+      site(openapi, { allOf: [ref('Tags'), ref('Typed')] }, { Typed });
     expect(valueOf(await parse(named('3.0.3')))).toBe('Tag[] | null');
+    // On OAS 3.1 the component is the schema its `allOf` spelling is (workos/oagen#790: a component written
+    // `{ $ref: Described, type: 'array' }` is `{ type: 'array', allOf: [{ $ref: Described }] }`), and that
+    // schema says what an instance is. The `null` is still rejected. The model comes from the reading of two
+    // `$ref` members that each say what an instance is: a merge, as for the two twins below, on `main` too.
+    // The three components are one reading. (This line pinned `Tag[]`: before #790 the component said nothing
+    // of what an instance is and was read in place. The member written inline, above, is `Tag[]` still.)
+    const sibling = await parse(named('3.1.0'));
+    expect(valueOf(sibling)).toBe('HolderValue');
+    expect(await parse(named('3.1.0', { type: 'array', allOf: [ref('Described')] }))).toEqual(sibling);
+    const plain = await parse(named('3.1.0', { type: 'array', description: 'Any.' }));
+    expect(plain).toEqual(sibling);
+    expect(valueOf(await parse(named('3.1.0', { type: 'array' })))).toBe('HolderValue');
+    for (const twin of [{ type: 'array', allOf: [ref('Described')] }, { type: 'array' }]) {
+      // On OAS 3.0.3 the two twins are the merge too: only the `$ref` spelling parts there, where the
+      // keywords beside a Reference Object are ignored.
+      expect(valueOf(await parse(named('3.0.3', twin))), JSON.stringify(twin)).toBe('HolderValue');
+    }
     // Left as is: a `not` written directly beside a `$ref` is not read, on a member either (#716).
     const besideMember = { allOf: [ref('Tags'), { ...ref('Described'), not: { type: 'null' } }] };
     expect(tagsOf(await parse(pets('3.1.0', besideMember)))).toBe('Tag[] | null');
