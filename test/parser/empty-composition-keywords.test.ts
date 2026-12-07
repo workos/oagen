@@ -636,6 +636,55 @@ describe.each(VERSIONS)('#g25: a component with an empty list, OpenAPI %s', (ope
     }
   });
 
+  it('reports a component that is a nullable wrapper around an empty list, in each spelling of the wrapper', async () => {
+    // Greptile, #852 review: the component is `nullable<unknown>`, and it had no warning, where the
+    // same schema on a field has one. Before this follow-up it was a model with one `unknown` variant.
+    const wrappers = (empty: Schema): Schema[] =>
+      openapi === '3.0.3'
+        ? [
+            { oneOf: [empty], nullable: true },
+            { anyOf: [empty], nullable: true },
+            { allOf: [{ oneOf: [empty], nullable: true }] },
+          ]
+        : [{ oneOf: [empty, NULL] }, { anyOf: [NULL, empty] }, { allOf: [{ oneOf: [empty, NULL] }] }];
+    for (const keyword of KEYWORDS) {
+      for (const wrapper of wrappers({ [keyword]: [] })) {
+        const label = JSON.stringify(wrapper);
+        const parsed = await parse(componentDoc(openapi, wrapper));
+        expect(parsed.warnings, label).toEqual([reported('Nothing')]);
+        expect(modelOf(parsed.spec, 'Nothing'), label).toBeUndefined();
+        expect(show(fieldOf(parsed.spec, 'Holder', 'direct')), label).toBe('nullable<unknown>');
+        expect(show(opAt(parsed.spec, '/pets').requestBody), label).toBe('nullable<unknown>');
+        // The same wrapper on a field: the same type, and one warning with the name of the field.
+        const inline = await parse(withPaths(openapi, {}, { Holder: obj({ weird: wrapper }) }));
+        expect(show(fieldOf(inline.spec, 'Holder', 'weird')), label).toBe('nullable<unknown>');
+        expect(inline.warnings, label).toEqual([reported('weird')]);
+      }
+    }
+  });
+
+  it('does not report an alias of a component with an empty list a second time', async () => {
+    for (const keyword of KEYWORDS) {
+      const parsed = await parse(
+        withPaths(
+          openapi,
+          {},
+          {
+            Nothing: { [keyword]: [] },
+            Alias: ref('Nothing'),
+            Wrapper: { allOf: [ref('Nothing')] },
+            OrNull: { oneOf: [ref('Nothing')], nullable: true },
+            Holder: obj({ a: ref('Alias'), b: ref('Wrapper'), c: ref('OrNull') }),
+          },
+        ),
+      );
+      expect(parsed.warnings, keyword).toEqual([reported('Nothing')]);
+      expect(showModel(modelOf(parsed.spec, 'Holder')), keyword).toBe(
+        'Holder { a?: unknown, b?: unknown, c?: nullable<unknown> }',
+      );
+    }
+  });
+
   it('gives no warning to a component that declares no type and has no empty list, as before', async () => {
     const onPurpose: unknown[] = [
       {},
