@@ -160,6 +160,8 @@ The parser reads the mark, not the `--public-client` option. So the body of the 
 
 A body of that kind without a marked variant is one object. It has no variant, so it keeps no operation. In an operation that another media type keeps, it stays as written, with the fields of each variant. To make the run narrow such a body, put the mark on the variants that a public client can send. When a public client can send none of them, write one variant as a `$ref` to a component. The body is then a union without a marked variant, and the run drops that media type.
 
+One rule of the parser holds for each inline variant, with or without the keyword. An inline schema and a component that have one name and the same fields are one model, and an extension is no part of that compare (see "Not shape" in [Extensions](../architecture/ir-types.md#extensions)). The model has the keys of the component. So an inline variant with the name and the fields of a component has the mark of that component, not its own. For the body above, that is a component with the name `AuthorizationCodeCreateTokenRequest` and the fields of the marked variant. To give the variant the mark that you want, put the mark on the component and write the variant as a `$ref` to it.
+
 ### A `oneOf` component with more than one reader
 
 The run narrows only the bodies of the operations kept through their variants. A `oneOf` component keeps every variant for each other reader of the surface:

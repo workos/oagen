@@ -118,10 +118,12 @@ interface DocOptions {
   version: Version;
   /** More keys of the Operation Object of `POST /token`. */
   operation?: Schema;
+  /** More components. */
+  schemas?: Schema;
 }
 
 /** `POST /token` (`createToken`) with the request body `content`: one schema for each media type. */
-function tokenDoc(content: Record<string, unknown>, { version, operation }: DocOptions): Schema {
+function tokenDoc(content: Record<string, unknown>, { version, operation, schemas }: DocOptions): Schema {
   return {
     openapi: version,
     info: { title: 'Auth', version: '1.0.0' },
@@ -149,6 +151,7 @@ function tokenDoc(content: Record<string, unknown>, { version, operation }: DocO
         Phone: grant(version, 'phone'),
         Session: { type: 'object', properties: { id: str } },
         Tablet: grant(version, 'tablet'),
+        ...schemas,
       },
     },
   };
@@ -686,6 +689,47 @@ describe.each(VERSIONS)('#g23: left as it is, OpenAPI %s', (version) => {
     const hand = await parse(tokenDoc({ [JSON_TYPE]: byHand(body) }, { version, operation }));
     expect(lists(narrow(hand).spec)).toEqual({ query: [], owned: ['code', SECRET] });
   });
+
+  it.each([
+    ['under the keyword', KEYWORD],
+    ['without the keyword', {}],
+  ])(
+    'reads an inline variant with the name and the fields of a component as that component, %s',
+    async (_label, keyword) => {
+      // The parser makes one model of an inline schema and a component that have one name and
+      // one shape, and an extension is no part of the shape ("Not shape" in
+      // `docs/architecture/ir-types.md`). The model has the keys of the component. So the mark of
+      // the component counts, and the mark of the variant does not. That rule is not the fold:
+      // the body without the keyword gives the same result, before the follow-up too.
+      const [passwordName, codeName] =
+        version === '3.1.0'
+          ? ['PasswordCreateTokenRequest', 'CodeCreateTokenRequest']
+          : ['CreateTokenRequest', 'CreateTokenRequestWithCode'];
+      const body = { oneOf: [grant(version, 'password'), grant(version, 'code', MARK)], ...keyword };
+      // A component with the name and the fields of the marked variant, and without the mark.
+      const unmarked = { [codeName]: grant(version, 'code') };
+      const lost = await parse(tokenDoc({ [JSON_TYPE]: body }, { version, schemas: unmarked }));
+      expect(variantsOf(lost, opOf(lost).requestBody).map((m) => [m.name, isPublicClient(m)])).toEqual([
+        [passwordName, false],
+        [codeName, false],
+      ]);
+      expect(narrow(lost).spec.services).toEqual([]);
+      // A component with the name and the fields of the other variant, and with the mark.
+      const marked = { [passwordName]: grant(version, 'password', MARK) };
+      const gained = await parse(tokenDoc({ [JSON_TYPE]: body }, { version, schemas: marked }));
+      expect(variantsOf(gained, opOf(gained).requestBody).map((m) => [m.name, isPublicClient(m)])).toEqual([
+        [passwordName, true],
+        [codeName, true],
+      ]);
+      expect(bodies(narrow(gained).spec)).toEqual({ [JSON_TYPE]: ['password', 'code'] });
+      // A component with that name and other fields is another model: the variant has a name of
+      // its own, and its own mark.
+      const other = { [codeName]: { type: 'object', properties: { other: str } } };
+      const apart = narrow(await parse(tokenDoc({ [JSON_TYPE]: body }, { version, schemas: other }))).spec;
+      expect(bodies(apart)).toEqual({ [JSON_TYPE]: ['code'] });
+      expect(variantsOf(apart, opOf(apart).requestBody).map((m) => m.name)).not.toContain(codeName);
+    },
+  );
 
   it('keeps the folded body of an operation that carries the mark, when no variant carries it', async () => {
     const doc = tokenDoc({ [JSON_TYPE]: tokenBody(version, []) }, { version, operation: MARK });

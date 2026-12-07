@@ -3625,9 +3625,20 @@ export function extractSchemas(
  * rehearsal. A component that declares no type and has no empty list
  * (`Anything: { description }`, `Metadata: { allOf: [{ description }] }`)
  * says so on purpose and gets no warning, as before.
+ *
+ * The type builder decides if the schema is reported: the function types
+ * the schema under the key and leaves no trace (`typedLeavingNoTrace`).
+ * So the component gets the warning exactly when the same schema at a site
+ * gets it, through each wrapper that the builder reads through: `Nothing:
+ * { oneOf: [{ oneOf: [] }, { type: 'null' }] }` is `nullable<unknown>`,
+ * and it is reported as `{ oneOf: [] }` is (Greptile, #852 review: the
+ * test read the schema as written, so a nullable wrapper around the empty
+ * list had no warning). An alias has no empty list of its own, so only
+ * the component that it names is reported.
  */
 function warnOnEmptyComposition(schema: SchemaObject, key: string): void {
-  if (!isSchemaObject(schema) || !typesAsUnknown(schema) || !writesEmptyComposition(schema)) return;
+  if (!isSchemaObject(schema) || !writesEmptyComposition(schema)) return;
+  if (!typedLeavingNoTrace(schema, key).reported) return;
   console.warn(`[oagen] Warning: Unknown schema shape treated as unknown (context: ${key})`);
 }
 
