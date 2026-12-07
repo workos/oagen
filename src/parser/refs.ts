@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
 import {
   makeDocumentFromString,
   bundleDocument,
@@ -79,11 +78,12 @@ export async function loadAndBundleSpec(specPath: string): Promise<BundledSpec> 
  *
  * So the bundler reads a document in which each place holds a value of its
  * own (`writeOutAliases`). The bundled document is then the one that the
- * written-out text gives, value for value. After the bundle, a copy that the
- * bundler left equal to its object is that object again (`restoreAliases`).
- * Thus the parser finds an alias as one object where the bundler wrote the
- * same in each place. The parser tells an Operation Object by identity, and
- * one Path Item that an alias puts under two paths stays one object.
+ * written-out text gives, value for value. After the bundle, the places of
+ * an alias that the bundler left equal hold one object again
+ * (`restoreAliases`). Thus the parser finds an alias as one object where
+ * the bundler wrote the same in each place. The parser tells an Operation
+ * Object by identity, and one Path Item that an alias puts under two paths
+ * stays one object.
  *
  * A document with no alias gets no copy, and a JSON file cannot hold an
  * alias: the bundler reads both as they are. The loader does not read a
@@ -92,7 +92,7 @@ export async function loadAndBundleSpec(specPath: string): Promise<BundledSpec> 
  */
 interface AliasCopies {
   /** Each copy, with the object that it is a copy of. */
-  readonly originals: Map<object, object>;
+  readonly originals: Map<Container, Container>;
   /** The size of the copies so far, for the document and its external files together (see `MAX_ALIAS_COPY_SIZE`). */
   size: number;
 }
@@ -126,8 +126,8 @@ function isContainer(value: unknown): value is Container {
  * `default`.
  *
  * The WorkOS spec (60 anchors, 253 aliases) needs a size of 1,283, and the
- * limit is 3,897 times that number. At the limit the loader takes about 1 s,
- * and the process holds about 560 MB at most. That is the measure for
+ * limit is 3,897 times that number. At the limit the loader takes about
+ * 1.5 s, and the process holds about 560 MB at most. That is the measure for
  * copies of lists of empty maps, the form with the most memory for each
  * unit of size (about 90 bytes). A list of numbers costs 8 bytes for each
  * entry. A document with 7 levels of 6 aliases has a size of 1,477,998 and
@@ -229,32 +229,99 @@ function writeOutAliases(root: unknown, copies: AliasCopies, file: string): void
 }
 
 /**
- * Put back each object that `writeOutAliases` copied where the bundler left
- * the copy equal to it (see `AliasCopies`). A copy that the bundler wrote
- * differently stays: each of the two places then holds what the bundler
- * gave it, as in the written-out document. The bundler can make a value
- * that holds itself (`Note: { example: { $ref: '#/components/schemas/Note' } }`),
- * and `isDeepStrictEqual` ends on such a value.
+ * Make one object again of the values that `writeOutAliases` made copies of,
+ * where the bundler left them equal (see `AliasCopies`):
+ *
+ * - A copy that is equal to its object is replaced by that object.
+ * - The copies of one object that are equal to each other, and not to the
+ *   object, are replaced by one of them: the first that the walk meets. The
+ *   bundler copies the target of a `$ref` into an Operation that is an `x-`
+ *   value, and it keeps the `$ref` in the aliases of that Operation under
+ *   two paths. The two aliases are then one Operation Object again, as they
+ *   were before the write-out, and the parser gives its body one name.
+ * - A copy that is equal to no other stays. Each place then holds what the
+ *   bundler gave it, as in the written-out document.
+ *
+ * The walk restores the lists and maps below a value before the value.
+ * Equal values then hold the same objects, so one look at the entries of a
+ * list or a map is the comparison (`holdsTheSame`). The equal copies of one
+ * object are found by their form, a text of those entries (`formOf`), and
+ * no copy is compared with each other copy. Thus the walk reads each list
+ * and map of the document, and each copy, a fixed number of times, and
+ * `MAX_ALIAS_COPY_SIZE` bounds the copies. The groups do not depend on the
+ * order of the walk. Only the choice of the copy that stands for a group
+ * does, and the copies of a group are equal.
  */
 function restoreAliases(document: unknown, copies: AliasCopies): void {
   if (copies.originals.size === 0) return;
-  // The bundler can put one object in two places too, so the walk reads each holder one time.
-  const seen = new Set<object>();
+  // Each list and map is restored one time. The bundler can put one object in two places, and it can make a
+  // value that holds itself (`Note: { example: { $ref: '#/components/schemas/Note' } }`): the walk ends on both.
+  // The value is `false` while the walk is below the list or the map.
+  const restored = new Map<object, boolean>();
+  // For each object, the copies that differ from it: one copy for each group of equal copies, by its form.
+  const kept = new Map<Container, Map<string, Container>>();
+  const identities = new Map<object, number>();
+  /** The entries of a restored list or map as text: each key, with a scalar by its value and an object by its identity. */
+  const formOf = (value: Container): string =>
+    JSON.stringify(
+      Object.entries(value).map(([key, held]) => {
+        if (typeof held !== 'object' || held === null) return [key, typeof held, String(held)];
+        if (!identities.has(held)) identities.set(held, identities.size);
+        return [key, identities.get(held)];
+      }),
+    );
+  /** The object that stands in the place of `held`. */
+  const standingFor = (held: Container): Container => {
+    restore(held);
+    const original = copies.originals.get(held);
+    if (original === undefined) return held;
+    restore(original);
+    let standing = original;
+    if (!holdsTheSame(held, original)) {
+      const forms = kept.get(original) ?? new Map<string, Container>();
+      kept.set(original, forms);
+      const form = formOf(held);
+      standing = forms.get(form) ?? held;
+      forms.set(form, standing);
+    }
+    // A copy that another object stands for is in no place now, so the walk forgets it.
+    if (standing !== held && restored.get(held) === true) restored.delete(held);
+    return standing;
+  };
   const restore = (holder: Container): void => {
-    if (seen.has(holder)) return;
-    seen.add(holder);
-    const slots = holder as Record<string | number, unknown>;
-    const restoreAt = (key: string | number): void => {
-      const held = slots[key];
-      if (!isContainer(held)) return;
-      const original = copies.originals.get(held);
-      if (original !== undefined && isDeepStrictEqual(held, original)) slots[key] = original;
-      restore(slots[key] as Container);
-    };
-    if (Array.isArray(holder)) for (let index = 0; index < holder.length; index++) restoreAt(index);
-    else for (const key of Object.keys(holder)) restoreAt(key);
+    if (restored.has(holder)) return;
+    restored.set(holder, false);
+    if (Array.isArray(holder)) {
+      for (let index = 0; index < holder.length; index++) {
+        const held = holder[index];
+        if (isContainer(held)) holder[index] = standingFor(held);
+      }
+    } else {
+      for (const key of Object.keys(holder)) {
+        const held = holder[key];
+        if (isContainer(held)) holder[key] = standingFor(held);
+      }
+    }
+    restored.set(holder, true);
   };
   if (isContainer(document)) restore(document);
+}
+
+/**
+ * Whether two lists, or two maps, hold the same: the same keys in the same
+ * order, and under each key the same scalar or the same object.
+ * `restoreAliases` asks this of values whose lists and maps below are
+ * restored. For those, the answer is that of a comparison of all that the
+ * two values hold.
+ */
+function holdsTheSame(a: Container, b: Container): boolean {
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((held, index) => Object.is(held, b[index]));
+  }
+  const [keys, others] = [Object.keys(a), Object.keys(b)];
+  if (keys.length !== others.length) return false;
+  return keys.every((key, index) => key === others[index] && Object.is(a[key], b[key]));
 }
 
 /**

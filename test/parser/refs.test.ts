@@ -251,6 +251,132 @@ describe('loadAndBundleSpec: a YAML alias', () => {
     ],
   ];
 
+  /**
+   * Greptile on #871. One value stands in a place where the bundler writes it one way, and its aliases stand in
+   * places where the bundler writes them another way. The aliases are equal to each other and differ from the
+   * anchor. They were one object before the write-out, and the parser tells an Operation Object by identity.
+   */
+  interface Group {
+    name: string;
+    /** The OAS versions that have the places. */
+    versions: readonly Version[];
+    value: string;
+    /** The document, given the text at the place of the anchor and the text at each later place. */
+    document: (openapi: Version, anchor: string, later: string) => string;
+    anchor: (doc: Doc) => unknown;
+    later: (doc: Doc) => unknown[];
+    /** The models, with one name for the body of the one Operation. */
+    models: string[];
+  }
+  const BODY_REF_OPERATION =
+    "{ operationId: createPet, requestBody: { $ref: '#/components/requestBodies/NewPet' }, responses: { '201': { description: Created } } }";
+  const externalOperation = (operationId: string): string =>
+    `{ operationId: ${operationId}, requestBody: { content: { application/json: { schema: { type: object, properties: { thing: ${SHAPE} } } } } }, responses: { '201': { description: Created } } }`;
+  /** The request body `NewPet` and the schema `Owner`. `example` is the text of an `example` of `Owner`. */
+  const petComponents = (example?: string): string =>
+    [
+      'components:',
+      '  requestBodies:',
+      '    NewPet:',
+      '      content:',
+      '        application/json:',
+      '          schema: { type: object, properties: { name: { type: string } } }',
+      '  schemas:',
+      `    Owner: { type: object, properties: { name: { type: string } }${example === undefined ? '' : `, example: ${example}`} }`,
+      '',
+    ].join('\n');
+  const twoPaths = (doc: Doc): unknown[] => [doc.paths['/pets'].post, doc.paths['/animals'].post];
+  const GROUPS: Group[] = [
+    {
+      name: 'an Operation that is an `x-` value, and its aliases under two paths',
+      versions: VERSIONS,
+      // The bundler copies the request body into the `x-` value, and it keeps the `$ref` under each path.
+      value: BODY_REF_OPERATION,
+      document: (openapi, anchor, later) =>
+        `${header(openapi)}x-create: ${anchor}\npaths:\n  /pets: { post: ${later} }\n  /animals: { post: ${later} }\n${petComponents()}`,
+      anchor: (doc) => doc['x-create'],
+      later: twoPaths,
+      models: ['Owner', 'CreatePetRequest'],
+    },
+    {
+      name: 'an Operation that is an `x-` value, and its aliases under three paths',
+      versions: VERSIONS,
+      value: BODY_REF_OPERATION,
+      document: (openapi, anchor, later) =>
+        `${header(openapi)}x-create: ${anchor}\npaths:\n  /pets: { post: ${later} }\n  /animals: { post: ${later} }\n  /birds: { post: ${later} }\n${petComponents()}`,
+      anchor: (doc) => doc['x-create'],
+      later: (doc) => [...twoPaths(doc), doc.paths['/birds'].post],
+      models: ['Owner', 'CreatePetRequest'],
+    },
+    {
+      name: 'an Operation in a key of an `x-` value, and its aliases under two paths',
+      versions: VERSIONS,
+      // The bundler writes the component name of the external `$ref` under each path, and not in the `x-` value.
+      value: externalOperation('createPet'),
+      document: (openapi, anchor, later) =>
+        `${header(openapi)}x-operations: { create: ${anchor} }\npaths:\n  /pets: { post: ${later} }\n  /animals: { post: ${later} }\n${petComponents()}`,
+      anchor: (doc) => doc['x-operations'].create,
+      later: twoPaths,
+      models: ['Owner', 'Thing', 'CreatePetRequest'],
+    },
+    {
+      name: 'an Operation in an `example`, and its aliases under two paths',
+      versions: VERSIONS,
+      value: externalOperation('createPet'),
+      document: (openapi, anchor, later) =>
+        `${header(openapi)}${petComponents(anchor)}paths:\n  /pets: { post: ${later} }\n  /animals: { post: ${later} }\n`,
+      anchor: (doc) => doc.components.schemas.Owner.example,
+      later: twoPaths,
+      models: ['Owner', 'Thing', 'CreatePetRequest'],
+    },
+    {
+      name: 'a Path Item in a key of an `x-` value, and its aliases under two paths',
+      versions: VERSIONS,
+      value: `{ post: ${externalOperation('createPet')} }`,
+      document: (openapi, anchor, later) =>
+        `${header(openapi)}x-items: { pets: ${anchor} }\npaths:\n  /pets: ${later}\n  /animals: ${later}\n${petComponents()}`,
+      anchor: (doc) => doc['x-items'].pets,
+      later: (doc) => [doc.paths['/pets'], doc.paths['/animals']],
+      models: ['Owner', 'Thing', 'CreatePetRequest'],
+    },
+    {
+      name: 'a Path Item in a key of an `x-` value, and its aliases under two `webhooks` keys',
+      versions: ['3.1.0'],
+      value: `{ post: ${externalOperation('onPet')} }`,
+      document: (openapi, anchor, later) =>
+        `${header(openapi)}x-items: { pets: ${anchor} }\npaths: {}\nwebhooks:\n  petAdopted: ${later}\n  petReturned: ${later}\n${petComponents()}`,
+      anchor: (doc) => doc['x-items'].pets,
+      later: (doc) => [doc.webhooks.petAdopted, doc.webhooks.petReturned],
+      models: ['Owner', 'Thing', 'OnPetPayload'],
+    },
+    {
+      name: 'a Path Item in a key of an `x-` value, and its aliases as a webhook and as a callback',
+      versions: ['3.1.0'],
+      value: `{ post: ${externalOperation('onPetAdopted')} }`,
+      document: (openapi, anchor, later) =>
+        [
+          `${header(openapi)}x-items: { pets: ${anchor} }`,
+          'webhooks:',
+          `  petAdopted: ${later}`,
+          'paths:',
+          '  /pets:',
+          '    post:',
+          '      operationId: createPet',
+          "      responses: { '201': { description: Created } }",
+          '      callbacks:',
+          '        petAdopted:',
+          `          '{$request.body#/callbackUrl}': ${later}`,
+          petComponents(),
+        ].join('\n'),
+      anchor: (doc) => doc['x-items'].pets,
+      later: (doc) => [
+        doc.webhooks.petAdopted,
+        doc.paths['/pets'].post.callbacks.petAdopted['{$request.body#/callbackUrl}'],
+      ],
+      models: ['Owner', 'Thing', 'OnPetAdoptedPayload'],
+    },
+  ];
+
   describe.each(VERSIONS)('OAS %s', (openapi) => {
     it.each(PLACES)(
       'reads a property schema and the %s that is an alias of it as the written-out document reads them',
@@ -360,6 +486,8 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       expect(note.properties.m).toBe(note.properties.n);
       expect(note['x-note'].n).toBe(note.properties.n);
       expect(note['x-note'].m).toBe(note.properties.n);
+      // The two copies of the `$ref` below the `x-` value are equal, and they differ from the `$ref`: one object.
+      expect(note['x-note'].again).toBe(note['x-note'].a);
       const spec = await parsed(text);
       expect(fieldType(spec, 'again')).toEqual({ kind: 'model', name: 'Owner' });
       expect(modelNames(spec)).toEqual(['Owner', 'Note']);
@@ -431,6 +559,119 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       expect(media.example).toEqual(ownerCopy);
       // The parser tells an Operation Object by identity: two written-out path items give two names.
       expect(modelNames(await parsed(text))).toEqual(['Owner', 'CreatePetRequest']);
+    });
+
+    it.each(GROUPS.filter((group) => group.versions.includes(openapi)).map((group) => [group.name, group] as const))(
+      'keeps as one object the equal copies that differ from the anchor: %s',
+      async (_name, group) => {
+        const aliased = group.document(openapi, `&v ${group.value}`, '*v');
+        const doc = await bundled(aliased, SHAPES);
+        const later = group.later(doc);
+        for (const place of later) expect(place).toBe(later[0]);
+        // The anchor holds what the bundler gave its place, which is not what it gave the aliases.
+        expect(group.anchor(doc)).not.toEqual(later[0]);
+        expect(doc).toEqual(await bundled(group.document(openapi, group.value, group.value), SHAPES));
+        // Before the change, each alias was an Operation Object of its own, and each body had a name of its own.
+        expect(modelNames(await parsed(aliased, SHAPES))).toEqual(group.models);
+      },
+    );
+
+    it('gives the `x-` value the copy of the request body, and each path the `$ref`', async () => {
+      const group = GROUPS[0]!;
+      const doc = await bundled(group.document(openapi, `&v ${group.value}`, '*v'));
+      const body = {
+        content: { 'application/json': { schema: { type: 'object', properties: { name: { type: 'string' } } } } },
+      };
+      expect(doc['x-create'].requestBody).toEqual(body);
+      expect(doc.paths['/pets'].post.requestBody).toEqual({ $ref: '#/components/requestBodies/NewPet' });
+      expect(doc.paths['/animals'].post).toBe(doc.paths['/pets'].post);
+      // The values that the bundler wrote in no place are one object in each place, as the alias made them.
+      expect(doc['x-create'].responses).toBe(doc.paths['/pets'].post.responses);
+    });
+
+    it('keeps the copies of one object apart where the bundler wrote each of them differently', async () => {
+      // One `properties` map in four places. The bundler writes a component name into the `$ref` of a schema, it
+      // copies the target into a key of an `x-` value, and it does not read a `default`.
+      const text = [
+        `${header(openapi)}${LIST_NOTES}components:`,
+        '  schemas:',
+        '    Note:',
+        '      type: object',
+        `      properties: &p { thing: ${SHAPE} }`,
+        '      default: *p',
+        '      x-note: *p',
+        '    Other:',
+        '      type: object',
+        '      properties: *p',
+        '      default: *p',
+        '',
+      ].join('\n');
+      const doc = await bundled(text, SHAPES);
+      const [note, other] = [noteOf(doc), doc.components.schemas.Other];
+      expect(note.properties).toEqual({ thing: { $ref: '#/components/schemas/Thing' } });
+      expect(note.default).toEqual({ thing: { $ref: './shapes.yaml#/Thing' } });
+      expect(note['x-note']).toEqual({ thing: thingCopy });
+      // A copy that is equal to its object is that object. Two equal copies that differ from it are one object.
+      expect(other.properties).toBe(note.properties);
+      expect(other.default).toBe(note.default);
+      expect(note.default).not.toBe(note.properties);
+      expect(note['x-note']).not.toBe(note.default);
+      const written = text.replace('&p ', '').replaceAll('*p', `{ thing: ${SHAPE} }`);
+      expect(doc).toEqual(await bundled(written, SHAPES));
+    });
+
+    it('keeps two copies apart that differ in the text of a `$ref`, and a list apart from its copy', async () => {
+      // The anchor of the `$ref` is in a key of an `x-` value, where the bundler copies the target in. Its aliases
+      // are two schemas, where the bundler writes the name of a component, and a `default`, which it does not read.
+      const properties = (r: string, list: string, again: string): Record<string, string> => ({
+        a: r,
+        b: `{ type: object, default: ${r} }`,
+        c: r,
+        d: `{ oneOf: ${list}, default: ${again} }`,
+      });
+      const LIST = `[${SHAPE}, { type: string }]`;
+      const document = (anchor: string, more: Record<string, string>): string =>
+        `${header(openapi)}x-shape: { inner: ${anchor} }\n${LIST_NOTES}${components(more)}`;
+      const doc = await bundled(document(`&r ${SHAPE}`, properties('*r', `&l ${LIST}`, '*l')), SHAPES);
+      const held = noteOf(doc).properties;
+      expect(doc['x-shape'].inner).toEqual(thingCopy);
+      expect(held.a).toEqual({ $ref: '#/components/schemas/Thing' });
+      expect(held.b.default).toEqual({ $ref: './shapes.yaml#/Thing' });
+      expect(held.c).toBe(held.a);
+      expect(held.d.oneOf).toEqual([{ $ref: '#/components/schemas/Thing' }, { type: 'string' }]);
+      expect(held.d.default).toEqual([{ $ref: './shapes.yaml#/Thing' }, { type: 'string' }]);
+      // The second entry of the list is equal in the two places: one object.
+      expect(held.d.default[1]).toBe(held.d.oneOf[1]);
+      expect(doc).toEqual(await bundled(document(SHAPE, properties(SHAPE, LIST, LIST)), SHAPES));
+    });
+
+    it('makes one object of a copy and its object when the bundled document holds the copy first', async () => {
+      // The anchor is in `First` of the external file, and the document names `Second` before `First`. So the
+      // bundler puts `Second`, with the copy, before `First` in `components.schemas`. The object holds an alias of
+      // its own, and the walk must restore the object before it compares the copy with it.
+      const doc = await bundled(
+        noteDocument(openapi, {
+          second: "{ $ref: './shapes.yaml#/Second' }",
+          first: "{ $ref: './shapes.yaml#/First' }",
+        }),
+        {
+          'shapes.yaml': [
+            'First:',
+            '  type: object',
+            '  properties:',
+            '    x: &x { type: object, properties: { n: &n { type: string }, m: *n } }',
+            'Second:',
+            '  type: object',
+            '  properties:',
+            '    y: *x',
+            '',
+          ].join('\n'),
+        },
+      );
+      const schemas = doc.components.schemas;
+      expect(Object.keys(schemas).filter((key) => key === 'First' || key === 'Second')).toEqual(['Second', 'First']);
+      expect(schemas.Second.properties.y).toBe(schemas.First.properties.x);
+      expect(schemas.First.properties.x.properties.m).toBe(schemas.First.properties.x.properties.n);
     });
 
     it('reads a document with no alias as before, from a YAML file and from a JSON file', async () => {
@@ -557,6 +798,22 @@ describe('loadAndBundleSpec: a YAML alias', () => {
         const error = await errorOf(() => loadAndBundleSpec(file));
         expect(error).toBeInstanceOf(SpecParseError);
         expect(error.message).toBe(`Failed to parse spec: ${messageFor(file)}\n${HINT}`);
+      },
+      TIMEOUT,
+    );
+
+    it(
+      'does not copy a `!!binary` value: its aliases add nothing to the size of the copies',
+      async () => {
+        // 6,000 aliases of 1,000 bytes. A copy of the bytes for each alias has a size of 6,006,000.
+        const bytes = Buffer.alloc(SIZE, 7).toString('base64');
+        const held = noteOf(
+          await bundled(noteWith([`value: &v !!binary ${bytes}`, `again: [${many(6000, '*v')}]`])),
+        ).default;
+        expect(held.value).toBeInstanceOf(Uint8Array);
+        expect(held.value).toHaveLength(SIZE);
+        expect(held.again).toHaveLength(6000);
+        expect(held.again[5999]).toBe(held.value);
       },
       TIMEOUT,
     );
@@ -723,6 +980,22 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       expect(error.message).toContain(
         `Can't resolve $ref: the YAML alias at "#/Thing/example/self" in "file://${path.join(path.dirname(file), 'shapes.yaml')}" names the value at "#/Thing/example", which holds the alias.`,
       );
+    });
+
+    it('ends on an `example` that is a `$ref` to the alias of its own schema', async () => {
+      // The bundler copies `Other`, which is the copy of `Note`, into the `example` of each. The `example` of the
+      // copy then holds itself, and the walk that makes one object of the equal copies must end on it.
+      const doc = await bundled(
+        `${header('3.1.0')}${LIST_NOTES}components:\n  schemas:\n    Note: &n\n      type: object\n      example: { $ref: '#/components/schemas/Other' }\n    Other: *n\n`,
+      );
+      for (const schema of [noteOf(doc), doc.components.schemas.Other]) {
+        let held = schema;
+        for (let depth = 0; depth < 6; depth++) {
+          expect(Object.keys(held)).toEqual(['type', 'example']);
+          expect(held.type).toBe('object');
+          held = held.example;
+        }
+      }
     });
 
     it('reads an `example` that is a `$ref` to its own schema as before: no alias holds the value', async () => {
