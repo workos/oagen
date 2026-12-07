@@ -41,7 +41,7 @@ An operation that carries `x-public-client: true` itself is public as a whole. I
 
 ### A body with `anyOf`, and the other union bodies
 
-This page writes `oneOf`. The run does not read the keyword, so each rule for a `oneOf` body or a `oneOf` component is the rule for `anyOf` too. An `anyOf` body with a marked variant keeps the operation, and each of its media types keeps the marked variants only.
+This page writes `oneOf`. The run does not read the keyword, so each rule for a `oneOf` body or a `oneOf` component is the rule for `anyOf` too. One rule is the exception: the type of a member of a body group, which the parser reads from `oneOf` branches only (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). An `anyOf` body with a marked variant keeps the operation, and each of its media types keeps the marked variants only.
 
 A value of an `anyOf` body can match more than one variant at a time. The narrowed body is still an `anyOf`, with the marked variants only. Thus a value can match the marked variants only, and each value that the narrowed body permits is a value that the full body permits.
 
@@ -111,10 +111,10 @@ A dropped media type leaves nothing on the surface: `requestBodyContentTypes` an
 - `description` is the doc text that the body has when the document declares that media type alone. The `description` of the Request Body Object comes first, so that text stays. Without it, the text is the `description` on the schema of the media type. In the example, give the JSON schema `description: A cat or a bird.` and the form schema `description: A dog or a bird.`. Then `requestBodyDescription` of `POST /pets` is `A dog or a bird.`.
 - `untypedSchema` says that an entry of type `unknown` declares a schema. The parser reads a JSON entry or a form entry only when it declares a schema. So an `application/vnd.pet+json` entry with `schema: {}` becomes `requestBody` before the form body, and the same entry without a schema does not.
 
-Some properties of an operation come from the media type that the parser read, and the run does not read them again from another media type:
+Some properties of an operation come from the media type that the parser read. The first two follow the body that `requestBody` is read from now (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). The run does not read the third one again:
 
-- A query parameter that the dropped body also declares stays in `bodyOwnedQueryParams`.
-- The `parameterGroups` of `x-mutually-exclusive-body-groups` keep the types of the dropped body.
+- A query parameter that the dropped body owned goes back to `queryParams` when the body that stays has no field of its name.
+- The `parameterGroups` of `x-mutually-exclusive-body-groups` have the members and the types of the narrowed body.
 - An inline `oneOf` that becomes `requestBody` keeps the names that the parser gives to its inline variants outside `requestBody` (`<Op><MediaType>Request`). The type is the type that the same schema has as `requestBody`, with those names.
 
 A request body can be an inline `oneOf` with a `discriminator`. When each variant is an inline object that pins the discriminator property to one string, the parser makes one object of the body, in each media type. Such a body has no variant, so a mark on a variant keeps nothing. To keep the union, write a variant as a `$ref` to a component. As an alternative, put `x-public-client: true` on the operation.
@@ -160,6 +160,49 @@ This copy always has the name `<Name>PublicClient`, with and without `publicClie
 
 When only narrowed bodies read a component, the run narrows it once, in place, and the component keeps its name. Each reference to it then has the public variants only, a field of a kept variant included. An operation that the surface drops is not a reader.
 
+### Parameter groups and query parameters of a narrowed body
+
+The parser reads two properties of an operation from the body that `requestBody` is read from: the groups of `x-mutually-exclusive-body-groups`, and the query parameters that the body owns. In an operation kept through its variants, the two follow the narrowed body. An operation that carries `x-public-client: true` itself keeps the two as written.
+
+**Body groups.** A group of `x-mutually-exclusive-body-groups` names fields of the body. Each variant of the group is a set of fields that go together:
+
+```yaml
+/pets:
+  post:
+    x-mutually-exclusive-body-groups:
+      pet:
+        optional: false
+        variants:
+          dog: [breed]
+          cat: [indoor]
+    requestBody:
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/Dog" # declares breed; carries x-public-client: true
+              - $ref: "#/components/schemas/Cat" # declares indoor
+```
+
+`POST /pets` is kept with the body `Dog`. Its group `pet` keeps the variant `dog: [breed]` only, because the narrowed body has no field `indoor`. The rules:
+
+- A member stays only when the body that `requestBody` is read from has a field of its name. For a `oneOf` body, that is a field of a variant that stays. For a body that is not a union, that is a field of its model.
+- Each other member leaves: a field of a variant that left, and a member that no variant declares. The parser gives the second one the type `string`, with a warning.
+- The variant of the group leaves with a member that leaves, because the members of one variant go together. When `optionalFields` names the member, only the member leaves.
+- A variant of the group without a member leaves. A group without a variant leaves.
+- A member that stays has the type and the doc text of the last variant of the body that declares it, as in the parser. When that variant left, the member gets the type and the doc text of the last variant that stays. This rule is for a body written with the keyword `oneOf` only. The parser does not read the branches of an `anyOf` for a group: each member of such a body has the type `string`, and keeps it. A member of a body that is not a union stays as the parser wrote it too.
+- When the parser reads none of the media types that stay, the operation has no `requestBody`, and no body group stays.
+
+Thus each group has the variants and the members that it has on the surface of the same document when you delete the unmarked variants from the body by hand. The parser alone gives one more thing for that document: it keeps a member that it finds in no variant, as a `string`.
+
+A group of `x-mutually-exclusive-parameter-groups` names parameters of the operation, not fields of the body. It stays as written.
+
+**Wrapper names.** Two operations can have groups with one `wrapperName`, and an emitter then writes one type for the two. That is correct only while the two groups have the same members. A changed group keeps its wrapper name when each group of the surface with that wrapper name got the same changes. In each other case it gets the name `<operation>_<group>`, with a number (`_2`) when a group of the surface has that name already. For example, `POST /pets/import` carries the mark itself and declares the same group `pet`. It keeps the wrapper name `pet` with the two variants, and the group of `POST /pets` (`createPet`) gets the wrapper name `createPet_pet`. A group that the run does not change keeps its wrapper name.
+
+**Body-owned query parameters.** On a `POST`, `PUT` or `PATCH`, the parser moves a query parameter to `bodyOwnedQueryParams` when each variant of the body declares a property of its name. The value then goes in the body only, and an emitter does not send it in the URL. When the run drops the media type that `requestBody` was read from, the body that is read then can have no field of that name. The parameter then goes back to `queryParams`. For example, the JSON body `oneOf [Cat, Bird]` owns the query parameter `indoor`, and the run drops that body. The form body `Dog` has no field `indoor`, so `indoor` is a query parameter again. It goes to the end of `queryParams`, because the IR does not hold its place in the document. A parameter whose name is in `publicClientOmitFields` does not go back: it stays in `bodyOwnedQueryParams`, so that no emitter sends it in the URL.
+
+The run moves no parameter in the other direction. A narrowed body can own a query parameter that the full body did not own: `breed`, when only `Dog` declares it and only `Dog` stays. Such a parameter stays in `queryParams`, as the parser wrote it. The IR does not say if each value of a model has a field: a model that is an `allOf` with a `oneOf` member has the fields of each branch.
+
 ## Fields a public client never sends
 
 Name them in the config:
@@ -171,6 +214,8 @@ export default {
 ```
 
 They are removed from the kept operations' request-body models, in every media type, and from the bases those models extend; and from the hints' `defaults`, `inferFromClient`, `exposedParams` and `optionalParams`. The generated methods neither read them from the client configuration nor accept them as parameters.
+
+A member of a group of `x-mutually-exclusive-body-groups` with such a name leaves the group too, in each kept operation. The variant of the group stays with its other members, as a variant model stays without the field. A parameter of the operation with such a name is not a field of the body, and stays. So a group of `x-mutually-exclusive-parameter-groups` keeps such a member, and a body group that had the same `wrapperName` gets the name `<operation>_<group>` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)).
 
 A request-body model that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed, and every request reference, including a `split` hint's `targetVariant`, points at the copy. A model only a request uses is changed in place, so the public SDK keeps its type names.
 
