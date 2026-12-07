@@ -39,7 +39,13 @@ interface GeneratedFile {
 
 ### One file for each path
 
-Return one entry for each path. The writer applies each entry to the file that the entry before it made. Thus two entries with one path and two contents give a file that is the first entry, the last entry or a merge of the two. The write options, the file type and the language decide which.
+Return one entry for each path. The writer applies each entry to the file that the entry before it made. Thus the second entry of a path meets the file of the first entry, and the writer treats that file as a file of an earlier run. For two entries with one path and two contents, the file is not always the first entry:
+
+- With no write option, in a language with no grammar, the file is the first entry.
+- With `overwriteExisting`, the file is the last entry.
+- A `.json` file is a deep merge of the entries.
+- In a language with a grammar, the file is an AST merge: it holds the symbols of each entry.
+- With `skipIfExists` on the second entry, the file is the first entry.
 
 The engine checks the list of a run before a write. `oagen generate`, `oagen generate --dry-run` and the retry of `oagen verify` get the same check. It compares the paths as the writer resolves them, so `types/Pet.ts`, `./types/Pet.ts` and `types/x/../Pet.ts` are one path. With `--target`, it also checks the list of the target pass, which removes the `<language>/` prefix of a path.
 
