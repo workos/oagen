@@ -1264,4 +1264,65 @@ describe.each(VERSIONS)('#g27: left as it is, OpenAPI %s', (version) => {
       expect(await at('a response', schema)).toBe('nullable<Pet>');
     },
   );
+
+  it('keeps a body with an `enum` that is not a list as the model of its `properties`', async () => {
+    // `enum: 'x'` is a mistake of the document. The type builder stops the parse on it at each
+    // site that it types, on the base too. A body with `properties` beside it parsed before the
+    // fix, so it parses now, with the same type.
+    const schema = { properties: NOTE, enum: 'x' };
+    for (const name of ['a request body', 'a request body outside the pick', 'a response']) {
+      expect(await at(name, schema), name).toBe('{ note?: string }');
+    }
+    await expect(parse(siteOf('a field').doc(version, schema))).rejects.toThrow(TypeError);
+  });
+
+  it('reads a component in another way than a field for three schemas, with `properties` or without', async () => {
+    // The cause is not `properties`: the two columns are the same without them.
+    const both = async (schema: Schema): Promise<[string, string]> => {
+      const { spec } = await parse(
+        docOf(version, {}, { Thing: schema, Holder: obj({ field: schema, component: ref('Thing') }) }),
+      );
+      return [shape(fieldOf(spec, 'Holder', 'field'), spec), shape(fieldOf(spec, 'Holder', 'component'), spec)];
+    };
+    for (const properties of [{ properties: NOTE }, {}]) {
+      expect(await both({ ...properties, enum: ['x'] })).toEqual(['literal "x"', 'enum["x"]']);
+      expect(await both({ ...properties, enum: ['x', 'y'], nullable: true })).toEqual([ENUM, `nullable<${ENUM}>`]);
+      if (version === '3.1.0') {
+        expect(await both({ ...properties, const: 'x', enum: ['x', 'y'] })).toEqual(['literal "x"', ENUM]);
+      }
+    }
+  });
+
+  it('mints the model of an inline object among the `properties` of an enum component', async () => {
+    // No type refers to `ThingInner`. A field, a request body and a response with the same schema
+    // mint no model.
+    const schema = { properties: { inner: obj({ deep: str }) }, enum: ['x', 'y'] };
+    const { spec } = await parse(docOf(version, {}, { Thing: schema, Holder: obj({ body: ref('Thing') }) }));
+    expect(spec.models.map((m) => m.name)).toEqual(['Pet', 'Owner', 'Holder', 'ThingInner']);
+    for (const name of ['a field', 'a request body', 'a response']) {
+      const site = siteOf(name);
+      const parsed = await parse(site.doc(version, schema));
+      expect(
+        parsed.spec.models.map((m) => m.name).filter((model) => model.endsWith('Inner')),
+        name,
+      ).toEqual([]);
+    }
+  });
+
+  it('gives a string body with `properties` the query parameter that has the name of a property', async () => {
+    // The `type` types this body, not one of the three keywords. The body is a string and has no
+    // field, and `note` is in `bodyOwnedQueryParams`, on the base too.
+    const { spec } = await parse(
+      docOf(
+        version,
+        post({
+          parameters: [{ name: 'note', in: 'query', schema: str }],
+          requestBody: content({ [JSON_TYPE]: { type: 'string', properties: NOTE } }),
+        }),
+      ),
+    );
+    expect(show(opOf(spec).requestBody)).toBe('string');
+    expect(opOf(spec).queryParams.map((p) => p.name)).toEqual([]);
+    expect((opOf(spec).bodyOwnedQueryParams ?? []).map((p) => p.name)).toEqual(['note']);
+  });
 });
