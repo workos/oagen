@@ -16,6 +16,7 @@ import { toSnakeCase } from '../utils/naming.js';
 import { canonicalServiceKey } from './scoped-services.js';
 import { mapFilesForTargetIntegration } from './integrate.js';
 import { oneFileForEachPath, samePathWarning } from './one-file-per-path.js';
+import type { SamePathConflict, SamePathEntry } from './one-file-per-path.js';
 
 export function buildEmitterContext(
   spec: ApiSpec,
@@ -422,39 +423,66 @@ function emitAllFiles(
  * SDK that exists can return such entries, and a stop would end a run that
  * writes that SDK today.
  *
- * With `target`, the same check reads the list of the target pass. That pass
- * removes the `<language>/` prefix of a path
- * (`mapFilesForTargetIntegration`), so two paths of the output directory
- * can be one path of the target. A path that the two directories share has
- * its warning from the first check.
+ * With `target`, the same check reads the list of the target pass
+ * (`targetConflictsOf`). An entry of a conflict of the target stays in the
+ * result, also when it is the same file as an earlier entry of its path in
+ * the output directory: the writer of the target applies each entry of
+ * that conflict in turn. A path that the two directories share has its
+ * warning from the check of the output directory.
  */
 function filesOfRun(
   files: GeneratedFile[],
   sources: string[],
   dirs: { outputDir: string; target?: string; language: string },
 ): GeneratedFile[] {
-  const run = oneFileForEachPath(files, sources, dirs.outputDir);
-  for (const conflict of run.conflicts) console.warn(samePathWarning(conflict));
   // `generate` runs the target pass for a target that is not empty.
-  if (!dirs.target) return run.files;
-  const target = dirs.target;
+  const targetConflicts = dirs.target ? targetConflictsOf(files, sources, dirs.target, dirs.language) : [];
+  const needed = new Set(targetConflicts.flatMap((conflict) => conflict.entries.map((entry) => entry.index)));
+  const run = oneFileForEachPath(files, sources, dirs.outputDir, needed);
+  for (const conflict of run.conflicts) console.warn(samePathWarning(conflict));
 
-  const targetFiles: GeneratedFile[] = [];
-  const targetSources: string[] = [];
-  const outputPaths: string[] = [];
-  run.files.forEach((file, index) => {
-    for (const mapped of mapFilesForTargetIntegration([file], dirs.language)) {
-      targetFiles.push(mapped);
-      targetSources.push(mapped.path === file.path ? run.sources[index] : `${run.sources[index]} ("${file.path}")`);
-      outputPaths.push(path.join(dirs.outputDir, file.path));
-    }
-  });
-  for (const conflict of oneFileForEachPath(targetFiles, targetSources, target).conflicts) {
-    const outputPath = outputPaths[conflict.entries[0].index];
-    if (conflict.entries.every((entry) => outputPaths[entry.index] === outputPath)) continue;
+  const outputPathOf = (entry: SamePathEntry): string => path.join(dirs.outputDir, files[entry.index].path);
+  for (const conflict of targetConflicts) {
+    const outputPath = outputPathOf(conflict.entries[0]);
+    if (conflict.entries.every((entry) => outputPathOf(entry) === outputPath)) continue;
     console.warn(samePathWarning(conflict, 'target'));
   }
   return run.files;
+}
+
+/**
+ * The conflicts of the list of the target pass: the paths of the target
+ * whose entries are not one file. The target pass removes the `<language>/`
+ * prefix of a path (`mapFilesForTargetIntegration`), so two paths of the
+ * output directory can be one path of the target. It does not read
+ * `skipIfExists`, and it gets no entry with `integrateTarget: false`.
+ *
+ * `files` holds each entry of the emitter, with its header. The `index` of
+ * an entry of a record is its place in `files`. The source of an entry
+ * names its path in the output directory when the target pass changes it.
+ */
+function targetConflictsOf(
+  files: GeneratedFile[],
+  sources: string[],
+  target: string,
+  language: string,
+): SamePathConflict[] {
+  const targetFiles: GeneratedFile[] = [];
+  const targetSources: string[] = [];
+  const placeInFiles: number[] = [];
+  files.forEach((file, index) => {
+    for (const mapped of mapFilesForTargetIntegration([file], language)) {
+      targetFiles.push(mapped);
+      targetSources.push(mapped.path === file.path ? sources[index] : `${sources[index]} ("${file.path}")`);
+      placeInFiles.push(index);
+    }
+  });
+  const inFiles = (entry: SamePathEntry): SamePathEntry => ({ ...entry, index: placeInFiles[entry.index] });
+  return oneFileForEachPath(targetFiles, targetSources, target).conflicts.map((conflict) => ({
+    ...conflict,
+    entries: conflict.entries.map(inFiles),
+    other: inFiles(conflict.other),
+  }));
 }
 
 /** Apply file header to generated files, respecting headerPlacement and JSON files. */

@@ -70,6 +70,12 @@ function differenceOf(a: GeneratedFile, b: GeneratedFile): SamePathConflict['dif
  *   place. The writer applies them in turn, as before. `conflicts` holds one
  *   record for such a path.
  *
+ * `needed` holds the places of the entries that a second writer applies in
+ * turn: the entries of a conflict of that writer. The result holds each of
+ * them. A later entry that is the same file changes nothing for the writer
+ * of `dir`, but the second writer can read it after an entry of another
+ * content.
+ *
  * `files` and `sources` of the result are the lists of the caller when the
  * function drops no entry.
  */
@@ -77,6 +83,7 @@ export function oneFileForEachPath(
   files: GeneratedFile[],
   sources: string[],
   dir: string,
+  needed: ReadonlySet<number> = new Set(),
 ): { files: GeneratedFile[]; sources: string[]; conflicts: SamePathConflict[] } {
   const entriesOf = new Map<string, number[]>();
   files.forEach((file, index) => {
@@ -105,7 +112,7 @@ export function oneFileForEachPath(
     }
     const spellings = new Set<string>();
     for (const index of entries) {
-      if (spellings.has(files[index].path)) dropped.add(index);
+      if (spellings.has(files[index].path) && !needed.has(index)) dropped.add(index);
       else spellings.add(files[index].path);
     }
   }
