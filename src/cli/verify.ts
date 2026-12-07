@@ -23,8 +23,8 @@ export type { VerifyDiagnostics } from '../verify/types.js';
 const separator = '='.repeat(60);
 
 /**
- * The two specs that `verify` gets from one spec file. Without
- * `--public-client` they are the same object.
+ * The two specs that `verify` gets from one spec file, and the spec of the
+ * compat scope. Without `--public-client` the first two are the same object.
  */
 interface ParsedSpec {
   /**
@@ -52,6 +52,8 @@ interface ParsedSpec {
    * the surface leaves each type of the document in place, and the engine
    * gives the emitter only the ones that a kept operation reaches. Thus a
    * model that only a confidential operation reaches is not in this spec.
+   * Without `--public-client`, a type that the full run does not write is
+   * not in this spec: a component that no operation reads, for example.
    */
   scopeSpec: ApiSpec;
   /**

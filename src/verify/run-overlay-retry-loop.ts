@@ -157,9 +157,13 @@ export async function runOverlayRetryLoop(opts: {
    * (`toPublicClientSurface`), not the spec `generate` read. The retry
    * regenerates from it only when `generateFrom` is absent.
    *
-   * With `publicClient`, the scope holds the models and the enums of this
-   * spec that the engine gives the emitter, and no other
-   * (`compatScopeSpec`). The surface leaves each type of the document in
+   * The scope holds the models and the enums of this spec that the engine
+   * gives the emitter, and no other (`compatScopeSpec`). Thus give the spec
+   * of the run, and not a spec that `compatScopeSpec` made. A full SDK does
+   * not hold a type that the full run does not write: a component that no
+   * operation reads, for example.
+   *
+   * With `publicClient`, the surface leaves each type of the document in
    * place, and a public-client SDK holds only the ones that a kept
    * operation reaches. The overlay of the retry reads the same types
    * (`overlaySpec`): it maps the models that the emitter writes, and a copy
@@ -225,7 +229,8 @@ export async function runOverlayRetryLoop(opts: {
   // engine then gives the emitter only the models and the enums that a kept
   // operation reaches. The scope reads the same types. If not, a model that
   // only a confidential operation reaches is reported as removed, and no
-  // retry can bring it back.
+  // retry can bring it back. The same holds for a full SDK and a type that
+  // no operation reads: the engine writes no file for it.
   const scopeSpec = compatScopeSpec(parsedSpec, { publicClient: opts.publicClient });
   // The compat scope reads the classes and methods the same settings resolve
   // the operations to, so each check compares the SDK `generate` wrote (#600),

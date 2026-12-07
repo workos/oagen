@@ -297,7 +297,8 @@ function isDiscriminatedModel(model: Model): boolean {
  *   for the run with no `--services` selection.
  * - The lists of `generateModels` and `generateEnums`, and the spec of each
  *   other method of the emitter (`generateAllFiles`).
- * - The compat scope of `verify --public-client` (`compatScopeSpec`).
+ * - The compat scope and the staleness check of `verify`, for a full SDK and
+ *   for a public-client SDK (`compatScopeSpec`).
  *
  * The result is `surfaceSpec` itself when it holds no other type. Give the
  * function the spec of the run, and not a result of an earlier call. In a
