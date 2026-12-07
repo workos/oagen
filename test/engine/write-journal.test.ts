@@ -322,6 +322,103 @@ describe('WriteJournal (follow-up of #818)', () => {
       expect(readTree(dir)).toEqual(before);
     });
 
+    describe('a `..` after a link to a directory', () => {
+      // `sdk/alias` is a link to `external/sub`. The disk follows the link
+      // before it reads the `..`, so `sdk/alias/..` is `external`, and
+      // `sdk/alias/../hand.txt` is `external/hand.txt`. `sdk/hand.txt` is
+      // another file: the path that `path.resolve` gives.
+      beforeEach(() => {
+        mkdirSync(join(dir, 'sdk'));
+        mkdirSync(join(dir, 'external', 'sub'), { recursive: true });
+        writeFileSync(join(dir, 'external', 'hand.txt'), 'old\n');
+        writeFileSync(join(dir, 'sdk', 'hand.txt'), 'beside\n');
+        symlinkSync(join('..', 'external', 'sub'), join(dir, 'sdk', 'alias'));
+      });
+
+      it('puts back the file that the text of a link names', async () => {
+        // `join` removes the `..`, so the text is written in full.
+        symlinkSync('alias/../hand.txt', join(dir, 'sdk', 'link.txt'));
+        const journal = new WriteJournal();
+        const before = readTree(dir);
+
+        await diskOf(journal).writeFile(join(dir, 'sdk', 'link.txt'), 'new\n');
+        expect(readFileSync(join(dir, 'external', 'hand.txt'), 'utf-8')).toBe('new\n');
+        expect(readFileSync(join(dir, 'sdk', 'hand.txt'), 'utf-8')).toBe('beside\n');
+        // The link, and the path that it names.
+        expect(journal.size).toBe(2);
+
+        expect(journal.restore(WHAT)).toEqual([]);
+        expect(readTree(dir)).toEqual(before);
+      });
+
+      it('puts back the file that the text of a link names through a second link', async () => {
+        // `sdk/first.txt` names `external/second.txt`, and that link names `external/hand.txt`.
+        symlinkSync('sub/../hand.txt', join(dir, 'external', 'second.txt'));
+        symlinkSync('alias/../second.txt', join(dir, 'sdk', 'first.txt'));
+        const journal = new WriteJournal();
+        const before = readTree(dir);
+
+        await diskOf(journal).writeFile(join(dir, 'sdk', 'first.txt'), 'new\n');
+        expect(readFileSync(join(dir, 'external', 'hand.txt'), 'utf-8')).toBe('new\n');
+        expect(journal.size).toBe(3);
+
+        expect(journal.restore(WHAT)).toEqual([]);
+        expect(readTree(dir)).toEqual(before);
+      });
+
+      it('puts back the file that the path of a write names', async () => {
+        const journal = new WriteJournal();
+        const before = readTree(dir);
+
+        await diskOf(journal).writeFile(`${join(dir, 'sdk', 'alias')}/../hand.txt`, 'new\n');
+        expect(readFileSync(join(dir, 'external', 'hand.txt'), 'utf-8')).toBe('new\n');
+        expect(readFileSync(join(dir, 'sdk', 'hand.txt'), 'utf-8')).toBe('beside\n');
+        expect(journal.size).toBe(1);
+
+        expect(journal.restore(WHAT)).toEqual([]);
+        expect(readTree(dir)).toEqual(before);
+      });
+
+      it('removes the file and the directory that the step made at such a path', async () => {
+        const journal = new WriteJournal();
+        const disk = diskOf(journal);
+        const before = readTree(dir);
+
+        await disk.mkdir(`${join(dir, 'sdk', 'alias')}/../made/deep`);
+        await disk.writeFile(`${join(dir, 'sdk', 'alias')}/../made/deep/new.txt`, 'new\n');
+        expect(readFileSync(join(dir, 'external', 'made', 'deep', 'new.txt'), 'utf-8')).toBe('new\n');
+        expect(existsSync(join(dir, 'sdk', 'made'))).toBe(false);
+
+        expect(journal.restore(WHAT)).toEqual([]);
+        expect(readTree(dir)).toEqual(before);
+      });
+
+      it('keeps one record for the two spellings of one path', async () => {
+        const journal = new WriteJournal();
+        const disk = diskOf(journal);
+        const before = readTree(dir);
+
+        await disk.writeFile(`${join(dir, 'sdk', 'alias')}/../hand.txt`, 'first\n');
+        await disk.writeFile(join(dir, 'external', 'hand.txt'), 'second\n');
+        expect(journal.size).toBe(1);
+
+        expect(journal.restore(WHAT)).toEqual([]);
+        expect(readTree(dir)).toEqual(before);
+      });
+
+      it('reads a `..` after a name that is not there as `path.resolve` does', async () => {
+        // The disk gives an error for such a path, so the write changes nothing.
+        symlinkSync('missing/../hand.txt', join(dir, 'sdk', 'link.txt'));
+        const journal = new WriteJournal();
+        const before = readTree(dir);
+
+        await expect(diskOf(journal).writeFile(join(dir, 'sdk', 'link.txt'), 'new\n')).rejects.toThrow(/ENOENT/);
+
+        expect(journal.restore(WHAT)).toEqual([]);
+        expect(readTree(dir)).toEqual(before);
+      });
+    });
+
     it('stops at a link that names itself', async () => {
       symlinkSync('b.txt', join(dir, 'a.txt'));
       symlinkSync('a.txt', join(dir, 'b.txt'));
