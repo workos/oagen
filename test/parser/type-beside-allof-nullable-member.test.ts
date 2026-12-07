@@ -2578,7 +2578,12 @@ describe('#785 follow-up: no keyword beside a `$ref` adds a `null`, for the pinn
       // same schema on a field was `Owner`.
       const lines: string[] = [];
       for (const name of ['Owner', 'Tags', 'Labels', 'Stamp', 'Kind', 'Count', 'OneCat']) {
-        lines.push(`${name}: ${await sites(openapi, { allOf: [typed(openapi, name)] })}`);
+        // The twin spelling, the `$ref` with the word and no `allOf`, gave the type of the field at each site before.
+        const twin = await sites(openapi, typed(openapi, name));
+        const wrapped = await sites(openapi, { allOf: [typed(openapi, name)] });
+        expect(wrapped, name).toBe(twin);
+        lines.push(`${name}, the \`$ref\` itself: ${twin}`);
+        lines.push(`${name}, the \`$ref\` in an \`allOf\`: ${wrapped}`);
       }
       lines.push(
         `Owner, a description member: ${await sites(openapi, { allOf: [typed(openapi, 'Owner'), { description: 'Text.' }] })}`,
@@ -2596,13 +2601,20 @@ describe('#785 follow-up: no keyword beside a `$ref` adds a `null`, for the pinn
         `Owner, a nullable union of the \`allOf\`: ${await sites(openapi, { oneOf: [{ allOf: [typed(openapi, 'Owner')] }, { type: 'null' }] })}`,
       );
       expect(lines.join('\n')).toMatchInlineSnapshot(`
-        "Owner: body Owner, field Owner, component Declared, its alias Alias
-        Tags: body Tag[], field Tag[], component Tag[], its alias Tag[]
-        Labels: body Label, field Label, component Declared, its alias Alias
-        Stamp: body string(date-time), field string(date-time), component string(date-time), its alias string(date-time)
-        Kind: body Kind, field Kind, component Kind, its alias Kind
-        Count: body integer, field integer, component integer, its alias integer
-        OneCat: body "cat", field "cat", component "cat", its alias "cat"
+        "Owner, the \`$ref\` itself: body Owner, field Owner, component Declared, its alias Alias
+        Owner, the \`$ref\` in an \`allOf\`: body Owner, field Owner, component Declared, its alias Alias
+        Tags, the \`$ref\` itself: body Tag[], field Tag[], component Tag[], its alias Tag[]
+        Tags, the \`$ref\` in an \`allOf\`: body Tag[], field Tag[], component Tag[], its alias Tag[]
+        Labels, the \`$ref\` itself: body Label, field Label, component Declared, its alias Alias
+        Labels, the \`$ref\` in an \`allOf\`: body Label, field Label, component Declared, its alias Alias
+        Stamp, the \`$ref\` itself: body string(date-time), field string(date-time), component string(date-time), its alias string(date-time)
+        Stamp, the \`$ref\` in an \`allOf\`: body string(date-time), field string(date-time), component string(date-time), its alias string(date-time)
+        Kind, the \`$ref\` itself: body Kind, field Kind, component Kind, its alias Kind
+        Kind, the \`$ref\` in an \`allOf\`: body Kind, field Kind, component Kind, its alias Kind
+        Count, the \`$ref\` itself: body integer, field integer, component integer, its alias integer
+        Count, the \`$ref\` in an \`allOf\`: body integer, field integer, component integer, its alias integer
+        OneCat, the \`$ref\` itself: body "cat", field "cat", component "cat", its alias "cat"
+        OneCat, the \`$ref\` in an \`allOf\`: body "cat", field "cat", component "cat", its alias "cat"
         Owner, a description member: body Owner, field Owner, component Declared, its alias Alias
         Owner, in a wrapper: body Owner, field Owner, component Declared, its alias Alias
         Owner, a nullable \`oneOf\` beside the \`$ref\`: body Owner, field Owner, component Declared, its alias Alias
@@ -2687,16 +2699,23 @@ describe('#785 follow-up: no keyword beside a `$ref` adds a `null`, for the pinn
       `${await field(openapi, declared)} alone, ${await ownerKind(owners(openapi, string, declared))} beside an own string`;
     const rows: ReadonlyArray<readonly [string, Declare]> = [
       ['`nullable: true` beside an `enum` with no `type`', () => ({ enum: ['cat'], nullable: true })],
+      ['`nullable: true` beside a `const` with no `type`', () => ({ const: 'cat', nullable: true })],
       ['`nullable: true` beside an `allOf` of the `$ref`', () => ({ nullable: true, allOf: [ref('PlainCat')] })],
       [
         'an `enum` list that names `null` beside that `allOf`',
         () => ({ enum: ['cat', null], allOf: [ref('PlainCat')] }),
       ],
+      [
+        'a `oneOf` with a `null` variant beside that `allOf`',
+        () => ({ oneOf: [{ const: 'cat' }, { type: 'null' }], allOf: [ref('PlainCat')] }),
+      ],
     ];
     expect(await both(rows, read)).toMatchInlineSnapshot(`
       "\`nullable: true\` beside an \`enum\` with no \`type\`: "cat" alone, string beside an own string; on 3.0.3 "cat" alone, string beside an own string
+      \`nullable: true\` beside a \`const\` with no \`type\`: "cat" alone, string beside an own string; on 3.0.3 "cat" alone, string beside an own string
       \`nullable: true\` beside an \`allOf\` of the \`$ref\`: PlainCat alone, string beside an own string; on 3.0.3 PlainCat alone, string beside an own string
-      an \`enum\` list that names \`null\` beside that \`allOf\`: PlainCat alone, string beside an own string; on 3.0.3 PlainCat alone, string beside an own string"
+      an \`enum\` list that names \`null\` beside that \`allOf\`: PlainCat alone, string beside an own string; on 3.0.3 PlainCat alone, string beside an own string
+      a \`oneOf\` with a \`null\` variant beside that \`allOf\`: PlainCat alone, string beside an own string; on 3.0.3 PlainCat alone, string beside an own string"
     `);
     // A property that only the variants of a union declare is the union of the declarations. That reader
     // (`unionOfDeclarations`) takes the word beside a `$ref`, as before.
