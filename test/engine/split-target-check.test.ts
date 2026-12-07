@@ -10,6 +10,8 @@ import { matchSplitTarget } from '../../src/ir/split-target.js';
 import { splitTargetNamesOf, toPublicClientSurface } from '../../src/ir/public-client.js';
 import type { ApiSpec } from '../../src/ir/types.js';
 import { parseSpec } from '../../src/parser/parse.js';
+import { createExampleBuilder } from '../../src/snippets/example-builder.js';
+import { collectWrapperArgs } from '../../src/snippets/shared.js';
 
 // Follow-up of #823. `prepareGeneration` holds each check of `generate` that
 // needs no emitter. It now checks the `targetVariant` of each `split` wrapper
@@ -24,6 +26,8 @@ const SECRET = ['client_secret'];
 
 /** The wrappers that the emitter got in the last run, for each operation key. `undefined` when no emitter ran. */
 let given: Record<string, string[]> | undefined;
+/** For each wrapper of the last run: the body fields that the snippets read for it, or the error of the snippets. */
+let snippets: Record<string, string> | undefined;
 
 const emitter: Emitter = {
   language: 'split-target-check',
@@ -36,6 +40,19 @@ const emitter: Emitter = {
         `${r.operation.httpMethod.toUpperCase()} ${r.operation.path}`,
         (r.wrappers ?? []).map((w) => `${w.name} -> ${w.targetVariant}`),
       ]),
+    );
+    // The snippets read the model of a wrapper with `collectWrapperArgs`.
+    snippets = Object.fromEntries(
+      (ctx.resolvedOperations ?? []).flatMap((r) =>
+        (r.wrappers ?? []).map((w) => {
+          try {
+            const args = collectWrapperArgs(w, ctx, createExampleBuilder(ctx.spec));
+            return [w.name, args.map((arg) => arg.wireName).join(', ')];
+          } catch (err) {
+            return [w.name, err instanceof Error ? err.message.split('\n')[0] : String(err)];
+          }
+        }),
+      ),
     );
     return services.map(({ name }) => ({ path: `resources/${name}.ts`, content: name }));
   },
@@ -261,6 +278,7 @@ describe('#g21 generate checks the split targets before the emitter runs', () =>
 
   beforeEach(() => {
     given = undefined;
+    snippets = undefined;
   });
 
   const parse = async (build: (openapi: string) => unknown, openapi: string): Promise<ApiSpec> => {
@@ -430,6 +448,101 @@ describe('#g21 generate checks the split targets before the emitter runs', () =>
           await run(full, { operationHints: { [EXCHANGE]: split(['wrapped', target]) }, publicClient: true }),
         ).toMatchObject({ [EXCHANGE]: [] });
       }
+    });
+
+    it('gives the snippets the model that the check and the narrow step read for a name', async () => {
+      const wrap = (target: string) => ({
+        [EXCHANGE]: { split: [{ name: 'exchange_code', targetVariant: target, exposedParams: ['grant_type'] }] },
+      });
+      const stripped = { publicClient: true, publicClientOmitFields: SECRET };
+
+      // No model has the name `Codegrant`: it names the variant `CodeGrant`
+      // in each run, and the snippets read the fields of that variant.
+      for (const [mode, target] of [
+        [{}, 'Codegrant'],
+        [{ publicClient: true }, 'Codegrant'],
+        [stripped, 'CodeGrantPublicClient'],
+      ] as const) {
+        expect(await run(full, { operationHints: wrap('Codegrant'), ...mode })).toMatchObject({
+          [EXCHANGE]: [`exchange_code -> ${target}`],
+        });
+        expect(snippets).toEqual({ exchange_code: 'grant_type' });
+      }
+
+      // The document has another model with the name `Codegrant`, and a
+      // response reads it. The name is that model in each reader, and that
+      // model is no variant of the body: the run stops. Before, the check and
+      // the narrow step read the variant `CodeGrant`, and the snippets read
+      // the model `Codegrant`, which has no field `grant_type`.
+      const other = await parse(
+        doc({ exchangeResponse: ref('Codegrant'), schemas: { Codegrant: object({ serial: str }) } }),
+        openapi,
+      );
+      for (const mode of [{}, { publicClient: true }, stripped]) {
+        expect(await run(other, { operationHints: wrap('Codegrant'), ...mode })).toBe(
+          unknownTarget(
+            'Codegrant',
+            'exchange_code',
+            EXCHANGE,
+            'The request body of "POST /token/exchange" has the variants: PasswordGrant, CodeGrant.',
+          ),
+        );
+        expect(given).toBeUndefined();
+        // No response reads `CodeGrant` in this document, so the run makes no copy of it.
+        expect(await run(other, { operationHints: wrap('CodeGrant'), ...mode })).toMatchObject({
+          [EXCHANGE]: ['exchange_code -> CodeGrant'],
+        });
+        expect(snippets).toEqual({ exchange_code: 'grant_type' });
+      }
+    });
+
+    it('passes a wrapper for a variant of a union that the parser reads as one object model', async () => {
+      // `Pet` is `allOf: [Base, { oneOf: [Cat, Dog] }]` with a discriminator.
+      // The IR holds `Pet` as one model, and the two variants in its mapping only.
+      const composed = await parse(
+        doc({
+          body: () => json(ref('Pet')),
+          exchangeResponse: ref('Token'),
+          schemas: {
+            Base: object({ id: str }),
+            Cat: object({ kind: str, lives: { type: 'integer' } }, { required: ['lives'] }),
+            Dog: object({ kind: str, bark: str }, { required: ['bark'] }),
+            Pet: {
+              allOf: [ref('Base'), { oneOf: [ref('Cat'), ref('Dog')] }],
+              discriminator: {
+                propertyName: 'kind',
+                mapping: { cat: '#/components/schemas/Cat', dog: '#/components/schemas/Dog' },
+              },
+            },
+          },
+        }),
+        openapi,
+      );
+      const operationHints = {
+        [TOKEN]: {
+          split: [
+            { name: 'create_cat', targetVariant: 'Cat', exposedParams: ['lives'] },
+            { name: 'create_dog', targetVariant: 'Dog', exposedParams: ['bark'] },
+          ],
+        },
+      };
+
+      for (const [, mode] of MODES) {
+        expect(await run(composed, { operationHints, ...mode })).toMatchObject({
+          [TOKEN]: ['create_cat -> Cat', 'create_dog -> Dog'],
+        });
+        expect(snippets).toEqual({ create_cat: 'lives', create_dog: 'bark' });
+      }
+      // A name that is no model stops the run.
+      expect(await run(composed, { operationHints: { [TOKEN]: split(['create_bird', 'Bird']) } })).toBe(
+        unknownTarget(
+          'Bird',
+          'create_bird',
+          TOKEN,
+          'The request body of "POST /token" is the model Pet, and the IR holds no variant for a body that is one model. ' +
+            'A split wrapper of "POST /token" can name each model of the spec.',
+        ),
+      );
     });
 
     it('stops on the first of the checks that fails: the narrow step, then modelHints, then the split targets', async () => {

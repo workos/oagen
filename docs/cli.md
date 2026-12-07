@@ -449,13 +449,15 @@ ConfigError: operationHints: unknown targetVariant "PasswordReqest" for the spli
 
 Thus `oagen resolve` finds a typing error in a `targetVariant` in seconds, as it finds two operations with one method name.
 
-The variants of a request body are these IR model names, from each media type of the body:
+The check asks two questions about a `targetVariant`.
+
+**Which model does it name?** The answer comes from the models of the spec: a model with that name, or the one model that differs from it only in case (`MFATotpRequest` names `MfaTotpRequest`). When two models differ from the name only in case, it names none. The check, the narrow step of a public-client run and the snippets use that one rule, so a name has one meaning in each of them. A name that is the name of a model is that model: with a variant `CodeGrant` and another model `Codegrant`, the name `Codegrant` does not name the variant. The emitter gets the name as written.
+
+**Is that model a variant of the request body?** The variants are these models, from each media type of the body:
 
 - A body that is a union (`oneOf`, `anyOf`, a `type` list) gives the model of each variant. A variant that is a union too gives its own name and the models of its variants. The name of the union component that the body refers to is not a variant.
-- A body that is one model, and not a union, gives that model.
+- A body that the IR holds as one model gives no list. The parser reads some unions as one object model: `allOf` with a `oneOf` member, `properties` beside `oneOf`, `oneOf` beside `allOf`. The IR then does not hold the variants of the document. So a wrapper of such an operation can name each model of the spec, and only a name that is no model stops the command.
 - A body that is an array or a primitive gives no name, and an operation with no request body gives none. A `split` wrapper of such an operation stops the command.
-
-A `targetVariant` that differs from exactly one of those names only in case names that variant: `MFATotpRequest` names `MfaTotpRequest`. The check, the narrow step of a public-client run and the snippets read a `targetVariant` in that one way. The emitter gets the name as written. When two variants differ from it only in case, it names none.
 
 A hint whose key names no operation of the document is not checked: no command reads such a hint.
 

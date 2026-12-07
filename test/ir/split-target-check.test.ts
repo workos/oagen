@@ -332,6 +332,7 @@ describe('#g21 the check of the split targets', () => {
   });
 
   describe.each(VERSIONS)('validateSplitTargets, OpenAPI %s', (openapi) => {
+    const SECRET_FIELDS = { omitFields: ['client_secret'] };
     let full: ApiSpec;
 
     beforeAll(async () => {
@@ -458,13 +459,165 @@ describe('#g21 the check of the split targets', () => {
       expect(check('codegrant')).toContain('has the variants: PasswordGrant, CodeGrant, Codegrant.');
     });
 
-    it('passes a wrapper that names the one model of a body that is not a union', async () => {
+    it('passes each model of the spec for a body that is one model: the IR holds no variant for it', async () => {
       const spec = await parse(doc({ body: () => json(ref('Owner')), exchangeResponse: ref('Owner') }), openapi);
+      const check = (target: string) =>
+        errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', target]) }, spec));
 
-      expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', 'Owner']) }, spec))).toBe('no error');
-      expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['wrapped', 'Token']) }, spec))).toContain(
-        'The request body of "POST /token" has the variants: Owner.',
+      // The body is the model `Owner`. The IR cannot tell a variant of such a
+      // body from another model, so only a name that is no model stops the run.
+      expect(check('Owner')).toBe('no error');
+      expect(check('Token')).toBe('no error');
+      expect(check('owner')).toBe('no error');
+      expect(check('Nope')).toBe(
+        'ConfigError: operationHints: unknown targetVariant "Nope" for the split wrapper "wrapped" of "POST /token". ' +
+          'A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ' +
+          'The request body of "POST /token" is the model Owner, and the IR holds no variant for a body that is one model. ' +
+          'A split wrapper of "POST /token" can name each model of the spec.',
       );
+      // A body that is a union keeps the strict rule, in the same document.
+      expect(errorOf(() => validateSplitTargets({ [ADMIN]: split(['wrapped', 'Token']) }, spec))).toContain(
+        'The request body of "POST /admin/token" has the variants: PasswordGrant, Owner.',
+      );
+    });
+
+    describe('a union that the parser reads as one object model', () => {
+      const mapping = { cat: '#/components/schemas/Cat', dog: '#/components/schemas/Dog' };
+      const pets = [ref('Cat'), ref('Dog')];
+      const composed = (pet: unknown) =>
+        doc({
+          body: () => json(ref('Pet')),
+          exchangeResponse: ref('Token'),
+          schemas: {
+            Base: object({ id: str }),
+            Cat: object({ kind: str, lives: { type: 'integer' } }),
+            Dog: object({ kind: str, bark: str }),
+            Pet: pet,
+          },
+        });
+
+      it.each<[string, unknown]>([
+        [
+          'allOf [Base, { oneOf }] with a discriminator and a mapping',
+          { allOf: [ref('Base'), { oneOf: pets }], discriminator: { propertyName: 'kind', mapping } },
+        ],
+        [
+          'allOf [Base, { oneOf }] with a discriminator and no mapping',
+          { allOf: [ref('Base'), { oneOf: pets }], discriminator: { propertyName: 'kind' } },
+        ],
+        ['allOf [Base, { oneOf }] with no discriminator', { allOf: [ref('Base'), { oneOf: pets }] }],
+        [
+          'allOf [Base, { oneOf, discriminator }]',
+          { allOf: [ref('Base'), { oneOf: pets, discriminator: { propertyName: 'kind', mapping } }] },
+        ],
+        [
+          'properties beside oneOf, with a mapping',
+          { type: 'object', properties: { name: str }, oneOf: pets, discriminator: { propertyName: 'kind', mapping } },
+        ],
+        ['properties beside oneOf, with no discriminator', { type: 'object', properties: { name: str }, oneOf: pets }],
+        [
+          'oneOf beside allOf, with a mapping',
+          { oneOf: pets, allOf: [ref('Base')], discriminator: { propertyName: 'kind', mapping } },
+        ],
+        ['oneOf beside allOf, with no discriminator', { oneOf: pets, allOf: [ref('Base')] }],
+      ])('passes a wrapper for each variant of %s', async (_name, pet) => {
+        const spec = await parse(composed(pet), openapi);
+        const model = spec.models.find((m) => m.name === 'Pet')!;
+        const hints = { [TOKEN]: split(['create_cat', 'Cat'], ['create_dog', 'Dog']) };
+
+        // The IR holds `Pet` as one model with no variant. The variants of the
+        // document are in a mapping, or the model has their fields only.
+        expect(model.variants).toBeUndefined();
+        expect(targetsOf(spec, TOKEN)).toEqual(['Pet']);
+        // Before, the check accepted `Pet` only, and stopped a config that a full run writes.
+        expect(errorOf(() => validateSplitTargets(hints, spec))).toBe('no error');
+        const surface = toPublicClientSurface(spec, hints, SECRET_FIELDS);
+        expect(errorOf(() => validateSplitTargets(hints, spec, surface.spec))).toBe('no error');
+        // The operation carries the mark, so the run keeps the two wrappers.
+        expect(surface.operationHints?.[TOKEN].split?.map((s) => s.targetVariant)).toEqual(['Cat', 'Dog']);
+        // A name that is no model stops the run.
+        expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['create_bird', 'Bird']) }, spec))).toContain(
+          'The request body of "POST /token" is the model Pet, and the IR holds no variant for a body that is one model.',
+        );
+      });
+
+      it('keeps the strict rule for the same union written as a oneOf component', async () => {
+        const spec = await parse(composed({ oneOf: pets, discriminator: { propertyName: 'kind', mapping } }), openapi);
+
+        expect(targetsOf(spec, TOKEN)).toEqual(['Cat', 'Dog']);
+        expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['create_cat', 'Cat']) }, spec))).toBe('no error');
+        expect(errorOf(() => validateSplitTargets({ [TOKEN]: split(['create_base', 'Base']) }, spec))).toContain(
+          'The request body of "POST /token" has the variants: Cat, Dog.',
+        );
+      });
+    });
+
+    describe('one rule for the model that a targetVariant names', () => {
+      // `CodeGrant` is the marked variant. `Codegrant` is another model, which a response reads.
+      const other = doc({
+        exchangeResponse: ref('Codegrant'),
+        schemas: { Codegrant: object({ serial: str }) },
+      });
+      const exchange = (target: string) => ({ [EXCHANGE]: split(['exchange_code', target]) });
+      const kept = (spec: ApiSpec, target: string): string[] =>
+        (toPublicClientSurface(spec, exchange(target)).operationHints?.[EXCHANGE].split ?? []).map(
+          (s) => s.targetVariant,
+        );
+
+      it('reads a name that is another model as that model, in the check and in the narrow step', async () => {
+        const spec = await parse(other, openapi);
+        const surface = toPublicClientSurface(spec, undefined).spec;
+        const refused =
+          'ConfigError: operationHints: unknown targetVariant "Codegrant" for the split wrapper "exchange_code" of "POST /token/exchange". ' +
+          'A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ' +
+          'The request body of "POST /token/exchange" has the variants: PasswordGrant, CodeGrant.';
+
+        // `Codegrant` is the name of a model, so it names that model, and that
+        // model is no variant of the body. Before, the check and the narrow
+        // step read it as the variant `CodeGrant`, and the snippets read the
+        // model `Codegrant`.
+        expect(errorOf(() => validateSplitTargets(exchange('Codegrant'), spec))).toBe(refused);
+        expect(errorOf(() => validateSplitTargets(exchange('Codegrant'), spec, surface))).toBe(refused);
+        expect(kept(spec, 'Codegrant')).toEqual([]);
+        // The name of the variant stays valid.
+        expect(errorOf(() => validateSplitTargets(exchange('CodeGrant'), spec, surface))).toBe('no error');
+        expect(kept(spec, 'CodeGrant')).toEqual(['CodeGrant']);
+        // Two models differ from this name only in case: it names none.
+        expect(errorOf(() => validateSplitTargets(exchange('CODEGRANT'), spec, surface))).toContain(
+          'unknown targetVariant "CODEGRANT"',
+        );
+        expect(kept(spec, 'CODEGRANT')).toEqual([]);
+      });
+
+      it('reads the same name as the variant when no model has that name', async () => {
+        const spec = await parse(doc(), openapi);
+        const surface = toPublicClientSurface(spec, undefined).spec;
+
+        expect(errorOf(() => validateSplitTargets(exchange('Codegrant'), spec))).toBe('no error');
+        expect(errorOf(() => validateSplitTargets(exchange('Codegrant'), spec, surface))).toBe('no error');
+        expect(kept(spec, 'Codegrant')).toEqual(['Codegrant']);
+      });
+
+      it('gives the check, the narrow step and the snippets one model for each name', async () => {
+        for (const build of [other, doc()]) {
+          const spec = await parse(build, openapi);
+          const models = spec.models.map((m) => m.name);
+          const variants = targetsOf(spec, EXCHANGE);
+          const marked = spec.models.filter((m) => m.extensions?.['x-public-client'] === true).map((m) => m.name);
+          for (const target of [...models, ...models.map((m) => m.toUpperCase()), 'Codegrant', 'codegrant', 'Nope']) {
+            // The rule of the snippets: `matchSplitTarget` against each model that the emitter gets.
+            const model = matchSplitTarget(target, models);
+            const passes = errorOf(() => validateSplitTargets(exchange(target), spec)) === 'no error';
+
+            // The check passes the name when that model is a variant of the body.
+            expect(`${target}: ${passes}`).toBe(`${target}: ${model !== undefined && variants.includes(model)}`);
+            // The narrow step keeps the wrapper when that model is a marked variant.
+            expect(`${target}: ${kept(spec, target).length}`).toBe(
+              `${target}: ${model !== undefined && marked.includes(model) && variants.includes(model) ? 1 : 0}`,
+            );
+          }
+        }
+      });
     });
 
     it('passes a wrapper that names a variant of a variant, and one that names the inner union', async () => {
