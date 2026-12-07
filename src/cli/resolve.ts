@@ -1,5 +1,5 @@
 import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
-import { resolveOperations, findResolvedMethodCollisions } from '../ir/operation-hints.js';
+import { resolveOperations, findResolvedMethodCollisions, validateSplitTargets } from '../ir/operation-hints.js';
 import { toPublicClientSurface } from '../ir/public-client.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { OperationHint, OperationNaming, ResolvedOperation } from '../ir/operation-hints.js';
@@ -37,11 +37,22 @@ export async function resolveCommand(opts: {
     ir = expandDocUrls(ir, opts.docUrl);
   }
 
+  const fullSpec = ir;
   let operationHints = opts.operationHints;
   if (opts.publicClient) {
     const surface = toPublicClientSurface(ir, operationHints, { omitFields: opts.publicClientOmitFields });
     ir = surface.spec;
     operationHints = surface.operationHints;
+  }
+
+  // The check that `generate` does before it calls the emitter
+  // (`prepareGeneration`): a `split` wrapper whose `targetVariant` names no
+  // variant of the request body of its operation stops the command. The
+  // check reads the hints of the config, the full spec and the spec that the
+  // table shows. Thus `resolve` passes a config only when `generate` passes
+  // its `split` wrappers too.
+  if (opts.operationHints) {
+    validateSplitTargets(opts.operationHints, fullSpec, ir);
   }
 
   const resolved = resolveOperations(ir, operationHints, opts.mountRules, opts.operationNaming);

@@ -212,11 +212,20 @@ describe.each(VERSIONS)('#f10: the documents of the follow-up, OpenAPI %s', (ope
     expect(opOf(surface.spec).requestBodyContents).toEqual([
       {
         contentType: FORM_TYPE,
-        type: { kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] },
+        // The union has the two keys of a `oneOf` body (follow-up G22).
+        type: {
+          kind: 'union',
+          variants: [{ kind: 'model', name: 'Dog' }],
+          compositionKind: 'oneOf',
+          discriminator: { property: 'kind', mapping: { dog: 'Dog' } },
+        },
         description: 'A dog or a bird.',
       },
     ]);
     expect(surface).toEqual(narrow(await parse(petsDoc({ openapi, content: without(twoTexts, [JSON_TYPE]) }))));
+    expect(JSON.stringify(surface)).toBe(
+      JSON.stringify(narrow(await parse(petsDoc({ openapi, content: without(twoTexts, [JSON_TYPE]) })))),
+    );
   });
 
   it('keeps the doc text of the Request Body Object', async () => {
@@ -225,6 +234,9 @@ describe.each(VERSIONS)('#f10: the documents of the follow-up, OpenAPI %s', (ope
     expect(fields(opOf(surface.spec)).requestBodyDescription).toBe('The pet to add.');
     expect(surface).toEqual(
       narrow(await parse(petsDoc({ openapi, content: without(twoTexts, [JSON_TYPE]), requestBody }))),
+    );
+    expect(JSON.stringify(surface)).toBe(
+      JSON.stringify(narrow(await parse(petsDoc({ openapi, content: without(twoTexts, [JSON_TYPE]), requestBody })))),
     );
   });
 
@@ -250,6 +262,9 @@ describe.each(VERSIONS)('#f10: the documents of the follow-up, OpenAPI %s', (ope
       { contentType: FORM_TYPE, type: { kind: 'model', name: 'DogOrBird' } },
     ]);
     expect(surface).toEqual(narrow(await parse(petsDoc({ openapi, content: without(content, [JSON_TYPE]) }))));
+    expect(JSON.stringify(surface)).toBe(
+      JSON.stringify(narrow(await parse(petsDoc({ openapi, content: without(content, [JSON_TYPE]) })))),
+    );
   });
 
   it('does not read a +json entry without a schema, as the parser does not', async () => {
@@ -266,6 +281,9 @@ describe.each(VERSIONS)('#f10: the documents of the follow-up, OpenAPI %s', (ope
       type: { kind: 'primitive', type: 'unknown' },
     });
     expect(surface).toEqual(narrow(await parse(petsDoc({ openapi, content: without(content, [JSON_TYPE]) }))));
+    expect(JSON.stringify(surface)).toBe(
+      JSON.stringify(narrow(await parse(petsDoc({ openapi, content: without(content, [JSON_TYPE]) })))),
+    );
   });
 });
 
@@ -624,6 +642,7 @@ describe.each(VERSIONS)(
         expect({ ...read, requestBody: read.requestBody?.replaceAll('PublicClient', '') }, run).toEqual(expected);
         // The whole result: the operations, the models in order, and the hints.
         expect(surface, run).toEqual(narrow(byHand, hints, options));
+        expect(JSON.stringify(surface), run).toBe(JSON.stringify(narrow(byHand, hints, options)));
       }
     });
   },
@@ -685,6 +704,7 @@ describe.each(VERSIONS)('#f10: what does not move, OpenAPI %s', (openapi) => {
       'A dog or a bird. See [dogs](https://example.com/docs/reference/dogs).',
     );
     expect(surface).toEqual(await expanded(without(content, [JSON_TYPE])));
+    expect(JSON.stringify(surface)).toBe(JSON.stringify(await expanded(without(content, [JSON_TYPE]))));
   });
 });
 

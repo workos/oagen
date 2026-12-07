@@ -1030,13 +1030,14 @@ describe('#807: omitFields strips every body, the marked one with all its varian
     ]);
   });
 
-  it('strips the models the bodies name, not the ones a field reaches, as before', () => {
-    // `Holder` is the body of the marked operation; `Dog` is a body model of the narrowed one.
+  it('strips the models that a field reaches too, since follow-up G01', () => {
+    // `Holder` is the body of the marked operation, and it reaches `Cat` through `Holder.pet`.
+    // `Dog` is a body model of the narrowed one. Before G01, `Cat` kept `secret`.
     const models = withModels([model('Holder', ['secret', field('pet', ref('NewPet'))])]);
     const input = api([svc('Pets', [createPet({ requestBody: ref('Holder') }), draftPet()])], models);
     const { spec } = narrow(input, undefined, omit);
     expect(modelLines(spec)).toEqual([
-      'Cat { kind, name, secret }',
+      'Cat { kind, name }',
       'Dog { kind, name }',
       ...UNION_MODELS,
       'Pet { id }',

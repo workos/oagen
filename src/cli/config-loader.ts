@@ -162,8 +162,11 @@ export interface OagenConfig {
    * and `verify` read the key, and only with `--public-client`. They remove
    * the fields from the request bodies of the kept operations, and from the
    * `defaults`, `inferFromClient`, `exposedParams` and `optionalParams` of
-   * the hints. Thus the public surface has no method that reads a secret from
-   * the client or sends one. `verify` reads that surface for its checks, and
+   * the hints. They also remove each query, header and cookie parameter of
+   * such a name from the kept operations. A path parameter stays. Thus the
+   * public surface has no method that reads a secret from the client or
+   * sends one in a body, in the query, in a header or in a cookie. `verify`
+   * reads that surface for its checks, and
    * its retry gives the key to `generate`. See
    * `PublicClientOptions.omitFields` and `docs/advanced/public-client.md`.
    */
