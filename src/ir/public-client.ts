@@ -107,6 +107,14 @@ export interface PublicClientOptions {
    * A union that a body writes inline does not keep a `discriminator` on a
    * field of `omitFields`: the variants that the body sends do not have
    * that field.
+   *
+   * A public client does not send a parameter with such a name either. So
+   * each kept operation loses its query, header and cookie parameters of
+   * that name: from `queryParams`, `bodyOwnedQueryParams`, `headerParams`,
+   * `cookieParams`, and from each group of
+   * `x-mutually-exclusive-parameter-groups` (`omitParameters`). A name is
+   * compared as written, as the name of a field. A path parameter stays,
+   * and so does a query parameter that `Operation.pagination` names.
    */
   omitFields?: string[];
 }
@@ -172,7 +180,8 @@ export interface PublicClientSurface {
  *   back to `queryParams` when the narrowed body has no field of its name
  *   (`releaseBodyOwnedQueryParams`). That occurs when the run drops the
  *   media type that `requestBody` was read from. A parameter with a name of
- *   `omitFields` never goes back.
+ *   `omitFields` never goes back: it leaves the operation
+ *   (`omitParameters`).
  *
  * So each group has the variants and the members that it has on the surface
  * of the same document with the unmarked variants deleted by hand from the
@@ -229,6 +238,20 @@ export interface PublicClientSurface {
  * in that way gets a wrapper name of its own by the rule of pass 2
  * (`separateChangedGroups`).
  *
+ * A public client does not send a parameter with a name of `omitFields`
+ * either. Each kept operation loses its query, header and cookie
+ * parameters of that name (`omitParameters`): from `queryParams`,
+ * `bodyOwnedQueryParams`, `headerParams` and `cookieParams`, and from each
+ * group of `x-mutually-exclusive-parameter-groups`. So no emitter writes
+ * such a value into the URL, a header or a cookie. For example, `GET
+ * /token` declares the query parameters `client_secret` and `code`. With
+ * `omitFields: ['client_secret']`, its `queryParams` is `[code]`. Two
+ * kinds of parameter stay: a path parameter, and a query parameter that
+ * `pagination` names. The operation cannot build its URL or its iterator
+ * without them. A parameter that leaves is not a reader of a model: the
+ * run reads each model as it reads the model for the same document without
+ * that parameter.
+ *
  * The run stops when a copy needs a name that a type of the document has:
  * a model or an enum (`documentTypeNames`). The message gives the model
  * that needs the copy, the name, and the kind of the type that has it.
@@ -254,21 +277,36 @@ export interface PublicClientSurface {
  * one run. A model of the document with that name and with other content
  * stops the run, as before.
  *
- * One property does not follow that rule. A run without a name in
- * `omitFields` can move a query parameter of that name back to
- * `queryParams` (`releaseBodyOwnedQueryParams`). A later run cannot tell
- * that parameter from a query parameter that no body owns, so the
- * parameter stays in `queryParams`. To keep such a parameter out of the
- * URL, give each name of `omitFields` to the run that narrows the full
- * spec.
+ * A parameter follows that rule too. A run without a name in `omitFields`
+ * can move a query parameter of that name back to `queryParams`
+ * (`releaseBodyOwnedQueryParams`). A later run with the name removes the
+ * parameter there, and one run removes it from `bodyOwnedQueryParams`. The
+ * two results have the same lists.
  *
- * One model can differ too, and no kept operation reads it. A body can
+ * Two kinds of model do not follow the rule. The first one is a model that
+ * a parameter with an omitted name reads: a query parameter
+ * `client_secret` of type `Leaf`. A run without that name reads the
+ * parameter as a reader of `Leaf`, and gives the request bodies a copy of
+ * `Leaf`. A later run with the name removes the parameter, and the copy
+ * stays. One run with the name reads no such reader, and changes `Leaf` in
+ * place. The bodies of the two results then have the same content, and the
+ * names of their models differ.
+ *
+ * The second one is a model that no kept operation reads. A body can
  * reach a model only through a field that a later run omits: `Safe.secret`
  * has the type `Key`. A run with `['note']` reaches `Key` and removes
  * `Key.note`. A later run with `['secret']` removes `Safe.secret`, and no
  * body reaches `Key` then. One run with the two names does not reach
  * `Key`, and leaves it as written. The models that the kept operations
  * reach are the same in the two results.
+ *
+ * The wrapper name of a group can differ too. A group of parameters keeps
+ * a path parameter with an omitted name and loses another member, and a
+ * body group with the same wrapper name loses the two. One run changes the
+ * two groups, and each gets a name of its own. With one name in each run,
+ * the first run changes the body group only, and the group of parameters
+ * keeps its wrapper name (`separateChangedGroups`). In the two results,
+ * one wrapper name has one list of members.
  */
 export function toPublicClientSurface(
   spec: ApiSpec,
@@ -323,8 +361,9 @@ export function toPublicClientSurface(
       return { kept: k, op, view: views.viewOf(op) };
     }),
   }));
+  // A parameter that pass 3 removes is not a reader (`omitParameters`).
   const readAsWritten = namesReadAsWritten(
-    keptByService.flatMap(({ kept }) => kept),
+    keptByService.flatMap(({ kept }) => kept.map((k) => ({ ...k, op: omitParameters(k.op, omit) }))),
     modelsByName,
   );
   let models = views.apply(spec.models, readAsWritten, copyNames);
@@ -366,7 +405,14 @@ export function toPublicClientSurface(
   // names. This pass reads the narrowed copies from the models
   // (`narrowedCopiesIn`): those that pass 2 made, and those that an earlier
   // run made when `spec` is a narrowed surface.
+  //
+  // A public client does not send a parameter with such a name either. So
+  // each kept operation loses its query, header and cookie parameters of
+  // that name (`omitParameters`). A parameter that leaves is not a reader
+  // of a model, for pass 2 and for this pass: `readers` holds each kept
+  // operation without those parameters.
   if (omit.size > 0) {
+    const readers = services.map((s) => ({ ...s, operations: s.operations.map((op) => omitParameters(op, omit)) }));
     const bodyNames = modelNamesIn(services.flatMap((s) => s.operations.flatMap(bodyTypeRefsOf)));
     let renames: ReadonlyMap<string, string> = NO_RENAMES;
     if (bodyNames.length > 0) {
@@ -376,7 +422,7 @@ export function toPublicClientSurface(
         models,
         bodyNames,
         omit,
-        responseReachableNames(services, models),
+        responseReachableNames(readers, models),
         copyNames,
         narrowedCopiesIn(models, narrowedEntries, readAsWritten, publicModels),
       );
@@ -396,13 +442,18 @@ export function toPublicClientSurface(
     }
     // A member of a body group is a field of the body. So an omitted field
     // leaves the groups of each kept operation too, and a member that stays
-    // follows the copies as the field of its model does. Each body group
-    // loses the same names. A group of parameters loses none, so a body
-    // group that had its wrapper name gets a name of its own.
+    // follows the copies as the field of its model does. A group of
+    // parameters loses each member whose parameter leaves its operation. So
+    // each group loses the same names, and two groups that had one wrapper
+    // name keep it. One kind of member with an omitted name stays: a
+    // parameter that `omitParameters` keeps. A group of another operation
+    // that had the same wrapper name and that loses that member gets a name
+    // of its own. The group step reads the parameter lists of the
+    // operation, so the lists lose the parameters after it.
     const omitChanges: GroupChanges = new Map();
     services = services.map((s) => ({
       ...s,
-      operations: s.operations.map((op) => omitGroupMembers(op, omit, renames, omitChanges)),
+      operations: s.operations.map((op) => omitParameters(omitGroupMembers(op, omit, renames, omitChanges), omit)),
     }));
     services = separateChangedGroups(services, omitChanges);
     // A discriminator names a field of each variant of a union. An omitted
@@ -1577,8 +1628,8 @@ function narrowBodyGroups(op: Operation, body: BodyFields, changes: GroupChanges
  * - In each other case a group of another shape has that wrapper name: a
  *   group that the pass did not change, or a group that got other changes.
  *   In pass 2 the first one is the group of an operation marked as a
- *   whole, for example. In pass 3 it is a group of parameters, which keeps
- *   a member with an omitted name. The changed group then gets the wrapper
+ *   whole, for example. In pass 3 it is a group that keeps a member with an
+ *   omitted name: a path parameter. The changed group then gets the wrapper
  *   name `<operation>_<group>`, the name that the parser gives to a group
  *   that differs from the group of another operation. When a group of the
  *   surface has that name already, the name gets a number: `_2`, `_3`.
@@ -1631,9 +1682,20 @@ function separateChangedGroups(services: Service[], changes: GroupChanges): Serv
  * without the field. A member that stays has the type of the field of the
  * stripped model: a model that its type names follows the copy without the
  * omitted fields (`renames`), as pass 2 does for the copies of the narrowed
- * body (`BodyFields.typeNow`). A parameter of the operation stays as
- * written, with an omitted name too: it is not a field of the body
- * (`isBodyGroupMember`).
+ * body (`BodyFields.typeNow`).
+ *
+ * A member of a group of `x-mutually-exclusive-parameter-groups` is a
+ * parameter of the operation, not a field of the body
+ * (`isBodyGroupMember`). Its type stays as written. It leaves the group
+ * when its parameter leaves the operation (`omittedParameters`), by the
+ * same rule: the variant stays with its other members. A member that is a
+ * parameter that stays, a path parameter for example, stays with an
+ * omitted name too.
+ *
+ * `op` is the operation with its parameters as pass 2 leaves them. The
+ * run removes the parameters from the lists after this step
+ * (`omitParameters`), because this step reads the lists to find the
+ * parameter of a member (`parameterOfMember`).
  */
 function omitGroupMembers(
   op: Operation,
@@ -1641,11 +1703,16 @@ function omitGroupMembers(
   renames: ReadonlyMap<string, string>,
   changes: GroupChanges,
 ): Operation {
+  const leaving = omittedParameters(op, omit);
   return narrowGroups(
     op,
     (variant, group) =>
       variant.parameters.flatMap((member): Parameter[] => {
-        if (!isBodyGroupMember(op, group, member)) return [member];
+        if (!isBodyGroupMember(op, group, member)) {
+          if (!omit.has(member.name)) return [member];
+          const parameter = parameterOfMember(op, member);
+          return parameter === undefined || leaving.has(parameter) ? [] : [member];
+        }
         if (omit.has(member.name)) return [];
         const type = renameRef(member.type, renames);
         return [type === member.type ? member : { ...member, type }];
@@ -1720,13 +1787,13 @@ function sharedFieldNames(
  *
  * A parameter whose name is in `omit` (`omitFields`) never goes back. A
  * public client must not send that value, and an emitter does not write a
- * parameter of `bodyOwnedQueryParams` into the URL. Pass 3 removes an
- * omitted name from the body models and from the groups, not from
- * `queryParams`. So the parameter stays where the parser put it. Example:
- * the dropped JSON body owns the query parameter `client_secret`, and the
- * form body that stays has no such field. With
- * `omitFields: ['client_secret']`, `client_secret` stays in
- * `bodyOwnedQueryParams`.
+ * parameter of `bodyOwnedQueryParams` into the URL. So this function puts
+ * no such name into a list that an emitter sends. Pass 3 then removes the
+ * parameter from the operation (`omitParameters`). Example: the dropped
+ * JSON body owns the query parameter `client_secret`, and the form body
+ * that stays has no such field. With `omitFields: ['client_secret']`,
+ * `client_secret` stays in `bodyOwnedQueryParams` here, and the operation
+ * of the result has no such parameter.
  */
 function releaseBodyOwnedQueryParams(
   op: Operation,
@@ -2066,6 +2133,10 @@ function responseReachableNames(services: Service[], models: Model[]): Set<strin
  * discriminator mappings of those. A union component in this set must not
  * lose a variant in place.
  *
+ * `kept` holds each operation without the parameters that pass 3 removes
+ * (`omitParameters`). Such a parameter is not on the surface, so it is not
+ * a reader.
+ *
  * A body kept through its variants is not in this set. It reads a model as
  * its view reads it (`BodyViews`): a component that the body sends has the
  * marked variants only, and a model that reaches such a component refers to
@@ -2092,6 +2163,105 @@ function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: Readon
 // ---------------------------------------------------------------------------
 // Omitted fields
 // ---------------------------------------------------------------------------
+
+/**
+ * The parameters of `op` that a public client never sends: each query,
+ * header and cookie parameter with a name of `omitFields` (`omit`), in
+ * `queryParams`, `bodyOwnedQueryParams`, `headerParams` and `cookieParams`.
+ * A required parameter is one of them, as a required field of a body is.
+ * This function is the one place that says which parameters leave: the
+ * lists (`omitParameters`) and the groups (`omitGroupMembers`) ask it.
+ *
+ * A name is compared as pass 3 compares the name of a field: as written, in
+ * each location. So the header `Client-Secret` does not have the name
+ * `client-secret`.
+ *
+ * Two kinds of parameter stay, also with such a name. The operation cannot
+ * do its work without them:
+ *
+ * - A path parameter. The URL has no value without it.
+ * - A query parameter that `pagination` names: `param` or `limitParam`. The
+ *   iterator of the operation sends it, and the parser read `response` for
+ *   that iterator.
+ */
+function omittedParameters(op: Operation, omit: ReadonlySet<string>): Set<Parameter> {
+  const leaving = new Set<Parameter>();
+  if (omit.size === 0) return leaving;
+  const pages = new Set([op.pagination?.param, op.pagination?.limitParam]);
+  for (const p of op.queryParams) if (omit.has(p.name) && !pages.has(p.name)) leaving.add(p);
+  for (const p of [...(op.bodyOwnedQueryParams ?? []), ...op.headerParams, ...(op.cookieParams ?? [])]) {
+    if (omit.has(p.name)) leaving.add(p);
+  }
+  return leaving;
+}
+
+/**
+ * The parameter of `op` that a member of a group of
+ * `x-mutually-exclusive-parameter-groups` is. The parser puts the object of
+ * the parameter into the group, so the member is that parameter when a list
+ * of `op` holds the object (`listedParameters`).
+ *
+ * An IR that was written to JSON and read again does not share the objects:
+ * the member is a copy. The parameter is then the one that the parser gives
+ * a member of that name: the last parameter of the name, in the order path,
+ * query, header, cookie. So the run gives such an IR the groups that it
+ * gives the IR of the parser. The result is `undefined` when `op` has no
+ * parameter of that name.
+ */
+function parameterOfMember(op: Operation, member: Parameter): Parameter | undefined {
+  if (listedParameters(op).includes(member)) return member;
+  return [...op.pathParams, ...op.queryParams, ...op.headerParams, ...(op.cookieParams ?? [])]
+    .filter((p) => p.name === member.name)
+    .pop();
+}
+
+/**
+ * The operation without the parameters that a public client never sends
+ * (`omittedParameters`). Such a parameter leaves `queryParams`,
+ * `bodyOwnedQueryParams`, `headerParams` and `cookieParams`, so no emitter
+ * writes it into the URL, a header or a cookie.
+ *
+ * The operation is returned as it is when no parameter leaves. An optional
+ * list that loses each parameter is `undefined`, as the parser writes it.
+ *
+ * A parameter of the operation can be a member of a group of
+ * `x-mutually-exclusive-parameter-groups`. The member leaves its group in
+ * `omitGroupMembers`, which the run asks before this function.
+ *
+ * The run also asks this function for the readers of a model, in pass 2
+ * (`namesReadAsWritten`) and in pass 3 (`responseReachableNames`). So the
+ * run reads each model as it reads the model for the same document without
+ * those parameters.
+ *
+ * Example: `GET /token` declares the query parameters `client_secret` and
+ * `code`, and the header `client_secret`. With
+ * `omitFields: ['client_secret']`, `queryParams` is `[code]` and
+ * `headerParams` is `[]`.
+ */
+function omitParameters(op: Operation, omit: ReadonlySet<string>): Operation {
+  const leaving = omittedParameters(op, omit);
+  if (leaving.size === 0) return op;
+  const without = (list: Parameter[]): Parameter[] => {
+    const kept = list.filter((p) => !leaving.has(p));
+    return kept.length === list.length ? list : kept;
+  };
+  const queryParams = without(op.queryParams);
+  const bodyOwned = op.bodyOwnedQueryParams && without(op.bodyOwnedQueryParams);
+  const headerParams = without(op.headerParams);
+  const cookieParams = op.cookieParams && without(op.cookieParams);
+  if (
+    queryParams === op.queryParams &&
+    bodyOwned === op.bodyOwnedQueryParams &&
+    headerParams === op.headerParams &&
+    cookieParams === op.cookieParams
+  ) {
+    return op;
+  }
+  const next: Operation = { ...op, queryParams, headerParams };
+  if (bodyOwned !== op.bodyOwnedQueryParams) next.bodyOwnedQueryParams = bodyOwned?.length ? bodyOwned : undefined;
+  if (cookieParams !== op.cookieParams) next.cookieParams = cookieParams?.length ? cookieParams : undefined;
+  return next;
+}
 
 /**
  * The models of which `models` hold a narrowed copy, read from the models

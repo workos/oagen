@@ -284,7 +284,7 @@ The parser reads two properties of an operation from the body that `requestBody`
 
 Thus each group has the variants and the members that it has on the surface of the same document when you delete the unmarked variants from the body by hand. The parser alone gives one more thing for that document: it keeps a member that it finds in no variant, as a `string`.
 
-A group of `x-mutually-exclusive-parameter-groups` names parameters of the operation, not fields of the body. It stays as written.
+A group of `x-mutually-exclusive-parameter-groups` names parameters of the operation, not fields of the body. The narrowed body does not change it. Only `publicClientOmitFields` removes a member from it (see [Parameters a public client never sends](#parameters-a-public-client-never-sends)).
 
 The run tells the two kinds of group apart by `ParameterGroup.kind`, which the parser writes in each group: `"parameter"` or `"body"`. So the groups are the same when the IR, or the surface of an earlier run, was written to JSON and read again. For example, `POST /pets` above also declares the query parameters `indoor` and `q`, and the group `lookup: { by_indoor: [indoor], by_q: [q] }` in `x-mutually-exclusive-parameter-groups`. The narrowed body `Dog` has no field `indoor` and no field `q`. The group `lookup` stays with its two variants, because its members are parameters.
 
@@ -292,7 +292,7 @@ An IR without that key is an IR of an older version of the parser. The run then 
 
 **Wrapper names.** Two operations can have groups with one `wrapperName`, and an emitter then writes one type for the two. That is correct only while the two groups have the same members. A changed group keeps its wrapper name when each group of the surface with that wrapper name got the same changes. In each other case it gets the name `<operation>_<group>`, with a number (`_2`) when a group of the surface has that name already. For example, `POST /pets/import` carries the mark itself and declares the same group `pet`. It keeps the wrapper name `pet` with the two variants, and the group of `POST /pets` (`createPet`) gets the wrapper name `createPet_pet`. A group that the run does not change keeps its wrapper name.
 
-**Body-owned query parameters.** On a `POST`, `PUT` or `PATCH`, the parser moves a query parameter to `bodyOwnedQueryParams` when each variant of the body declares a property of its name. The value then goes in the body only, and an emitter does not send it in the URL. When the run drops the media type that `requestBody` was read from, the body that is read then can have no field of that name. The parameter then goes back to `queryParams`. For example, the JSON body `oneOf [Cat, Bird]` owns the query parameter `indoor`, and the run drops that body. The form body `Dog` has no field `indoor`, so `indoor` is a query parameter again. It goes to the end of `queryParams`, because the IR does not hold its place in the document. A parameter whose name is in `publicClientOmitFields` does not go back: it stays in `bodyOwnedQueryParams`, so that no emitter sends it in the URL.
+**Body-owned query parameters.** On a `POST`, `PUT` or `PATCH`, the parser moves a query parameter to `bodyOwnedQueryParams` when each variant of the body declares a property of its name. The value then goes in the body only, and an emitter does not send it in the URL. When the run drops the media type that `requestBody` was read from, the body that is read then can have no field of that name. The parameter then goes back to `queryParams`. For example, the JSON body `oneOf [Cat, Bird]` owns the query parameter `indoor`, and the run drops that body. The form body `Dog` has no field `indoor`, so `indoor` is a query parameter again. It goes to the end of `queryParams`, because the IR does not hold its place in the document. A parameter whose name is in `publicClientOmitFields` does not go back: it leaves the operation, so that no emitter sends it in the URL (see [Parameters a public client never sends](#parameters-a-public-client-never-sends)).
 
 The run moves no parameter in the other direction. A narrowed body can own a query parameter that the full body did not own: `breed`, when only `Dog` declares it and only `Dog` stays. Such a parameter stays in `queryParams`, as the parser wrote it. The IR does not say if each value of a model has a field: a model that is an `allOf` with a `oneOf` member has the fields of each branch.
 
@@ -306,7 +306,7 @@ export default {
 };
 ```
 
-They are removed from each model that a request body of a kept operation reaches, in every media type; and from the hints' `defaults`, `inferFromClient`, `exposedParams` and `optionalParams`. The generated methods neither read them from the client configuration nor accept them as parameters.
+They are removed from each model that a request body of a kept operation reaches, in every media type; and from the hints' `defaults`, `inferFromClient`, `exposedParams` and `optionalParams`. The generated methods neither read them from the client configuration nor accept them as parameters. A query, header or cookie parameter of a kept operation with such a name is removed too (see [Parameters a public client never sends](#parameters-a-public-client-never-sends)).
 
 A request body reaches a model through each reference, to each depth: a variant of a union, a base (`allOf`), the type of a field, the items of an array, the values of a map (`additionalProperties`), an entry of a discriminator mapping. So no model that a request body of the surface reaches has an omitted field. For example:
 
@@ -328,13 +328,51 @@ With `publicClientOmitFields: ["client_secret"]`, `Pet` has the field `name` onl
 
 The run reads each model without its omitted fields. So a body does not reach a model that only an omitted field refers to: with a field `client_secret: { $ref: Key }`, the field leaves, and the run does not change `Key` for it.
 
-A member of a group of `x-mutually-exclusive-body-groups` with such a name leaves the group too, in each kept operation. The variant of the group stays with its other members, as a variant model stays without the field. A parameter of the operation with such a name is not a field of the body, and stays. So a group of `x-mutually-exclusive-parameter-groups` keeps such a member, and a body group that had the same `wrapperName` gets the name `<operation>_<group>` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). A member that stays has the type of the field of the model without the omitted fields. When the run copies the model that the type names, the member refers to the copy, as the field does.
+A member of a group of `x-mutually-exclusive-body-groups` with such a name leaves the group too, in each kept operation. The variant of the group stays with its other members, as a variant model stays without the field. A group of `x-mutually-exclusive-parameter-groups` loses a member with such a name by the same rule (see [Parameters a public client never sends](#parameters-a-public-client-never-sends)). So two groups that had the same `wrapperName` keep it: each of them loses the same members. A member that stays has the type of the field of the model without the omitted fields. When the run copies the model that the type names, the member refers to the copy, as the field does.
 
-A model that a request body reaches and that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed. Every reference that a request body reaches points at the copy: the body itself, a variant, a base, a field of another model, and a `split` hint's `targetVariant`. In the example above, when a response returns `Pet`, the run gives `PetPublicClient` with the field `name`, and `Holder.pet` refers to `PetPublicClient`. `Pet` keeps `client_secret` for the response. An error, a parameter and a response header read a model as a response does. A model only a request uses is changed in place, so the public SDK keeps its type names.
+A model that a request body reaches and that a response also uses keeps its fields there: the request gets a copy named `<Name>PublicClient` with the fields removed. Every reference that a request body reaches points at the copy: the body itself, a variant, a base, a field of another model, and a `split` hint's `targetVariant`. In the example above, when a response returns `Pet`, the run gives `PetPublicClient` with the field `name`, and `Holder.pet` refers to `PetPublicClient`. `Pet` keeps `client_secret` for the response. An error, a parameter and a response header read a model as a response does. A parameter that the run removes is not such a reader. A model only a request uses is changed in place, so the public SDK keeps its type names.
 
 A union that a body writes inline does not keep a `discriminator` on such a field, in each media type: the variants that the body sends do not have the field. The union keeps its variants and its `compositionKind`. A `oneOf` component keeps its `discriminator`.
 
 A narrowed body can read a copy of a variant, of a base or of a model in a field: `DogPublicClient`, `HomePublicClient` (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). Such a copy is a model that a request body reaches, so it loses the omitted fields as each other model does. For example, an operation that carries the mark sends `Home`, and a narrowed body reaches `HomePublicClient` through a field of `Dog`. `Home` and `HomePublicClient` then have no `client_secret`. No response reads such a copy, so it changes in place and keeps its name.
+
+### Parameters a public client never sends
+
+A public client does not send such a value outside the body either. So each kept operation loses each query parameter, each header parameter and each cookie parameter with a name of `publicClientOmitFields`:
+
+```yaml
+/token:
+  get:
+    x-public-client: true
+    parameters:
+      - { name: client_secret, in: query, schema: { type: string } } # removed
+      - { name: client_secret, in: header, schema: { type: string } } # removed
+      - { name: code, in: query, schema: { type: string } } # stays
+```
+
+With `publicClientOmitFields: ["client_secret"]`, `GET /token` has the query parameter `code` only. No emitter writes `client_secret` into the URL, a header or a cookie.
+
+| Where the operation has the parameter                              | On the public-client surface |
+| ------------------------------------------------------------------ | ---------------------------- |
+| `queryParams`, `headerParams`, `cookieParams`                      | removed                      |
+| `bodyOwnedQueryParams`: a query parameter that the body owns       | removed                      |
+| a member of a group of `x-mutually-exclusive-parameter-groups`     | removed from the group       |
+| `pathParams`                                                       | stays                        |
+| a query parameter that `pagination` names: `param` or `limitParam` | stays                        |
+
+The rules:
+
+- The run reads each parameter of a kept operation: a parameter of the operation, a parameter of its path item, and a `$ref` to `components.parameters`.
+- A required parameter leaves too, as a required field of a body does.
+- The name is compared as written, as the name of a field. A header `Client-Secret` does not have the name `client-secret`.
+- A path parameter stays. The URL has no value without it.
+- A query parameter that the iterator of the operation sends stays: the `param` and the `limitParam` of `Operation.pagination`. The parser reads the response of such an operation for that iterator. To remove the parameter, turn the pagination of the operation off: `strategy: none` in `x-pagination`, or in the `pagination` of its operation hint.
+- A group of `x-mutually-exclusive-parameter-groups` loses the member by the rule for a body group. The variant stays with its other members, a variant without a member leaves, and a group without a variant leaves. A member that is a path parameter stays. An IR that was written to JSON gives the same groups: the run then finds the parameter of a member by its name, as the parser does. A group that keeps such a member can have the `wrapperName` of a group that loses it. Each of those groups that changes then gets the name `<operation>_<group>` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)).
+- A parameter that leaves is not a reader of a model. For example, a query parameter `client_secret` has the type `Leaf`, and a request body reaches `Leaf`. Only that body reads `Leaf` then, so `Leaf` changes in place, and the run makes no copy of it.
+
+Thus each kept operation has the parameters, the groups and the body models that it has for the same document without those parameters. Only the `wrapperName` of a group can differ, because the parser names the groups of that document from other members.
+
+Two things stay. The run does not read the parameters of a callback: the API sends that request. And `Operation.injectIdempotencyKey` stays: the `Idempotency-Key` header is not a parameter of the IR.
 
 ### A `oneOf` component with two copies
 
@@ -488,9 +526,15 @@ The run then reads that model as the copy with the public variants. So the copy 
 
 A model of that name with other content is a model of the document. It stops the run when a copy needs its name, with the error of [A name that the document already has](#a-name-that-the-document-already-has).
 
-One property of a surface does not follow the rule. When a run drops the media type that owned a query parameter, the parameter goes back to `queryParams`, unless its name is in `publicClientOmitFields` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). A run without that name moves the parameter. A later run with the name cannot tell that parameter from a query parameter that no body owns, so the parameter stays in `queryParams`, and an emitter sends it in the URL. To keep such a parameter out of the URL, give each name of `publicClientOmitFields` to the run that narrows the full spec.
+A parameter follows the rule too. When a run drops the media type that owned a query parameter, the parameter goes back to `queryParams` (see [Parameter groups and query parameters of a narrowed body](#parameter-groups-and-query-parameters-of-a-narrowed-body)). A later run with the name of that parameter removes it from `queryParams`, as one run removes it from the operation (see [Parameters a public client never sends](#parameters-a-public-client-never-sends)).
 
-One model can differ too, and no kept operation reads it. A body can reach a model only through a field that a later run omits: `Safe` has a field `client_secret` of type `Key`, and `Key` declares `note`. A run with `["note"]` reaches `Key` and removes `Key.note`. A later run with `["client_secret"]` removes the field of `Safe`, and no body reaches `Key` then. One run with the two names does not reach `Key`, and leaves it as written. The models that the kept operations reach are the same in the two results.
+Three things can differ between the result of several runs and the result of one run. The result of several runs still hides each field and each parameter that the result of one run hides.
+
+The first one is a model that no kept operation reads. A body can reach a model only through a field that a later run omits: `Safe` has a field `client_secret` of type `Key`, and `Key` declares `note`. A run with `["note"]` reaches `Key` and removes `Key.note`. A later run with `["client_secret"]` removes the field of `Safe`, and no body reaches `Key` then. One run with the two names does not reach `Key`, and leaves it as written. The models that the kept operations reach are the same in the two results.
+
+The second one is the name of a model that a parameter with an omitted name reads. A query parameter `client_secret` has the type `Leaf`, and a request body reaches `Leaf`. A run without that name reads the parameter as a reader of `Leaf`, and gives the body a copy, `LeafPublicClient`. A later run with the name removes the parameter, and the body keeps the copy. One run with the name changes `Leaf` in place. The body has the same content in the two results.
+
+The third one is the `wrapperName` of a group. A group of parameters keeps a path parameter `client_secret` and loses `code`, and a body group with the same `wrapperName` loses the two. One run with the two names changes the two groups, and each gets the name `<operation>_<group>`. With one name in each run, the first run changes the body group only, and the group of parameters keeps its `wrapperName`. In the two results, one `wrapperName` has one list of members.
 
 ## A `modelHints` entry for a copy
 
@@ -608,7 +652,7 @@ A full run has the first two limits, and its match on the fields works in the sa
 
 ## What the run does
 
-1. `toPublicClientSurface` narrows the spec: kept operations only, services with none dropped, webhooks dropped, union bodies and `split` hints narrowed, omitted fields stripped.
+1. `toPublicClientSurface` narrows the spec: kept operations only, services with none dropped, webhooks dropped, union bodies and `split` hints narrowed, omitted fields stripped, and the parameters with their names removed.
 2. Models and enums are pruned to the ones the kept operations reach. The blanket that keeps every discriminated model in a full run is off.
 3. Emitters run as usual over the narrowed spec. `EmitterContext.publicClient` is `true`, for an emitter that wants to adjust what it says about credentials.
 4. The manifest records the mode. A directory generated with `--public-client` holds only the public surface, and a run in the other mode refuses to write over it: prune removes whole files only, and a merged file could keep members the other mode never writes. Delete the files the manifest lists and the manifest itself, or use a separate output directory. The guard reads the manifest on its own, so `--no-prune` does not skip it; a directory that holds generated files but no manifest is not checked, so start a public SDK from an empty directory or one with a manifest.

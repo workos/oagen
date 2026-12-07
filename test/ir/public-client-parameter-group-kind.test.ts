@@ -253,6 +253,20 @@ const showGroups = (o: Operation): string[] =>
 const groupsOfKind = (o: Operation, kind: ParameterGroup['kind']): ParameterGroup[] =>
   (o.parameterGroups ?? []).filter((group) => group.kind === kind);
 
+/**
+ * `groups` as `omitFields` leaves groups of parameters (follow-up G02): a member with an omitted
+ * name leaves with its parameter. In these documents that member is the header `secret`. A
+ * variant without a member leaves, and a group without a variant leaves.
+ */
+const withoutOmittedMembers = (groups: ParameterGroup[], options: PublicClientOptions): ParameterGroup[] =>
+  groups.flatMap((group) => {
+    const variants = group.variants.flatMap((variant) => {
+      const parameters = variant.parameters.filter((p) => !(options.omitFields ?? []).includes(p.name));
+      return parameters.length > 0 ? [{ ...variant, parameters }] : [];
+    });
+    return variants.length > 0 ? [{ ...group, variants }] : [];
+  });
+
 /** Hints for each operation of `spec`, with `split`, `defaults` and `inferFromClient`. */
 const hintsFor = (spec: ApiSpec): Record<string, OperationHint> =>
   Object.fromEntries(
@@ -313,7 +327,7 @@ describe.each(VERSIONS)('#g29: the document of the follow-up, OpenAPI %s', (open
     expect(reread(narrow(reread(input)))).toEqual(reread(narrow(input)));
   });
 
-  it('keeps a parameter with a name of `omitFields` in its group, and removes the field of that name', async () => {
+  it('removes a parameter with a name of `omitFields` from its group since follow-up G02, and removes the field of that name', async () => {
     const input = await parse(
       petsDoc({
         openapi,
@@ -322,18 +336,28 @@ describe.each(VERSIONS)('#g29: the document of the follow-up, OpenAPI %s', (open
         bodyGroups: { pet: { dog: ['breed', SECRET], named: ['name'] } },
       }),
     );
+    // Before follow-up G02 the group of parameters kept the member, and `headerParams` kept the
+    // header: `by_secret { secret: integer, q: string }`. The header leaves the operation now, and
+    // the member leaves its group with it. The variant stays with its other member.
     const expected = [
-      'lookup <parameter> (lookup): by_secret { secret: integer, q: string } | by_q { q: string }',
+      'lookup <parameter> (lookup): by_secret { q: string } | by_q { q: string }',
       'pet <body> (pet): dog { breed: string } | named { name: string }',
     ];
     expect(showGroups(opNamed(narrow(input, undefined, OMIT).spec))).toEqual(expected);
-    // Before the fix: the group of parameters left, and the body group was the same.
+    // Before the fix of #838: the group of parameters left, and the body group was the same.
     expect(showGroups(opNamed(narrow(reread(input), undefined, OMIT).spec))).toEqual(expected);
     expect(reread(narrow(reread(input), undefined, OMIT))).toEqual(reread(narrow(input, undefined, OMIT)));
-    // The header `secret` is a parameter of the operation in each case: `omitFields` names fields of the body.
+    // The header `secret` is a parameter of the operation in each case, and it leaves in each case.
     for (const surface of [narrow(input, undefined, OMIT), narrow(reread(input), undefined, OMIT)]) {
-      expect(opNamed(surface.spec).headerParams.map((p) => p.name)).toContain(SECRET);
+      expect(opNamed(surface.spec).headerParams.map((p) => p.name)).not.toContain(SECRET);
       expect(surface.spec.models.find((m) => m.name === 'Dog')!.fields.map((f) => f.name)).not.toContain(SECRET);
+    }
+    // Without the option the group and the header are those of the document, for the two IRs.
+    for (const surface of [narrow(input), narrow(reread(input))]) {
+      expect(showGroups(opNamed(surface.spec))[0]).toBe(
+        'lookup <parameter> (lookup): by_secret { secret: integer, q: string } | by_q { q: string }',
+      );
+      expect(opNamed(surface.spec).headerParams.map((p) => p.name)).toContain(SECRET);
     }
   });
 
@@ -526,10 +550,18 @@ describe.each(VERSIONS)('#g29: the surface of an IR from JSON is the surface of 
         const later = toPublicClientSurface(read.spec, read.operationHints, OMIT);
         expect(reread(later)).toEqual(reread(toPublicClientSurface(direct.spec, direct.operationHints, OMIT)));
         // 3. A group of parameters stays as written, and each group of the surface says its kind.
-        for (const surface of [direct, narrow(reread(input), reread(hints), options), later]) {
+        //    Since follow-up G02 one thing leaves such a group: a member with a name of
+        //    `omitFields`, with its parameter. Before that, the group was the group of the document
+        //    with the option too.
+        const surfaces: [PublicClientSurface, PublicClientOptions][] = [
+          [direct, options],
+          [narrow(reread(input), reread(hints), options), options],
+          [later, OMIT],
+        ];
+        for (const [surface, ran] of surfaces) {
           for (const op of allOps(surface.spec)) {
             expect(reread(groupsOfKind(op, 'parameter'))).toEqual(
-              reread(groupsOfKind(opNamed(input, op.name), 'parameter')),
+              reread(withoutOmittedMembers(groupsOfKind(opNamed(input, op.name), 'parameter'), ran)),
             );
             expect((op.parameterGroups ?? []).every((g) => g.kind === 'parameter' || g.kind === 'body')).toBe(true);
           }
@@ -563,10 +595,11 @@ describe.each(VERSIONS)('#g29: an IR without the key is read by the objects, as 
       ['lookup (lookup): by_breed { breed: integer }'],
     ],
     [
+      // Before follow-up G02 the shared objects gave `by_secret { secret: integer, q: string }`.
       'a group of parameters with a member `secret`, and `omitFields`',
       { parameterGroups: { lookup: { by_secret: [SECRET, 'q'], by_q: ['q'] } } },
       OMIT,
-      ['lookup (lookup): by_secret { secret: integer, q: string } | by_q { q: string }'],
+      ['lookup (lookup): by_secret { q: string } | by_q { q: string }'],
       [],
     ],
     [
