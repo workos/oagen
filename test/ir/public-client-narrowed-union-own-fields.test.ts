@@ -344,6 +344,17 @@ function sendable(spec: ApiSpec, type: TypeRef | undefined, seen = new Set<strin
   return out;
 }
 
+/** The names of the fields that the variants that are object models declare. */
+function declaredByVariants(spec: ApiSpec, variants: TypeRef[]): Set<string> {
+  const names = new Set<string>();
+  for (const v of variants) {
+    const inner = v.kind === 'nullable' ? v.inner : v;
+    const m = inner.kind === 'model' ? spec.models.find((x) => x.name === inner.name) : undefined;
+    if (m && !m.variants) for (const f of m.fields) names.add(f.name);
+  }
+  return names;
+}
+
 /** Each name that a hint has, in its six lists. */
 function hintNames(hint: OperationHint | undefined): string[] {
   if (!hint) return [];
@@ -361,7 +372,8 @@ function hintNames(hint: OperationHint | undefined): string[] {
  *
  * - A union component that a request body reaches has an own field that
  *   none of its variants declares, and that a variant of the same component
- *   of the document declares.
+ *   of the document declares. Only a variant that is an object model gives
+ *   a union component a field.
  * - The hint of an operation kept through its variants has a name that a
  *   request body of the document has a field for, and that the operation of
  *   the surface has no place for.
@@ -373,9 +385,12 @@ function leftovers(input: ApiSpec, surface: PublicClientSurface): string[] {
     if (written.extensions?.['x-public-client'] === true) continue;
     for (const m of bodyReach(surface.spec, o)) {
       if (!m.variants) continue;
-      const now = sendable(surface.spec, ref(m.name));
+      const now = declaredByVariants(surface.spec, m.variants);
+      const full = input.models.find((x) => x.name === m.name || `${x.name}PublicClient` === m.name);
+      const was = declaredByVariants(input, full?.variants ?? []);
       for (const f of m.fields) {
-        if (!now.has(f.name)) out.push(`${keyOf(o)}: ${m.name} has the field ${f.name}, and no variant has it`);
+        if (!now.has(f.name) && was.has(f.name))
+          out.push(`${keyOf(o)}: ${m.name} has the field ${f.name} of a variant that left`);
       }
     }
     const was = new Set(bodyRefs(written).flatMap((type) => [...sendable(input, type)]));
@@ -696,14 +711,16 @@ describe('#g03: the own fields of a narrowed union component, in an IR', () => {
     expect(lines(narrow(api([svc('Pets', [createPet()])], models)).spec, 'NewPet')).toEqual(['NewPet { name } = Dog']);
   });
 
-  it('reads a variant that is a union by its variants: a component, and a union under a wrapper', () => {
-    // `Group` carries the mark and stays with its two variants. `breed` and `size` are fields of its
-    // variants, so they stay. `indoor` is a field of `Cat` only.
+  it('reads the variants that are object models only: a variant that is a union gives the component no field', () => {
+    // The parser gives a component the properties of its inline object variants, and no property of
+    // a variant that is a union. `Group` is such a variant: it carries the mark and stays. `indoor`
+    // is a field of `Cat`, which leaves, so it leaves, also when a variant of `Group` declares it.
+    // No object variant declares `breed` and `size`, so the two are fields of the component itself.
     const models = [
       component(['breed', 'size', 'indoor'], [nullable(ref('Group')), ref('Cat')]),
       model('Group', [], { variants: [ref('Dog'), ref('Puppy')], compositionKind: 'oneOf', ...PUBLIC }),
       dog(),
-      model('Puppy', ['size']),
+      model('Puppy', ['size', 'indoor']),
       cat(),
     ];
     const { spec } = narrow(api([svc('Pets', [createPet()])], models));

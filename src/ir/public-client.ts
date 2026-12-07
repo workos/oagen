@@ -1141,17 +1141,20 @@ function narrowNamedUnion(model: Model, publicModels: Set<string>, models: Model
 /**
  * The own `fields` of union component `model`, for a reader that reads the
  * component with `variants` only. The parser gives a union component the
- * properties of each of its inline variants as optional fields, for an
- * emitter that does not read `Model.variants`. So a field of the component
- * is a field of a variant, and it leaves with the variants that declare it:
+ * properties of each of its inline object variants as optional fields, for
+ * an emitter that does not read `Model.variants`. So a field of the
+ * component is a field of a variant that is an object model, and it leaves
+ * with the variants that declare it:
  *
- * - A field stays when one of `variants` declares a field of its name
- *   (`bodyHasField`). It stays as the document has it.
+ * - A field stays when one of `variants` is an object model that declares
+ *   a field of its name. It stays as the document has it.
  * - A field leaves when only variants that left declare a field of its
  *   name. The narrowed component has no place for its value.
  * - A field that no variant of the component declares stays in its place.
  *   The parser makes no such field. An IR that was made by hand can have
- *   one, and that field is then a property of the component itself.
+ *   one, and that field is then a property of the component itself. A
+ *   variant that is a union gives the component no field, as in the
+ *   parser, so the run does not read the variants of such a variant.
  *
  * The fields that stay are in the order in which `variants` declare them:
  * the fields of the first variant, then the new fields of the next one. The
@@ -1176,15 +1179,13 @@ function narrowNamedUnion(model: Model, publicModels: Set<string>, models: Model
 function variantFieldsOf(model: Model, variants: readonly TypeRef[], models: ModelLookup): Field[] {
   const written = model.variants ?? [];
   if (variants.length === written.length) return model.fields;
-  const path = new Set([model.name]);
-  const declarerIn = (among: readonly TypeRef[], name: string): number =>
-    among.findIndex((variant) => bodyHasField(variant, name, models, path));
-  // The place of a field in the model of the variant that declares it. A
-  // variant that is a union has no such place: its fields keep their order.
+  // The place of field `name` in the object model that `variant` names, or -1.
   const placeIn = (variant: TypeRef, name: string): number => {
     const declarer = models.get(variantModelName(variant) ?? '');
-    return declarer && !declarer.variants ? declarer.fields.findIndex((f) => f.name === name) : 0;
+    return declarer && !declarer.variants ? declarer.fields.findIndex((f) => f.name === name) : -1;
   };
+  const declarerIn = (among: readonly TypeRef[], name: string): number =>
+    among.findIndex((variant) => placeIn(variant, name) >= 0);
   const places = new Map<Field, [number, number]>();
   const kept = model.fields.filter((f) => {
     const at = declarerIn(variants, f.name);
@@ -1291,9 +1292,8 @@ function narrowBodyReaders(
  * operation without `requestBody` has none. A model on the path is not read
  * again, so a union that names itself ends.
  *
- * Three readers ask this one function what a body can send: the members of
- * a body group (`narrowBodyGroups`), the own fields of a narrowed union
- * component (`variantFieldsOf`), and the names of a hint
+ * Two readers ask this one function what a body can send: the members of a
+ * body group (`narrowBodyGroups`), and the names of a hint
  * (`unsentHintNames`).
  */
 function bodyHasField(
