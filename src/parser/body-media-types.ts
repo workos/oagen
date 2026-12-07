@@ -1,4 +1,5 @@
-import type { TypeRef } from '../ir/types.js';
+import type { RequestBodyContent, TypeRef } from '../ir/types.js';
+import { requestBodyContentHasSchema } from '../ir/media-type.js';
 import { mediaTypeEssence } from '../utils/media-type.js';
 
 /**
@@ -112,4 +113,22 @@ export function unreadResponseBodyType(reading: Exclude<ResponseBodyReading, 'sc
   return reading === 'binary'
     ? { kind: 'primitive', type: 'string', format: 'binary' }
     : { kind: 'primitive', type: 'string' };
+}
+
+/**
+ * Say on an entry of `requestBodyContents` that it declares a schema, when
+ * its type does not say so: `RequestBodyContent.untypedSchema`, for a schema
+ * that gives the type `unknown` (`{}`). The reader of the IR is
+ * `requestBodyContentHasSchema`. This function sets the flag when that
+ * reader gives `false` for the entry. So the pick over the entries of the IR
+ * reads what the pick over the document reads (`pickRequestBodyContent`).
+ *
+ * Call this only for an entry that declares a schema, each time the entry
+ * gets its type. The readers that type an entry do that
+ * (`setRequestBodyContentType`). `resolveSchemaPointers` does it too: a body
+ * written as a pointer into a component has a pending reference as its type
+ * until that pass, and the pass can settle the reference to `unknown`.
+ */
+export function markUntypedSchema(entry: RequestBodyContent): void {
+  if (!requestBodyContentHasSchema(entry)) entry.untypedSchema = true;
 }

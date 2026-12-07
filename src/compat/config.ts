@@ -69,7 +69,12 @@ export type CompatProvenance =
 // Fail threshold
 // ---------------------------------------------------------------------------
 
-/** Level at which `verify` should fail. */
+/**
+ * Level at which `verify` fails. `none`: no change fails it. `breaking`: a
+ * breaking change fails it. `soft-risk`: a breaking change or a soft-risk
+ * change fails it. A change that `compat.allow` approves does not fail it at
+ * any level (`applyCompatFailPolicy`).
+ */
 export type CompatFailLevel = 'none' | 'breaking' | 'soft-risk';
 
 // ---------------------------------------------------------------------------
@@ -109,17 +114,37 @@ export interface CompatApproval {
 
 /** The `compat` section of `oagen.config.ts`. */
 export interface CompatConfig {
-  /** Level at which `oagen verify` should fail. Default: 'breaking'. */
+  /**
+   * Level at which the compat step of `oagen verify` fails, with exit code 1.
+   * Default: 'breaking'. `--compat-fail-on` comes before this key.
+   */
   failOn?: CompatFailLevel;
   /** Path to write the machine-readable compat report. */
   reportPath?: string;
   /** Include provenance explanations in reports. */
   explain?: boolean;
-  /** Path to the baseline compatibility snapshot. */
+  /**
+   * Path to the baseline of the compat step of `oagen verify`: the API
+   * surface that `oagen extract` writes. With this key, `verify` makes the
+   * compat step without a flag. `--compat-baseline` and `--api-surface` come
+   * before this key. A relative path is relative to the directory of the
+   * config file (`resolveCompatBaseline`).
+   */
   baselinePath?: string;
-  /** Per-language policy overrides. Sparse — only override what diverges. */
+  /**
+   * Per-language policy overrides. Sparse — only override what diverges.
+   * `oagen verify` merges the entry of the language of the run over the
+   * built-in default of that language, and classifies each change with the
+   * result. An entry that is not valid stops `verify` (`languagePolicyOf`).
+   */
   languagePolicy?: Partial<Record<LanguageId, Partial<CompatPolicyHints>>>;
-  /** Intentional break approvals. */
+  /**
+   * Intentional break approvals. A change that an approval matches does not
+   * fail `oagen verify`, and its retry does not patch that change. An
+   * approval that is not valid stops `verify`, and so does a key or a value
+   * that the matcher cannot read as it is written
+   * (`resolveCompatFailPolicy`).
+   */
   allow?: CompatApproval[];
 }
 

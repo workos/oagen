@@ -316,10 +316,17 @@ describe('parseSpec – maps', () => {
     expect(model!.fields).toHaveLength(0);
   });
 
-  it('typed additionalProperties top-level → model with zero fields', () => {
+  it('typed additionalProperties top-level → model with its catch-all map field', () => {
     const model = findModel('TypedMap');
     expect(model).toBeDefined();
-    expect(model!.fields).toHaveLength(0);
+    expect(model!.fields).toEqual([
+      {
+        name: 'additionalProperties',
+        type: { kind: 'map', valueType: { kind: 'primitive', type: 'integer' } },
+        required: false,
+        description: 'Additional properties not captured by named fields',
+      },
+    ]);
   });
 
   it('patternProperties top-level → model with zero fields', () => {
@@ -336,10 +343,17 @@ describe('parseSpec – maps', () => {
     });
   });
 
-  it('$ref value type in additionalProperties → model with zero fields', () => {
+  it('$ref value type in additionalProperties → model with its catch-all map field', () => {
     const model = findModel('RefMap');
     expect(model).toBeDefined();
-    expect(model!.fields).toHaveLength(0);
+    expect(model!.fields).toEqual([
+      {
+        name: 'additionalProperties',
+        type: { kind: 'map', valueType: { kind: 'model', name: 'Gadget' } },
+        required: false,
+        description: 'Additional properties not captured by named fields',
+      },
+    ]);
   });
 
   it('empty additionalProperties ({}) → model with zero fields', () => {

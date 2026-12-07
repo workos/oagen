@@ -7,7 +7,12 @@ import type {
   Change,
   DeprecatedChanged,
   DeprecatedNode,
+  DiffConfig,
   DiffReport,
+  DiffReportWithApprovals,
+  DocumentSecurityChanged,
+  EnumModified,
+  EnumRemoved,
   EnumValueChange,
   ExtensionsChanged,
   ExtensionsNode,
@@ -16,7 +21,9 @@ import type {
   SecuritySchemeChange,
   SecuritySchemeChanged,
 } from './types.js';
+import { applyDiffApprovals } from './approvals.js';
 import { diffAuthSchemes } from './auth.js';
+import { ENUM_MODIFIED, WHOLE, classified, listParts, wholeIf } from './breaking-parts.js';
 import {
   classifyEnumValueAdded,
   deprecationDetails,
@@ -32,7 +39,30 @@ import { diffServices } from './services.js';
 import { documentTypes, type DocumentShapes } from './shapes.js';
 import { diffWebhooks } from './webhooks.js';
 
-export function diffSpecs(oldSpec: ApiSpec, newSpec: ApiSpec): DiffReport {
+/**
+ * Compare two specs. `options` is the `diff` section of `oagen.config.ts`
+ * (#754): with an `allow` list, the report says which breaking changes the
+ * entries of the list approve (`DiffReportWithApprovals`, see
+ * `applyDiffApprovals`). Without one — no `options`, or `options` without
+ * `allow` — the report is the same, key for key, as it was before
+ * approvals existed.
+ */
+export function diffSpecs(oldSpec: ApiSpec, newSpec: ApiSpec): DiffReport;
+export function diffSpecs(
+  oldSpec: ApiSpec,
+  newSpec: ApiSpec,
+  options: DiffConfig & { allow: NonNullable<DiffConfig['allow']> },
+): DiffReportWithApprovals;
+export function diffSpecs(
+  oldSpec: ApiSpec,
+  newSpec: ApiSpec,
+  options: DiffConfig | undefined,
+): DiffReport | DiffReportWithApprovals;
+export function diffSpecs(
+  oldSpec: ApiSpec,
+  newSpec: ApiSpec,
+  options?: DiffConfig,
+): DiffReport | DiffReportWithApprovals {
   // Both specs seed the index so a model that was request-facing in either one
   // is still judged as request-facing here.
   const directions = buildDirectionIndex(oldSpec, newSpec);
@@ -73,13 +103,14 @@ export function diffSpecs(oldSpec: ApiSpec, newSpec: ApiSpec): DiffReport {
 
   const behaviorChanges = collectBehaviorChanges(changes);
 
-  return {
+  const report: DiffReport = {
     oldVersion: oldSpec.version,
     newVersion: newSpec.version,
     changes,
     behaviorChanges,
     summary: { ...summarize(changes), behaviorChanges: behaviorChanges.length },
   };
+  return options === undefined ? report : applyDiffApprovals(report, options);
 }
 
 /**
@@ -134,7 +165,10 @@ function diffDocumentSecurity(oldSpec: ApiSpec, newSpec: ApiSpec): Change[] {
   if (inheritsTwice(operations(oldSpec), operations(newSpec))) sides.push('caller');
   if (inheritsTwice(receivers(oldSpec), receivers(newSpec))) sides.push('receiver');
   const breaking = sides.some((side) => classifySecurityChange(oldSecurity, newSecurity, side) === 'breaking');
-  return [{ kind: 'security-changed', oldSecurity, newSecurity, classification: breaking ? 'breaking' : 'additive' }];
+  // The change has no smaller part: it breaks as a whole or not at all.
+  return [
+    classified<DocumentSecurityChanged>({ kind: 'security-changed', oldSecurity, newSecurity }, wholeIf(breaking)),
+  ];
 }
 
 /**
@@ -382,7 +416,7 @@ function diffEnums(oldEnums: Enum[], newEnums: Enum[], read?: EnumReadIndex): Ch
 
   for (const [name] of oldByName) {
     if (!newByName.has(name)) {
-      changes.push({ kind: 'enum-removed', name, classification: 'breaking' });
+      changes.push(classified<EnumRemoved>({ kind: 'enum-removed', name }, WHOLE));
     }
   }
 
@@ -397,16 +431,21 @@ function diffEnums(oldEnums: Enum[], newEnums: Enum[], read?: EnumReadIndex): Ch
     // So is a change to the enum's own extensions (`extensionsShift`).
     const extensions = extensionsShift(oldEnum, newEnum);
     if (valueChanges.length > 0 || deprecation || extensions) {
-      const hasBreaking = valueChanges.some((vc) => vc.classification === 'breaking');
-      changes.push({
-        kind: 'enum-modified',
-        name,
-        valueChanges,
-        deprecatedChanged: deprecation !== undefined,
-        ...deprecation,
-        ...(extensions ? { extensionsChanged: true, ...extensions } : {}),
-        classification: hasBreaking ? 'breaking' : 'additive',
-      });
+      // The enum breaks exactly when a value change does: each one that
+      // breaks is a part, and the classification is read from the parts.
+      changes.push(
+        classified<EnumModified>(
+          {
+            kind: 'enum-modified',
+            name,
+            valueChanges,
+            deprecatedChanged: deprecation !== undefined,
+            ...deprecation,
+            ...(extensions ? { extensionsChanged: true, ...extensions } : {}),
+          },
+          listParts(ENUM_MODIFIED, 'valueChanges', valueChanges),
+        ),
+      );
     }
   }
 

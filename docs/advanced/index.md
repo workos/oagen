@@ -9,4 +9,5 @@ Use this section when you need to preserve an existing SDK surface, verify behav
 - [Non-Additive Changes](../architecture/non-additive-changes.md)
 - [`@oagen-ignore` — Preserving Hand-Written Code](./oagen-ignore.md)
 - [`transformSpec` — Pre-IR Spec Overlay](./transform-spec.md)
+- [`--public-client` — Generating the Public-Client Surface](./public-client.md)
 - [CLI Reference](../cli.md)

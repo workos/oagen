@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { ConfigError } from '../errors.js';
-import { buildOverlayLookup } from '../compat/overlay.js';
+import { buildSdkOverlay, type SdkMode } from '../verify/run-compat-check.js';
 import type { ApiSurface, LanguageHints, OverlayLookup } from '../compat/types.js';
 import type { ApiSpec } from '../ir/types.js';
 import { nodeHints } from '../compat/language-hints.js';
@@ -15,12 +15,19 @@ export interface OverlayContext {
 /**
  * Load an API surface from disk, discover/load the manifest, resolve
  * language hints, and build the overlay lookup. Shared by diff and generate.
+ *
+ * `spec` is the spec that the emitter gets, and `mode` is the mode of the
+ * run: `buildSdkOverlay` reads the two, as the overlays of `verify` do.
+ * `spec` can be a function. It then runs after the read of the API surface
+ * file, so an error of that file comes before an error of the public-client
+ * narrow step, as before.
  */
 export function loadOverlayContext(opts: {
   apiSurfacePath: string;
   outputDir: string;
   lang: string;
-  spec?: ApiSpec;
+  spec?: ApiSpec | (() => ApiSpec);
+  mode?: SdkMode;
 }): OverlayContext {
   let raw: string;
   try {
@@ -51,6 +58,7 @@ export function loadOverlayContext(opts: {
     // no extractor registered — use nodeHints fallback
   }
 
-  const overlayLookup = buildOverlayLookup(apiSurface, manifest, opts.spec, hints);
+  const emittedSpec = typeof opts.spec === 'function' ? opts.spec() : opts.spec;
+  const overlayLookup = buildSdkOverlay(apiSurface, manifest, emittedSpec, hints, opts.mode ?? {});
   return { apiSurface, overlayLookup };
 }
