@@ -2243,3 +2243,499 @@ describe('#785 review: the values an `allOf` pins hold no `null` where the `$ref
     expect(await folded({ allOf: [ref('CatKind')] })).toBe('CreatePetRequestKind | null');
   });
 });
+
+describe('#785 follow-up: no keyword beside a `$ref` adds a `null`, for the pinned values and for an `allOf` read as that `$ref`', () => {
+  /** A `type` that names `null`, as the version spells it: the word that a `$ref` does not take from beside it. */
+  const word = (openapi: Version): Doc => nullableOf(openapi, string);
+  /**
+   * `PlainCat`, `Pets` and `OneCat` admit no `null`, and `NullCat` admits it. `TypedCat` is a `$ref` to `PlainCat`
+   * with the word beside it, and `Source.kind` is a property written so.
+   */
+  const cats = (openapi: Version): Doc => ({
+    PlainCat: { type: 'string', enum: ['cat'] },
+    Pets: { type: 'string', enum: ['cat', 'lion'] },
+    OneCat: { const: 'cat' },
+    NullCat: nullableOf(openapi, { type: 'string', enum: ['cat', null] }),
+    TypedCat: { ...ref('PlainCat'), ...word(openapi) },
+    TypedCatAlias: ref('TypedCat'),
+    Source: { type: 'object', properties: { kind: { ...ref('PlainCat'), ...word(openapi) } } },
+  });
+  const variant = (kind: unknown, extra: string) => ({
+    type: 'object',
+    required: ['kind'],
+    properties: { kind, [extra]: string },
+  });
+  /** `Pet.owner`: an own `kind` beside a union of two variants. The first variant declares `kind` as `declared`. */
+  const owners = (openapi: Version, own: unknown, declared: unknown, more: Doc = {}) => ({
+    openapi,
+    info,
+    paths: { '/pets': { get: { operationId: 'listPets', responses: ok(ref('Pet')) } } },
+    components: {
+      schemas: {
+        ...cats(openapi),
+        ...more,
+        Pet: {
+          type: 'object',
+          properties: {
+            owner: { properties: { kind: own }, oneOf: [variant(declared, 'meow'), variant({ const: 'dog' }, 'bark')] },
+          },
+        },
+      },
+    },
+  });
+  const ownerKind = async (document: unknown) => typeOf(fieldOf(await parse(document), 'PetOwner', 'kind')?.type);
+  /** The declaration alone, as the type builder types it: `Pet.kind`. */
+  const field = async (openapi: Version, kind: unknown) => {
+    const spec = await parse({
+      openapi,
+      info,
+      paths: { '/pets': { get: { operationId: 'listPets', responses: ok(ref('Pet')) } } },
+      components: { schemas: { ...cats(openapi), Pet: { type: 'object', properties: { kind } } } },
+    });
+    return typeOf(fieldOf(spec, 'Pet', 'kind')?.type);
+  };
+  /** A declaration for each version, and its two results on one line. */
+  type Declare = (openapi: Version) => unknown;
+  const both = async (
+    rows: ReadonlyArray<readonly [string, Declare]>,
+    read: (openapi: Version, declared: unknown) => Promise<string>,
+  ) => {
+    const lines: string[] = [];
+    for (const [label, declare] of rows) {
+      lines.push(
+        `${label}: ${await read('3.1.0', declare('3.1.0'))}; on 3.0.3 ${await read('3.0.3', declare('3.0.3'))}`,
+      );
+    }
+    return lines.join('\n');
+  };
+  /** The spellings of a `$ref` to `PlainCat` with a word for `null` beside it. No reader takes a `null` from them. */
+  const twin = (openapi: Version): Doc => ({ ...ref('PlainCat'), ...word(openapi) });
+  const BESIDE: ReadonlyArray<readonly [string, Declare]> = [
+    ['the plain `$ref`', () => ref('PlainCat')],
+    ['a `type` that names `null` beside the `$ref`', twin],
+    ['`nullable: true` beside the `$ref`', () => ({ ...ref('PlainCat'), nullable: true })],
+    ['a nullable `oneOf` beside the `$ref`', () => ({ ...ref('PlainCat'), oneOf: [string, { type: 'null' }] })],
+    ['an `enum` list that names `null` beside the `$ref`', () => ({ ...ref('PlainCat'), enum: ['cat', null] })],
+    ['that list and that `type` beside the `$ref`', (openapi) => ({ ...twin(openapi), enum: ['cat', null] })],
+    [
+      'a `oneOf` of a `const` and `null` beside the `$ref`',
+      () => ({ ...ref('PlainCat'), oneOf: [{ const: 'cat' }, { type: 'null' }] }),
+    ],
+    ['that `type` beside a `$ref` to a `const` component', (openapi) => ({ ...ref('OneCat'), ...word(openapi) })],
+    ['a `$ref` to a component written so', () => ref('TypedCat')],
+    ['a `$ref` to an alias of that component', () => ref('TypedCatAlias')],
+    ['an `allOf` of a `$ref` to that component', () => ({ allOf: [ref('TypedCat')] })],
+    ['a JSON pointer to a property written so', () => ({ $ref: '#/components/schemas/Source/properties/kind' })],
+    ['that `$ref` as the one member of an `allOf`', (openapi) => ({ allOf: [twin(openapi)] })],
+  ];
+  /** The declarations that admit `null` by their own word, or by the component that their `$ref` names. Each keeps it. */
+  const NULLABLE: ReadonlyArray<readonly [string, Declare]> = [
+    ['that `type` beside an `allOf` of the `$ref`', (openapi) => ({ ...word(openapi), allOf: [ref('PlainCat')] })],
+    ['a nullable union of the `$ref`', () => ({ oneOf: [ref('PlainCat'), { type: 'null' }] })],
+    ['a nullable union of the `$ref` with that `type`', (openapi) => ({ oneOf: [twin(openapi), { type: 'null' }] })],
+    ['a `$ref` to a nullable component', () => ref('NullCat')],
+    ['that `type` beside a `$ref` to a nullable component', (openapi) => ({ ...ref('NullCat'), ...word(openapi) })],
+    ['an inline enum with that `type`', (openapi) => ({ ...word(openapi), enum: ['cat'] })],
+  ];
+
+  it('the type builder types each spelling as the plain `$ref`, as before', async () => {
+    expect(await both([...BESIDE, ...NULLABLE], field)).toMatchInlineSnapshot(`
+      "the plain \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      a \`type\` that names \`null\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      \`nullable: true\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      a nullable \`oneOf\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      an \`enum\` list that names \`null\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      that list and that \`type\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      a \`oneOf\` of a \`const\` and \`null\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      that \`type\` beside a \`$ref\` to a \`const\` component: "cat"; on 3.0.3 "cat"
+      a \`$ref\` to a component written so: PlainCat; on 3.0.3 PlainCat
+      a \`$ref\` to an alias of that component: PlainCat; on 3.0.3 PlainCat
+      an \`allOf\` of a \`$ref\` to that component: PlainCat; on 3.0.3 PlainCat
+      a JSON pointer to a property written so: PlainCat; on 3.0.3 PlainCat
+      that \`$ref\` as the one member of an \`allOf\`: PlainCat; on 3.0.3 PlainCat
+      that \`type\` beside an \`allOf\` of the \`$ref\`: PlainCat | null; on 3.0.3 PlainCat | null
+      a nullable union of the \`$ref\`: PlainCat | null; on 3.0.3 PlainCat | null
+      a nullable union of the \`$ref\` with that \`type\`: PlainCat | null; on 3.0.3 PlainCat | null
+      a \`$ref\` to a nullable component: NullCat | null; on 3.0.3 NullCat | null
+      that \`type\` beside a \`$ref\` to a nullable component: NullCat | null; on 3.0.3 NullCat | null
+      an inline enum with that \`type\`: "cat" | null; on 3.0.3 "cat" | null"
+    `);
+  });
+
+  it('a variant that declares its property so narrows an own `{ type: string }`, as the plain `$ref` does', async () => {
+    // The reader of the pinned values asked each declaration for its own word for `null` (`isNullableEnumSchema`),
+    // and a `type` list that names `null` beside a `$ref` was such a word. With a `null` among its values the variant
+    // was no narrower than the own string, and the field was `string`. The type builder typed the declaration
+    // `PlainCat`.
+    const narrowed = (openapi: Version, declared: unknown) => ownerKind(owners(openapi, string, declared));
+    expect(await both(BESIDE, narrowed)).toMatchInlineSnapshot(`
+      "the plain \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      a \`type\` that names \`null\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      \`nullable: true\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      a nullable \`oneOf\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      an \`enum\` list that names \`null\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      that list and that \`type\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      a \`oneOf\` of a \`const\` and \`null\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      that \`type\` beside a \`$ref\` to a \`const\` component: "cat"; on 3.0.3 "cat"
+      a \`$ref\` to a component written so: PlainCat; on 3.0.3 PlainCat
+      a \`$ref\` to an alias of that component: PlainCat; on 3.0.3 PlainCat
+      an \`allOf\` of a \`$ref\` to that component: PlainCat; on 3.0.3 PlainCat
+      a JSON pointer to a property written so: PlainCat; on 3.0.3 PlainCat
+      that \`$ref\` as the one member of an \`allOf\`: PlainCat; on 3.0.3 PlainCat"
+    `);
+    // What stays as it was: the declaration admits `null`, so it is no narrower than the own string.
+    expect(await both(NULLABLE, narrowed)).toMatchInlineSnapshot(`
+      "that \`type\` beside an \`allOf\` of the \`$ref\`: string; on 3.0.3 string
+      a nullable union of the \`$ref\`: string; on 3.0.3 string
+      a nullable union of the \`$ref\` with that \`type\`: string; on 3.0.3 string
+      a \`$ref\` to a nullable component: string; on 3.0.3 string
+      that \`type\` beside a \`$ref\` to a nullable component: string; on 3.0.3 string
+      an inline enum with that \`type\`: string; on 3.0.3 string"
+    `);
+    // The spelling with the word and the plain `$ref` are one document to `oagen diff`.
+    for (const openapi of VERSIONS) {
+      await expectNoDiff(owners(openapi, string, twin(openapi)), owners(openapi, string, ref('PlainCat')), openapi);
+      await expectNoDiff(owners(openapi, string, ref('TypedCat')), owners(openapi, string, ref('PlainCat')), openapi);
+    }
+  });
+
+  it('an own declaration written so stays over a variant that repeats its value, as the plain `$ref` does', async () => {
+    // The own `kind` pins `cat` alone, the value that the `const` of the variant pins. So the variant is no
+    // narrower, and the field stays `PlainCat`. With a `null` among its values, the own declaration gave way to
+    // the `const`, and the field was the literal.
+    const kept = (openapi: Version, own: unknown) => ownerKind(owners(openapi, own, { const: 'cat' }));
+    expect(await both(BESIDE, kept)).toMatchInlineSnapshot(`
+      "the plain \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      a \`type\` that names \`null\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      \`nullable: true\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      a nullable \`oneOf\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      an \`enum\` list that names \`null\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      that list and that \`type\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      a \`oneOf\` of a \`const\` and \`null\` beside the \`$ref\`: PlainCat; on 3.0.3 PlainCat
+      that \`type\` beside a \`$ref\` to a \`const\` component: "cat"; on 3.0.3 "cat"
+      a \`$ref\` to a component written so: PlainCat; on 3.0.3 PlainCat
+      a \`$ref\` to an alias of that component: PlainCat; on 3.0.3 PlainCat
+      an \`allOf\` of a \`$ref\` to that component: PlainCat; on 3.0.3 PlainCat
+      a JSON pointer to a property written so: PlainCat; on 3.0.3 PlainCat
+      that \`$ref\` as the one member of an \`allOf\`: PlainCat; on 3.0.3 PlainCat"
+    `);
+    // What stays as it was: an own declaration that admits `null` pins it too, and the `const` is the narrower.
+    expect(await both(NULLABLE, kept)).toMatchInlineSnapshot(`
+      "that \`type\` beside an \`allOf\` of the \`$ref\`: "cat"; on 3.0.3 "cat"
+      a nullable union of the \`$ref\`: "cat"; on 3.0.3 "cat"
+      a nullable union of the \`$ref\` with that \`type\`: "cat"; on 3.0.3 "cat"
+      a \`$ref\` to a nullable component: "cat"; on 3.0.3 "cat"
+      that \`type\` beside a \`$ref\` to a nullable component: "cat"; on 3.0.3 "cat"
+      an inline enum with that \`type\`: "cat"; on 3.0.3 "cat""
+    `);
+    for (const openapi of VERSIONS) {
+      const cat = { const: 'cat' };
+      await expectNoDiff(owners(openapi, twin(openapi), cat), owners(openapi, ref('PlainCat'), cat), openapi);
+    }
+  });
+
+  it('an own declaration that admits no `null` does not give way to a variant that admits it', async () => {
+    // `Pets` pins `cat` and `lion`. The variant pins `cat` and `null`. With the `null` of the word among the own
+    // values, the variant was the narrower, and a field that admits `null` replaced one that admits none.
+    const nullableCat = (openapi: Version) => ({ ...word(openapi), enum: ['cat'] });
+    const kept = (openapi: Version, own: unknown) => ownerKind(owners(openapi, own, nullableCat(openapi)));
+    const rows: ReadonlyArray<readonly [string, Declare]> = [
+      ['the plain `$ref`', () => ref('Pets')],
+      ['a `type` that names `null` beside the `$ref`', (openapi) => ({ ...ref('Pets'), ...word(openapi) })],
+      ['`nullable: true` beside the `$ref`', () => ({ ...ref('Pets'), nullable: true })],
+      // What stays as it was: the own declaration admits `null`, and the variant is the narrower.
+      ['that `type` beside an `allOf` of the `$ref`', (openapi) => ({ ...word(openapi), allOf: [ref('Pets')] })],
+    ];
+    expect(await both(rows, kept)).toMatchInlineSnapshot(`
+      "the plain \`$ref\`: Pets; on 3.0.3 Pets
+      a \`type\` that names \`null\` beside the \`$ref\`: Pets; on 3.0.3 Pets
+      \`nullable: true\` beside the \`$ref\`: Pets; on 3.0.3 Pets
+      that \`type\` beside an \`allOf\` of the \`$ref\`: "cat" | null; on 3.0.3 "cat" | null"
+    `);
+  });
+
+  it('a `oneOf` of consts beside a `$ref` pins no value: the `$ref` pins the values of its component', async () => {
+    // The reader read the union beside the `$ref` as the declaration's own values, `cat` and `lion`. So a variant
+    // `const` of `cat` was the narrower. The type builder types the declaration `PlainCat`, which pins `cat` alone.
+    const beside = { ...ref('PlainCat'), oneOf: [{ const: 'cat' }, { const: 'lion' }] };
+    for (const openapi of VERSIONS) {
+      expect(await ownerKind(owners(openapi, beside, { const: 'cat' })), openapi).toBe('PlainCat');
+      expect(await ownerKind(owners(openapi, ref('PlainCat'), { const: 'cat' })), openapi).toBe('PlainCat');
+    }
+  });
+
+  it('the walk to the one value, and the fold of a request body, count no `null` from the `$ref` member of an `allOf`', async () => {
+    // `declaresNull` went from the `allOf` to the `$ref` member that it is read as, and took the `type` list
+    // beside that `$ref` for a nullable wrapper. So the fold made a discriminator that admits `null` from a
+    // variant whose field admits none.
+    const folded = async (openapi: Version, kind: unknown): Promise<string> => {
+      const body = { oneOf: [variant(kind, 'meow'), variant({ const: 'dog' }, 'bark')] };
+      const post = {
+        operationId: 'createPet',
+        requestBody: json({ ...body, discriminator: { propertyName: 'kind' } }),
+        responses: { '204': { description: 'OK' } },
+      };
+      const spec = await parse({ openapi, info, paths: { '/pets': { post } }, components: { schemas: cats(openapi) } });
+      return typeOf(fieldOf(spec, 'CreatePetRequest', 'kind')?.type);
+    };
+    const rows: ReadonlyArray<readonly [string, Declare]> = [
+      ['the plain `$ref`', () => ref('PlainCat')],
+      ['a `type` that names `null` beside the `$ref`', twin],
+      ['that `$ref` as the one member of an `allOf`', (openapi) => ({ allOf: [twin(openapi)] })],
+      [
+        'that member before a `description` member',
+        (openapi) => ({ allOf: [twin(openapi), { description: 'Text.' }] }),
+      ],
+      ['that member in a wrapper', (openapi) => ({ allOf: [{ allOf: [twin(openapi)] }] })],
+      [
+        'a nullable `oneOf` beside the `$ref` of the member',
+        () => ({ allOf: [{ ...ref('PlainCat'), oneOf: [string, { type: 'null' }] }] }),
+      ],
+      ['a `$ref` to a component written so', () => ref('TypedCat')],
+    ];
+    expect(await both([...rows, ...NULLABLE], folded)).toMatchInlineSnapshot(`
+      "the plain \`$ref\`: CreatePetRequestKind; on 3.0.3 CreatePetRequestKind
+      a \`type\` that names \`null\` beside the \`$ref\`: CreatePetRequestKind; on 3.0.3 CreatePetRequestKind
+      that \`$ref\` as the one member of an \`allOf\`: CreatePetRequestKind; on 3.0.3 CreatePetRequestKind
+      that member before a \`description\` member: CreatePetRequestKind; on 3.0.3 CreatePetRequestKind
+      that member in a wrapper: CreatePetRequestKind; on 3.0.3 CreatePetRequestKind
+      a nullable \`oneOf\` beside the \`$ref\` of the member: CreatePetRequestKind; on 3.0.3 CreatePetRequestKind
+      a \`$ref\` to a component written so: CreatePetRequestKind; on 3.0.3 CreatePetRequestKind
+      that \`type\` beside an \`allOf\` of the \`$ref\`: CreatePetRequestKind | null; on 3.0.3 CreatePetRequestKind | null
+      a nullable union of the \`$ref\`: CreatePetRequestKind | null; on 3.0.3 CreatePetRequestKind | null
+      a nullable union of the \`$ref\` with that \`type\`: CreatePetRequestKind | null; on 3.0.3 CreatePetRequestKind | null
+      a \`$ref\` to a nullable component: CreatePetRequestKind | null; on 3.0.3 CreatePetRequestKind | null
+      that \`type\` beside a \`$ref\` to a nullable component: CreatePetRequestKind | null; on 3.0.3 CreatePetRequestKind | null
+      an inline enum with that \`type\`: CreatePetRequestKind | null; on 3.0.3 CreatePetRequestKind | null"
+    `);
+
+    for (const openapi of VERSIONS) {
+      const schemas = cats(openapi);
+      within(schemas, () => {
+        const admits = (declaration: unknown) =>
+          pinnedDeclarationAdmitsNull(declaration as SchemaObject, schemas as Record<string, SchemaObject>);
+        expect(admits(twin(openapi)), openapi).toBe(false);
+        expect(admits({ allOf: [twin(openapi)] }), openapi).toBe(false);
+        expect(admits({ allOf: [{ allOf: [twin(openapi)] }] }), openapi).toBe(false);
+        expect(admits(ref('TypedCat')), openapi).toBe(false);
+        expect(admits({ ...word(openapi), allOf: [ref('PlainCat')] }), openapi).toBe(true);
+        expect(admits({ allOf: [{ ...ref('NullCat'), ...word(openapi) }] }), openapi).toBe(true);
+        expect(admits({ oneOf: [twin(openapi), { type: 'null' }] }), openapi).toBe(true);
+      });
+    }
+  });
+
+  describe('an `allOf` read as a `$ref` with that `type` beside it declares no `null`', () => {
+    /** Components that admit no `null`, one of each kind, and a nullable object. */
+    const plain = (openapi: Version): Doc => ({
+      Tag: { type: 'object', properties: { label: string } },
+      Owner: { type: 'object', properties: { name: string } },
+      Tags: { type: 'array', items: ref('Tag') },
+      Labels: { type: 'object', additionalProperties: ref('Tag') },
+      Stamp: { type: 'string', format: 'date-time' },
+      Kind: { type: 'string', enum: ['cat', 'dog'] },
+      Count: { type: 'integer', minimum: 1 },
+      OneCat: { const: 'cat' },
+      NullOwner: nullableOf(openapi, { type: 'object', properties: { name: string } }),
+    });
+    const TYPES: Record<string, string> = {
+      Owner: 'object',
+      Tags: 'array',
+      Labels: 'object',
+      Stamp: 'string',
+      Kind: 'string',
+      Count: 'integer',
+      OneCat: 'string',
+      NullOwner: 'object',
+    };
+    /** `{ $ref: <name>, type: [<type>, 'null'] }`, as the version spells the word. */
+    const typed = (openapi: Version, name: string): Doc => ({
+      ...ref(name),
+      ...nullableOf(openapi, { type: TYPES[name] }),
+    });
+    const document = (openapi: Version, body: unknown, more: Doc = {}) => ({
+      openapi,
+      info,
+      paths: { '/things': { get: { operationId: 'getThing', responses: ok(body) } } },
+      components: { schemas: { ...plain(openapi), ...more, Holder: { type: 'object', properties: { value: body } } } },
+    });
+    /** The schema as a response body, as a field, and as a component that a field names. */
+    const sites = async (openapi: Version, schema: unknown): Promise<string> => {
+      const spec = await parse(document(openapi, schema));
+      const named = await parse(document(openapi, ref('Declared'), { Declared: schema }));
+      const alias = await parse(document(openapi, ref('Alias'), { Declared: schema, Alias: ref('Declared') }));
+      return [
+        `body ${typeOf(operationOf(spec, 'getThing')?.response)}`,
+        `field ${typeOf(fieldOf(spec, 'Holder', 'value')?.type)}`,
+        `component ${typeOf(fieldOf(named, 'Holder', 'value')?.type)}`,
+        `its alias ${typeOf(fieldOf(alias, 'Holder', 'value')?.type)}`,
+      ].join(', ');
+    };
+
+    it.each(VERSIONS)('OpenAPI %s: a response body and a component are typed as the field is', async (openapi) => {
+      // The response path and a component's entry ask `declaresNull`, which read the `type` beside the `$ref`
+      // member. So the body was `Owner | null` and a `$ref` to the component `nullable<Declared>`, where the
+      // same schema on a field was `Owner`.
+      const lines: string[] = [];
+      for (const name of ['Owner', 'Tags', 'Labels', 'Stamp', 'Kind', 'Count', 'OneCat']) {
+        // The twin spelling, the `$ref` with the word and no `allOf`, gave the type of the field at each site before.
+        const twin = await sites(openapi, typed(openapi, name));
+        const wrapped = await sites(openapi, { allOf: [typed(openapi, name)] });
+        expect(wrapped, name).toBe(twin);
+        lines.push(`${name}, the \`$ref\` itself: ${twin}`);
+        lines.push(`${name}, the \`$ref\` in an \`allOf\`: ${wrapped}`);
+      }
+      lines.push(
+        `Owner, a description member: ${await sites(openapi, { allOf: [typed(openapi, 'Owner'), { description: 'Text.' }] })}`,
+      );
+      lines.push(`Owner, in a wrapper: ${await sites(openapi, { allOf: [{ allOf: [typed(openapi, 'Owner')] }] })}`);
+      lines.push(
+        `Owner, a nullable \`oneOf\` beside the \`$ref\`: ${await sites(openapi, { allOf: [{ ...ref('Owner'), oneOf: [{ type: 'object' }, { type: 'null' }] }] })}`,
+      );
+      // What stays as it was: the component admits `null`, or the `type` stands beside the `allOf`.
+      lines.push(`NullOwner: ${await sites(openapi, { allOf: [typed(openapi, 'NullOwner')] })}`);
+      lines.push(
+        `Owner, the \`type\` beside the \`allOf\`: ${await sites(openapi, { ...nullableOf(openapi, { type: 'object' }), allOf: [ref('Owner')] })}`,
+      );
+      lines.push(
+        `Owner, a nullable union of the \`allOf\`: ${await sites(openapi, { oneOf: [{ allOf: [typed(openapi, 'Owner')] }, { type: 'null' }] })}`,
+      );
+      expect(lines.join('\n')).toMatchInlineSnapshot(`
+        "Owner, the \`$ref\` itself: body Owner, field Owner, component Declared, its alias Alias
+        Owner, the \`$ref\` in an \`allOf\`: body Owner, field Owner, component Declared, its alias Alias
+        Tags, the \`$ref\` itself: body Tag[], field Tag[], component Tag[], its alias Tag[]
+        Tags, the \`$ref\` in an \`allOf\`: body Tag[], field Tag[], component Tag[], its alias Tag[]
+        Labels, the \`$ref\` itself: body Label, field Label, component Declared, its alias Alias
+        Labels, the \`$ref\` in an \`allOf\`: body Label, field Label, component Declared, its alias Alias
+        Stamp, the \`$ref\` itself: body string(date-time), field string(date-time), component string(date-time), its alias string(date-time)
+        Stamp, the \`$ref\` in an \`allOf\`: body string(date-time), field string(date-time), component string(date-time), its alias string(date-time)
+        Kind, the \`$ref\` itself: body Kind, field Kind, component Kind, its alias Kind
+        Kind, the \`$ref\` in an \`allOf\`: body Kind, field Kind, component Kind, its alias Kind
+        Count, the \`$ref\` itself: body integer, field integer, component integer, its alias integer
+        Count, the \`$ref\` in an \`allOf\`: body integer, field integer, component integer, its alias integer
+        OneCat, the \`$ref\` itself: body "cat", field "cat", component "cat", its alias "cat"
+        OneCat, the \`$ref\` in an \`allOf\`: body "cat", field "cat", component "cat", its alias "cat"
+        Owner, a description member: body Owner, field Owner, component Declared, its alias Alias
+        Owner, in a wrapper: body Owner, field Owner, component Declared, its alias Alias
+        Owner, a nullable \`oneOf\` beside the \`$ref\`: body Owner, field Owner, component Declared, its alias Alias
+        NullOwner: body NullOwner | null, field NullOwner | null, component Declared | null, its alias Alias | null
+        Owner, the \`type\` beside the \`allOf\`: body Owner | null, field Owner | null, component Declared | null, its alias Alias | null
+        Owner, a nullable union of the \`allOf\`: body Owner | null, field Owner | null, component Declared | null, its alias Alias | null"
+      `);
+      // The `allOf` of the `$ref` with the word and the `allOf` of the plain `$ref` are one document to `oagen diff`.
+      for (const name of ['Owner', 'Tags', 'Stamp']) {
+        await expectNoDiff(
+          document(openapi, { allOf: [typed(openapi, name)] }),
+          document(openapi, { allOf: [ref(name)] }),
+          name,
+        );
+        await expectNoDiff(
+          document(openapi, ref('Declared'), { Declared: { allOf: [typed(openapi, name)] } }),
+          document(openapi, ref('Declared'), { Declared: { allOf: [ref(name)] } }),
+          name,
+        );
+      }
+    });
+
+    it('`declaresNull` leaves a `$ref` to its component, whatever stands beside it', () => {
+      const schemas = plain('3.1.0');
+      within(schemas, () => {
+        const declares = (schema: Doc) => declaresNull(schema as SchemaObject);
+        const beside = typed('3.1.0', 'Owner');
+        expect(declares(beside)).toBe(false);
+        expect(declares({ ...ref('Owner'), type: 'object', nullable: true })).toBe(false);
+        expect(declares({ ...ref('Owner'), oneOf: [{ type: 'object' }, { type: 'null' }] })).toBe(false);
+        expect(declares({ allOf: [beside] })).toBe(false);
+        expect(declares({ allOf: [beside, { description: 'Text.' }] })).toBe(false);
+        expect(declares({ allOf: [{ allOf: [beside] }] })).toBe(false);
+        // The component answers for the `$ref`, as before: `declaresNull` does not follow it.
+        expect(declares(ref('NullOwner'))).toBe(false);
+        expect(declares({ allOf: [typed('3.1.0', 'NullOwner')] })).toBe(false);
+        // The word of the schema itself, as before.
+        expect(declares({ type: ['object', 'null'], allOf: [ref('Owner')] })).toBe(true);
+        expect(declares({ oneOf: [beside, { type: 'null' }] })).toBe(true);
+        expect(declares({ allOf: [{ type: ['object', 'null'], allOf: [ref('Owner')] }] })).toBe(true);
+        // A `$ref` that is no reference to the type builder (an empty string) is read by its other keywords.
+        expect(declares({ $ref: '', type: ['string', 'null'] })).toBe(true);
+      });
+    });
+  });
+
+  it('a component that declares an enum beside a `$ref` is that enum, and keeps its own word for `null`', async () => {
+    // `Declared: { $ref: PlainCat, enum: ['cat', null] }` is the enum `Declared`, which admits `null`: the reader of
+    // a component reads an `enum` list before the `$ref` (`enumComponentDeclaration`). A `$ref` to it pins `null`
+    // too, as before. The same schema on a property is the reference to `PlainCat`, and pins no `null`.
+    for (const openapi of VERSIONS) {
+      const more = { Declared: { ...ref('PlainCat'), enum: ['cat', null] } };
+      const spec = await parse({
+        openapi,
+        info,
+        paths: { '/pets': { get: { operationId: 'listPets', responses: ok(ref('Pet')) } } },
+        components: {
+          schemas: { ...cats(openapi), ...more, Pet: { type: 'object', properties: { kind: ref('Declared') } } },
+        },
+      });
+      expect(typeOf(fieldOf(spec, 'Pet', 'kind')?.type), openapi).toBe('Declared | null');
+      expect(await ownerKind(owners(openapi, string, ref('Declared'), more)), openapi).toBe('string');
+      expect(await ownerKind(owners(openapi, ref('Declared'), { const: 'cat' }, more)), openapi).toBe('"cat"');
+    }
+  });
+
+  it('a `$ref` that is an empty string is no reference, and the readers read its other keywords, as before', async () => {
+    // The type builder tests a `$ref` for a truthy value, and so do the two readers. Such a schema keeps its own
+    // word for `null`: it pins `cat` and `null`, so it narrows an own string only where that string admits `null`.
+    for (const openapi of VERSIONS) {
+      const empty = { $ref: '', ...word(openapi), enum: ['cat'] };
+      expect(await field(openapi, empty), openapi).toBe('"cat" | null');
+      expect(await ownerKind(owners(openapi, string, empty)), openapi).toBe('string');
+      expect(await ownerKind(owners(openapi, word(openapi), empty)), openapi).toBe('"cat" | null');
+    }
+  });
+
+  it('left as is: a word for `null` that no `$ref` stands beside, and the union of the declarations of a property', async () => {
+    // The reader of the pinned values takes a `null` from each of these words, and the type builder reads none.
+    // So the variant does not narrow the own string. No `$ref` stands beside the word.
+    const read = async (openapi: Version, declared: unknown) =>
+      `${await field(openapi, declared)} alone, ${await ownerKind(owners(openapi, string, declared))} beside an own string`;
+    const rows: ReadonlyArray<readonly [string, Declare]> = [
+      ['`nullable: true` beside an `enum` with no `type`', () => ({ enum: ['cat'], nullable: true })],
+      ['`nullable: true` beside a `const` with no `type`', () => ({ const: 'cat', nullable: true })],
+      ['`nullable: true` beside an `allOf` of the `$ref`', () => ({ nullable: true, allOf: [ref('PlainCat')] })],
+      [
+        'an `enum` list that names `null` beside that `allOf`',
+        () => ({ enum: ['cat', null], allOf: [ref('PlainCat')] }),
+      ],
+      [
+        'a `oneOf` with a `null` variant beside that `allOf`',
+        () => ({ oneOf: [{ const: 'cat' }, { type: 'null' }], allOf: [ref('PlainCat')] }),
+      ],
+    ];
+    expect(await both(rows, read)).toMatchInlineSnapshot(`
+      "\`nullable: true\` beside an \`enum\` with no \`type\`: "cat" alone, string beside an own string; on 3.0.3 "cat" alone, string beside an own string
+      \`nullable: true\` beside a \`const\` with no \`type\`: "cat" alone, string beside an own string; on 3.0.3 "cat" alone, string beside an own string
+      \`nullable: true\` beside an \`allOf\` of the \`$ref\`: PlainCat alone, string beside an own string; on 3.0.3 PlainCat alone, string beside an own string
+      an \`enum\` list that names \`null\` beside that \`allOf\`: PlainCat alone, string beside an own string; on 3.0.3 PlainCat alone, string beside an own string
+      a \`oneOf\` with a \`null\` variant beside that \`allOf\`: PlainCat alone, string beside an own string; on 3.0.3 PlainCat alone, string beside an own string"
+    `);
+    // A property that only the variants of a union declare is the union of the declarations. That reader
+    // (`unionOfDeclarations`) takes the word beside a `$ref`, as before.
+    const forked = async (openapi: Version, declared: unknown) => {
+      const variants = [{ properties: { value: declared } }, { properties: { value: { type: 'boolean' } } }];
+      const spec = await parse({
+        openapi,
+        info,
+        paths: { '/forked': { get: { operationId: 'getForked', responses: ok(ref('Forked')) } } },
+        components: { schemas: { ...cats(openapi), Forked: { type: 'object', oneOf: variants } } },
+      });
+      return typeOf(fieldOf(spec, 'Forked', 'value')?.type);
+    };
+    const declarations: ReadonlyArray<readonly [string, Declare]> = [
+      ['the plain `$ref`', () => ref('PlainCat')],
+      ['a `type` that names `null` beside the `$ref`', twin],
+    ];
+    expect(await both(declarations, forked)).toMatchInlineSnapshot(`
+      "the plain \`$ref\`: (PlainCat | boolean); on 3.0.3 (PlainCat | boolean)
+      a \`type\` that names \`null\` beside the \`$ref\`: (PlainCat | boolean) | null; on 3.0.3 (PlainCat | boolean) | null"
+    `);
+  });
+});
