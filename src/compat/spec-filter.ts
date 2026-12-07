@@ -29,6 +29,38 @@ export function normalizeMemberName(name: string): string {
 }
 
 /**
+ * The part of the compat overlay that gives a model the name of its type in
+ * the existing SDK (`OverlayLookup.modelNameByIR`).
+ */
+export type ModelNameOverlay = Partial<Pick<OverlayLookup, 'modelNameByIR'>>;
+
+/**
+ * The parts of the compat overlay that the scope of a spec reads: the
+ * methods of the operations, and the names of the models. A caller can give
+ * the methods only. The scope then holds each model below its IR name only.
+ */
+export type ScopeOverlay = Pick<OverlayLookup, 'methodByOperation'> & ModelNameOverlay;
+
+/**
+ * The names that the SDK has for the type of the model `irName`: the IR
+ * name, and the names that the language derives from it
+ * (`derivedModelNames`).
+ *
+ * With an `overlay`, the result also holds the name that the overlay gives
+ * the model, and the names that the language derives from that name.
+ * `generate --api-surface` writes the model below the name of the overlay,
+ * and not below the IR name: `UserOptions` for the model `CreateUser`. Each
+ * step that reads the names of the scope asks this function, so that the
+ * symbols, the fields and the staleness check hold one set of names.
+ */
+function sdkModelNames(irName: string, hints: LanguageHints, overlay?: ModelNameOverlay): string[] {
+  const names = [irName, ...hints.derivedModelNames(irName)];
+  const sdkName = overlay?.modelNameByIR?.get(irName);
+  if (sdkName !== undefined && sdkName !== irName) names.push(sdkName, ...hints.derivedModelNames(sdkName));
+  return names;
+}
+
+/**
  * Compute the set of symbol names that are derivable from the OpenAPI spec.
  * Only these names should be compared during compat verification — everything
  * else in the baseline is hand-written and out of scope for generation.
@@ -43,8 +75,21 @@ export function normalizeMemberName(name: string): string {
  * resolve as `generate` does with no config, so every service keeps its own
  * name. Models, enums and the types the operations reach are collected from
  * the IR as before.
+ *
+ * With an `overlay` (the overlay that `generate --api-surface` writes with),
+ * the names also hold the baseline name that the overlay gives a model
+ * (`modelNameByIR`), for each model that `spec` holds or reaches. The SDK
+ * holds the model below that name, so the type is in scope below that name:
+ * `UserOptions` for the model `CreateUser`. The IR name stays in scope too.
+ * An entry of the overlay for a model that `spec` does not hold and does
+ * not reach adds no name. The overlay has no name for an enum.
  */
-export function specDerivedNames(spec: ApiSpec, hints: LanguageHints, resolution?: OperationResolution): Set<string> {
+export function specDerivedNames(
+  spec: ApiSpec,
+  hints: LanguageHints,
+  resolution?: OperationResolution,
+  overlay?: ModelNameOverlay,
+): Set<string> {
   const names = new Set<string>();
 
   // Build set of top-level enum names for filtering inline enums
@@ -58,25 +103,25 @@ export function specDerivedNames(spec: ApiSpec, hints: LanguageHints, resolution
   for (const service of spec.services) {
     for (const op of service.operations) {
       // Operation methods are matched by the class diff, not by name here
-      collectTypeRefNames(op.response, names, hints, topLevelEnumNames);
-      if (op.requestBody) collectTypeRefNames(op.requestBody, names, hints, topLevelEnumNames);
+      collectTypeRefNames(op.response, names, hints, topLevelEnumNames, overlay);
+      if (op.requestBody) collectTypeRefNames(op.requestBody, names, hints, topLevelEnumNames, overlay);
       // The iterator's item type, which an explicit `dataPath` can point at a
       // model `response` does not reach.
-      if (op.pagination) collectTypeRefNames(op.pagination.itemType, names, hints, topLevelEnumNames);
+      if (op.pagination) collectTypeRefNames(op.pagination.itemType, names, hints, topLevelEnumNames, overlay);
       for (const field of op.pagination?.envelopeFields ?? []) {
-        collectTypeRefNames(field.type, names, hints, topLevelEnumNames);
+        collectTypeRefNames(field.type, names, hints, topLevelEnumNames, overlay);
       }
       for (const error of op.errors) {
-        if (error.type) collectTypeRefNames(error.type, names, hints, topLevelEnumNames);
+        if (error.type) collectTypeRefNames(error.type, names, hints, topLevelEnumNames, overlay);
       }
       for (const header of collectResponseHeaders(op)) {
-        collectTypeRefNames(header.type, names, hints, topLevelEnumNames);
+        collectTypeRefNames(header.type, names, hints, topLevelEnumNames, overlay);
       }
       for (const { type } of collectResponseBodyTypes(op)) {
-        collectTypeRefNames(type, names, hints, topLevelEnumNames);
+        collectTypeRefNames(type, names, hints, topLevelEnumNames, overlay);
       }
       for (const { type } of collectRequestBodyTypes(op)) {
-        collectTypeRefNames(type, names, hints, topLevelEnumNames);
+        collectTypeRefNames(type, names, hints, topLevelEnumNames, overlay);
       }
       for (const p of [
         ...op.pathParams,
@@ -85,7 +130,7 @@ export function specDerivedNames(spec: ApiSpec, hints: LanguageHints, resolution
         ...op.headerParams,
         ...(op.cookieParams ?? []),
       ]) {
-        collectTypeRefNames(p.type, names, hints, topLevelEnumNames);
+        collectTypeRefNames(p.type, names, hints, topLevelEnumNames, overlay);
       }
     }
   }
@@ -93,12 +138,9 @@ export function specDerivedNames(spec: ApiSpec, hints: LanguageHints, resolution
   // Models → domain interface + language-specific derived names, plus
   // whatever their fields and named-union variants reference
   for (const model of spec.models) {
-    names.add(model.name);
-    for (const derived of hints.derivedModelNames(model.name)) {
-      names.add(derived);
-    }
+    for (const name of sdkModelNames(model.name, hints, overlay)) names.add(name);
     for (const ref of collectModelTypeRefs(model)) {
-      collectTypeRefNames(ref, names, hints, topLevelEnumNames);
+      collectTypeRefNames(ref, names, hints, topLevelEnumNames, overlay);
     }
   }
 
@@ -126,17 +168,20 @@ export function specDerivedEnumValues(spec: ApiSpec): Map<string, Set<string | n
  * Compute the set of field paths (e.g., "Organization.name") that are defined
  * in the OpenAPI spec's model schemas. Used by filterSurface to exclude
  * hand-added SDK fields that reference spec-derived types.
+ *
+ * With an `overlay`, the paths also hold each field of a model below the
+ * baseline name that the overlay gives the model: `UserOptions.email` for
+ * the model `CreateUser` (see `specDerivedNames`). Without those paths,
+ * `filterSurface` keeps the type and no field of it.
  */
-export function specDerivedFieldPaths(spec: ApiSpec, hints: LanguageHints): Set<string> {
+export function specDerivedFieldPaths(spec: ApiSpec, hints: LanguageHints, overlay?: ModelNameOverlay): Set<string> {
   const paths = new Set<string>();
   for (const model of spec.models) {
-    for (const field of model.fields) {
-      paths.add(`${model.name}.${field.name}`);
-    }
-    // Also add field paths for derived model names (e.g., OrganizationResponse.name)
-    for (const derived of hints.derivedModelNames(model.name)) {
+    // The IR name, then the derived names (e.g., OrganizationResponse.name),
+    // then the name of the overlay and its derived names.
+    for (const name of sdkModelNames(model.name, hints, overlay)) {
       for (const field of model.fields) {
-        paths.add(`${derived}.${field.name}`);
+        paths.add(`${name}.${field.name}`);
       }
     }
   }
@@ -225,13 +270,16 @@ export function specDerivedHttpKeys(spec: ApiSpec): Set<string> {
   return keys;
 }
 
-function collectTypeRefNames(ref: TypeRef, out: Set<string>, hints: LanguageHints, topLevelEnums?: Set<string>): void {
+function collectTypeRefNames(
+  ref: TypeRef,
+  out: Set<string>,
+  hints: LanguageHints,
+  topLevelEnums?: Set<string>,
+  overlay?: ModelNameOverlay,
+): void {
   walkTypeRef(ref, {
     model: (r) => {
-      out.add(r.name);
-      for (const derived of hints.derivedModelNames(r.name)) {
-        out.add(derived);
-      }
+      for (const name of sdkModelNames(r.name, hints, overlay)) out.add(name);
     },
     enum: (r) => {
       // Only include enums that are top-level (in spec.enums). Inline enums
