@@ -5673,6 +5673,12 @@ interface LoneVariantBody {
  * (`collapsedNullableBranch`), and a `oneOf` with an `allOf` beside it. A
  * body with the two keywords, or with an `allOf` that types it, is no
  * wrapper (`nullableUnionBranch`).
+ *
+ * An empty `oneOf` or `anyOf` is no keyword for this test
+ * (`isEmptyComposition`): `{ oneOf: [{ $ref: Dog }, { type: 'null' }],
+ * anyOf: [] }` is the body that it is without the `anyOf`. Before, the
+ * empty list made the body one "with the two keywords", and a marked
+ * variant beside it collapsed to `nullable<Dog>`.
  */
 function loneVariantBesideNull(
   schema: SchemaObject,
@@ -5681,14 +5687,13 @@ function loneVariantBesideNull(
   componentSchemas: Record<string, SchemaObject> | undefined,
   reserved: ReadonlySet<string> | undefined,
 ): LoneVariantBody | undefined {
-  if ((schema.oneOf === undefined) === (schema.anyOf === undefined)) return undefined;
+  const writesOneOf = schema.oneOf !== undefined && !isEmptyComposition(schema.oneOf);
+  const writesAnyOf = schema.anyOf !== undefined && !isEmptyComposition(schema.anyOf);
+  if (writesOneOf === writesAnyOf) return undefined;
   if (nullableUnionBranch(schema) === undefined) return undefined;
-  if (
-    schema.oneOf !== undefined &&
-    (schema.allOf !== undefined || isInlineObjectSchema(collapsedNullableBranch(schema)))
-  )
+  if (writesOneOf && (schema.allOf !== undefined || isInlineObjectSchema(collapsedNullableBranch(schema))))
     return undefined;
-  const keyword = schema.oneOf !== undefined ? 'oneOf' : 'anyOf';
+  const keyword = writesOneOf ? 'oneOf' : 'anyOf';
   const { nullable: _flag, ...unflagged } = schema;
   const withoutNull: SchemaObject = {
     ...(unionFlaggedNullable(schema) ? unflagged : schema),
