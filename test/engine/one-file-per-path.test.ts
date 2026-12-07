@@ -17,6 +17,7 @@ import {
   generateAllFiles,
   generateFiles,
 } from '../../src/engine/generate-files.js';
+import { integrateGeneratedFiles } from '../../src/engine/integrate.js';
 import { oneFileForEachPath, samePathWarning } from '../../src/engine/one-file-per-path.js';
 import { generate } from '../../src/engine/orchestrator.js';
 import type { Emitter, GeneratedFile } from '../../src/engine/types.js';
@@ -180,6 +181,26 @@ describe('two generated files with one path (follow-up of #819)', () => {
       expect(result.files[0]).toBe(first);
       expect(result.sources).toEqual(['entry[0]', 'entry[1]']);
       expect(result.conflicts).toEqual([]);
+    });
+
+    it('keeps an entry that a second writer needs, also when it is the same file as an earlier entry', () => {
+      const files = [
+        { path: 'a.txt', content: A },
+        { path: 'a.txt', content: A },
+        { path: 'a.txt', content: A },
+        { path: 'b.txt', content: A },
+        { path: 'b.txt', content: A },
+      ];
+      const sources = sourcesOf(files);
+
+      const result = oneFileForEachPath(files, sources, 'sdk', new Set([2]));
+      expect(result.files).toEqual([files[0], files[2], files[3]]);
+      expect(result.files[1]).toBe(files[2]);
+      expect(result.sources).toEqual(['entry[0]', 'entry[2]', 'entry[3]']);
+      expect(result.conflicts).toEqual([]);
+
+      // With each repeat needed, the function drops no entry.
+      expect(oneFileForEachPath(files, sources, 'sdk', new Set([1, 2, 4])).files).toBe(files);
     });
 
     it('reads an option that an entry does not set as its default', () => {
@@ -386,6 +407,8 @@ describe('two generated files with one path (follow-up of #819)', () => {
         publicClient?: boolean;
         /** Files of the output directory before the run. */
         disk?: Tree;
+        /** Files of the target before the run. */
+        targetDisk?: Tree;
         /** Run in the directory of an earlier run. */
         dir?: string;
       } = {},
@@ -393,9 +416,14 @@ describe('two generated files with one path (follow-up of #819)', () => {
       const dir = more.dir ?? join(tmp, `run-${count++}`);
       const outputDir = join(dir, 'out');
       const target = more.target ? join(dir, 'target') : undefined;
-      for (const [path, content] of Object.entries(more.disk ?? {})) {
-        mkdirSync(dirname(join(outputDir, path)), { recursive: true });
-        writeFileSync(join(outputDir, path), content);
+      for (const [root, tree] of [
+        [outputDir, more.disk],
+        [join(dir, 'target'), more.targetDisk],
+      ] as const) {
+        for (const [path, content] of Object.entries(tree ?? {})) {
+          mkdirSync(dirname(join(root, path)), { recursive: true });
+          writeFileSync(join(root, path), content);
+        }
       }
       const specFile = join(tmp, `spec-${openapi}.json`);
       writeFileSync(specFile, JSON.stringify(doc(openapi)));
@@ -894,20 +922,70 @@ describe('two generated files with one path (follow-up of #819)', () => {
         ]);
       });
 
-      it('reads the list that the target pass gets: one entry for the entries that are the same file', async () => {
+      it('keeps each entry of a conflict of the target, also the entry that is a repeat for the output', async () => {
+        // The two entries of `lines/a.txt` are the same file for the output
+        // directory. In the target, `a.txt` comes between them. The three
+        // have `overwriteExisting`, so the last entry decides the file of
+        // the target. Without the last entry, the target would hold B.
+        const returned: Returned = {
+          models: [{ path: 'lines/a.txt', content: A, ...overwrite }],
+          client: [{ path: 'a.txt', content: B, ...overwrite }],
+          tests: [{ path: 'lines/a.txt', content: A, ...overwrite }],
+        };
+        const result = await run(returned, { target: true });
+
+        expect(result.paths).toEqual(['lines/a.txt', 'a.txt', 'lines/a.txt']);
+        expect(result.warnings).toEqual([
+          warning('generateModels[0] ("lines/a.txt")', 'generateClient[0]', 'a.txt', {
+            count: 3,
+            where: ' of the target',
+          }),
+        ]);
+        expect(result.disk).toEqual({ 'lines/a.txt': A, 'a.txt': B });
+        expect(result.target).toEqual({ 'a.txt': A });
+        // `--dry-run` gives the same list.
+        expect((await run(returned, { target: true, dryRun: true })).paths).toEqual(result.paths);
+
+        // With no target, the two are one file, and no writer reads the second.
+        const noTarget = await run(returned);
+        expect(noTarget.paths).toEqual(['lines/a.txt', 'a.txt']);
+        expect(noTarget.warnings).toEqual([]);
+        expect(noTarget.disk).toEqual({ 'lines/a.txt': A, 'a.txt': B });
+      });
+
+      it('makes one entry of a repeat when the path of the target has no conflict', async () => {
         const result = await run(
           {
-            models: [
-              { path: 'lines/a.txt', content: A },
-              { path: 'lines/a.txt', content: A },
+            models: [{ path: 'lines/a.txt', content: A, ...overwrite }],
+            client: [{ path: 'a.txt', content: A, ...overwrite }],
+            tests: [
+              { path: 'lines/a.txt', content: A, ...overwrite },
+              { path: 'a.txt', content: A, ...overwrite },
             ],
-            client: [{ path: 'a.txt', content: B }],
           },
           { target: true },
         );
 
         expect(result.paths).toEqual(['lines/a.txt', 'a.txt']);
-        expect(result.warnings).toEqual([ofTarget]);
+        expect(result.warnings).toEqual([]);
+        expect(result.target).toEqual({ 'a.txt': A });
+      });
+
+      it('makes one entry of a repeat that is not for the target', async () => {
+        // The target pass does not get the entries of `lines/a.txt`, so no
+        // writer applies the second after an entry of another content.
+        const result = await run(
+          {
+            models: [{ path: 'lines/a.txt', content: A, ...overwrite, integrateTarget: false }],
+            client: [{ path: 'a.txt', content: B, ...overwrite }],
+            tests: [{ path: 'lines/a.txt', content: A, ...overwrite, integrateTarget: false }],
+          },
+          { target: true },
+        );
+
+        expect(result.paths).toEqual(['lines/a.txt', 'a.txt']);
+        expect(result.warnings).toEqual([]);
+        expect(result.target).toEqual({ 'a.txt': B });
       });
     });
 
@@ -968,31 +1046,75 @@ describe('two generated files with one path (follow-up of #819)', () => {
           { models: [{ path: './a.txt', content: A }], client: [{ path: 'a.txt', content: B, ...overwrite }] },
           {},
         ],
+        [
+          'two paths of the output that are one path of the target, with a repeat',
+          {
+            models: [{ path: 'lines/a.txt', content: A, ...overwrite }],
+            client: [{ path: 'a.txt', content: B, ...overwrite }],
+            tests: [{ path: 'lines/a.txt', content: A, ...overwrite }],
+          },
+          {},
+        ],
+        [
+          'the same, as .json files with no option',
+          {
+            models: [{ path: 'lines/c.json', content: '{"a":1,"k":[1]}' }],
+            client: [{ path: 'c.json', content: '{"b":2,"k":[2]}' }],
+            tests: [
+              { path: 'lines/c.json', content: '{"a":1,"k":[1]}' },
+              { path: 'c.json', content: '{"b":2,"k":[2]}' },
+            ],
+          },
+          { 'c.json': '{"mine":true}' },
+        ],
+        [
+          'the same, in a language with a grammar',
+          {
+            language: 'node',
+            header: '// generated',
+            models: [{ path: 'node/src/pet.ts', content: pet }],
+            client: [{ path: 'src/pet.ts', content: owner }],
+            tests: [{ path: 'node/src/pet.ts', content: pet }],
+          },
+          { 'src/pet.ts': 'export interface Hand {\n  id: string;\n}\n' },
+        ],
       ];
 
-      /** What the writer makes of the list of the emitter, with no check. */
-      async function writeUnchecked(returned: Returned, disk: Tree): Promise<Tree> {
+      /** What the two writers make of the list of the emitter, with no check. */
+      async function writeUnchecked(returned: Returned, disk: Tree): Promise<{ disk: Tree; target: Tree }> {
         const dir = join(tmp, `unchecked-${count++}`);
+        const outputDir = join(dir, 'out');
+        const targetDir = join(dir, 'target');
         for (const [path, content] of Object.entries(disk)) {
-          mkdirSync(dirname(join(dir, path)), { recursive: true });
-          writeFileSync(join(dir, path), content);
+          for (const root of [outputDir, targetDir]) {
+            mkdirSync(dirname(join(root, path)), { recursive: true });
+            writeFileSync(join(root, path), content);
+          }
         }
         const specFile = join(tmp, `spec-${openapi}.json`);
         writeFileSync(specFile, JSON.stringify(doc(openapi)));
         const parsed = await parseSpec(specFile);
         const emitter = emitterOf(returned);
-        const ctx = buildEmitterContext(parsed, { namespace: 'Pets', outputDir: dir });
+        const ctx = buildEmitterContext(parsed, { namespace: 'Pets', outputDir });
         const header = emitter.fileHeader();
         const files = applyFileHeaders(generateAllFiles(parsed, emitter, ctx), header);
-        await writeFiles(files, dir, { language: emitter.language, header });
-        return readTree(dir);
+        await writeFiles(files, outputDir, { language: emitter.language, header });
+        await integrateGeneratedFiles({ files, language: emitter.language, targetDir, header });
+        return { disk: readTree(outputDir), target: readTree(targetDir) };
       }
 
-      it.each(rows)('writes what the writer makes of the list of the emitter: %s', async (_name, returned, disk) => {
-        const result = await run(returned, { disk });
+      it.each(rows)('writes what the writers make of the list of the emitter: %s', async (_name, returned, disk) => {
+        const unchecked = await writeUnchecked(returned, disk);
 
-        expect(result.warnings).toHaveLength(1);
-        expect(result.disk).toEqual(await writeUnchecked(returned, disk));
+        // With no target, the files of the output directory.
+        const result = await run(returned, { disk });
+        expect(result.disk).toEqual(unchecked.disk);
+
+        // With a target, the files of the two directories.
+        const withTarget = await run(returned, { disk, targetDisk: disk, target: true });
+        expect(withTarget.warnings.length).toBeGreaterThan(0);
+        expect(withTarget.disk).toEqual(unchecked.disk);
+        expect(withTarget.target).toEqual(unchecked.target);
       });
 
       it.each(rows)(
