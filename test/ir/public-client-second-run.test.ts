@@ -1007,8 +1007,9 @@ describe('#f09: left as it is', () => {
       // One run with the name: the parameter leaves the operation. Before follow-up G02 it stayed
       // with the body: `queryParams=[q] bodyOwnedQueryParams=[secret]`.
       expect(lists(surfaceOf(input, [SECRET]))).toBe('queryParams=[q] bodyOwnedQueryParams=[]');
-      // A run without the name moves it back: the body that stays has no such field.
-      expect(lists(surfaceOf(input, [NONE]))).toBe('queryParams=[q,secret] bodyOwnedQueryParams=[]');
+      // A run without the name moves it back: the body that stays has no such field. The
+      // parameter goes to its place in the document, before `q` (#g30). Before, it went to the end.
+      expect(lists(surfaceOf(input, [NONE]))).toBe('queryParams=[secret,q] bodyOwnedQueryParams=[]');
       // A later run with the name removes it from `queryParams`. Before follow-up G02 it stayed
       // there, and an emitter sent it in the URL: `queryParams=[q,secret] bodyOwnedQueryParams=[]`.
       expect(lists(surfaceOf(input, [NONE, SECRET]))).toBe('queryParams=[q] bodyOwnedQueryParams=[]');
@@ -1021,7 +1022,10 @@ describe('#f09: left as it is', () => {
           ...surface.spec,
           services: surface.spec.services.map((s) => ({
             ...s,
-            operations: s.operations.map(({ queryParams: _query, bodyOwnedQueryParams: _owned, ...rest }) => rest),
+            // `queryParamOrder` is the trace of the two lists (#g30): it is there only when each list has a parameter.
+            operations: s.operations.map(
+              ({ queryParams: _query, bodyOwnedQueryParams: _owned, queryParamOrder: _order, ...rest }) => rest,
+            ),
           })),
         },
       });

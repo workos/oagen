@@ -668,9 +668,10 @@ describe.each(VERSIONS)('#g23: left as it is, OpenAPI %s', (version) => {
     expect(Object.keys(hand?.discriminator?.mapping ?? {})).toEqual(['code']);
   });
 
-  it('leaves a query parameter that only the narrowed body owns in queryParams', async () => {
-    // The run does not move a query parameter to `bodyOwnedQueryParams`
-    // (`releaseBodyOwnedQueryParams`). The parser does that for the document by hand.
+  it('moves a query parameter that only the narrowed body owns to bodyOwnedQueryParams', async () => {
+    // Since follow-up G30 the run moves such a parameter to `bodyOwnedQueryParams`
+    // (`followBodyOwnedQueryParams`), as the parser does for the document by hand. Before, it
+    // stayed in `queryParams`: `{ query: ['code'], owned: [SECRET] }`.
     const operation = {
       parameters: [
         { name: 'code', in: 'query', schema: str },
@@ -685,9 +686,10 @@ describe.each(VERSIONS)('#g23: left as it is, OpenAPI %s', (version) => {
     const input = await parse(tokenDoc({ [JSON_TYPE]: body }, { version, operation }));
     // Each variant has `client_secret`, and only the `code` variant has `code`.
     expect(lists(input)).toEqual({ query: ['code'], owned: [SECRET] });
-    expect(lists(narrow(input).spec)).toEqual({ query: ['code'], owned: [SECRET] });
+    expect(lists(narrow(input).spec)).toEqual({ query: [], owned: ['code', SECRET] });
     const hand = await parse(tokenDoc({ [JSON_TYPE]: byHand(body) }, { version, operation }));
     expect(lists(narrow(hand).spec)).toEqual({ query: [], owned: ['code', SECRET] });
+    expect(lists(narrow(input).spec)).toEqual(lists(hand));
   });
 
   it.each([

@@ -280,15 +280,19 @@ describe.each(VERSIONS)('#g02: the documents of the follow-up, OpenAPI %s', (ope
   const three = { parameters: [SECRET, CODE, 'state'].map((name) => parameter(name, 'query')) };
   const publicBody = body({ [JSON_TYPE]: oneOf('PkceGrant', 'PasswordGrant') });
 
-  // Each row: the document, the line of the surface without `omitFields`, and the line with
+  // Each row: the document, the line of the parser, and the line of the surface with
   // `omitFields: ['client_secret']`. Before the fix, rows 1 to 6 gave the first line with the option
-  // too. Row 7 gave `bodyOwned=[client_secret]`.
-  const ROWS: [string, Omit<TokenDoc, 'openapi'>, string, string][] = [
+  // too. Row 7 gave `bodyOwned=[client_secret]`. The surface without the option has the line of
+  // the parser, but for row 1, which has a line of its own: the narrowed body `PkceGrant` gets
+  // the parameter `code` (follow-up G30). Before that, row 1 had the line of the parser on the
+  // surface, and `query=[code,state] bodyOwned=[]` with the option.
+  const ROWS: [string, Omit<TokenDoc, 'openapi'>, string, string, string?][] = [
     [
       '#822, case 5: a query parameter that no body owns, in an operation kept through its variants',
       { operation: { ...three, ...publicBody } },
       'path=[] query=[client_secret,code,state] bodyOwned=[] header=[] cookie=[]',
-      'path=[] query=[code,state] bodyOwned=[] header=[] cookie=[]',
+      'path=[] query=[state] bodyOwned=[code] header=[] cookie=[]',
+      'path=[] query=[client_secret,state] bodyOwned=[code] header=[] cookie=[]',
     ],
     [
       '#822, case 6: the same, in an operation that carries the mark and has no body',
@@ -345,14 +349,14 @@ describe.each(VERSIONS)('#g02: the documents of the follow-up, OpenAPI %s', (ope
     ],
   ];
 
-  it.each(ROWS)('removes %s', async (_name, doc, written, omitted) => {
+  it.each(ROWS)('removes %s', async (_name, doc, written, omitted, surface = written) => {
     const input = await parse(tokenDoc({ openapi, ...doc }));
-    // Without the option, the lists are the lists of the parser.
+    // Without the option, the lists are the lists of the parser, or those of the narrowed body.
     expect(lists(opNamed(input))).toBe(written);
-    expect(lists(opNamed(narrow(input).spec))).toBe(written);
+    expect(lists(opNamed(narrow(input).spec))).toBe(surface);
     expect(lists(opNamed(narrow(input, undefined, OMIT).spec))).toBe(omitted);
     // A name that no parameter has changes nothing.
-    expect(lists(opNamed(narrow(input, undefined, { omitFields: ['nobody'] }).spec))).toBe(written);
+    expect(lists(opNamed(narrow(input, undefined, { omitFields: ['nobody'] }).spec))).toBe(surface);
   });
 
   it('gives one run and two runs the same lists for the document of #826', async () => {
@@ -375,9 +379,10 @@ describe.each(VERSIONS)('#g02: the documents of the follow-up, OpenAPI %s', (ope
     const one = narrow(input, undefined, OMIT);
     // Before the fix: `query=[q] bodyOwned=[client_secret]`.
     expect(lists(opNamed(one.spec))).toBe('path=[] query=[q] bodyOwned=[] header=[] cookie=[]');
-    // A run without the name moves the parameter back to `queryParams` (#822).
+    // A run without the name moves the parameter back to `queryParams` (#822), to its place in
+    // the document (follow-up G30). Before that, it went to the end: `query=[q,client_secret]`.
     const first = narrow(input);
-    expect(lists(opNamed(first.spec))).toBe('path=[] query=[q,client_secret] bodyOwned=[] header=[] cookie=[]');
+    expect(lists(opNamed(first.spec))).toBe('path=[] query=[client_secret,q] bodyOwned=[] header=[] cookie=[]');
     // A later run with the name removes it. Before the fix: `query=[q,client_secret]`.
     const second = narrow(first.spec, first.operationHints, OMIT);
     expect(lists(opNamed(second.spec))).toBe('path=[] query=[q] bodyOwned=[] header=[] cookie=[]');
@@ -729,8 +734,10 @@ describe.each(VERSIONS)('#g02: a group of x-mutually-exclusive-parameter-groups,
     };
     const input = await parse(tokenDoc({ openapi, operation }));
     const kept = opNamed(narrow(input, undefined, OMIT).spec);
+    // The narrowed body `PkceGrant` gets the parameter `code` (follow-up G30). Before that, the
+    // line was `query=[client_id,code,state] bodyOwned=[]`.
     expect(lists(kept)).toBe(
-      'path=[] query=[client_id,code,state] bodyOwned=[] header=[] cookie=[] groups=[auth (auth): key(client_id) | open(state)]',
+      'path=[] query=[client_id,state] bodyOwned=[code] header=[] cookie=[] groups=[auth (auth): key(client_id) | open(state)]',
     );
   });
 
@@ -912,12 +919,15 @@ describe.each(VERSIONS)('#g02: a query parameter that a body owns, OpenAPI %s', 
     };
     const input = await parse(tokenDoc({ openapi, operation: { ...three, ...body(content) }, schemas }));
     expect(lists(opNamed(input))).toBe('path=[] query=[code] bodyOwned=[client_secret,state] header=[] cookie=[]');
+    // Each parameter that goes back has its place in the document, and the form body `PkceGrant`
+    // gets the parameter `code` (follow-up G30). Before that, the two lines were
+    // `query=[code,client_secret,state] bodyOwned=[]` and `query=[code,state] bodyOwned=[]`.
     expect(lists(opNamed(narrow(input).spec))).toBe(
-      'path=[] query=[code,client_secret,state] bodyOwned=[] header=[] cookie=[]',
+      'path=[] query=[client_secret,state] bodyOwned=[code] header=[] cookie=[]',
     );
     const kept = opNamed(narrow(input, undefined, OMIT).spec);
-    expect(lists(kept)).toBe('path=[] query=[code,state] bodyOwned=[] header=[] cookie=[]');
-    expect(kept.bodyOwnedQueryParams).toBeUndefined();
+    expect(lists(kept)).toBe('path=[] query=[state] bodyOwned=[code] header=[] cookie=[]');
+    expect(names(kept.bodyOwnedQueryParams)).not.toContain(SECRET);
   });
 });
 

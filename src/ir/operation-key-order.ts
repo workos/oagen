@@ -34,6 +34,7 @@ const OPERATION_KEYS: Record<keyof Operation, true> = {
   pathParams: true,
   queryParams: true,
   bodyOwnedQueryParams: true,
+  queryParamOrder: true,
   headerParams: true,
   cookieParams: true,
   requestBody: true,

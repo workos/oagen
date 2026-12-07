@@ -10,6 +10,7 @@ import type {
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
+import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { SCHEMA_CONSUMED_EXTENSIONS, extensionsOf, schemaExtensionsEntry } from './extensions.js';
@@ -10893,7 +10894,8 @@ function catchAllFieldOf(
     name: 'additionalProperties',
     type: { kind: 'map', valueType },
     required: false,
-    description: 'Additional properties not captured by named fields',
+    // The one field with this doc text: a reader tells it from a property named `additionalProperties` by it (`isCatchAllField`).
+    description: CATCH_ALL_FIELD_DESCRIPTION,
   };
 }
 

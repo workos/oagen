@@ -1269,7 +1269,9 @@ describe.each(VERSIONS)('#g04: the body groups and the query parameters of an al
     expect(groupsOf(opAt(input))).toEqual(['pet.dog: breed: string', 'pet.cat: indoor: boolean']);
     const surface = narrow(input);
     expect(groupsOf(opAt(surface.spec))).toEqual(['pet.dog: breed: string']);
-    expect(params(opAt(surface.spec))).toBe('query [breed] owned by the body [name]');
+    // Since follow-up G30 the narrowed body gets the parameter `breed`: only `Dog` declares it.
+    // Before, it stayed in `queryParams`: `query [breed] owned by the body [name]`.
+    expect(params(opAt(surface.spec))).toBe('query [] owned by the body [name, breed]');
     expectAsDirect(surface, narrow(await parse(direct(doc, { Alias: 'G' }))));
   });
 

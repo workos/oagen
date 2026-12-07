@@ -1414,9 +1414,11 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
     const input = await parse(petsDoc(doc(content, ['name', 'indoor', 'q'])));
     expect(queryLists(opNamed(input))).toEqual({ query: ['q'], bodyOwned: ['name', 'indoor'] });
     const kept = opNamed(narrow(input).spec);
-    expect(queryLists(kept)).toEqual({ query: ['q', 'indoor'], bodyOwned: ['name'] });
+    // `indoor` goes back to its place in the document, before `q` (#g30). Before, it went to the end.
+    expect(queryLists(kept)).toEqual({ query: ['indoor', 'q'], bodyOwned: ['name'] });
     const byHand = opNamed(await parse(petsDoc(doc({ [FORM_TYPE]: oneOf('Dog') }, ['name', 'indoor', 'q']))));
     expect(sorted(kept)).toEqual(sorted(byHand));
+    expect(queryLists(kept)).toEqual(queryLists(byHand));
     expect(kept.bodyOwnedQueryParams).toEqual(byHand.bodyOwnedQueryParams);
     expect(JSON.stringify(kept.bodyOwnedQueryParams)).toBe(JSON.stringify(byHand.bodyOwnedQueryParams));
   });
@@ -1462,10 +1464,10 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
     expect(queryLists(kept)).toEqual(queryLists(opNamed(await parse(petsDoc(doc(byHandContent, ['name', 'indoor']))))));
   });
 
-  it('keeps a parameter in `queryParams` when only one branch of the body that stays has the field', async () => {
+  it('keeps a parameter in `queryParams` when only one branch of the body that stays has the field: the parser does, and the run does not', async () => {
     // `NewUser` is one model with the fields of each branch of its `oneOf`. Only one branch
     // declares `password`, so the parser leaves that parameter in the query. The IR does not
-    // tell such a field from a property of the model, and the run moves no parameter to the body.
+    // tell such a field from a property of the model.
     const schemas = {
       NewUser: {
         allOf: [
@@ -1483,15 +1485,23 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
     const input = await parse(petsDoc(doc(content, params, { schemas })));
     expect(queryLists(opNamed(input))).toEqual({ query: ['password'], bodyOwned: ['name', 'indoor'] });
     const kept = opNamed(narrow(input).spec);
-    expect(queryLists(kept)).toEqual({ query: ['password', 'indoor'], bodyOwned: ['name'] });
+    // The run reads the models to find what the narrow step changes (#g30). The body of the
+    // document has no field `password`, and the body that is read now has one. So the run moves
+    // `password` to the body, where the parser leaves it in the query for the document by hand.
+    // Before #g30 the run moved no parameter to the body: `{ query: [password, indoor], bodyOwned: [name] }`.
+    expect(queryLists(kept)).toEqual({ query: ['indoor'], bodyOwned: ['password', 'name'] });
     const byHandContent = { [MULTIPART_TYPE]: schemaRef('NewUser'), [FORM_TYPE]: oneOf('Dog') };
-    expect(sorted(kept)).toEqual(sorted(opNamed(await parse(petsDoc(doc(byHandContent, params, { schemas }))))));
+    const byHand = opNamed(await parse(petsDoc(doc(byHandContent, params, { schemas }))));
+    expect(queryLists(byHand)).toEqual({ query: ['password', 'indoor'], bodyOwned: ['name'] });
     // The same model as the one marked variant of a body with one media type.
     const marked = { NewUser: { ...schemas.NewUser, ...MARK } };
     const one = await parse(petsDoc(doc({ [JSON_TYPE]: oneOf('NewUser', 'Cat') }, ['password'], { schemas: marked })));
-    expect(queryLists(opNamed(narrow(one).spec))).toEqual({ query: ['password'], bodyOwned: [] });
+    expect(queryLists(opNamed(one))).toEqual({ query: ['password'], bodyOwned: [] });
+    expect(queryLists(opNamed(narrow(one).spec))).toEqual({ query: [], bodyOwned: ['password'] });
     const oneByHand = await parse(petsDoc(doc({ [JSON_TYPE]: oneOf('NewUser') }, ['password'], { schemas: marked })));
     expect(queryLists(opNamed(oneByHand))).toEqual({ query: ['password'], bodyOwned: [] });
+    // When the model is the body before and after the narrow step, the parameter stays in the query.
+    expect(queryLists(opNamed(narrow(oneByHand).spec))).toEqual({ query: ['password'], bodyOwned: [] });
   });
 
   it('keeps the two lists when the body that `requestBody` is read from does not change', async () => {
@@ -1537,12 +1547,13 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
     const input = await parse(petsDoc(doc(content, [SECRET, 'indoor', 'q'], { schemas: stray })));
     expect(queryLists(opNamed(input))).toEqual({ query: ['q'], bodyOwned: [SECRET, 'indoor'] });
     // Without `omitFields` the two parameters go back: no body that stays has such a field.
-    expect(queryLists(opNamed(narrow(input).spec))).toEqual({ query: ['q', SECRET, 'indoor'], bodyOwned: [] });
+    // Each goes to its place in the document (#g30). Before, the two went to the end.
+    expect(queryLists(opNamed(narrow(input).spec))).toEqual({ query: [SECRET, 'indoor', 'q'], bodyOwned: [] });
     // With it, `secret` does not go back, and no emitter sends it in the URL. Before the fix of
     // #822 it went back to `queryParams` with `indoor`. Since follow-up G02 it leaves the
     // operation: before that, it stayed in `bodyOwnedQueryParams`.
     const kept = opNamed(narrow(input, undefined, OMIT).spec);
-    expect(queryLists(kept)).toEqual({ query: ['q', 'indoor'], bodyOwned: [] });
+    expect(queryLists(kept)).toEqual({ query: ['indoor', 'q'], bodyOwned: [] });
     expect(kept.bodyOwnedQueryParams).toBeUndefined();
     // Each name of `omitFields` leaves, and `queryParams` is the list of the parser then.
     const both = opNamed(narrow(input, undefined, { omitFields: [SECRET, 'indoor'] }).spec);
@@ -1561,9 +1572,11 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
         operation: MARK,
       }),
     ];
+    const moved = new Set<string>();
     for (const written of documents) {
       const input = await parse(petsDoc(written));
       const before = names(opNamed(input).queryParams);
+      const ownedBefore = names(opNamed(input).bodyOwnedQueryParams);
       for (const omitted of names([...opNamed(input).queryParams, ...(opNamed(input).bodyOwnedQueryParams ?? [])])) {
         for (const hints of [
           undefined,
@@ -1574,24 +1587,32 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
           const kept = opNamed(narrow(input, hints, { omitFields: [omitted] }).spec);
           expect(names(kept.queryParams).includes(omitted)).toBe(false);
           expect(names(kept.bodyOwnedQueryParams).includes(omitted)).toBe(false);
-          // Each other parameter that the parser put in `queryParams` stays there.
-          expect(names(kept.queryParams)).toEqual(expect.arrayContaining(before.filter((name) => name !== omitted)));
+          // Each other parameter that the parser put in `queryParams` stays there, but for a
+          // parameter that the narrowed body gets (#g30): that one goes to the body.
+          const toBody = names(kept.bodyOwnedQueryParams).filter((name) => !ownedBefore.includes(name));
+          for (const name of toBody) moved.add(name);
+          expect(names(kept.queryParams)).toEqual(
+            expect.arrayContaining(before.filter((name) => name !== omitted && !toBody.includes(name))),
+          );
         }
       }
     }
+    // `breed` of the fifth document: only `Dog` declares it, and only `Dog` stays.
+    expect([...moved]).toEqual(['breed']);
   });
 
   it('leaves `bodyOwnedQueryParams` for an omitted field since follow-up G02: the public client never sends it', async () => {
     const params = [SECRET, 'breed'];
     const input = await parse(petsDoc(doc({ [JSON_TYPE]: oneOf('Dog', 'Cat') }, params)));
     expect(queryLists(opNamed(input))).toEqual({ query: ['breed'], bodyOwned: [SECRET] });
-    // Without `omitFields` the list is the object of the document.
-    expect(opNamed(narrow(input).spec).bodyOwnedQueryParams).toBe(opNamed(input).bodyOwnedQueryParams);
+    // Without `omitFields`, `secret` stays with the body, and `breed` goes to the body (#g30).
+    expect(queryLists(opNamed(narrow(input).spec))).toEqual({ query: [], bodyOwned: [SECRET, 'breed'] });
     const { spec } = narrow(input, undefined, OMIT);
     expect(spec.models.find((m) => m.name === 'Dog')?.fields.map((f) => f.name)).not.toContain(SECRET);
-    // Before follow-up G02 the parameter stayed in `bodyOwnedQueryParams`.
-    expect(queryLists(opNamed(spec))).toEqual({ query: ['breed'], bodyOwned: [] });
-    expect(opNamed(spec).bodyOwnedQueryParams).toBeUndefined();
+    // Before follow-up G02 the parameter stayed in `bodyOwnedQueryParams`. `breed` goes to the
+    // body: only `Dog` declares it, and only `Dog` stays (#g30). Before, it stayed in `queryParams`.
+    expect(queryLists(opNamed(spec))).toEqual({ query: [], bodyOwned: ['breed'] });
+    expect(opNamed(spec).bodyOwnedQueryParams![0]).toBe(opNamed(input).queryParams[0]);
   });
 });
 
@@ -1610,7 +1631,8 @@ describe('#f11: an IR built by hand', () => {
     const once = narrow(input);
     expect(narrow(reread(input))).toEqual(once);
     expect(showGroups(opNamed(narrow(reread(input)).spec))).toEqual(['pet (pet): dog { breed: string }']);
-    expect(queryLists(opNamed(narrow(reread(input)).spec))).toEqual({ query: ['breed'], bodyOwned: [] });
+    // The narrowed body `Dog` owns `breed` (#g30). Before, the run left it in `queryParams`.
+    expect(queryLists(opNamed(narrow(reread(input)).spec))).toEqual({ query: [], bodyOwned: ['breed'] });
   });
 
   it('keeps a group of parameters when the IR does not share the parameter objects', async () => {
@@ -1749,21 +1771,25 @@ describe.each(VERSIONS)('#f11: left as it is, OpenAPI %s', (openapi) => {
     });
   });
 
-  it('puts a parameter that goes back at the end of `queryParams`, not at its place in the document', async () => {
+  it('puts a parameter that goes back at its place in the document, not at the end of `queryParams`', async () => {
+    // Before #g30 the two lists did not hold the place of a parameter in the document, and
+    // `indoor` went to the end: `[q, z, indoor]`. `Operation.queryParamOrder` holds the place now.
     const parameters = ['q', 'indoor', 'name', 'z'].map((name) => ({ name, in: 'query', schema: { type: 'string' } }));
     const content = { [JSON_TYPE]: oneOf('Cat', 'Bird'), [FORM_TYPE]: oneOf('Dog', 'Bird') };
     const input = await parse(petsDoc({ openapi, content, operation: { parameters } }));
     expect(queryLists(opNamed(input))).toEqual({ query: ['q', 'z'], bodyOwned: ['indoor', 'name'] });
-    expect(queryLists(opNamed(narrow(input).spec))).toEqual({ query: ['q', 'z', 'indoor'], bodyOwned: ['name'] });
+    expect(opNamed(input).queryParamOrder).toEqual(['q', 'indoor', 'name', 'z']);
+    expect(queryLists(opNamed(narrow(input).spec))).toEqual({ query: ['q', 'indoor', 'z'], bodyOwned: ['name'] });
     const byHand = await parse(petsDoc({ openapi, content: { [FORM_TYPE]: oneOf('Dog') }, operation: { parameters } }));
     expect(queryLists(opNamed(byHand))).toEqual({ query: ['q', 'indoor', 'z'], bodyOwned: ['name'] });
+    expect(opNamed(narrow(input).spec).queryParamOrder).toEqual(opNamed(byHand).queryParamOrder);
   });
 
-  it('keeps a parameter in `queryParams` when the narrowed body owns it and the full body did not', async () => {
+  it('moves a parameter to `bodyOwnedQueryParams` when the narrowed body owns it and the full body did not', async () => {
     // Only `Dog` declares `breed`, and only `Dog` stays. For the document by hand the parser
-    // moves `breed` to `bodyOwnedQueryParams`. The run moves no parameter in that direction: the
-    // IR does not say if each value of a model has a field (a field of one branch of a `oneOf`
-    // inside an `allOf` is a field of the model too).
+    // moves `breed` to `bodyOwnedQueryParams`, and the run does the same (#g30): the models say
+    // that the answer for `breed` changes with the narrow step. Before, the run moved no
+    // parameter in that direction, and the two lists were the lists of the parser.
     const parameters = ['q', 'breed', 'indoor', 'name'].map((name) => ({
       name,
       in: 'query',
@@ -1774,10 +1800,14 @@ describe.each(VERSIONS)('#f11: left as it is, OpenAPI %s', (openapi) => {
     );
     expect(queryLists(opNamed(input))).toEqual({ query: ['q', 'breed', 'indoor'], bodyOwned: ['name'] });
     const kept = opNamed(narrow(input).spec);
-    expect(kept.queryParams).toBe(opNamed(input).queryParams);
-    expect(kept.bodyOwnedQueryParams).toBe(opNamed(input).bodyOwnedQueryParams);
+    expect(queryLists(kept)).toEqual({ query: ['q', 'indoor'], bodyOwned: ['breed', 'name'] });
+    // The parameter is the object of the document, in the other list.
+    expect(kept.bodyOwnedQueryParams![0]).toBe(opNamed(input).queryParams[1]);
     const byHand = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: oneOf('Dog') }, operation: { parameters } }));
     expect(queryLists(opNamed(byHand))).toEqual({ query: ['q', 'indoor'], bodyOwned: ['breed', 'name'] });
+    expect(kept.queryParams).toEqual(opNamed(byHand).queryParams);
+    expect(kept.bodyOwnedQueryParams).toEqual(opNamed(byHand).bodyOwnedQueryParams);
+    expect(kept.queryParamOrder).toEqual(opNamed(byHand).queryParamOrder);
   });
 
   it('removes a query parameter with an omitted name from `queryParams` since follow-up G02, also when no body owns it', async () => {
