@@ -1135,7 +1135,8 @@ describe('#g26: bodyReadsAsArray', () => {
     ['a `oneOf` of two arrays', { oneOf: [arr(item), arr(str)] }, false],
     ['an array with no `items`', { type: 'array' }, false],
     ["`type: ['array', 'string']`", { type: ['array', 'string'], items: item }, false],
-    ['`items` beside `properties`, with no `type`', { items: item, properties: { note: str } }, false],
+    // #g27: `items` come before `properties`, here as on a field. Before, this row was `false`.
+    ['`items` beside `properties`, with no `type`', { items: item, properties: { note: str } }, true],
     ['an `allOf` of two members', { allOf: [arr(item), { minItems: 1 }, obj('id')] }, false],
     ['a string', str, false],
     ['an empty schema', {}, false],
@@ -1206,17 +1207,19 @@ describe('#g26: left as it is', () => {
     expect(under(op.responseContents, NDJSON_TYPE)).toBe('union(ListPetsApplicationXNdjsonResponse[] | string)');
   });
 
+  // This row changed in #g27. #839 left `items` beside `properties` with no `type` as an object in
+  // the pick, and an array in another media type. Now the pick has the reading of a field too: the
+  // array. So the items have the one name rule of this file in the two places.
   it.each(VERSIONS)(
-    'reads `items` beside `properties` with no `type` as an object in the pick only, OpenAPI %s',
+    'reads `items` beside `properties` with no `type` as an array in the pick and in another media type (#g27), OpenAPI %s',
     async (version) => {
       const both = { items: obj('i'), properties: { note: str } };
       const { spec } = await parse(
         document(version, { '/pets': get('listPets', { 200: body({ [JSON_TYPE]: both, [NDJSON_TYPE]: both }) }) }),
       );
       const op = operationOf(spec, 'listPets');
-      // The two readings are different on the base too. The array is the reading of a field.
-      expect(show(op.response)).toBe('ListPetsResponse');
-      expect(under(op.responseContents, NDJSON_TYPE)).toBe('ListPetsApplicationXNdjsonResponse[]');
+      expect(show(op.response)).toBe('ListPetsItem[]');
+      expect(under(op.responseContents, NDJSON_TYPE)).toBe('ListPetsApplicationXNdjsonItem[]');
     },
   );
 

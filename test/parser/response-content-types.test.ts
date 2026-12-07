@@ -1586,12 +1586,14 @@ describe('response content types', () => {
       });
       expect(fieldsOf(spec, 'ListThingsApplicationVndItemsOneofJsonResponse')).toEqual(['a']);
       expect(fieldsOf(spec, 'ListThingsApplicationVndItemsOneofJsonResponseWithB')).toEqual(['b']);
-      // `items` wins over `properties`.
+      // `items` wins over `properties`. #g27: `bodyReadsAsArray` has that reading too, so the
+      // items have the name rule of #839, `Item` for the last `Response`. Before, the items had
+      // the name of the body, `ListThingsApplicationVndItemsPropertiesJsonResponse`.
       expect(typeOf(op, 'application/vnd.items-properties+json')).toEqual({
         kind: 'array',
-        items: { kind: 'model', name: 'ListThingsApplicationVndItemsPropertiesJsonResponse' },
+        items: { kind: 'model', name: 'ListThingsApplicationVndItemsPropertiesJsonItem' },
       });
-      expect(fieldsOf(spec, 'ListThingsApplicationVndItemsPropertiesJsonResponse')).toEqual(['id']);
+      expect(fieldsOf(spec, 'ListThingsApplicationVndItemsPropertiesJsonItem')).toEqual(['id']);
       // `properties` wins over `additionalProperties`.
       expect(typeOf(op, 'application/vnd.properties-additional+json')).toEqual({
         kind: 'model',

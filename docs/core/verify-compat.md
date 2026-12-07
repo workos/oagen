@@ -75,6 +75,28 @@ Compat report for php:
 
 The existing `verify-diagnostics.json` continues to include legacy compat data (preservation score, violations by category/severity). The new classified report is written separately via `--compat-report`.
 
+### The `compat:` line
+
+The compat step prints how many baseline symbols it compares, and how many of them the SDK preserves:
+
+```
+(scoped to spec: 3/6 baseline symbols in scope)
+compat: 67% (2/3 symbols preserved)
+  [symbol_removed] breaking: Pet — Symbol "Pet" was removed
+  [symbol_removed] breaking: Pet.id — Symbol "Pet.id" was removed
+  [symbol_removed] breaking: Pet.status — Symbol "Pet.status" was removed
+```
+
+- A symbol is a class, an interface, a type alias or an enum of the baseline. A method, a field and an enum member are members of a symbol.
+- The second count of the `compat:` line is the count of the baseline symbols in scope: the first count of the `scoped to spec` line. With `--scope full`, or with no `--spec`, each baseline symbol is in scope.
+- The SDK preserves a symbol when no breaking change and no soft-risk change names the symbol or one of its members. In the example, the three changes name `Pet` and two members of `Pet`, so one symbol of three is not preserved.
+- A symbol or a member that the SDK adds is not a part of the baseline, so it is not in the two counts. The line `+ N new symbols added` counts each new symbol and each new member: a new enum with two members gives `+ 3 new symbols added`.
+- The fail policy does not change the counts. A symbol with an approved change is not preserved: the SDK still has the change.
+- The percentage is `100` only when the SDK preserves each symbol, and `0` only when it preserves none.
+- With no baseline symbol in scope, the line is `compat: no baseline symbol in scope`, with no percentage.
+
+`verify-diagnostics.json` has the same numbers: `compatCheck.totalBaselineSymbols`, `compatCheck.preservedSymbols` and `compatCheck.preservationScore`. With no baseline symbol in scope, `preservationScore` is `100`.
+
 ## Failure Thresholds
 
 The verify command fails when unapproved changes meet or exceed the fail threshold:
@@ -300,6 +322,6 @@ Safe to ship. No action needed.
 
 The existing overlay retry loop (`--max-retries`) continues to work with the legacy compat system. It patches `public-api` and `export-structure` violations by correcting overlay mappings and regenerating with the settings `generate` reads from the config (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `emitterOptions`, and `publicClientOmitFields` with `--public-client`), so each retry rewrites the SDK `generate` wrote. The classified compat report runs after the overlay loop has converged.
 
-A retry that stops removes no file from `--output`. The retry does the checks of `generate` before it deletes the generated files, and it writes those files back with their bytes if the regeneration stops after the delete. `verify` then stops with the error of `generate`. See [`oagen verify`](../cli.md#oagen-verify) for what a write that stops can leave.
+A retry that stops removes no file from `--output`. The retry does the checks of `generate` before it deletes the generated files, and it writes those files back with their bytes if the regeneration stops after the delete. `verify` then stops with the error of `generate`. A write of the regeneration that stops leaves `--output` as it was too, because the write step of `generate` is all or nothing. See [`oagen verify`](../cli.md#oagen-verify).
 
 The fail policy decides when the retry starts and when it stops (see [Failure Thresholds](#failure-thresholds)). The retry starts only when a change fails the run. Thus a run with `--compat-fail-on none` makes no retry, and it does not regenerate the SDK. The same holds when each change at the threshold has an approval. A retry gives no patch to an approved change, but it writes each generated file again, as each retry does. The retry stops when no change fails the run. If a change still fails the run and the retry has no patch for it, `verify` exits with code 1.

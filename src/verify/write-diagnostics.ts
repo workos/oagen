@@ -1,6 +1,16 @@
 import { writeFileSync } from 'node:fs';
+import { preservationScore } from './preserved-symbols.js';
 import type { VerifyDiagnostics, CompatCheckResult } from './types.js';
 
+/**
+ * The summary of one compat check, for the `compat:` line of `verify` and
+ * for `verify-diagnostics.json`.
+ *
+ * `totalBaselineSymbols` and `preservedSymbols` count symbols of the
+ * baseline (`CompatCheckResult.symbols`). They do not count changes: a
+ * check with no change has each compared symbol preserved, and not zero of
+ * zero.
+ */
 export function summarizeCompatCheck(result: CompatCheckResult): NonNullable<VerifyDiagnostics['compatCheck']> {
   const violationsByCategory: Record<string, number> = {};
   const violationsBySeverity: Record<string, number> = {};
@@ -9,20 +19,13 @@ export function summarizeCompatCheck(result: CompatCheckResult): NonNullable<Ver
     violationsBySeverity[c.severity] = (violationsBySeverity[c.severity] ?? 0) + 1;
   }
 
-  const { breaking, softRisk, additive } = result.diff.summary;
-  const totalChanges = breaking + softRisk + additive;
-  const totalBaselineSymbols = totalChanges + additive; // approximate; additive are new
-  const preservedSymbols = totalBaselineSymbols - breaking - softRisk;
-  const preservationScore =
-    totalBaselineSymbols > 0 ? Math.round((preservedSymbols / totalBaselineSymbols) * 100) : 100;
-
   return {
-    totalBaselineSymbols,
-    preservedSymbols,
-    preservationScore,
+    totalBaselineSymbols: result.symbols.compared,
+    preservedSymbols: result.symbols.preserved,
+    preservationScore: preservationScore(result.symbols),
     violationsByCategory,
     violationsBySeverity,
-    additions: additive,
+    additions: result.diff.summary.additive,
     scopedToSpec: result.scopedToSpec,
     ...(result.scopedSymbolCount !== undefined ? { scopedSymbolCount: result.scopedSymbolCount } : {}),
   };

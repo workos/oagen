@@ -2082,6 +2082,47 @@ export function allOfReadAsMember(schema: SchemaObject): SchemaObject | undefine
 }
 
 /**
+ * Whether a keyword that the type builder reads before `properties` types
+ * `schema`: a `const`, an `enum`, or `items` with `type: 'array'` or no
+ * `type` (`classifyInlineSchema`: `'const'`, `'enum'`, `'array'`). Such a
+ * schema is the literal, the enum or the array, and its `properties` give
+ * it no field. `{ properties: { note }, enum: ['x', 'y'] }` is the enum of
+ * `x` and `y`, and `{ properties: { note }, items }` is an array. The test
+ * looks through each wrapper that the type builder removes first, as
+ * `arraySchemaOf` and `mapSchemaOf` do: a nullable wrapper of each spelling
+ * (`unwrapNullableSchema`), and an `allOf` that the type builder reads as
+ * one member (`allOfReadAsMember`). A composition that types the schema
+ * comes before the three keywords. So `{ properties, enum, oneOf: [...] }`
+ * is the union, and the result is `false`.
+ *
+ * An `enum` that is not a list (`enum: 'x'`) is a mistake of the document.
+ * The type builder cannot read it, and stops the parse. So such a keyword
+ * types nothing here, and a body that writes it keeps the reading of its
+ * `properties`, as before.
+ *
+ * This is the one test for each reader that reads a schema by its
+ * `properties` and does not ask the type builder. Those readers are the
+ * object of a request body and of the branch of its nullable wrapper
+ * (`typeRequestBodySchema`), the names that a request body owns
+ * (`collectBodyPropertyNames`), the object of a response body
+ * (`directResourceReading`), a list envelope (`detectListEnvelope`), a
+ * single-resource wrapper (`isSingleResourceWrapper`), and the branch of
+ * the nullable wrapper of a component field (`extractNestedSchema`).
+ * Before, each of them read `properties` first. Then such a schema was an
+ * object as `requestBody` and as the primary response body. It was the
+ * enum, the literal or the array at each other site: a field, a
+ * parameter, a header, a webhook payload, a component, a response body of
+ * another media type.
+ */
+export function typedBeforeProperties(schema: SchemaObject): boolean {
+  const bare = unwrapNullableSchema(schema);
+  const kind = classifyInlineSchema(bare);
+  if (kind === 'const' || kind === 'array' || (kind === 'enum' && Array.isArray(bare.enum))) return true;
+  const member = allOfReadAsMember(bare);
+  return member !== undefined && typedBeforeProperties(member);
+}
+
+/**
  * `schema` with every wrapper the type builder collapses stripped — a
  * nullable wrapper of any spelling (`unwrapNullableSchema`) and a
  * single-member `allOf` read as its member (`unwrappedAllOfMember`) — and
@@ -3483,6 +3524,10 @@ export function extractSchemas(
     } else if (activePrimitiveComponentKeys.has(name)) {
       // No model of its own either: a `$ref` to it is the primitive,
       // literal, union of primitives or `unknown` it declares (#512, #569).
+      // No site types the component under a name, so a component that an
+      // empty `oneOf`, `anyOf` or `allOf` leaves without a type is
+      // reported here, one time, by its key.
+      warnOnEmptyComposition(schema, name);
     } else if (activeEnumAliasKeys.has(name)) {
       // Nor an alias of an enum component (#560): a `$ref` to it is the
       // enum it names, which keeps its own `Enum`.
@@ -3569,6 +3614,48 @@ export function extractSchemas(
   // after all extraction is complete.
   activeNamedUnionMemo = null;
   return { models, enums };
+}
+
+/**
+ * Report a component that is `unknown` because it writes an empty `oneOf`,
+ * `anyOf` or `allOf`: `Nothing: { oneOf: [] }`. A site with that schema
+ * gets the same warning from the type builder, with the name of the site.
+ * A `$ref` to a component that declares no type is typed with no name
+ * (`componentTypeRef`), so no site reports it. The component is the
+ * place, and `extractSchemas` reports it one time, in the pass that is no
+ * rehearsal. A component that declares no type and has no empty list
+ * (`Anything: { description }`, `Metadata: { allOf: [{ description }] }`)
+ * says so on purpose and gets no warning, as before.
+ *
+ * The type builder decides if the schema is reported: the function types
+ * the schema under the key and leaves no trace (`typedLeavingNoTrace`).
+ * So the component gets the warning exactly when the same schema at a site
+ * gets it, through each wrapper that the builder reads through: `Nothing:
+ * { oneOf: [{ oneOf: [] }, { type: 'null' }] }` is `nullable<unknown>`,
+ * and it is reported as `{ oneOf: [] }` is (Greptile, #852 review: the
+ * test read the schema as written, so a nullable wrapper around the empty
+ * list had no warning). An alias has no empty list of its own, so only
+ * the component that it names is reported.
+ */
+function warnOnEmptyComposition(schema: SchemaObject, key: string): void {
+  if (!isSchemaObject(schema) || !writesEmptyComposition(schema)) return;
+  if (!typedLeavingNoTrace(schema, key).reported) return;
+  console.warn(`[oagen] Warning: Unknown schema shape treated as unknown (context: ${key})`);
+}
+
+/**
+ * Whether a schema writes an empty `oneOf`, `anyOf` or `allOf`
+ * (`isEmptyComposition`), by itself or in a member of one of the three
+ * lists, at each depth: `{ allOf: [{ oneOf: [] }] }` is `unknown` because
+ * of the list of its member.
+ */
+function writesEmptyComposition(schema: SchemaObject, seen: Set<SchemaObject> = new Set()): boolean {
+  if (!isSchemaObject(schema) || seen.has(schema)) return false;
+  seen.add(schema);
+  return [schema.oneOf, schema.anyOf, schema.allOf].some(
+    (list) =>
+      isEmptyComposition(list) || (Array.isArray(list) && list.some((member) => writesEmptyComposition(member, seen))),
+  );
 }
 
 /**
@@ -3835,7 +3922,10 @@ function unionBaseName(
   parentModelName: string,
   reserved: ReadonlySet<string>,
 ): string | null {
-  if (!fieldSchema.oneOf) return refName;
+  // An empty `oneOf` is no union: the field is read from its other keywords
+  // (`isEmptyComposition`). Before, the object of such a field went to the
+  // field extractor, and its model had another place in the list.
+  if (!fieldSchema.oneOf || isEmptyComposition(fieldSchema.oneOf)) return refName;
   const fromField = qualifyInlineModelName(toPascalCase(fieldName), parentModelName);
   const names = [...nameInlineVariants(fieldSchema, fromField, reserved).values()];
   return names.includes(refName) ? fromField : null;
@@ -3970,6 +4060,14 @@ function extractNestedSchema(
     // union, nullable or not, is not collapsed: every variant is built as
     // written.
     const branch = collapsedNullableBranch(schema);
+    // A branch that a `const`, an `enum` or `items` types is no inline
+    // object (`typedBeforeProperties`): the type of the field is the
+    // literal, the enum or the array. The field extractor builds the models
+    // of that type, as for the same wrapper without `properties`. Before,
+    // this function built a model of the `properties` under the name of the
+    // items of `oneOf: [{ properties, items }, { type: 'null' }]`. Then the
+    // items had a numbered name, and the parser gave a warning.
+    if (branch !== undefined && typedBeforeProperties(branch)) return models;
 
     for (const variant of schema.oneOf) {
       const variantName = variantNames.get(variant);
@@ -4888,6 +4986,30 @@ export function unionTypesSchema(variants: readonly SchemaObject[]): boolean {
   return variants.some((variant) =>
     TYPING_KEYWORDS.some((key) => (variant as Record<string, unknown>)[key] !== undefined),
   );
+}
+
+/**
+ * Whether a composition keyword has an empty list: `oneOf: []`, `anyOf: []`
+ * or `allOf: []`. JSON Schema requires one schema or more in each list, so
+ * an empty list is a mistake of the document. It says nothing about an
+ * instance, and it types nothing (`unionTypesSchema` and
+ * `allOfTypesSchema` are `false` for it). So each reader reads the schema
+ * from its other keywords. A schema that no other keyword types is
+ * `unknown` at each site, inline and as a component, and the parser
+ * reports the place.
+ *
+ * This is the one test for the readers that do not ask the type builder
+ * if a composition types the schema. A request body does not build a
+ * union from an empty `oneOf` (`typeRequestBodySchema`). A component with
+ * an empty `oneOf` or `anyOf` is no named union (`isNamedUnionSchema`),
+ * and such a list declares no type (`declaresNoType`). An empty list is no
+ * axis of a composed schema (`unionAxesOf`), and it does not make a field
+ * a union (`unionBaseName`). Before, the body was a union of no variant,
+ * and the component was a model with no variant. The result is `false`
+ * when the schema does not write the keyword.
+ */
+export function isEmptyComposition(list: readonly SchemaObject[] | undefined): boolean {
+  return Array.isArray(list) && list.length === 0;
 }
 
 /**
@@ -7032,6 +7154,14 @@ interface NamedUnionPlan {
  * another type (`type: ['object', 'string']`) is a union of one: the
  * model has nothing else to say about it, and the other type would be
  * lost.
+ *
+ * A union with no variant is no named union (`isEmptyComposition`):
+ * `Nothing: { oneOf: [] }`, `Nothing: { anyOf: [] }`. The test reads the
+ * keyword that each reader reads the union by: the `oneOf`, or the `anyOf`
+ * when the component writes no `oneOf`. The component is then read from
+ * its other keywords, as the same schema is inline. With no other typing
+ * keyword it declares no type (`declaresNoType`), and a `$ref` to it is
+ * `unknown`. Before, such a component was a model with no variant.
  */
 function isNamedUnionSchema(schema: SchemaObject): boolean {
   // A composed component is never a named union: one whose `allOf` types it
@@ -7040,6 +7170,8 @@ function isNamedUnionSchema(schema: SchemaObject): boolean {
   // union unread as anything beside a `$ref` is (#618 review): never a named
   // union minting variants of its own.
   if (composesComponentModel(schema) || (!schema.oneOf && !schema.anyOf)) return false;
+  // Nor a union with no variant, which types nothing.
+  if (isEmptyComposition(schema.oneOf ?? schema.anyOf)) return false;
   if (Object.keys(schema.properties ?? {}).length > 0) return false;
   // A `oneOf`/`anyOf` of string consts, or a nullable wrapper around one
   // enum declaration, is an enum (`isEnumComponentSchema`), not a union —
@@ -7779,11 +7911,27 @@ function isPrimitiveComponentSchema(schema: SchemaObject): boolean {
  * that declares a type is not read here: one typing member is the schema
  * (`readInlineAllOf`), and several are a shape no site reads as unknown
  * on purpose.
+ *
+ * A `oneOf` or `anyOf` with no variant declares no type either
+ * (`isEmptyComposition`): `{ oneOf: [] }`, `{ anyOf: [] }`, and the two
+ * beside an `allOf` of which each member declares none (`{ oneOf: [],
+ * allOf: [] }`). So an empty `oneOf`, `anyOf` or `allOf` gives one
+ * reading. Before, only the `allOf` was read here, and a component with
+ * such a union was a model.
+ *
+ * The type builder reads a union by its `oneOf` first
+ * (`classifyInlineSchema`). So an empty `oneOf` beside an `anyOf` with
+ * variants types nothing, and the `anyOf` is not read: `{ oneOf: [],
+ * anyOf: [{ $ref: Pet }] }` is `unknown` inline. This test reads the
+ * component in the same way.
  */
 function declaresNoType(schema: SchemaObject): boolean {
-  if (!declaresType(schema)) return true;
-  if (schema.allOf === undefined || declaresType({ ...schema, allOf: undefined })) return false;
-  return schema.allOf.every((member) => !declaresType(member));
+  const own = isEmptyComposition(schema.oneOf ?? schema.anyOf)
+    ? { ...schema, oneOf: undefined, anyOf: undefined }
+    : schema;
+  if (!declaresType(own)) return true;
+  if (own.allOf === undefined || declaresType({ ...own, allOf: undefined })) return false;
+  return own.allOf.every((member) => !declaresType(member));
 }
 
 /**
@@ -9414,11 +9562,16 @@ export function unionVariantsOf(schema: SchemaObject): SchemaObject[] | undefine
  * built, whichever keyword spells it (workos/oagen#359 review: an `anyOf`
  * axis was dispatched but its variants were not built, and the mapping
  * named a model nothing created).
+ *
+ * A list with no variant is no axis (`isEmptyComposition`). Before, an
+ * empty `anyOf` beside a `oneOf` was a second axis, so a reader that asks
+ * for the one axis of a schema read `{ oneOf: [...], anyOf: [] }` in
+ * another way than `{ oneOf: [...] }`.
  */
 export function unionAxesOf(schema: SchemaObject): SchemaObject[][] {
   const axes: SchemaObject[][] = [];
-  if (schema.oneOf) axes.push(schema.oneOf);
-  if (schema.anyOf) axes.push(schema.anyOf);
+  if (schema.oneOf && !isEmptyComposition(schema.oneOf)) axes.push(schema.oneOf);
+  if (schema.anyOf && !isEmptyComposition(schema.anyOf)) axes.push(schema.anyOf);
   return axes;
 }
 

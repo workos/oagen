@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import type { Emitter } from '../engine/types.js';
 import type { OperationHint, OperationNaming } from '../ir/operation-hints.js';
+import type { DeepPartial, SdkBehavior } from '../ir/sdk-behavior.js';
 import type { Extractor } from '../compat/types.js';
 import type { CompatConfig } from '../compat/config.js';
 import type { OpenApiDocument } from '../parser/parse.js';
@@ -143,6 +144,22 @@ export interface OagenConfig {
    * operation and status code. See `ParseOptions.collapseErrorBodies`.
    */
   collapseErrorBodies?: boolean;
+  /**
+   * Overrides of the runtime policy of the SDK (`SdkBehavior`): retry, errors,
+   * telemetry, pagination, idempotency, logging, User-Agent, request guards
+   * and timeout. Each command that parses a spec gives the key to the parser.
+   * The parser merges it over `defaultSdkBehavior()` and sets `ApiSpec.sdk`,
+   * which an emitter reads as `ctx.spec.sdk`. An object merges key by key. An
+   * array, a string, a number or a boolean replaces the default:
+   * `{ retry: { retryableStatusCodes: [429] } }` keeps the other keys of
+   * `retry` and has one status code.
+   *
+   * An override that is not valid stops the command with a `ConfigError`
+   * that names the key: a key that no policy has (`retry: { maxRetry: 5 }`),
+   * or a value that does not have the type of the key (`timeout: 30`). See
+   * `ParseOptions.sdkBehavior`.
+   */
+  sdkBehavior?: DeepPartial<SdkBehavior>;
   /**
    * Language-specific emitter options. The CLI passes only the active
    * language's option bag to that emitter.

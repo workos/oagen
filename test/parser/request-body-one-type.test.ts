@@ -1215,7 +1215,8 @@ describe('#f04: what does not change', () => {
     expect(await lines({ oneOf: [pin('dog'), pin('bird')], discriminator: { propertyName: 'kind' } })).toBe(
       'CreatePetRequest',
     );
-    expect(await lines({ oneOf: [] })).toBe('union(; compositionKind oneOf)');
+    // #g25: a `oneOf` with no variant is no union. The body is `unknown`, as a field is.
+    expect(await lines({ oneOf: [] })).toBe('unknown');
   });
 
   it('keeps the type of a body outside the pick that is not a `oneOf`', async () => {
@@ -1428,27 +1429,38 @@ describe.each(VERSIONS)('#f04: what the pick lost, and each media type reads now
 // ---------------------------------------------------------------------------
 
 describe('#f04: left as it is', () => {
-  it('reads `properties` before an `enum`, a `const` or `items` beside it when the body has no `type`', async () => {
-    // Two keywords type such a schema. `requestBody` is the object of `properties`. Before the fix
-    // a media type outside the pick was the enum, the literal or the array. It follows the pick now.
+  // This row changed in #g27. F04 left such a body as the type of the pick: the object of
+  // `properties`, in each media type. Before F04 a media type outside the pick was the enum, the
+  // literal or the array. Now each media type has that reading, the reading of a field: the type
+  // builder reads an `enum`, a `const` and `items` before `properties`.
+  it('reads an `enum`, a `const` or `items` before `properties` beside it when the body has no `type` (#g27)', async () => {
     const second = async (schema: Schema): Promise<string[]> => {
       const { spec } = await parse(petsDoc({ [JSON_TYPE]: schema, [CSV_TYPE]: schema }));
       return [show(opOf(spec).requestBody), show(entryOf(opOf(spec), CSV_TYPE))];
     };
-    const object = ['CreatePetRequest', 'CreatePetTextCsvRequest'];
-    expect(await second({ properties: { note: str }, enum: ['x', 'y'] })).toEqual(object);
-    expect(await second({ properties: { note: str }, const: 'x' })).toEqual(object);
-    expect(await second({ properties: { note: str }, items: obj({ label: str }) })).toEqual(object);
+    expect(await second({ properties: { note: str }, enum: ['x', 'y'] })).toEqual([
+      'enum CreatePetRequest',
+      'enum CreatePetTextCsvRequest',
+    ]);
+    expect(await second({ properties: { note: str }, const: 'x' })).toEqual(['"x"', '"x"']);
+    expect(await second({ properties: { note: str }, items: obj({ label: str }) })).toEqual([
+      'CreatePetRequest[]',
+      'CreatePetTextCsvRequest[]',
+    ]);
   });
 
-  it('types a `oneOf` with no variant as a union of no variant, without a warning, in the pick and outside it', async () => {
-    // Before the fix a body outside the pick was `unknown`, with a warning.
+  // This row changed in #g25. F04 left a `oneOf` with no variant as the type of the pick: a union
+  // of no variant, without a warning (`union(; compositionKind oneOf)` after #g22). Before F04 a
+  // body outside the pick was `unknown`, with a warning. Now each media type has that reading, the
+  // reading of a field: an empty `oneOf` types nothing.
+  it('types a `oneOf` with no variant as `unknown`, with a warning, in the pick and outside it (#g25)', async () => {
     const parsed = await parse(petsDoc({ [JSON_TYPE]: { oneOf: [] }, [CSV_TYPE]: { oneOf: [] } }));
-    // #g22: the union of no variant has `compositionKind` too.
     expect(requestSide(parsed)).toEqual([
-      'createPet: requestBody union(; compositionKind oneOf)',
-      '  application/json: union(; compositionKind oneOf) (the TypeRef of requestBody)',
-      '  text/csv: union(; compositionKind oneOf)',
+      'createPet: requestBody unknown',
+      '  application/json: unknown (the TypeRef of requestBody)',
+      '  text/csv: unknown',
+      'warning: [oagen] Warning: Unknown schema shape treated as unknown (context: CreatePetRequest)',
+      'warning: [oagen] Warning: Unknown schema shape treated as unknown (context: CreatePetTextCsvRequest)',
     ]);
   });
 });

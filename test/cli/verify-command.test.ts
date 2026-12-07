@@ -1013,7 +1013,7 @@ describe('#567', () => {
     mockExtract.mockResolvedValue(makeSurface({ classes: {}, interfaces: petInterfaces }));
     const opts = { spec, oldSpec, lang: 'test-lang', output: tmpDir, apiSurface, rawResults: write('raw.json', []) };
 
-    const stalePet = '  [staleness] warning: Pet — Interface "Pet" is no longer defined in the OpenAPI spec';
+    const stalePet = '  [staleness] warning: Pet — Interface "Pet" is in the OpenAPI spec, but no operation reads it';
     await verifyCommand(opts);
     expect(consoleSpy).toHaveBeenCalledWith('Found 1 stale symbol(s):');
     expect(consoleSpy).toHaveBeenCalledWith(stalePet);

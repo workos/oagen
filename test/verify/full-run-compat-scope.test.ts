@@ -542,13 +542,21 @@ describe('the compat scope of a full SDK holds the types that the full run write
     });
 
     describe('overlaySpec', () => {
-      it('is the spec itself for a full run, also when the scope holds a part of its types', async () => {
-        // The overlay of a full run reads each model of the spec, as before.
+      it('is the spec of the compat scope for a full run: it holds no type that the run does not write', async () => {
+        // Before, the overlay of a full run read each model of the spec:
+        // `overlaySpec` gave the spec itself, with `Orphan`. Now the overlay
+        // and the scope of a full run read one set of types.
         const spec = await parse(orphanDoc(openapi));
 
-        expect(overlaySpec(spec, {})).toBe(spec);
-        expect(overlaySpec(spec, { publicClient: false })).toBe(spec);
         expect(compatScopeSpec(spec, {})).not.toBe(spec);
+        for (const mode of [{}, { publicClient: false }]) {
+          expect(overlaySpec(spec, mode)).not.toBe(spec);
+          expect(overlaySpec(spec, mode)).toEqual(compatScopeSpec(spec, {}));
+          expect(namesOf(overlaySpec(spec, mode))).toEqual({ models: ['Pet'], enums: [] });
+        }
+        // The spec itself, when the full run writes each type of it.
+        const whole = await parse(readOrphanDoc(openapi));
+        expect(overlaySpec(whole, {})).toBe(whole);
       });
     });
 

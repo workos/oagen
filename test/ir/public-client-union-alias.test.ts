@@ -634,7 +634,8 @@ const UNION_ROWS: UnionRow[] = [
   {
     name: 'inline variants',
     schemas: () => ({ U: oneOf(object({ password: STRING }), object({ code: STRING }, MARK)) }),
-    surface: ['Alias {code} bases (U)', 'U {password, code} variants (UWithCode)'],
+    // Since follow-up G03 the component loses the field of the variant that left, as the alias does.
+    surface: ['Alias {code} bases (U)', 'U {code} variants (UWithCode)'],
   },
   {
     name: 'a nullable union',
@@ -1350,6 +1351,8 @@ interface NotAliasRow {
   schemas: Doc;
   /** `W` as the parser gives it. */
   model: string;
+  /** The body that refers to `W`, when it is not `W` alone. */
+  body?: string;
 }
 
 const NOT_ALIAS_ROWS: NotAliasRow[] = [
@@ -1380,9 +1383,14 @@ const NOT_ALIAS_ROWS: NotAliasRow[] = [
   },
   {
     // The parser gives no base for a union component with no variant.
+    // #g25: this row had `Nothing: { oneOf: [] }`. An empty `oneOf` is `unknown` now and no union,
+    // so its alias is `unknown` too and is no model (`#g25: an alias of a component with an empty
+    // list` in `public-client-empty-composition.test.ts`). A `oneOf` of one `null` variant is a
+    // union with no variant, as before. Each `$ref` to it can be `null`.
     name: 'an alias of a union component with no variant',
-    schemas: { Nothing: { oneOf: [] }, W: schemaRef('Nothing') },
+    schemas: { Nothing: { oneOf: [{ type: 'null' }] }, W: schemaRef('Nothing') },
     model: 'W {}',
+    body: 'W | null',
   },
   {
     // The limit: `kind` is required in `Dog` and optional in the alias, so the parser removes the base.
@@ -1428,7 +1436,7 @@ describe.each(VERSIONS)('#g04: a model that is not an alias of a union component
       }),
     );
     const { spec } = narrow(input);
-    expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: W; ${FORM_TYPE}: Other`]);
+    expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: ${row.body ?? 'W'}; ${FORM_TYPE}: Other`]);
     const lessOther = (models: Model[]) => models.filter((m) => m.name !== 'Other');
     expect(lessOther(spec.models)).toEqual(lessOther(input.models));
     expect(modelLine(find(spec, 'Other'))).toBe('Other {} variants (Puppy) mapping {puppy: Puppy}');

@@ -1702,9 +1702,11 @@ describe('#f08: what does not change', () => {
     expect(single.spec.models.filter((m) => m.fields.some((f) => f.name === 'secret')).map((m) => m.name)).toEqual([]);
   });
 
-  it('leaves the own fields of a union component with inline variants, and the defaults of a hint, as they are', async () => {
+  it('narrows the own fields of a union component with inline variants, and the defaults of a hint, since follow-up G03', async () => {
     // Two findings of the second batch (#820, #822). The body alone has the same values, so the rule
-    // of this follow-up does not reach them.
+    // of F08 did not reach them. The document with the unmarked variant deleted by hand shows them:
+    // `NewPet` has the field `breed` only there. Before G03 the run left `indoor` in the fields of
+    // `NewPet` and in the hint.
     const doc = document(
       '3.1.0',
       { '/pets': createPetPath(content(schemaRef('NewPet'))) },
@@ -1715,7 +1717,7 @@ describe('#f08: what does not change', () => {
     const { spec, operationHints } = narrow(input, hints);
     const narrowed = find(spec, 'NewPet');
     expect(narrowed.variants).toHaveLength(1);
-    expect(narrowed.fields.map((f) => f.name)).toEqual(['breed', 'indoor']);
-    expect(operationHints).toEqual(hints);
+    expect(narrowed.fields.map((f) => f.name)).toEqual(['breed']);
+    expect(operationHints).toEqual({ 'POST /pets': { defaults: {}, inferFromClient: [] } });
   });
 });

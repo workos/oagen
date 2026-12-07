@@ -84,6 +84,8 @@ export {
   specDerivedHttpKeys,
   filterSurface,
 } from './differ.js';
+// The parts of the overlay that the compat scope reads
+export type { ModelNameOverlay, ScopeOverlay } from './spec-filter.js';
 
 // Conceptual change grouping
 export type { ConceptualChange, ConceptualRollup } from './concepts.js';

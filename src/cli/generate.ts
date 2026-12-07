@@ -1,4 +1,4 @@
-import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
+import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
 import { generate } from '../engine/orchestrator.js';
 import { emittedSpecOf } from '../engine/prepare-generation.js';
 import { getEmitter } from '../engine/registry.js';
@@ -39,6 +39,7 @@ export async function generateCommand(opts: {
   modelHints?: Record<string, string>;
   fieldHints?: Record<string, Record<string, string>>;
   collapseErrorBodies?: boolean;
+  sdkBehavior?: ParseOptions['sdkBehavior'];
   emitterOptions?: Record<string, unknown>;
 }): Promise<void> {
   // The models that the parser read `fieldHints` for. `generate` checks the
@@ -54,6 +55,7 @@ export async function generateCommand(opts: {
     },
     operationHints: opts.operationHints,
     collapseErrorBodies: opts.collapseErrorBodies,
+    sdkBehavior: opts.sdkBehavior,
   });
   if (opts.docUrl) {
     ir = expandDocUrls(ir, opts.docUrl);
@@ -82,7 +84,8 @@ export async function generateCommand(opts: {
       outputDir: opts.output,
       lang: opts.lang,
       spec: () => emittedSpecOf(ir, { operationHints: opts.operationHints, fieldHints: opts.fieldHints, ...mode }).spec,
-      mode,
+      // `ir` tells which models a full run writes: see `buildSdkOverlay`.
+      mode: { ...mode, fullSpec: ir },
     });
     apiSurface = ctx.apiSurface;
     overlayLookup = ctx.overlayLookup;

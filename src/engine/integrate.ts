@@ -4,6 +4,7 @@ import type { GeneratedFile } from './types.js';
 import { writeFiles, type WriteResult } from './writer.js';
 import { extractStatements } from './merger.js';
 import { hasGrammar } from './merger.js';
+import { diskOf, type WriteJournal } from './write-journal.js';
 
 /**
  * Resolve a relative import path against a source file path to get the
@@ -219,6 +220,12 @@ export async function integrateGeneratedFiles(opts: {
   language: string;
   targetDir: string;
   header: string;
+  /**
+   * The journal of the step that calls the target pass. The pass keeps in it
+   * each path of the target before it writes or removes that path
+   * (`WriteJournal`).
+   */
+  journal?: WriteJournal;
 }): Promise<IntegrateResult> {
   const mapped = mapFilesForTargetIntegration(opts.files, opts.language);
   const shaken = await treeShakeFiles(mapped, opts.language);
@@ -229,12 +236,14 @@ export async function integrateGeneratedFiles(opts: {
   const result = await writeFiles(resolved, opts.targetDir, {
     language: opts.language,
     header: opts.header,
+    journal: opts.journal,
   });
 
   // Remove shadowed module files after integration
+  const disk = diskOf(opts.journal);
   for (const filePath of removals) {
     try {
-      await fs.unlink(filePath);
+      await disk.unlink(filePath);
     } catch {
       // File may already be gone
     }

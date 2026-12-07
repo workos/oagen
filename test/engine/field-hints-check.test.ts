@@ -481,11 +481,32 @@ describe('#g20 generate checks fieldHints before the emitter runs, and a copy ta
         );
         expect(outcome).toMatchObject({
           Grant: 'client_secret, device_code as code, refresh_token',
-          GrantPublicClient: 'device_code as narrowCode, refresh_token',
+          // Since follow-up G03 the narrowed copy has the fields of the public variant only:
+          // `refresh_token` is a field of the variant that left.
+          GrantPublicClient: 'device_code as narrowCode',
           GrantPublicClientAllVariants: 'device_code as wideCode, refresh_token',
           // A variant is a model of its own. It has no key here, so it has no name.
           DeviceGrant: 'client_secret, device_code',
           DeviceGrantPublicClient: 'device_code',
+        });
+      });
+
+      it('stops on an entry of the narrowed copy for a field of a variant that left (follow-up G03)', async () => {
+        // The narrowed copy has the fields of the public variant only, so the entry names no field of it.
+        const narrowed = { GrantPublicClient: { refresh_token: 'token' } };
+        expect(await run(doc(INLINE_VARIANTS), openapi, narrowed, OMIT_RUN)).toBe(
+          unknownField(
+            'refresh_token',
+            'GrantPublicClient',
+            'The model "GrantPublicClient" has the fields: device_code.',
+          ),
+        );
+        // The copy with every variant has the field, and so has the component.
+        const wide = { GrantPublicClientAllVariants: { refresh_token: 'token' }, Grant: { refresh_token: 'token' } };
+        expect(await run(doc(INLINE_VARIANTS), openapi, wide, OMIT_RUN)).toMatchObject({
+          Grant: 'client_secret, device_code, refresh_token as token',
+          GrantPublicClient: 'device_code',
+          GrantPublicClientAllVariants: 'device_code, refresh_token as token',
         });
       });
 

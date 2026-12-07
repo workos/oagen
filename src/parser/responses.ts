@@ -29,6 +29,7 @@ import {
   isDeclaredProperty,
   nullableAxisBranch,
   referenceTypesAsUnknown,
+  typedBeforeProperties,
   typesAsUnknown,
   unionAxesOf,
   unionFlaggedNullable,
@@ -498,6 +499,12 @@ const KNOWN_DATA_PATHS = new Set(['data', 'items', 'results', 'records', 'entrie
  * member, unread.
  */
 function detectListEnvelope(schema: SchemaObject, componentSchemas?: Record<string, SchemaObject>): ListEnvelopeResult {
+  // A body that a `const`, an `enum` or `items` types has no field
+  // (`typedBeforeProperties`), so its `properties` make no envelope: `{
+  // properties: { data, has_more }, enum: [...] }` is the enum, as on a
+  // field. Before, such a body was the list of its `data`.
+  if (typedBeforeProperties(schema)) return { isEnvelope: false, dataPath: null };
+
   // Collect all property sources (allOf sub-schemas or flat schema), and
   // what the variants of a union among the members declare, for an `allOf`
   // the parser merges into one model.
@@ -973,6 +980,11 @@ function hasDiscriminantConstField(schema: SchemaObject): { property: string; va
 function isSingleResourceWrapper(schema: SchemaObject): boolean {
   if (schema.type !== 'object') return false;
   if (!schema.properties) return false;
+  // A body that a `const` or an `enum` types is no object, so it wraps no
+  // resource (`typedBeforeProperties`). The same test applies to the
+  // property below: the type builder reads the resource `{ type: 'object',
+  // properties, enum }` as the enum.
+  if (typedBeforeProperties(schema)) return false;
 
   // Find the wrapper property: use required[0] if available, or the single property key
   let wrapperKey: string | undefined;
@@ -987,7 +999,7 @@ function isSingleResourceWrapper(schema: SchemaObject): boolean {
   if (!wrapperKey) return false;
 
   const propSchema = schema.properties[wrapperKey];
-  if (!propSchema) return false;
+  if (!propSchema || typedBeforeProperties(propSchema)) return false;
 
   // A `oneOf`/`anyOf` with more than one variant once every `null` one is
   // set aside (`isNullSchema`), any of which adds a shape the property does
@@ -1109,7 +1121,9 @@ function extractWrappedResource(
  * `bodyTypesAsUnknown` predicts by, so a shape is read one way by both:
  * an object declaring properties of its own (`type: 'object'` or none;
  * `composedWithoutFields` leaves an empty `properties: {}` beside a
- * composition to the composition); a type list naming several types,
+ * composition to the composition, and `typedBeforeProperties` leaves a
+ * body that a `const`, an `enum` or `items` types to the `array` or the
+ * `typeRef` reading); a type list naming several types,
  * `typeRef` whatever sits beside it, so an `allOf` beside the list types
  * its `object` copy and the other types stay (`namesSeveralTypes`; #616);
  * an `allOf` that types the schema
@@ -1133,7 +1147,16 @@ function directResourceReading(
   schema: SchemaObject,
   componentSchemas?: Record<string, SchemaObject>,
 ): DirectResourceReading {
-  if (schema.properties && !composedWithoutFields(schema) && (schema.type === 'object' || !schema.type)) {
+  // A body that a `const`, an `enum` or `items` types is not the object of
+  // its `properties` (`typedBeforeProperties`). It gets the `array` or the
+  // `typeRef` reading below, as the same schema does on a field. Before, a
+  // success body was the object, and each other response body was not.
+  if (
+    schema.properties &&
+    !composedWithoutFields(schema) &&
+    !typedBeforeProperties(schema) &&
+    (schema.type === 'object' || !schema.type)
+  ) {
     return { kind: 'object' };
   }
   // A type list naming several types is the union of its per-type copies
