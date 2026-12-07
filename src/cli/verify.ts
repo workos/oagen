@@ -1,17 +1,18 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { CommandError } from '../errors.js';
-import { parseSpec, type OpenApiDocument } from '../parser/parse.js';
+import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
 import { emittedSpecOf } from '../engine/prepare-generation.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
+import type { FieldHintTargets } from '../ir/field-hints.js';
 import type { ApiSurface } from '../compat/types.js';
 import type { CompatConfig } from '../compat/config.js';
 import { languagePolicyOf, resolveCompatBaseline, resolveCompatFailPolicy } from '../compat/policy.js';
 import type { CompatBaselineSource, CompatFailPolicy } from '../compat/policy.js';
 import { validateSnapshot } from '../compat/schema.js';
 import { generateReport, formatHumanSummary } from '../compat/report.js';
-import { runCompatCheck, manifestOverlay, compatScopeSpec } from '../verify/run-compat-check.js';
+import { runCompatCheck, manifestOverlays, compatScopeSpec } from '../verify/run-compat-check.js';
 import { runOverlayRetryLoop } from '../verify/run-overlay-retry-loop.js';
 import { runStalenessCheck } from '../verify/run-staleness-check.js';
 import { runSmokeCheck } from '../verify/run-smoke-check.js';
@@ -28,8 +29,8 @@ const separator = '='.repeat(60);
 const API_SURFACE_FLAG = '--api-surface';
 
 /**
- * The two specs that `verify` gets from one spec file. Without
- * `--public-client` they are the same object.
+ * The two specs that `verify` gets from one spec file, and the spec of the
+ * compat scope. Without `--public-client` the first two are the same object.
  */
 interface ParsedSpec {
   /**
@@ -58,6 +59,8 @@ interface ParsedSpec {
    * the surface leaves each type of the document in place, and the engine
    * gives the emitter only the ones that a kept operation reaches. Thus a
    * model that only a confidential operation reaches is not in this spec.
+   * Without `--public-client`, a type that the full run does not write is
+   * not in this spec: a component that no operation reads, for example.
    */
   scopeSpec: ApiSpec;
   /**
@@ -65,6 +68,13 @@ interface ParsedSpec {
    * `--public-client`, the same call narrows them together with `emittedSpec`.
    */
   emittedHints: Record<string, OperationHint> | undefined;
+  /**
+   * The models that the parser read `fieldHints` for
+   * (`ParseOptions.onFieldHintTargets`). The retry gives `generate` this
+   * record with the `fieldHints` of the config, so that `generate` checks
+   * the entries as `oagen generate` does.
+   */
+  fieldHintTargets: FieldHintTargets | undefined;
 }
 
 /**
@@ -147,6 +157,7 @@ export async function verifyCommand(opts: {
   transformSpec?: (spec: OpenApiDocument) => OpenApiDocument;
   fieldHints?: Record<string, Record<string, string>>;
   collapseErrorBodies?: boolean;
+  sdkBehavior?: ParseOptions['sdkBehavior'];
   // What `generate` reads beyond the parse. The spec is expanded with `docUrl`
   // as `generate` expands it; the rest goes to the overlay retry's
   // regeneration (#567).
@@ -205,6 +216,7 @@ export async function verifyCommand(opts: {
     transformSpec,
     fieldHints,
     collapseErrorBodies,
+    sdkBehavior,
     docUrl,
     operationHints,
     mountRules,
@@ -236,17 +248,25 @@ export async function verifyCommand(opts: {
   // holds only the ones that the engine gives the emitter. The compat scope
   // and the staleness check read those types only (`compatScopeSpec`).
   const parseAsGenerate = async (path: string): Promise<ParsedSpec> => {
+    let fieldHintTargets: FieldHintTargets | undefined;
     const ir = await parseSpec(path, {
       operationIdTransform,
       schemaNameTransform,
       transformSpec,
       fieldHints,
+      onFieldHintTargets: (targets) => {
+        fieldHintTargets = targets;
+      },
       operationHints,
       collapseErrorBodies,
+      sdkBehavior,
     });
     const fullSpec = docUrl ? expandDocUrls(ir, docUrl) : ir;
+    // A copy of the surface has the domain names of its own `fieldHints`
+    // key, as in the SDK that `generate --public-client` wrote.
     const emitted = emittedSpecOf(fullSpec, {
       operationHints,
+      fieldHints,
       publicClient: opts.publicClient,
       publicClientOmitFields: opts.publicClientOmitFields,
     });
@@ -255,6 +275,7 @@ export async function verifyCommand(opts: {
       emittedSpec: emitted.spec,
       emittedHints: emitted.operationHints,
       scopeSpec: compatScopeSpec(emitted.spec, { publicClient: opts.publicClient }),
+      fieldHintTargets,
     };
   };
   // `--spec`, parsed once for every step that reads it.
@@ -294,13 +315,17 @@ export async function verifyCommand(opts: {
   // scope under those names, since that is what `generate` wrote (#600).
   // `generate` builds its overlay from the spec that the emitter gets, so
   // `verify` does the same: one function builds the two (`buildSdkOverlay`).
-  const overlay =
-    baseline && emittedSpec
-      ? manifestOverlay(baseline, output, emittedSpec, lang, {
-          publicClient: opts.publicClient,
-          publicClientOmitFields: opts.publicClientOmitFields,
-        })
-      : undefined;
+  // The manifest is read one time, here. The overlay of `--old-spec` reads
+  // the same manifest after the compat step: a retry writes the manifest
+  // again, without the routes that only the old spec declares.
+  const overlayOf = baseline && parsed ? manifestOverlays(baseline, output, lang) : undefined;
+  const overlayFor = (from: ParsedSpec) =>
+    overlayOf?.(from.emittedSpec, {
+      publicClient: opts.publicClient,
+      publicClientOmitFields: opts.publicClientOmitFields,
+      fullSpec: from.fullSpec,
+    });
+  const overlay = parsed ? overlayFor(parsed) : undefined;
 
   if (baselineSource && baseline) {
     console.log(`\n${separator}`);
@@ -352,6 +377,8 @@ export async function verifyCommand(opts: {
             mountRules,
             operationNaming,
             modelHints,
+            fieldHints,
+            fieldHintTargets: scoped.fieldHintTargets,
             emitterOptions,
             publicClient: opts.publicClient,
             publicClientOmitFields: opts.publicClientOmitFields,
@@ -469,12 +496,30 @@ export async function verifyCommand(opts: {
     // document too, read as `generate` reads it without `--public-client`:
     // the full spec and the hints of the config. The message of a stale
     // symbol then says if the symbol left the spec, or only the SDK.
-    const oldScopeSpec = (await parseAsGenerate(oldSpec)).scopeSpec;
-    const stalenessResult = runStalenessCheck(baseline, oldScopeSpec, parsed.scopeSpec, lang, resolution, overlay, {
-      spec: parsed.fullSpec,
-      resolution: { operationHints, mountRules, operationNaming },
-      publicClient: opts.publicClient,
-    });
+    const oldParsed = await parseAsGenerate(oldSpec);
+    const oldScopeSpec = oldParsed.scopeSpec;
+    // The overlay gives a model the name of its type in the existing SDK, and
+    // the type is in scope below that name. A model that only the old spec
+    // holds has a name in the overlay of the old spec only. Thus the old
+    // spec is read with its own overlay: the same baseline and the same
+    // manifest, with the models of the old spec. That manifest is the
+    // manifest of before the compat step (`overlayOf`), and not the one
+    // that a retry wrote.
+    const oldOverlay = overlayFor(oldParsed);
+    const stalenessResult = runStalenessCheck(
+      baseline,
+      oldScopeSpec,
+      parsed.scopeSpec,
+      lang,
+      resolution,
+      overlay,
+      {
+        spec: parsed.fullSpec,
+        resolution: { operationHints, mountRules, operationNaming },
+        publicClient: opts.publicClient,
+      },
+      oldOverlay,
+    );
 
     if (stalenessResult.violations.length > 0) {
       console.log(`Found ${stalenessResult.violations.length} stale symbol(s):`);

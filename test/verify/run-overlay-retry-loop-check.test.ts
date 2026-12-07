@@ -298,7 +298,7 @@ describe('runOverlayRetryLoop: a retry that stops keeps the SDK (follow-up of #8
           name: 'modelHints with an unknown service',
           settings: { modelHints: { Pet: 'Nope' } },
           message:
-            'modelHints: unknown service "Nope" for model "Pet". Hint values must match an IR service name (PascalCase, derived from the operation\'s first tag).',
+            'modelHints: unknown service "Nope" for model "Pet". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. `oagen resolve` prints the service of each operation.',
         },
         {
           name: 'modelHints with an unknown model',
@@ -459,7 +459,7 @@ describe('runOverlayRetryLoop: a retry that stops keeps the SDK (follow-up of #8
         expect(statSync(join(sdk, 'Pets.ts')).mode & 0o777).toBe(0o755);
       });
 
-      it('writes each deleted file back when a write fails, and does not undo the other writes', async () => {
+      it('writes each deleted file back when a write fails, and generate undoes the other writes', async () => {
         const options = await setup({ emitterOptions: { badPath: true } });
         rmSync(join(sdk, 'models/Pet.ts'));
         extract.mockResolvedValue(without('Pet'));
@@ -483,20 +483,24 @@ describe('runOverlayRetryLoop: a retry that stops keeps the SDK (follow-up of #8
         expect(statSync(join(sdk, 'client.ts')).mode & 0o777).toBe(0o755);
 
         // The retry does not undo what the stopped run wrote in a file that
-        // the retry did not delete. The writer merged `package.json` before
-        // the stop, and the merge stays: no key of the file is lost.
-        expect(JSON.parse(after['package.json'])).toEqual({ name: 'pets', version: '1.0.0', generated: true });
-        // The file that the stopped run added stays too: the SDK lost it before the run.
-        expect(Object.keys(after).filter((path) => !(path in before))).toEqual(['models/Pet.ts']);
-        // No other file changed, and no file is gone.
+        // the retry did not delete. `generate` does that: its write step is
+        // all or nothing. The writer merged `package.json` before the stop,
+        // and the file has its bytes again.
+        expect(JSON.parse(after['package.json'])).toEqual({ name: 'pets', version: '1.0.0' });
+        expect(after['package.json']).toBe(packageJson);
+        // The file that the stopped run added is gone: the SDK lost it before the run.
+        expect(Object.keys(after).filter((path) => !(path in before))).toEqual([]);
+        // No file changed, and no file is gone.
         const changed = Object.keys(before).filter((path) => after[path] !== before[path]);
-        expect(changed).toEqual(['package.json']);
+        expect(changed).toEqual([]);
+        expect(after).toEqual(before);
       });
 
       it('leaves the files that the retry did not delete as a stopped generate leaves them', async () => {
         // The same stop in two directories: one `generate` call after the
         // delete, and the retry. They differ only in the deleted files,
-        // which the retry writes back.
+        // which the retry writes back. A stopped `generate` leaves each
+        // file as it was before its run.
         const options = await setup({ emitterOptions: { badPath: true } });
         rmSync(join(sdk, 'models/Pet.ts'));
         extract.mockResolvedValue(without('Pet'));
@@ -506,6 +510,7 @@ describe('runOverlayRetryLoop: a retry that stops keeps the SDK (follow-up of #8
         const reference = join(tmp, 'reference');
         cpSync(sdk, reference, { recursive: true });
         for (const path of generatedFiles(reference)) rmSync(join(reference, path));
+        const referenceBefore = readTree(reference);
 
         await expect(runOverlayRetryLoop(options)).rejects.toThrow(/EEXIST|ENOTDIR/);
         const overlayLookup = runs[runs.length - 1].overlay;
@@ -530,6 +535,12 @@ describe('runOverlayRetryLoop: a retry that stops keeps the SDK (follow-up of #8
         const others = (tree: Tree) =>
           Object.fromEntries(Object.entries(tree).filter(([path]) => !deletedBefore.includes(path)));
         expect(others(after)).toEqual(others(stopped));
+        // The stopped `generate` changed no file: not the merge into
+        // `package.json`, and not the file that it added.
+        expect(stopped).toEqual(referenceBefore);
+        expect(JSON.parse(stopped['package.json'])).toEqual({ name: 'pets' });
+        expect(Object.keys(stopped)).not.toContain('models/Pet.ts');
+        expect(after).toEqual(before);
       });
 
       it('writes the other files back and names a file that it cannot write back', async () => {

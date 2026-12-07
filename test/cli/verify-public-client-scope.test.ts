@@ -1151,13 +1151,16 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
       });
     });
 
-    describe('left as it is', () => {
-      it('does not hold a name that an emitter takes from a type that the engine did not give it', async () => {
+    describe('a name that an emitter takes from the context', () => {
+      it('holds the enum of the SDK, because the context holds no type that the engine did not give', async () => {
         // The public operation reads `ProfileConnectionType`, and a
         // confidential operation reads `ConnectionType`, with the same
-        // values. The emitter writes one enum for the two, with the shorter
-        // name. The engine gives a public-client run `ProfileConnectionType`
-        // only, but the context of the run holds the two enums.
+        // values. The emitter writes one enum for each set of values of the
+        // context, with the shortest name. Before, the context of a
+        // public-client run held the two enums, and the emitter wrote
+        // `ConnectionType`: the name of a type of a confidential operation.
+        // Now the context holds the types that the engine gives the
+        // emitter, and no other.
         const doc = issueDoc(openapi);
         const values = { type: 'string', enum: ['saml', 'oidc'] };
         doc.components.schemas.ProfileConnectionType = values;
@@ -1165,34 +1168,50 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
         doc.components.schemas.Pet = object({ id: str, connection: ref('ProfileConnectionType') });
         doc.paths['/admin/owners'].get.parameters = [{ name: 'type', in: 'query', schema: ref('ConnectionType') }];
         const setup = await setUp(doc, {}, { publicClient: true, lang: LANG_SHARED_ENUMS });
-        expect(symbolsOf(setup.held)).toEqual(['class Pets', 'interface Pet', 'enum ConnectionType']);
-
-        // The scope holds `ProfileConnectionType`, the enum that the engine
-        // gives the emitter. It does not hold `ConnectionType`.
-        expect(await verify(setup, setup.held)).toBeUndefined();
-        expect(found()).toContain('(scoped to spec: 2/3 baseline symbols in scope)');
-
-        // Thus `verify` does not report that enum when the SDK loses it.
-        // Before, each enum of the document was in scope: `verify` reported
-        // `[symbol_removed] breaking: ConnectionType`, and the retry wrote
-        // the file again.
-        rmSync(join(setup.sdk, 'enums/ConnectionType.ts'));
-        expect(await verify(setup, setup.held)).toBeUndefined();
-        expect(found()).toEqual([
-          '(scoped to spec: 2/3 baseline symbols in scope)',
-          'compat: 100% (2/2 symbols preserved)',
-          'Compat: passed',
+        expect(symbolsOf(setup.held)).toEqual(['class Pets', 'interface Pet', 'enum ProfileConnectionType']);
+        // The full SDK holds the two enums below the shorter name, as before.
+        expect(symbolsOf(setup.full)).toEqual([
+          'class Admin',
+          'class Pets',
+          'interface Owner',
+          'interface Pet',
+          'enum ConnectionType',
         ]);
-        // `--scope full` reports it.
+
+        // The scope holds each symbol of the SDK. Before: `2/3`.
+        expect(await verify(setup, setup.held)).toBeUndefined();
+        expect(found()).toContain('(scoped to spec: 3/3 baseline symbols in scope)');
+
+        // Thus `verify` reports the enum when the SDK loses it, and the
+        // retry writes the file again. Before, the enum was out of scope:
+        // `Compat: passed`, with no report and no file.
+        rmSync(join(setup.sdk, 'enums/ProfileConnectionType.ts'));
+        expect(await verify(setup, setup.held, { maxRetries: 0 })).toBe(violations);
+        expect(found()).toEqual([
+          '(scoped to spec: 3/3 baseline symbols in scope)',
+          'compat: 67% (2/3 symbols preserved)',
+          '[symbol_removed] breaking: ProfileConnectionType — Symbol "ProfileConnectionType" was removed',
+          '[symbol_removed] breaking: ProfileConnectionType.saml — Symbol "ProfileConnectionType.saml" was removed',
+          '[symbol_removed] breaking: ProfileConnectionType.oidc — Symbol "ProfileConnectionType.oidc" was removed',
+        ]);
+        // `--scope full` reports it too, as before.
         expect(await verify(setup, setup.held, { scope: 'full', maxRetries: 0 })).toBe(violations);
-        expect(found()).toContain('[symbol_removed] breaking: ConnectionType — Symbol "ConnectionType" was removed');
+        expect(found()).toContain(
+          '[symbol_removed] breaking: ProfileConnectionType — Symbol "ProfileConnectionType" was removed',
+        );
+        expect(await verify(setup, setup.held)).toBeUndefined();
+        expect(found()).toContain('Compat: converged after 1 retry iteration(s)');
+        expect(readTree(setup.sdk)).toEqual(setup.generated);
       });
     });
 
-    describe('without --public-client the scope does not change', () => {
-      it('keeps each model and each enum of the spec in scope', async () => {
+    describe('without --public-client the scope follows the same rule', () => {
+      it('does not hold a model or an enum that the full run does not write', async () => {
         // A full run does not write `Orphan` or `OrphanKind` either: no
-        // operation reaches them. They stay in scope, as before.
+        // operation reaches them. Before, they stayed in scope, and a
+        // baseline that holds them gave `[symbol_removed] breaking: Orphan`
+        // for a symbol that no run of `generate` can write. Now the scope
+        // of a full run holds the types that the full run writes.
         const setup = await setUp(kindsDoc(openapi), {}, { publicClient: false });
         const total = symbolsOf(setup.held).length;
         expect(await verify(setup, setup.held)).toBeUndefined();
@@ -1202,9 +1221,17 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
           interfaces: { Orphan: iface('Orphan', 'id') },
           enums: { OrphanKind: enumOf('OrphanKind', 'a', 'b') },
         });
-        expect(await verify(setup, baseline, { maxRetries: 0 })).toBe(violations);
+        // Before: `violations`, with `N+2/N+2` symbols in scope and the 5
+        // `symbol_removed` lines of `Orphan` and `OrphanKind`.
+        expect(await verify(setup, baseline, { maxRetries: 0 })).toBeUndefined();
         expect(found()).toEqual([
-          `(scoped to spec: ${total + 2}/${total + 2} baseline symbols in scope)`,
+          `(scoped to spec: ${total}/${total + 2} baseline symbols in scope)`,
+          `compat: 100% (${total}/${total} symbols preserved)`,
+          'Compat: passed',
+        ]);
+        // `--scope full` compares each baseline symbol, as before.
+        expect(await verify(setup, baseline, { scope: 'full', maxRetries: 0 })).toBe(violations);
+        expect(found()).toEqual([
           `compat: 89% (${total}/${total + 2} symbols preserved)`,
           '[symbol_removed] breaking: Orphan — Symbol "Orphan" was removed',
           '[symbol_removed] breaking: Orphan.id — Symbol "Orphan.id" was removed',

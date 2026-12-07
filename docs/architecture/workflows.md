@@ -45,7 +45,8 @@ language-appropriate.
 2. Diff generated output against baseline `<output>/sdk-{language}-surface.json` (hints from extractor)
 3. If violations found, `patchOverlay()` adjusts the overlay
 4. Regenerate with the patched overlay, with the config settings `generate` reads
-   (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `emitterOptions`,
+   (`operationHints`, `mountRules`, `operationNaming`, `modelHints`, `fieldHints`,
+   `emitterOptions`, `publicClientOmitFields` in a `--public-client` run,
    and the IR `docUrl` expanded), so the retry rewrites the SDK `generate` wrote
    rather than another one
 5. Repeat
@@ -60,6 +61,10 @@ patches. The baseline methods the overlay of the attempt maps to one of the
 spec's operations (the manifest's `fetchAll` for `GET /pets`, or one a patch
 restored) stay in scope under their own names, since that is what `generate`
 writes. The staleness check reads the same resolution and overlay.
+
+A baseline type that the overlay gives to a model below another name (`UserOptions`
+for the model `CreateUser`) is in scope below that name too, with the fields of the
+model. An SDK that lost the type is a violation, and the loop writes the type again.
 
 **Caps:**
 
@@ -87,8 +92,9 @@ Before the delete, the loop does the checks of `generate` that need no emitter
 retry there, and no file is deleted. The emitter runs one time, after the
 delete. If the emitter or a write stops then, the loop writes the deleted files
 back with their bytes. In each case `verify` exits with the error of `generate`,
-and no file of the SDK is gone. The loop does not undo the other writes of a run
-that stops in a write: see [`oagen verify`](../cli.md#oagen-verify).
+and no file of the SDK is gone. `generate` puts back the other writes of a run
+that stops in a write, because its write step is all or nothing: see
+[`oagen generate`](../cli.md#oagen-generate).
 
 **What it can't fix:** Structural emitter issues (e.g., wrong method signature
 shape, async/sync mismatches). Those require changing emitter code — the loop
