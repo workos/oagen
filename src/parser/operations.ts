@@ -141,6 +141,7 @@ import {
 import {
   BODY_READINGS,
   bodyEndOfIterationProblem,
+  bodyReadsAsArray,
   bodyTypesAsUnknown,
   classifyAndExtractResponse,
   composedWithoutFields,
@@ -6375,6 +6376,11 @@ export function attachSharedRefs(
  * extractor, whose names come from the same `qualifyInlineModelName(name,
  * parent)` rule `schemaToTypeRef` applies — the trick the inline request-body
  * path uses.
+ *
+ * A response body that the parser reads as an array does not go through
+ * this loop (`deferredArrayBody`). The body mints no model of its own, so
+ * it has no name to step. Its items settle as the items of a success body
+ * settle, against the same registry (`classifyDeferredArrayBody`).
  */
 function materializeDeferredType(
   item: DeferredInlineType,
@@ -6384,6 +6390,16 @@ function materializeDeferredType(
   /** The names a component response's site gives up with its component (`ResponseTypingContext.componentYields`); none for an operation's own site, which steps past every body's name instead. */
   yields?: BodyNameYields,
 ): TypeRef {
+  if (deferredArrayBody(item)) {
+    const body = classifyDeferredArrayBody(item, {
+      registry,
+      operation: registryOwner(item),
+      ...(yields && { yields }),
+      ...(item.kept && { kept: item.kept }),
+    });
+    models.push(...body.inlineModels);
+    return body.response;
+  }
   const typer = deferredSiteTyper(item);
   return materializeInlineSchema(item.schema, {
     stem: deferredNamingStem(item),
@@ -6429,6 +6445,43 @@ function deferredSiteTyper(item: DeferredInlineType): InlineSchemaTyper | undefi
   };
 }
 
+/**
+ * Whether a deferred site is a response body that the parser reads as an
+ * array (`bodyReadsAsArray`): the body of a secondary media type, of an
+ * error, of `default` or of a range, inline or from `components/responses`.
+ * Such a site gets its type from the function that types a success body
+ * (`classifyDeferredArrayBody`), and not from the loop that types a field.
+ * Each reader of the type of a deferred site asks here: the pass that
+ * names the site (`materializeDeferredType`) and the rehearsal that reads
+ * its enum names (`deferredEnumNames`).
+ */
+function deferredArrayBody(item: DeferredInlineType): boolean {
+  const body = item.kind === 'content' || item.kind === 'fallback' || item.kind === 'error';
+  return body && bodyReadsAsArray(item.schema, item.componentSchemas);
+}
+
+/**
+ * The array that a deferred response body is (`deferredArrayBody`), from
+ * the function that types a success body (`classifyAndExtractResponse`).
+ * So the items have the name that the items of a success body have: the
+ * name of the body, with `Item` in the place of a last `Response`. The
+ * body of `application/x-ndjson` beside the JSON body of `listPets` is
+ * `ListPetsApplicationXNdjsonItem[]`, as the JSON body is `ListPetsItem[]`.
+ * A `default` body is `ListPetsDefaultItem[]`, and a `404` body is
+ * `ListPetsError404Item[]` before the error bodies collapse. The body of a
+ * component `Card` is `CardItem[]` at a `404` as at a `200`, so each
+ * operation that returns the component has one model of the item.
+ *
+ * The name of the body is the bare name of the site. A later 2xx has no
+ * status code in the name of its items, as the items of its JSON body have
+ * none. With `settle`, the items step as the items of a success body step
+ * (`typeInlineItems`): `…Item`, `…ResponseItem`, `…Item2`. Items of one
+ * shape share one model. Without `settle`, the items have the first name.
+ */
+function classifyDeferredArrayBody(item: DeferredInlineType, settle?: ItemSettlement): ResponseExtractionResult {
+  return classifyAndExtractResponse(item.schema, toPascalCase(item.name), item.componentSchemas, settle && { settle });
+}
+
 /** Whether a deferred schema is one the SDK sends — a secondary request body or a parameter — rather than receives. */
 function isSentSite(item: DeferredInlineType): boolean {
   return item.kind === 'request' || item.kind === 'param';
@@ -6456,7 +6509,9 @@ function registryOwner(item: DeferredInlineType): string | undefined {
  * header's does. Read off a silent rehearsal of the site's first trial
  * (`rehearse`) — the extractor for the models and `schemaToTypeRef` for the
  * type, as `materializeInlineSchema` runs them, or the typer of a site that
- * has one (`deferredSiteTyper`: a secondary request body) — so the names are the ones
+ * has one (`deferredSiteTyper`: a secondary request body), or the reading
+ * of an array response body (`classifyDeferredArrayBody`: the enum of its
+ * items is `<Op>DefaultItem`) — so the names are the ones
  * the site lifts, with no second copy of the naming rules to keep in step. A
  * name one of the site's own models takes too (an `a.b` enum beside an `aB`
  * object, both `GetPetError404AB`) is left to the merge passes, which move
@@ -6473,7 +6528,11 @@ function deferredEnumNames(item: DeferredInlineType): string[] {
   return rehearse(() => {
     const models: Model[] = [];
     let type: TypeRef;
-    if (typer) {
+    if (deferredArrayBody(item)) {
+      const body = classifyDeferredArrayBody(item);
+      type = body.response;
+      models.push(...body.inlineModels);
+    } else if (typer) {
       const typed = typer(item.schema, stem, undefined);
       type = typed.type;
       models.push(...typed.models);
@@ -8488,7 +8547,9 @@ function extractResponseContents(
  * nothing else tells them apart (`mediaTypeNameFragment`). That naming
  * waits for every primary model
  * (`resolveDeferredInlineTypes`), so a schema is deferred and `target.type`
- * — returned here as a placeholder — filled in then.
+ * — returned here as a placeholder — filled in then. A body that the parser
+ * reads as an array is typed then as the array of a success body is: its
+ * items are `RenderPetCardTextHtmlItem` (`classifyDeferredArrayBody`).
  */
 function typeSecondaryContent(
   contentType: string,
@@ -8742,7 +8803,10 @@ function fillFallbackResponse(
  * (`<Component>Response`) and shares the model of every other site that
  * returns the component, whatever its kind. List envelope and
  * resource-wrapper detection are skipped on purpose: a fallback body is not
- * what the SDK method returns, so it must not drive pagination. Returns the
+ * what the SDK method returns, so it must not drive pagination. One body is
+ * not typed as a field: a body that the parser reads as an array is the
+ * array of a success body, with items named `<Op>DefaultItem`
+ * (`classifyDeferredArrayBody`). Returns the
  * placeholder the resolution replaces on `target`.
  */
 function typeFallbackBody(
@@ -8799,7 +8863,10 @@ function typeFallbackBody(
  * qualified exactly as a 404's body is; and so does an error entry's body
  * under a secondary media type (`typeSecondaryContent`), under
  * `<Op>Error<code><MediaType>`. List envelope and resource-wrapper
- * detection are skipped on purpose, as for a fallback body. Returns the
+ * detection are skipped on purpose, as for a fallback body. As for a
+ * fallback body too, a body that the parser reads as an array is the array
+ * of a success body, with items named `<Op>Error<code>Item`
+ * (`classifyDeferredArrayBody`). Returns the
  * placeholder the resolution replaces on every target.
  */
 function typeErrorBody(
