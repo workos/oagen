@@ -75,8 +75,8 @@ export function validateFieldHints(models: readonly Model[], hints: FieldHints, 
  * The models that `emittedSpec` holds and `fullSpec` does not, by name.
  * `emittedSpec` is the spec that the emitter gets. In a public-client run
  * these models are the copies that the narrow step made
- * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`). A run with no
- * narrow step has none.
+ * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`,
+ * `<Name>PublicClientFor<A>And<B>`). A run with no narrow step has none.
  */
 export function modelsAddedTo(fullSpec: ApiSpec, emittedSpec: ApiSpec): Model[] {
   if (emittedSpec === fullSpec) return [];

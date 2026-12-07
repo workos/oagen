@@ -79,7 +79,8 @@ export async function generate(
      * passes only with the full spec (#809).
      *
      * A `modelHints` key can also name a copy that the narrow step makes
-     * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`), and the hint
+     * (`<Name>PublicClient`, `<Name>PublicClientAllVariants`,
+     * `<Name>PublicClientFor<A>And<B>`), and the hint
      * places that copy. See `hintableModels`.
      */
     publicClient?: boolean;

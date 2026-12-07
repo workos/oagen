@@ -115,7 +115,8 @@ export interface OagenConfig {
    * `docs/architecture/ir-types.md`.
    *
    * With `--public-client`, a key can also name a copy that the run makes:
-   * `<Name>PublicClient` or `<Name>PublicClientAllVariants`. The hint places
+   * `<Name>PublicClient`, `<Name>PublicClientAllVariants` or
+   * `<Name>PublicClientFor<A>And<B>`. The hint places
    * the copy. A copy with no hint of its own is placed by the default
    * assignment: it does not take the hint of the model that it copies.
    * Without `--public-client`, such a key is valid too, and it places no
@@ -132,8 +133,8 @@ export interface OagenConfig {
    * `generate` and the retry of `verify` stop on a key that names no IR model,
    * and on a field name that its model does not have. With `--public-client`,
    * a key can also name a copy that the run makes (`<Name>PublicClient`,
-   * `<Name>PublicClientAllVariants`), and the copy gets domain names of its
-   * own. A copy with no key of its own has the names of the model that it
+   * `<Name>PublicClientAllVariants`, `<Name>PublicClientFor<A>And<B>`), and
+   * the copy gets domain names of its own. A copy with no key of its own has the names of the model that it
    * copies. Without `--public-client`, the key of a copy is valid too, and
    * it gives no name. See "The check of `fieldHints`" in `docs/cli.md`.
    */

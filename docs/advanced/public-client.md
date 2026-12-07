@@ -331,9 +331,9 @@ components:
         - $ref: "#/components/schemas/Cat"
 ```
 
-The run makes the copy once, and every narrowed body shares it. Each reference to `NewPet` that a narrowed body reaches follows the copy, not only the reference of the body (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). If the document already has a model or an enum named `<Name>PublicClient`, the run stops (see [A name that the document already has](#a-name-that-the-document-already-has)).
+The run makes the copy once, and every narrowed body that reads the component in that form shares it. Each reference to `NewPet` that a narrowed body reaches follows the copy, not only the reference of the body (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). If the document already has a model or an enum named `<Name>PublicClient`, the run stops (see [A name that the document already has](#a-name-that-the-document-already-has)).
 
-This copy always has the name `<Name>PublicClient`, with and without `publicClientOmitFields`.
+This copy always has the name `<Name>PublicClient`, with and without `publicClientOmitFields`. When two narrowed bodies need two different forms of one component, each further form has a name of its own (see [Two forms of one model](#two-forms-of-one-model)).
 
 When only the narrowed bodies that send a component read it, the run narrows it once, in place, and the component keeps its name. Each reference to it then has the public variants only, a field of a kept variant included. An operation that the surface drops is not a reader.
 
@@ -388,7 +388,32 @@ Thus the body of an operation kept through its variants has the models that it h
 
 A body kept through its variants narrows only the components that it sends. It is a reader as written of each other model that it reaches. For example, `Dog` has a field `toy: Toy`, `POST /pets` sends `NewPet`, and `POST /toys` sends the `oneOf` component `Toy` with `Ball` only. `POST /pets` does not send `Toy`, so its `Dog.toy` reads `Toy` with every variant. `Toy` thus stays as written, and `POST /toys` sends the copy `ToyPublicClient`.
 
-**The limit.** A model has one copy. Two operations kept through their variants can need two different copies of one model. For example, `POST /pets` sends `NewPet`, and `POST /adoptions` sends `NewPet` as JSON and `Toy` as a form. Alone, `POST /pets` reads `Dog.toy` with every variant of `Toy`, and `POST /adoptions` reads it with `Ball` only. Such operations then read the models together: each of them reads each component that one of them sends with the public variants only. So `Dog.toy` is `Toy` with `Ball` only for the two. A body then has fewer variants than its operation has alone, and never more. An operation that reads none of the models that those operations change keeps the body that it has alone.
+### Two forms of one model
+
+Two operations kept through their variants can need two different forms of one model. For example, `Dog` has a field `toy: Toy`, `POST /pets` sends `NewPet`, and `POST /adoptions` sends `NewPet` as JSON and `Toy` as a form. `POST /pets` reads `Dog.toy` with every variant of `Toy`, and `POST /adoptions` reads it with `Ball` only. So `NewPet` has two forms, and each form is a model of its own:
+
+| Model                               | Content                | Reader                              |
+| ----------------------------------- | ---------------------- | ----------------------------------- |
+| `NewPet`                            | `Dog`                  | the body of `POST /pets`            |
+| `Dog`                               | `toy: Toy`             | the body of `POST /pets`            |
+| `Toy`                               | `Ball`, `Bone`         | the body of `POST /pets`            |
+| `NewPetPublicClientForNewPetAndToy` | `DogPublicClient`      | the JSON body of `POST /adoptions`  |
+| `DogPublicClient`                   | `toy: ToyPublicClient` | the JSON body of `POST /adoptions`  |
+| `ToyPublicClient`                   | `Ball`                 | the two bodies of `POST /adoptions` |
+
+The rule is the same for each model that has two or more forms:
+
+- The first form is the form of [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body): in place, or the copy `<Name>PublicClient`. It is the form that narrows a part of what each other form narrows: each other form reads its components with the public variants only too. Here, the form of `POST /pets` reads `NewPet` with the public variants only, and the form of `POST /adoptions` reads `NewPet` and `Toy` so.
+- Each further form is a copy named `<Name>PublicClientFor<A>And<B>`. `<A>` and `<B>` are the union components that the form reads with the public variants only, in the order of their names. Thus the name says which form the copy is: `NewPetPublicClientForNewPetAndToy` is `NewPet` for a body that sends `NewPet` and `Toy`. A model that changes with such a component is not in the name: an alias of it, for example (see [An alias of a union component](#an-alias-of-a-union-component)). The copies of a model come after it in the list of models.
+- A model can be without a first form. For example, `Den` has a field `pet: NewPet` and a field `toy: Toy`, `POST /pets` sends `NewPet`, and `POST /toys` sends `Toy`. Each of the two forms of `Den` narrows a component that the other one reads as written. Each form is then a copy with the name of its components (`DenPublicClientForNewPet`, `DenPublicClientForToy`), and `Den` stays as written. So the name `<Name>PublicClient` never comes from the order of two names.
+- A component of which each variant carries the mark loses no variant. When another reader reads it as written, its copy with the content of the component is the first form (see [A `oneOf` component with more than one reader](#a-oneof-component-with-more-than-one-reader)).
+- A name comes from the names of the models only. The order of the paths, the operations and the components does not change it.
+
+Thus each of the two bodies has the models that it has when its operation is the only kept operation of the document. A document in which each model has one form gets no such name, and its surface does not change.
+
+A new operation in the document can give a model a second form. The form that was `<Name>PublicClient` before stays the first form when the new form narrows each component that it narrows. In each other case it becomes a further form, and its name changes.
+
+If the document already has a model or an enum with the name of a further copy, the run stops (see [A name that the document already has](#a-name-that-the-document-already-has)).
 
 ### The fields of a narrowed `oneOf` component
 
@@ -641,6 +666,7 @@ The names follow one rule:
 - The copy with the public variants only is always `<Name>PublicClient`.
 - The copy without the omitted fields is `<Name>PublicClient` too. It is `<Name>PublicClientAllVariants` only when a request body of the surface sends the copy with the public variants of the same component.
 - The two rules are the same for a model that refers to the component (see [A deeper reference from a narrowed body](#a-deeper-reference-from-a-narrowed-body)). When `CodeGrant` has a field of type `Grant`, the narrowed body reads `CodeGrantPublicClient`, which refers to `GrantPublicClient`. The body that sends every variant then reads `CodeGrantPublicClientAllVariants`, which has the fields of `CodeGrant` without the omitted fields, and which refers to `GrantPublicClientAllVariants`.
+- A further form of a model for the narrowed bodies is `<Name>PublicClientFor<A>And<B>`, with and without `publicClientOmitFields` (see [Two forms of one model](#two-forms-of-one-model)).
 
 Thus the name of a copy comes from the name of the component and from the copies that the surface needs of it. The order of the paths, the operations and the components does not change a name. Without `publicClientOmitFields`, the document above gives `Grant` for `POST /token` and `GrantPublicClient` for `POST /token/exchange`. When you add `publicClientOmitFields`, `POST /token/exchange` keeps `GrantPublicClient`.
 
@@ -648,7 +674,9 @@ Thus the name of a copy comes from the name of the component and from the copies
 
 The run stops when the document already has a model or an enum with the name that a copy needs. Models and enums are one namespace of types: an emitter can write the two into one directory or one module. Thus a copy does not take the name of a model, and it does not take the name of an enum. The error gives the model that needs the copy, the name, and the kind of the type that has the name. A copy that the same run made is not such a type. A copy that an earlier run made does not stop a later run either (see [A run over a narrowed surface](#a-run-over-a-narrowed-surface)).
 
-The rule is the same for each copy name: `<Name>PublicClient` for the copy with the public variants only and for the copy of a model that refers to it, `<Name>PublicClient` for the copy without the omitted fields, and `<Name>PublicClientAllVariants`. The run reads each model and each enum of the document. A type that no kept operation reads stops the run too.
+The rule is the same for each copy name: `<Name>PublicClient` for the copy with the public variants only and for the copy of a model that refers to it, `<Name>PublicClient` for the copy without the omitted fields, `<Name>PublicClientAllVariants`, and `<Name>PublicClientFor<A>And<B>` for a further form. The run reads each model and each enum of the document. A type that no kept operation reads stops the run too.
+
+The run also stops when two copies of one run get one name. That occurs only when a name of the document holds a word of a copy name. For example, `Den` has one further form for the component `CatAndDog` and another one for the components `Cat` and `Dog`: each of the two is `DenPublicClientForCatAndDog`.
 
 The parser gives a name to each inline enum, and that name can be the name of a copy:
 
@@ -737,6 +765,8 @@ The run finds the copies of an earlier run in the models. A model `<Name>PublicC
 - Only request bodies of operations kept through their variants read it, and one of them reaches it.
 - It has the content of `<Name>`, with every variant or with the public variants only. A reference in it can name a copy where `<Name>` names the model. The copy of an alias of a union component has the content of the alias, with the mapping entries and the fields of the public variants only (see [An alias of a union component](#an-alias-of-a-union-component)).
 
+A model with the name of a further form (`<Name>PublicClientFor<A>And<B>`) is such a copy too, by the same three statements, when the models hold each `oneOf` component that the name gives. A reference to such a model is a reference to a copy of `<Name>` in the third statement.
+
 The run then reads that model as the copy with the public variants. So the copy of `<Name>` without the omitted fields is `<Name>PublicClientAllVariants`, and the run does not stop on the name `<Name>PublicClient`. Each model that a request body reaches loses the omitted fields in a later run too, a copy of an earlier run included (see [Fields a public client never sends](#fields-a-public-client-never-sends)). Thus a later run does not leave an omitted field in a copy that an earlier run made.
 
 A model of that name with other content is a model of the document. It stops the run when a copy needs its name, with the error of [A name that the document already has](#a-name-that-the-document-already-has).
@@ -755,7 +785,7 @@ The third one is the `wrapperName` of a group. A group of parameters keeps a pat
 
 ## A `modelHints` entry for a copy
 
-A copy is a model of the public-client SDK only: `<Name>PublicClient` or `<Name>PublicClientAllVariants`. With `--public-client`, a key of `modelHints` is valid when it names a model of the document or a copy that the run makes. The hint places the copy, as it places each other model:
+A copy is a model of the public-client SDK only: `<Name>PublicClient`, `<Name>PublicClientAllVariants` or `<Name>PublicClientFor<A>And<B>`. With `--public-client`, a key of `modelHints` is valid when it names a model of the document or a copy that the run makes. The hint places the copy, as it places each other model:
 
 ```ts
 export default {

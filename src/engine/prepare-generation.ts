@@ -209,9 +209,10 @@ export function emittedSpecOf(
  * emitter gets.
  *
  * A copy is a model that only the surface of `toPublicClientSurface` holds:
- * `<Name>PublicClient` and `<Name>PublicClientAllVariants`. The emitter of a
- * public-client run gets each copy, because a request body of the surface
- * reaches it. Thus a hint can place a copy:
+ * `<Name>PublicClient`, `<Name>PublicClientAllVariants` and
+ * `<Name>PublicClientFor<A>And<B>`. The emitter of a public-client run gets
+ * each copy, because a request body of the surface reaches it. Thus a hint
+ * can place a copy:
  * `{ GrantPublicClient: 'Tokens' }`.
  *
  * - With `--public-client`, `emittedSpec` is that surface, and the copies
