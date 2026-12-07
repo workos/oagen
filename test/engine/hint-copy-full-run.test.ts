@@ -96,8 +96,8 @@ const unknownTarget = (target: string, wrapper: string, key: string, variants: s
   `A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ${variants}`;
 /** The message of a full run for a `targetVariant` that only a public-client run of the same config has. */
 const publicClientOnly = (target: string, wrapper: string, key: string, variants: string[]): string =>
-  `ConfigError: operationHints: the split wrapper "${wrapper}" of "${key}" names "${target}", a variant of the request body in a --public-client run only. ` +
-  `A run without --public-client writes the wrapper too, and the request body of "${key}" has these variants there: ${variants.join(', ')}.`;
+  `ConfigError: operationHints: the split wrapper "${wrapper}" of "${key}" names "${target}", a model that only a --public-client run has. ` +
+  `A run without --public-client writes the wrapper too. The request body of "${key}" has the variants: ${variants.join(', ')}.`;
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const json = (schema: unknown) => ({ content: { [JSON_TYPE]: { schema } } });
@@ -1036,7 +1036,7 @@ describe('a hint key for a public-client copy in a full run (follow-up of #823)'
         return typeof outcome === 'string' ? outcome : outcome.wrappers[TOKEN].join(', ');
       };
 
-      it('a full run stops on the name of a copy, and says that it is a variant in a public-client run only', async () => {
+      it('a full run stops on the name of a copy, and says that only a public-client run has that model', async () => {
         const fullSpec = await parse(doc({ markedOperation: true })(openapi));
         const config = { publicClientOmitFields: SECRET, operationHints: wrapper('CodeGrantPublicClient') };
 

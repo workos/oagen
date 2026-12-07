@@ -165,8 +165,8 @@ describe.each(['3.0.3', '3.1.0'])(
 
       expect(await prepare(config, false)).toEqual({
         outcome:
-          'ConfigError: operationHints: the split wrapper "wrapped" of "POST /token" names "CodeGrantPublicClient", a variant of the request body in a --public-client run only. ' +
-          'A run without --public-client writes the wrapper too, and the request body of "POST /token" has these variants there: PasswordGrant, CodeGrant.',
+          'ConfigError: operationHints: the split wrapper "wrapped" of "POST /token" names "CodeGrantPublicClient", a model that only a --public-client run has. ' +
+          'A run without --public-client writes the wrapper too. The request body of "POST /token" has the variants: PasswordGrant, CodeGrant.',
         calls: 1,
       });
       // The public-client run of the same config passes, with its one narrow step.
@@ -216,7 +216,7 @@ describe.each(['3.0.3', '3.1.0'])(
         const full = await resolve({ operationHints: split('CodeGrantPublicClient') }, false);
         expect(full).toEqual(await prepare({ operationHints: split('CodeGrantPublicClient') }, false));
         expect(full.calls).toBe(1);
-        expect(full.outcome).toContain('a variant of the request body in a --public-client run only');
+        expect(full.outcome).toContain('a model that only a --public-client run has');
       } finally {
         log.mockRestore();
       }

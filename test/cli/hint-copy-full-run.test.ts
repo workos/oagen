@@ -203,8 +203,8 @@ const unknownModel = (name: string, hint = 'modelHints'): string =>
   `ConfigError: ${hint}: unknown model "${name}". Hint keys must match an IR model name (post-cleanSchemaName/schemaNameTransform).`;
 /** The message of a full run for a `targetVariant` that only a public-client run of the same config has. */
 const publicClientOnly = (target: string, wrapper: string, key: string, variants: string): string =>
-  `ConfigError: operationHints: the split wrapper "${wrapper}" of "${key}" names "${target}", a variant of the request body in a --public-client run only. ` +
-  `A run without --public-client writes the wrapper too, and the request body of "${key}" has these variants there: ${variants}.`;
+  `ConfigError: operationHints: the split wrapper "${wrapper}" of "${key}" names "${target}", a model that only a --public-client run has. ` +
+  `A run without --public-client writes the wrapper too. The request body of "${key}" has the variants: ${variants}.`;
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const json = (schema: unknown) => ({ content: { 'application/json': { schema } } });

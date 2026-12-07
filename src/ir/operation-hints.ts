@@ -7,7 +7,7 @@ import type {
   PaginationEndOfIteration,
   PaginationStrategy,
 } from './types.js';
-import { isPublicClient, markedVariantNamesOf, splitTargetNamesOf } from './public-client.js';
+import { isPublicClient, markedVariantNamesOf, splitTargetNamesOf, wholeModelBodiesOf } from './public-client.js';
 import { matchSplitTarget } from './split-target.js';
 
 /** Minimal snake_case converter for path segments (avoids cross-layer import). */
@@ -574,26 +574,38 @@ function resolveResponseModelName(op: Operation): string | null {
  * emitter gets: in a public-client run, the surface of
  * `toPublicClientSurface`. Without `emittedSpec`, the two specs are one.
  *
- * A `targetVariant` is valid when it names a variant of a request body of
- * the operation of its hint (`splitTargetNamesOf`, `matchSplitTarget`):
+ * The check asks two questions about a `targetVariant`.
  *
- * - A variant of the body in `fullSpec` is valid in each run. Thus a hint
- *   for an operation that the surface narrows or drops is checked as in a
- *   full run. A wrapper that names a variant without the mark stays valid:
- *   the narrow step drops it from a narrowed operation with no message.
- * - A variant of the body in `emittedSpec` is valid too, when the operation
- *   carries the mark there. The run keeps each wrapper of such an
- *   operation, so a wrapper can name a copy (`CodeGrantPublicClient`).
- *
- * A name in another case has one meaning in each run. The narrow step asks
- * `matchSplitTarget` too: it keeps a wrapper of a narrowed operation whose
- * `targetVariant` names a marked variant in another case, and it points
- * such a wrapper at the copy of its variant.
+ * 1. Which model does it name? One rule gives the answer for each reader of
+ *    a `targetVariant`: `matchSplitTarget` against the name of each model of
+ *    the spec. A model with that name comes first. Without one, the name is
+ *    the one model that differs from it only in case. The narrow step of a
+ *    public-client run (`narrowHint`, `renameSplitTargets`) and the snippets
+ *    (`collectWrapperArgs`) ask the same function. So a name has one meaning
+ *    in a full run and in a public-client run, on an operation with the mark
+ *    and on a narrowed operation. The check reads the models of `fullSpec`
+ *    and of `emittedSpec` as one list. Thus the name of a copy is that copy,
+ *    and not a model of the document that differs from it only in case.
+ * 2. Is that model a variant of a request body of the operation of the hint
+ *    (`splitTargetNamesOf`)?
+ *    - A variant of the body in `fullSpec` is valid in each run. Thus a hint
+ *      for an operation that the surface narrows or drops is checked as in a
+ *      full run. A wrapper that names a variant without the mark stays
+ *      valid: the narrow step drops it from a narrowed operation with no
+ *      message.
+ *    - A variant of the body in `emittedSpec` is valid too, when the
+ *      operation carries the mark there. The run keeps each wrapper of such
+ *      an operation, so a wrapper can name a copy (`CodeGrantPublicClient`).
+ *    - The IR holds no variant for a body that is one model and not a union
+ *      (`wholeModelBodiesOf`): the parser reads some unions as one object
+ *      model. A wrapper of an operation with such a body can thus name each
+ *      model of the spec, and only a name that is no model stops the run.
  *
  * An operation that `emittedSpec` keeps through its variants has one more
- * rule. The narrow step keeps a wrapper of such an operation by the name
- * that the document gives a marked variant (`markedVariantNamesOf`). The
- * name of a copy is thus not valid there: the run cannot keep that wrapper.
+ * rule. The narrow step keeps a wrapper of such an operation when it names a
+ * marked variant of the document (`markedVariantNamesOf`). No model of the
+ * document has the name of a copy, so the run cannot keep a wrapper with
+ * that name, and the check stops on it.
  *
  * So a wrapper leaves a run with no message only when its variant leaves
  * the body too, and each wrapper that the surface keeps names a variant of
@@ -610,9 +622,10 @@ function resolveResponseModelName(op: Operation): string | null {
  * the copy. `publicClientSpec` gives a full run the spec that the emitter
  * of a public-client run gets with the same config (`publicClientSpecOf`),
  * or `undefined` when that run stops on the document. The check calls it
- * only when a wrapper names no variant, and only for the message: a name
- * that is a variant of the body of an operation with the mark in that spec
- * gets a message that says so.
+ * only when a wrapper names no variant, and only for the message. It asks
+ * the two questions for that run: when that run keeps the wrapper by the
+ * name of a copy, the message says that only a public-client run has that
+ * model.
  *
  * The message names the operation, the wrapper and the variants of the
  * request body.
@@ -625,65 +638,106 @@ export function validateSplitTargets(
 ): void {
   const split = Object.entries(hints).filter(([, hint]) => hint?.split && hint.split.length > 0);
   if (split.length === 0) return;
-  const written = splitTargetsByKey(fullSpec);
-  const emitted = emittedSpec === fullSpec ? written : splitTargetsByKey(emittedSpec);
-  // What a public-client run of the same config reads, for a full run. The
-  // check reads it one time, and only when a wrapper names no variant.
-  let otherRun: Map<string, SplitTargets> | undefined;
-  const inPublicClientRun = (key: string): SplitTargets | undefined => {
-    if (emittedSpec !== fullSpec) return undefined;
-    if (!otherRun) {
+  const keys = new Set(split.map(([key]) => key));
+  const written = splitTargetsByKey(fullSpec, keys);
+  const emitted = emittedSpec === fullSpec ? undefined : splitTargetsByKey(emittedSpec, keys);
+  // The models that a `targetVariant` is read against: each model of the two
+  // specs, in one list. The surface holds the models of the document and the
+  // copies. With one list, a model with the name comes before a model that
+  // differs from it only in case, in whichever spec it is.
+  const documentModels = new Set(fullSpec.models.map((m) => m.name));
+  const models = emitted
+    ? [...new Set([...documentModels, ...emittedSpec.models.map((m) => m.name)])]
+    : [...documentModels];
+  // What a public-client run of the same config reads, for a full run: the
+  // targets of its operations, and the models that it reads a name against.
+  // The check reads it one time, and only when a wrapper names no variant.
+  let otherRun: { targets: Map<string, SplitTargets>; models: string[] } | null | undefined;
+  const publicClientRun = (): { targets: Map<string, SplitTargets>; models: string[] } | undefined => {
+    if (emitted) return undefined;
+    if (otherRun === undefined) {
       const surface = publicClientSpec();
-      otherRun = surface ? splitTargetsByKey(surface) : new Map<string, SplitTargets>();
+      otherRun = surface
+        ? {
+            targets: splitTargetsByKey(surface, keys),
+            models: [...new Set([...documentModels, ...surface.models.map((model) => model.name)])],
+          }
+        : null;
     }
-    return otherRun.get(key);
+    return otherRun ?? undefined;
   };
   for (const [key, hint] of split) {
     const document = written.get(key);
     if (!document) continue;
-    const run = emittedSpec === fullSpec ? undefined : emitted.get(key);
+    const run = emitted?.get(key);
     // The run keeps each wrapper of an operation with the mark, so a wrapper can name a variant of the surface.
-    const runNames = run?.publicClient ? run.names.filter((name) => !document.names.includes(name)) : [];
-    const names = [...document.names, ...runNames];
-    // The run keeps this operation through its variants, and the narrow step reads the names of the document.
-    const narrowed = run !== undefined && !run.publicClient;
+    const marked = run?.publicClient === true ? run : undefined;
+    // The run keeps this operation through its variants, and the narrow step keeps a wrapper by a name of the document.
+    const narrowed = run !== undefined && !run.publicClient ? run : undefined;
     for (const wrapper of hint.split ?? []) {
       const target = wrapper.targetVariant;
-      if (matchSplitTarget(target, names) !== undefined) continue;
+      const model = matchSplitTarget(target, models);
+      // A model that only the spec of the emitter has is a copy.
+      const copy = model !== undefined && !documentModels.has(model) ? model : undefined;
+      if (model !== undefined && copy === undefined && isTarget(document, model)) continue;
+      if (copy !== undefined && marked && isTarget(marked, copy)) continue;
       const of = `the split wrapper "${wrapper.name}" of "${key}"`;
-      if (narrowed && matchSplitTarget(target, run.names) !== undefined) {
+      if (copy !== undefined && narrowed && isTarget(narrowed, copy)) {
         throw configError(
           `operationHints: ${of} names "${target}", a variant of the request body in this run only. ` +
             `This run keeps "${key}" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: ${document.marked.join(', ')}.`,
         );
       }
-      // A full run. A public-client run of the same config keeps each
-      // wrapper of an operation with the mark, and it reads a name there as
-      // this check does for that run: against the variants of the document
-      // and the variants that only its surface has.
-      const other = names.length > 0 ? inPublicClientRun(key) : undefined;
-      if (other?.publicClient) {
-        const added = other.names.filter((name) => !document.names.includes(name));
-        if (matchSplitTarget(target, [...document.names, ...added]) !== undefined) {
-          throw configError(
-            `operationHints: ${of} names "${target}", a variant of the request body in a --public-client run only. ` +
-              `A run without --public-client writes the wrapper too, and the request body of "${key}" has these variants there: ${document.names.join(', ')}.`,
-          );
-        }
+      // A full run. A public-client run of the same config reads the name
+      // against its models too, and it keeps each wrapper of an operation
+      // with the mark. So the name can be a copy that only that run has.
+      const other = publicClientRun();
+      const kept = other?.targets.get(key);
+      const otherModel = other ? matchSplitTarget(target, other.models) : undefined;
+      if (
+        otherModel !== undefined &&
+        !documentModels.has(otherModel) &&
+        kept?.publicClient === true &&
+        isTarget(kept, otherModel)
+      ) {
+        throw configError(
+          `operationHints: ${of} names "${target}", a model that only a --public-client run has. ` +
+            `A run without --public-client writes the wrapper too. ` +
+            variantsText(key, document, []),
+        );
       }
-      const variants =
-        names.length === 0
-          ? document.hasBody
-            ? `The request body of "${key}" has no variant that is a model, so a split wrapper has no variant to name.`
-            : `"${key}" has no request body, so a split wrapper has no variant to name.`
-          : `The request body of "${key}" has the variants: ${document.names.join(', ')}.` +
-            (runNames.length > 0 ? ` In this run it also has: ${runNames.join(', ')}.` : '');
+      const added = marked ? marked.names.filter((name) => !document.names.includes(name)) : [];
       throw configError(
         `operationHints: unknown targetVariant ${typeof target === 'string' ? `"${target}"` : target} for ${of}. ` +
-          `A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ${variants}`,
+          `A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ` +
+          variantsText(key, document, added),
       );
     }
   }
+}
+
+/** Whether a wrapper of the operation can name `model`, a model of the spec of `targets`. */
+function isTarget(targets: SplitTargets, model: string): boolean {
+  return targets.wholeModels.length > 0 || targets.names.includes(model);
+}
+
+/** The last sentences of the message for a `targetVariant` that the check refuses: what a wrapper of the operation can name. */
+function variantsText(key: string, document: SplitTargets, added: readonly string[]): string {
+  if (document.wholeModels.length > 0) {
+    return (
+      `The request body of "${key}" is the model ${document.wholeModels.join(', ')}, and the IR holds no variant for a body that is one model. ` +
+      `A split wrapper of "${key}" can name each model of the spec.`
+    );
+  }
+  if (document.names.length === 0) {
+    return document.hasBody
+      ? `The request body of "${key}" has no variant that is a model, so a split wrapper has no variant to name.`
+      : `"${key}" has no request body, so a split wrapper has no variant to name.`;
+  }
+  return (
+    `The request body of "${key}" has the variants: ${document.names.join(', ')}.` +
+    (added.length > 0 ? ` In this run it also has: ${added.join(', ')}.` : '')
+  );
 }
 
 /**
@@ -700,35 +754,42 @@ export function configError(message: string): Error {
 
 /** What the check of the `split` wrappers reads of the operations that have one key. */
 interface SplitTargets {
-  /** The names that a wrapper can target (`splitTargetNamesOf`). */
+  /** The variants of the request bodies, as the IR holds them (`splitTargetNamesOf`). */
   names: string[];
+  /**
+   * The models that a body of the operation is, where it is not a union
+   * (`wholeModelBodiesOf`). When the list is not empty, a wrapper of the
+   * operation can name each model of the spec.
+   */
+  wholeModels: string[];
   /** The names for which the narrow step keeps a wrapper of a narrowed operation (`markedVariantNamesOf`). */
   marked: string[];
   hasBody: boolean;
-  /** The operation carries the mark itself: a public-client run keeps its wrappers as written. */
+  /** The operation carries the mark itself: a public-client run keeps each of its wrappers. */
   publicClient: boolean;
 }
 
 /**
- * The `SplitTargets` of each operation key of `spec`. A key is
- * `"METHOD /path"`, as `resolveOperations` reads the hints.
+ * The `SplitTargets` of each operation of `spec` whose key is in `keys`. A
+ * key is `"METHOD /path"`, as `resolveOperations` reads the hints.
  */
-function splitTargetsByKey(spec: ApiSpec): Map<string, SplitTargets> {
+function splitTargetsByKey(spec: ApiSpec, keys: ReadonlySet<string>): Map<string, SplitTargets> {
   const modelsByName = new Map<string, Model>(spec.models.map((m) => [m.name, m]));
   const publicModels = new Set(spec.models.filter((m) => isPublicClient(m)).map((m) => m.name));
   const byKey = new Map<string, SplitTargets>();
-  const add = (list: string[], names: string[]): void => {
-    for (const name of names) if (!list.includes(name)) list.push(name);
-  };
+  const union = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])];
   for (const service of spec.services) {
     for (const op of service.operations) {
       const key = `${op.httpMethod.toUpperCase()} ${op.path}`;
-      const entry = byKey.get(key) ?? { names: [], marked: [], hasBody: false, publicClient: false };
-      add(entry.names, splitTargetNamesOf(op, modelsByName));
-      add(entry.marked, markedVariantNamesOf(op, modelsByName, publicModels));
-      entry.hasBody ||= op.requestBody !== undefined || (op.requestBodyContents ?? []).length > 0;
-      entry.publicClient ||= isPublicClient(op);
-      byKey.set(key, entry);
+      if (!keys.has(key)) continue;
+      const entry = byKey.get(key);
+      byKey.set(key, {
+        names: union(entry?.names ?? [], splitTargetNamesOf(op, modelsByName)),
+        wholeModels: union(entry?.wholeModels ?? [], wholeModelBodiesOf(op, modelsByName)),
+        marked: union(entry?.marked ?? [], markedVariantNamesOf(op, modelsByName, publicModels)),
+        hasBody: entry?.hasBody === true || op.requestBody !== undefined || (op.requestBodyContents ?? []).length > 0,
+        publicClient: entry?.publicClient === true || isPublicClient(op),
+      });
     }
   }
   return byKey;
