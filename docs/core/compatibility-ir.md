@@ -154,6 +154,8 @@ The extractor reads the two forms where `typing` reads them: around the type of 
 
 The rule applies to a root `TypedDict`: a class whose bases are `TypedDict` and, for a generic class, `Generic[…]`. The spelling of the base makes no difference (`typing.TypedDict`, an alias such as `TypedDict as TD`). The record is the same for a class with keys, with no keys and with a method. It is also the same when `hints.modelBaseClasses` lists `TypedDict`.
 
+`Generic` is the base of `typing` only when the SDK declares no class with that name. A class of the SDK with the name `Generic` can be a `TypedDict` with keys of its own (`class Generic(TypedDict)`), and the source does not tell which of the two a base is. A class with such a base is then not a root `TypedDict`, and the first kind of class below applies to it.
+
 The snapshot records no `optional` for the keys of two kinds of class:
 
 - A class that extends a different `TypedDict` class (`class OwnerWithCode(Owner)`). Its body does not list the inherited keys, and its record has `extends: []`. The differ reads `extends` as a declared supertype, which is correct for a model. A type checker accepts a `TypedDict` by its keys, so `extends` would make a parameter retyped to a base class soft-risk, although a caller that passes a literal with a key of the subclass gets an error.

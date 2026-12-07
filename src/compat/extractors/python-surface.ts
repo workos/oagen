@@ -85,11 +85,17 @@ function isModelClass(cls: PythonClass, allClasses: Map<string, PythonClass>, mo
  * (`PythonClass.baseNames`). Thus the spelling of the base makes no
  * difference: `TypedDict`, `typing.TypedDict`, `typing_extensions.TypedDict`,
  * an alias (`TypedDict as TD`).
+ *
+ * `Generic` is the base of `typing` only when no class of the SDK has that
+ * name. A class of the SDK with the name `Generic` can be a `TypedDict` with
+ * keys, and the source does not tell which of the two a base is. A class
+ * with such a base is thus not a root class, and it keeps the unknown mark.
  */
-function isRootTypedDict(cls: PythonClass): boolean {
+function isRootTypedDict(cls: PythonClass, allClasses: Map<string, PythonClass>): boolean {
   const isTypedDictBase = (name: string | undefined): boolean => name !== undefined && DICT_BASES.has(name);
+  const isGenericBase = (name: string | undefined): boolean => name === GENERIC_BASE && !allClasses.has(GENERIC_BASE);
   return (
-    cls.baseNames.some(isTypedDictBase) && cls.baseNames.every((name) => isTypedDictBase(name) || name === GENERIC_BASE)
+    cls.baseNames.some(isTypedDictBase) && cls.baseNames.every((name) => isTypedDictBase(name) || isGenericBase(name))
   );
 }
 
@@ -313,7 +319,7 @@ export function buildSurface(
       //    each key. This check comes before the model check. A `TypedDict`
       //    stays a `TypedDict` when `hints.modelBaseClasses` lists it, and
       //    its keys have no default for the model branch to read.
-      if (isRootTypedDict(cls)) {
+      if (isRootTypedDict(cls, allClassesByName)) {
         interfaces[cls.name] = typedDictInterface(cls);
         collector.add(cls.sourceFile, cls.name);
         continue;
