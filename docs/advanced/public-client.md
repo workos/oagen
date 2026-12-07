@@ -434,7 +434,7 @@ export default {
 };
 ```
 
-Take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies). A response reads `CodeGrant`, so the request bodies send the copy `CodeGrantPublicClient`, which has no `client_secret`. The emitter gets `grant_type` with `domainName: "grantType"` on `CodeGrant`, and with `domainName: "kind"` on `CodeGrantPublicClient`.
+Take the document of [A `oneOf` component with two copies](#a-oneof-component-with-two-copies), where each variant also has a field `grant_type`. A response reads `CodeGrant`, so the request bodies send the copy `CodeGrantPublicClient`, which has no `client_secret`. The emitter gets `grant_type` with `domainName: "grantType"` on `CodeGrant`, and with `domainName: "kind"` on `CodeGrantPublicClient`.
 
 - A copy with no key of its own has the names of the model that it copies. With only the entry for `CodeGrant`, the two models have `grantType`.
 - An entry gives a name to one model. The key of a copy does not change the model that it copies, and it does not change a second copy of that model.
@@ -444,7 +444,7 @@ Take the document of [A `oneOf` component with two copies](#a-oneof-component-wi
 
 Without `--public-client`, the run makes no copy, and the entry of a copy gives no domain name. The key is valid there too, and each name below it must be a field of the copy, as with the flag. Thus one config file serves the full run and the public-client run. See [One config for the two runs](#one-config-for-the-two-runs), and [The check of `fieldHints`](../cli.md#the-check-of-fieldhints) for the rule of a full run.
 
-A new domain name can end a base relation, for a copy as for a model of the document. A field that the SDK shows with another name than the base does is another field (`Model.bases`). For example, each variant of `Grant` is an `allOf` of `BaseGrant` and its own fields, and `BaseGrant` has `client_secret` and `grant_type`. The run then makes `BaseGrantPublicClient`. `CodeGrantPublicClient` extends it, and takes `grant_type` from it.
+A new domain name can end a base relation, for a copy as for a model of the document. A field that the SDK shows with another name than the base does is another field (`Model.bases`). For example, each variant of `Grant` is an `allOf` of `BaseGrant` and its own fields. `BaseGrant` has `client_secret` and `grant_type`, and `CodeGrant` adds `code`. The run then makes `BaseGrantPublicClient`. `CodeGrantPublicClient` extends it, and takes `grant_type` from it.
 
 | The entries                                                          | `CodeGrantPublicClient`                                                   |
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -453,7 +453,7 @@ A new domain name can end a base relation, for a copy as for a model of the docu
 | `BaseGrantPublicClient: { grant_type: "kind" }`: the base only       | Drops the base. `grant_type` is a field of its own, with no domain name.  |
 | The two entries for `grant_type`, with one name                      | Keeps the base. The two fields have the name `kind`.                      |
 
-The parser gives a model of the document the same result for the same entries. In the third row, no model extends `BaseGrantPublicClient` after the run, so the SDK does not hold it when each copy that extended it dropped it.
+The parser gives a model of the document the same result for the same entries. In the third row, each copy that extended `BaseGrantPublicClient` drops it. No model extends it then, and no request body sends it, so the SDK does not hold it.
 
 One case differs from the parser: a base that is a union (a `oneOf` component). The run drops such a base when a field of one of its variants has another domain name than the field of the model. The parser can keep the base when a second variant has the same name. A base that the run drops costs an emitter nothing: the model has each field itself.
 
