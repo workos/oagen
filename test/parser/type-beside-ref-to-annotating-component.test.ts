@@ -595,10 +595,21 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
       async () => {
         const s = spellings(string, when);
         const components = { Ann: when };
-        /** The IR less the one key a body's text is carried on. */
+        /**
+         * The IR less the keys a body's text is carried on: `requestBodyDescription`, and the `description` of
+         * each entry of `requestBodyContents`, which is the same text for one media type.
+         */
         const lessBodyText = (spec: ApiSpec | undefined): unknown =>
           JSON.parse(
-            JSON.stringify(spec, (key, value: unknown) => (key === 'requestBodyDescription' ? undefined : value)),
+            JSON.stringify(spec, (key, value: unknown) => {
+              if (key === 'requestBodyDescription') return undefined;
+              if (key === 'requestBodyContents' && Array.isArray(value)) {
+                return value.map((entry: Record<string, unknown>) =>
+                  Object.fromEntries(Object.entries(entry).filter(([name]) => name !== 'description')),
+                );
+              }
+              return value;
+            }),
           );
         for (const [site, at, versions] of SITES) {
           if (versions && !versions.includes(openapi)) continue;
