@@ -95,20 +95,26 @@ Each method returns `GeneratedFile[]`. The orchestrator:
 2. Prepends `emitter.fileHeader()` to each file's content
 3. Passes to writer (or prints paths in dry-run mode)
 
+Before step 3, the orchestrator checks the paths of the list (`generateFiles`). Entries with one path that are the same file become one entry. A path whose entries differ gets a warning, and the writer gets each entry. See [One file for each path](emitter-contract.md#one-file-for-each-path).
+
 ### EmitterContext
 
 Every generator method receives:
 
 - `namespace` — snake_case version of the SDK namespace
 - `namespacePascal` — PascalCase version
-- `spec` — the full IR (for cross-references)
+- `spec` — the IR of the run, with the models and the enums that the run writes and no other (for cross-references)
 - `outputDir` — target directory
+
+The engine sets more fields of the context from the options of the run and from the config. The [Emitter Contract](emitter-contract.md#emittercontext) shows each field.
 
 ## Stage 3: Write (`src/engine/writer.ts`)
 
 - Writes `GeneratedFile[]` to disk under the output directory
 - Respects `skipIfExists` flag — won't overwrite files marked as hand-editable
 - Creates directories as needed
+
+The write step is all or nothing. `generate` gives one journal (`WriteJournal`, `src/engine/write-journal.ts`) to each function of the step: the writer, the prune, the manifest write and the target pass. Each function changes the disk through `diskOf(journal)`, which keeps what a path holds before the first change of that path. If the step stops, `generate` puts each path back and throws the error of the step. The overlay retry of `verify` keeps the files that it deletes in a journal of the same class.
 
 ## Emitter Registry (`src/engine/registry.ts`)
 

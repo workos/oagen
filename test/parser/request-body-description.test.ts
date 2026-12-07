@@ -644,6 +644,7 @@ describe('request body descriptions (issue #316)', () => {
       expect(ops.addOneOfEnum.requestBody).toEqual({
         kind: 'union',
         variants: [{ kind: 'enum', name: 'AddOneOfEnumRequest', values: ['draft', 'final'] }],
+        compositionKind: 'oneOf',
       });
       expectSound(spec);
     });
@@ -1038,7 +1039,7 @@ describe('request body descriptions (issue #316)', () => {
           // An `allOf` of text alone: the same union, not the collapsed model.
           expect(ops.addText.requestBody).toEqual({
             kind: 'nullable',
-            inner: { kind: 'union', variants: [{ kind: 'model', name: 'AddTextRequest' }] },
+            inner: { kind: 'union', variants: [{ kind: 'model', name: 'AddTextRequest' }], compositionKind: 'oneOf' },
           });
           expect(models.get('AddTextRequest')?.fields.map((f) => f.name)).toEqual(['nickname']);
           expect(ops.addText).not.toHaveProperty('requestBodyDescription');

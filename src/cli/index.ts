@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import * as path from 'node:path';
 import { Command } from 'commander';
 import { parseCommand } from './parse.js';
 import { generateCommand } from './generate.js';
@@ -34,6 +35,10 @@ function handleError(err: unknown): never {
 // do a simple argv scan.
 const configArgIdx = process.argv.indexOf('--config');
 const explicitConfigPath = configArgIdx !== -1 ? process.argv[configArgIdx + 1] : undefined;
+// The directory of the config file that `loadConfig` reads: the directory of
+// `--config`, or the working directory, where it looks for a config without
+// the flag. A relative `compat.baselinePath` is relative to this directory.
+const configDir = explicitConfigPath ? path.dirname(path.resolve(explicitConfigPath)) : process.cwd();
 
 // Load config at startup so user-provided emitters/extractors are registered
 // before any command runs. loadConfig is async (dynamic import), so we use
@@ -51,8 +56,11 @@ let configOperationNaming: import('../ir/operation-hints.js').OperationNaming | 
 let configModelHints: Record<string, string> | undefined;
 let configFieldHints: Record<string, Record<string, string>> | undefined;
 let configCollapseErrorBodies: boolean | undefined;
+let configSdkBehavior: import('./config-loader.js').OagenConfig['sdkBehavior'];
 let configEmitterOptions: Record<string, Record<string, unknown>> | undefined;
 let configCompat: import('../compat/config.js').CompatConfig | undefined;
+let configDiff: import('../differ/types.js').DiffConfig | undefined;
+let configPublicClientOmitFields: string[] | undefined;
 try {
   const config = await loadConfig(explicitConfigPath);
   if (config) {
@@ -68,8 +76,11 @@ try {
     configModelHints = config.modelHints;
     configFieldHints = config.fieldHints;
     configCollapseErrorBodies = config.collapseErrorBodies;
+    configSdkBehavior = config.sdkBehavior;
     configEmitterOptions = config.emitterOptions;
+    configPublicClientOmitFields = config.publicClientOmitFields;
     configCompat = config.compat;
+    configDiff = config.diff;
   }
 } catch (err) {
   handleError(err);
@@ -79,6 +90,7 @@ try {
  * The settings `generate` parses a spec with, from the loaded config. Every
  * command that parses a spec parses with all of them, so each reads the models
  * and operation names the SDK `generate` writes has (#497, #546, #567).
+ * `sdkBehavior` is the runtime policy that the parser sets `ApiSpec.sdk` from.
  */
 const parseSettings = {
   operationIdTransform: configOperationIdTransform,
@@ -87,6 +99,7 @@ const parseSettings = {
   fieldHints: configFieldHints,
   operationHints: configOperationHints,
   collapseErrorBodies: configCollapseErrorBodies,
+  sdkBehavior: configSdkBehavior,
 };
 
 /**
@@ -107,6 +120,7 @@ const resolutionSettings = {
  * The settings `generate` reads beyond the parse, from the loaded config: the
  * doc URL base it expands the IR with, the hints the engine resolves
  * operations and places models with, and the language's emitter options.
+ * With `--public-client`, `generate` also reads `publicClientOmitFields`.
  * `verify`'s overlay retry regenerates the SDK in `--output` with the same
  * ones, so it rewrites the SDK `generate` wrote rather than another one (#567).
  */
@@ -115,6 +129,7 @@ const generationSettings = (lang: string) => ({
   ...resolutionSettings,
   modelHints: configModelHints,
   emitterOptions: configEmitterOptions?.[lang],
+  publicClientOmitFields: configPublicClientOmitFields,
 });
 
 const program = new Command()
@@ -149,6 +164,10 @@ program
   .option('--no-compat-check', 'Skip compat overlay even if --api-surface is provided')
   .option('--no-prune', 'Skip deletion of stale files recorded in the previous .oagen-manifest.json')
   .option('--services <list>', 'Comma-separated post-mount service names to generate (default: all)')
+  .option(
+    '--public-client',
+    'Generate the public-client surface only: each operation that has x-public-client: true on it or on a variant of its union request body, without the request fields a public client never sends',
+  )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
     if (!opts.spec) {
@@ -164,7 +183,7 @@ program
   .requiredOption('--old <path>', 'Path to old spec')
   .requiredOption('--new <path>', 'Path to new spec')
   .action((opts) => {
-    diffCommand({ ...opts, ...parseSettings, docUrl: configDocUrl }).catch(handleError);
+    diffCommand({ ...opts, ...parseSettings, docUrl: configDocUrl, diff: configDiff }).catch(handleError);
   });
 
 program
@@ -231,8 +250,15 @@ program
   .option('--max-retries <n>', 'Max retry iterations for self-correcting overlay loop (default: 3)', '3')
   .option('--compat-report <path>', 'Write machine-readable compat report to this path')
   .option('--compat-fail-on <level>', 'Fail threshold: none, breaking, or soft-risk')
-  .option('--compat-baseline <path>', 'Path to baseline compatibility snapshot')
+  .option(
+    '--compat-baseline <path>',
+    'Baseline API surface JSON for compat verification; comes before --api-surface and compat.baselinePath',
+  )
   .option('--compat-explain', 'Include provenance explanations in compat output')
+  .option(
+    '--public-client',
+    'Verify a public-client SDK: read the public surface of the spec, and regenerate with --public-client on retry',
+  )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
     // --spec is only required when we need to generate a baseline (no --raw-results
@@ -245,6 +271,7 @@ program
       ...parseSettings,
       ...generationSettings(opts.lang),
       compatConfig: configCompat,
+      compatConfigDir: configDir,
       compatReport: opts.compatReport,
       compatFailOn: opts.compatFailOn,
       compatBaseline: opts.compatBaseline,
@@ -257,13 +284,23 @@ program
   .description('Resolve operation names from spec and output a review table')
   .option('--spec <path>', 'Path to OpenAPI spec file (or set OPENAPI_SPEC_PATH)')
   .option('--format <format>', 'Output format: table or json', 'table')
+  .option(
+    '--public-client',
+    'Resolve the public-client surface only: the operations that generate --public-client keeps',
+  )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
     if (!opts.spec) {
       console.error('error: --spec <path> or OPENAPI_SPEC_PATH env var is required');
       process.exit(1);
     }
-    resolveCommand({ ...opts, ...parseSettings, docUrl: configDocUrl, ...resolutionSettings }).catch(handleError);
+    resolveCommand({
+      ...opts,
+      ...parseSettings,
+      docUrl: configDocUrl,
+      ...resolutionSettings,
+      publicClientOmitFields: configPublicClientOmitFields,
+    }).catch(handleError);
   });
 
 program

@@ -365,7 +365,10 @@ describe('#682 a discriminator with no mapping and a variant written as a pointe
         },
       );
 
-      it('still carries only the document’s own mapping on a request body written as the `oneOf`, as with `$ref: Dog`', async () => {
+      // Follow-up G22: the body derives the mapping that each other site derives. Before, a
+      // body had only the mapping of the document: `{}` under the keyword, and no discriminator
+      // without it.
+      it('derives the mapping on a request body written as the `oneOf` too, as with `$ref: Dog`', async () => {
         const body = (written: Union) => ({
           '/pets': {
             post: {
@@ -380,14 +383,12 @@ describe('#682 a discriminator with no mapping and a variant written as a pointe
             operation(await parseJson(documentWith(openapi, schemas, body(written))), 'createPet')?.requestBody,
           );
         const dogs = { Cat: animal('cat', openapi), Dog: animal('dog', openapi) };
-        // The documented rule for a body's union (`UnionType.discriminator`), whichever way the variant is written.
-        expect(await bodyOf(components(openapi), union('keyword'))).toEqual({ property: 'kind', mapping: {} });
-        expect(await bodyOf(dogs, unionOf('keyword', [ref(CAT), ref('Dog')]))).toEqual({
-          property: 'kind',
-          mapping: {},
-        });
-        expect(await bodyOf(components(openapi), union('none'))).toBeUndefined();
-        expect(await bodyOf(dogs, unionOf('none', [ref(CAT), ref('Dog')]))).toBeUndefined();
+        // The rule of each inline union (`UnionType.discriminator`), whichever way the variant is written.
+        const written = { property: 'kind', mapping: { cat: 'Cat', dog: 'Dog' } };
+        expect(await bodyOf(components(openapi), union('keyword'))).toEqual(MAPPED);
+        expect(await bodyOf(dogs, unionOf('keyword', [ref(CAT), ref('Dog')]))).toEqual(written);
+        expect(await bodyOf(components(openapi), union('none'))).toEqual(MAPPED);
+        expect(await bodyOf(dogs, unionOf('none', [ref(CAT), ref('Dog')]))).toEqual(written);
         expect(await bodyOf(components(openapi), union('mapping'))).toEqual(MAPPED);
       });
 

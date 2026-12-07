@@ -1,5 +1,6 @@
 import type { Service } from '../ir/types.js';
-import type { Change } from './types.js';
+import type { Change, ServiceRemoved } from './types.js';
+import { WHOLE, classified } from './breaking-parts.js';
 import { diffOperations, type DocumentServers } from './operations.js';
 import type { DocumentSecurity } from './security.js';
 import type { DocumentShapes } from './shapes.js';
@@ -30,7 +31,7 @@ export function diffServices(
 
   for (const [name] of oldByName) {
     if (!newByName.has(name)) {
-      changes.push({ kind: 'service-removed', name, classification: 'breaking' });
+      changes.push(classified<ServiceRemoved>({ kind: 'service-removed', name }, WHOLE));
     }
   }
 
