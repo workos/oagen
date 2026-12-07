@@ -126,6 +126,13 @@ export interface OagenConfig {
    * name: `{ Connection: { connection_type: 'type' } }`. Sets `Field.domainName`
    * so every emitter can expose the field under a friendlier domain name while
    * keeping the wire key unchanged.
+   *
+   * `generate` and the retry of `verify` stop on a key that names no IR model,
+   * and on a field name that its model does not have. With `--public-client`,
+   * a key can also name a copy that the run makes (`<Name>PublicClient`,
+   * `<Name>PublicClientAllVariants`), and the copy gets domain names of its
+   * own. A copy with no key of its own has the names of the model that it
+   * copies. See "The check of `fieldHints`" in `docs/cli.md`.
    */
   fieldHints?: Record<string, Record<string, string>>;
   /**
