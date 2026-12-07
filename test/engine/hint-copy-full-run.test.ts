@@ -1137,6 +1137,34 @@ describe('a hint key for a public-client copy in a full run (follow-up of #823)'
         });
       });
 
+      it('a full run says the same for a body that is one model, where a wrapper can name each model of the spec', async () => {
+        // `POST /apps` carries the mark, and its body is the model `App`. A
+        // response reads `App`, so the public-client run sends a copy.
+        const fullSpec = await parse(doc({ reader: 'none', plainBody: true })(openapi));
+        const APPS = 'POST /apps';
+        const onApps = (targetVariant: string) => ({ [APPS]: { split: [{ name: 'wrapped', targetVariant }] } });
+        const oneModel =
+          'The request body of "POST /apps" is the model App, and the IR holds no variant for a body that is one model. ' +
+          'A split wrapper of "POST /apps" can name each model of the spec.';
+
+        expect(
+          await twoRuns(fullSpec, { publicClientOmitFields: SECRET, operationHints: onApps('AppPublicClient') }),
+        ).toEqual({
+          full:
+            'ConfigError: operationHints: the split wrapper "wrapped" of "POST /apps" names "AppPublicClient", a model that only a --public-client run has. ' +
+            `A run without --public-client writes the wrapper too. ${oneModel}`,
+          publicClient: 'no error',
+        });
+        // The name of the document serves the two runs.
+        expect(await twoRuns(fullSpec, { publicClientOmitFields: SECRET, operationHints: onApps('App') })).toEqual(
+          both('no error'),
+        );
+        // Without `publicClientOmitFields` the config makes no such copy, and the name is unknown in the two runs.
+        expect(await twoRuns(fullSpec, { operationHints: onApps('AppPublicClient') })).toEqual(
+          both(unknownTarget('AppPublicClient', 'wrapped', APPS, oneModel)),
+        );
+      });
+
       it('a full run gives the message of an unknown name when the narrow step refuses the document', async () => {
         const [, options, omit] = refused[1];
         const fullSpec = await parse(doc(options)(openapi));
