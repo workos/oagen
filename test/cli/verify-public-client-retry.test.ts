@@ -425,7 +425,8 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       'GET /admin/owners': { name: 'list_everyone', mountOn: 'Staff' },
       'POST /admin/owners': {
         split: [
-          { name: 'create_owner_with_code', targetVariant: 'CodeGrant', inferFromClient: ['client_secret'] },
+          // Each wrapper names a variant of the body of its operation, or the run stops.
+          { name: 'create_owner', targetVariant: 'Owner', inferFromClient: ['client_secret'] },
           { name: 'create_owner_with_password', targetVariant: 'PasswordGrant', inferFromClient: ['client_secret'] },
         ],
         defaults: { client_secret: 'none' },
