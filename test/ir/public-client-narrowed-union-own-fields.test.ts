@@ -2051,3 +2051,84 @@ describe.each(VERSIONS)('#g03: left as it is, OpenAPI %s', (openapi) => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// 7. The bodies that the parser keeps as a union for a marked variant (#845, #846)
+// ---------------------------------------------------------------------------
+
+describe.each(VERSIONS)('#g03: a body that is a union only for a marked variant, OpenAPI %s', (openapi) => {
+  /** A `oneOf` that admits `null` too, as each version writes it. */
+  const orNull = (variants: (string | Schema)[]): Schema =>
+    openapi === '3.0.3' ? { ...oneOf(...variants), nullable: true } : oneOf(...variants, { type: 'null' });
+  const hints = (): Hints => ({
+    'POST /pets': {
+      defaults: { breed: 'x', indoor: true, code: 'c', password: 'p' },
+      inferFromClient: ['breed', 'indoor', 'code', 'password', 'client_id'],
+    },
+  });
+  const pets = (): Schemas => ({ Dog: object({ breed: STR }, MARK), Cat: object({ indoor: BOOL }) });
+
+  it('removes the hint names of a variant that left an inline oneOf with a discriminator (#846)', async () => {
+    // Each variant is an inline object that pins `grant_type`. Without a mark the parser makes one
+    // object of such a body. With the mark on one variant the body is the union (#846).
+    const password = object({ grant_type: pin(openapi, 'password'), password: STR });
+    const code = object({ grant_type: pin(openapi, 'authorization_code'), code: STR }, MARK);
+    const body = { ...oneOf(password, code), discriminator: { propertyName: 'grant_type' } };
+    const input = await parse(petsDoc({ openapi, schemas: {}, content: { [JSON_TYPE]: body } }));
+    const kept = input.models.find((m) => m.extensions?.['x-public-client'] === true)!.name;
+    const surface = narrow(input, hints());
+    expect(bodies(surface.spec)).toEqual([
+      `POST /pets: ${JSON_TYPE}: (${kept}) by grant_type [authorization_code: ${kept}]`,
+    ]);
+    // Only the variant that left declares `password`. No schema declares `breed` and `indoor`.
+    expect(surface.operationHints).toEqual({
+      'POST /pets': {
+        defaults: { breed: 'x', indoor: true, code: 'c' },
+        inferFromClient: ['breed', 'indoor', 'code', 'client_id'],
+      },
+    });
+    // The union loses a discriminator on an omitted field, as each other union of a body does.
+    const omitted = narrow(input, hints(), { omitFields: ['grant_type'] });
+    expect(bodies(omitted.spec)).toEqual([`POST /pets: ${JSON_TYPE}: (${kept})`]);
+    expect(fieldNames(find(omitted.spec, kept))).toEqual(['code']);
+    expect(omitted.operationHints).toEqual(surface.operationHints);
+  });
+
+  it('removes them for a marked variant beside null, when one more variant left (#845)', async () => {
+    const content = { [JSON_TYPE]: orNull(['Dog', 'Cat']) };
+    const surface = narrow(await parse(petsDoc({ openapi, schemas: pets(), content })), hints());
+    expect(bodies(surface.spec)).toEqual([`POST /pets: ${JSON_TYPE}: (Dog) | null`]);
+    expect(surface.operationHints).toEqual({
+      'POST /pets': {
+        defaults: { breed: 'x', code: 'c', password: 'p' },
+        inferFromClient: ['breed', 'code', 'password', 'client_id'],
+      },
+    });
+    // One variant beside `null`: no variant leaves, and the hint stays as written. `Cat` declares
+    // `indoor`, and the body as written does not send `Cat`.
+    const one = { [JSON_TYPE]: orNull(['Dog']) };
+    const alone = narrow(await parse(petsDoc({ openapi, schemas: pets(), content: one })), hints());
+    expect(bodies(alone.spec)).toEqual([`POST /pets: ${JSON_TYPE}: (Dog) | null`]);
+    expect(alone.operationHints).toEqual(hints());
+  });
+
+  it('narrows the own fields of a component under the wrapper of a body that admits null (#845)', async () => {
+    const variants = [object({ breed: STR }, MARK), object({ indoor: BOOL })];
+    // The `null` is beside the `$ref` in the body, or in the component itself.
+    const spellings: [Schemas, Schema][] = [
+      [{ NewPet: oneOf(...variants) }, orNull(['NewPet'])],
+      [{ NewPet: orNull(variants) }, schemaRef('NewPet')],
+    ];
+    for (const [schemas, body] of spellings) {
+      const input = await parse(petsDoc({ openapi, schemas, content: { [JSON_TYPE]: body } }));
+      expect(fieldNames(find(input, 'NewPet'))).toEqual(['breed', 'indoor']);
+      const surface = narrow(input, hints());
+      expect(bodies(surface.spec)).toEqual([`POST /pets: ${JSON_TYPE}: NewPet | null`]);
+      expect(lines(surface.spec, 'NewPet')).toEqual(['NewPet { breed } = NewPetWithBreed']);
+      expect(surface.operationHints?.['POST /pets']).toEqual({
+        defaults: { breed: 'x', code: 'c', password: 'p' },
+        inferFromClient: ['breed', 'code', 'password', 'client_id'],
+      });
+    }
+  });
+});
