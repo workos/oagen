@@ -523,6 +523,8 @@ A new domain name can end a base relation, for a copy as for a model of the docu
 
 The parser gives a model of the document the same result for the same entries. In the third row, each copy that extended `BaseGrantPublicClient` drops it. No model extends it then, and no request body sends it, so the SDK does not hold it.
 
+A new name in a model below a field can end the relation too. The parser gives an inline object below a field of `BaseGrant` one model for each model that has the field: `BaseGrantMeta` and `CodeGrantMeta`. A run can copy the two. An entry for `CodeGrantMetaPublicClient` only then gives the field of `CodeGrantPublicClient` another type than the field of its base has, and the copy drops the base. Give the two copies the same entry to keep the relation.
+
 One case differs from the parser: a base that is a union (a `oneOf` component). The run drops such a base when a field of one of its variants has another domain name than the field of the model. The parser can keep the base when a second variant has the same name. A base that the run drops costs an emitter nothing: the model has each field itself.
 
 `oagen generate --public-client` and the retry of `oagen verify --public-client` read `fieldHints` in this way. `oagen resolve` shows no domain name: it does not read the key of a copy, and it does not check the entries.
