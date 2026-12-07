@@ -11,7 +11,7 @@ import type { CompatConfig } from '../compat/config.js';
 import { resolveCompatFailPolicy } from '../compat/policy.js';
 import type { CompatFailPolicy } from '../compat/policy.js';
 import { generateReport, formatHumanSummary } from '../compat/report.js';
-import { runCompatCheck, manifestOverlay, compatScopeSpec } from '../verify/run-compat-check.js';
+import { runCompatCheck, manifestOverlays, compatScopeSpec } from '../verify/run-compat-check.js';
 import { runOverlayRetryLoop } from '../verify/run-overlay-retry-loop.js';
 import { runStalenessCheck } from '../verify/run-staleness-check.js';
 import { runSmokeCheck } from '../verify/run-smoke-check.js';
@@ -261,13 +261,17 @@ export async function verifyCommand(opts: {
   // scope under those names, since that is what `generate` wrote (#600).
   // `generate` builds its overlay from the spec that the emitter gets, so
   // `verify` does the same: one function builds the two (`buildSdkOverlay`).
-  const overlay =
-    baseline && emittedSpec
-      ? manifestOverlay(baseline, output, emittedSpec, lang, {
-          publicClient: opts.publicClient,
-          publicClientOmitFields: opts.publicClientOmitFields,
-        })
-      : undefined;
+  // The manifest is read one time, here. The overlay of `--old-spec` reads
+  // the same manifest after the compat step: a retry writes the manifest
+  // again, without the routes that only the old spec declares.
+  const overlayOf = baseline && parsed ? manifestOverlays(baseline, output, lang) : undefined;
+  const overlayFor = (from: ParsedSpec) =>
+    overlayOf?.(from.emittedSpec, {
+      publicClient: opts.publicClient,
+      publicClientOmitFields: opts.publicClientOmitFields,
+      fullSpec: from.fullSpec,
+    });
+  const overlay = parsed ? overlayFor(parsed) : undefined;
 
   if (apiSurface && baseline) {
     console.log(`\n${separator}`);
@@ -422,12 +426,30 @@ export async function verifyCommand(opts: {
     // document too, read as `generate` reads it without `--public-client`:
     // the full spec and the hints of the config. The message of a stale
     // symbol then says if the symbol left the spec, or only the SDK.
-    const oldScopeSpec = (await parseAsGenerate(oldSpec)).scopeSpec;
-    const stalenessResult = runStalenessCheck(baseline, oldScopeSpec, parsed.scopeSpec, lang, resolution, overlay, {
-      spec: parsed.fullSpec,
-      resolution: { operationHints, mountRules, operationNaming },
-      publicClient: opts.publicClient,
-    });
+    const oldParsed = await parseAsGenerate(oldSpec);
+    const oldScopeSpec = oldParsed.scopeSpec;
+    // The overlay gives a model the name of its type in the existing SDK, and
+    // the type is in scope below that name. A model that only the old spec
+    // holds has a name in the overlay of the old spec only. Thus the old
+    // spec is read with its own overlay: the same baseline and the same
+    // manifest, with the models of the old spec. That manifest is the
+    // manifest of before the compat step (`overlayOf`), and not the one
+    // that a retry wrote.
+    const oldOverlay = overlayFor(oldParsed);
+    const stalenessResult = runStalenessCheck(
+      baseline,
+      oldScopeSpec,
+      parsed.scopeSpec,
+      lang,
+      resolution,
+      overlay,
+      {
+        spec: parsed.fullSpec,
+        resolution: { operationHints, mountRules, operationNaming },
+        publicClient: opts.publicClient,
+      },
+      oldOverlay,
+    );
 
     if (stalenessResult.violations.length > 0) {
       console.log(`Found ${stalenessResult.violations.length} stale symbol(s):`);

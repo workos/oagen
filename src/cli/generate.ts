@@ -84,7 +84,8 @@ export async function generateCommand(opts: {
       outputDir: opts.output,
       lang: opts.lang,
       spec: () => emittedSpecOf(ir, { operationHints: opts.operationHints, fieldHints: opts.fieldHints, ...mode }).spec,
-      mode,
+      // `ir` tells which models a full run writes: see `buildSdkOverlay`.
+      mode: { ...mode, fullSpec: ir },
     });
     apiSurface = ctx.apiSurface;
     overlayLookup = ctx.overlayLookup;

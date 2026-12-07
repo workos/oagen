@@ -3,7 +3,8 @@ import { detectStaleSymbols } from '../compat/staleness.js';
 import type { StalenessDocument } from '../compat/staleness.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationResolution } from '../ir/operation-hints.js';
-import type { ApiSurface, OverlayLookup } from '../compat/types.js';
+import type { ScopeOverlay } from '../compat/spec-filter.js';
+import type { ApiSurface } from '../compat/types.js';
 import type { StalenessCheckResult } from './types.js';
 
 /**
@@ -14,6 +15,10 @@ import type { StalenessCheckResult } from './types.js';
  * on the class `generate` wrote them to, and under the `overlay` `generate
  * --api-surface` wrote with (see `manifestOverlay`), so a baseline method the
  * manifest maps to a dropped operation is found stale under its own name.
+ * The overlay also gives a model the name of its type in the existing SDK
+ * (`modelNameByIR`), and a model counts below that name too. `overlay` is
+ * the overlay of the new spec, and `oldOverlay` is the overlay of the old
+ * spec (see `detectStaleSymbols`).
  *
  * Each model and each enum of a spec counts as derived from it. `verify`
  * gives the two specs that `compatScopeSpec` makes: from the two specs for
@@ -34,10 +39,20 @@ export function runStalenessCheck(
   newSpec: ApiSpec,
   lang: string,
   resolution?: OperationResolution,
-  overlay?: Pick<OverlayLookup, 'methodByOperation'>,
+  overlay?: ScopeOverlay,
   document?: StalenessDocument,
+  oldOverlay?: ScopeOverlay,
 ): StalenessCheckResult {
   const extractor = getExtractor(lang);
-  const violations = detectStaleSymbols(baseline, oldSpec, newSpec, extractor.hints, resolution, overlay, document);
+  const violations = detectStaleSymbols(
+    baseline,
+    oldSpec,
+    newSpec,
+    extractor.hints,
+    resolution,
+    overlay,
+    document,
+    oldOverlay,
+  );
   return { violations };
 }

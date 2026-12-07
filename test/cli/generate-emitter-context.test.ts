@@ -11,8 +11,8 @@ import type { Emitter, EmitterContext } from '../../src/engine/types.js';
 
 // Follow-up of #821 and #825, through `oagen generate`. The emitter context
 // holds the types that the run writes, and no other. The compat overlay of
-// `--api-surface` names the models of a public-client run from the same
-// function (`reachableSpecOf`), so the two parts of the context agree.
+// `--api-surface` names the models of a run from the same function
+// (`reachableSpecOf`), so the two parts of the context agree.
 
 const LANG = 'context-written-types-cli';
 /** The context that the emitter got in the last run. */
@@ -200,7 +200,7 @@ describe('generate: the emitter context holds the types that the run writes (fol
       expect(log).toEqual(['models/PetRecord.ts', 'enums/ProfileConnectionType.ts', 'resources/Pets.ts']);
     });
 
-    it('leaves the overlay of a full run as it is: it can name a model that the run does not write', async () => {
+    it('gives a full run an overlay that names the models of the context only', async () => {
       await generateCommand({
         spec: write('spec.json', doc(openapi)),
         lang: LANG,
@@ -209,13 +209,13 @@ describe('generate: the emitter context holds the types that the run writes (fol
         apiSurface: write('baseline.json', baseline),
       });
 
-      // The overlay of a full run reads each model of the document, as
-      // before. The context does not hold `Orphan`, so no emitter asks the
-      // overlay for it.
+      // The overlay and the context of a full run read one function too.
+      // The run writes no file for `Orphan`, so the overlay has no entry
+      // for it. Before, the overlay of a full run read each model of the
+      // document, and it held `Orphan -> OrphanRecord`.
       expect([...seen!.overlayLookup!.modelNameByIR]).toEqual([
         ['Owner', 'OwnerRecord'],
         ['Pet', 'PetRecord'],
-        ['Orphan', 'OrphanRecord'],
       ]);
       expect(namesOf(seen!).models).toEqual(['Owner', 'Pet']);
       expect(log).toEqual([

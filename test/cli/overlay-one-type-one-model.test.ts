@@ -520,8 +520,9 @@ describe('generate and verify --api-surface: an SDK type goes to one model, and 
         expect(verified.error).toBe(violations);
         expect(verified.found).toEqual([
           'Retry 1/3: patching 4 violation(s)...',
-          '(scoped to spec: 2/3 baseline symbols in scope)',
-          'compat: 50% (1/2 symbols preserved)',
+          // `UserOptions` is in scope too: the overlay gives it to `CreateUser`.
+          '(scoped to spec: 3/3 baseline symbols in scope)',
+          'compat: 67% (2/3 symbols preserved)',
           '[parameter_type_narrowed] breaking: Users.update_user — Parameter type changed for "body" on "Users.update_user"',
           'No patchable violations — cannot self-correct. Remaining violations require emitter code changes.',
         ]);
@@ -571,8 +572,9 @@ describe('generate and verify --api-surface: an SDK type goes to one model, and 
         expect(verified.error).toBeUndefined();
         expect(verified.found).toEqual([
           'Retry 1/3: patching 2 violation(s)...',
-          '(scoped to spec: 1/2 baseline symbols in scope)',
-          'compat: 100% (1/1 symbols preserved)',
+          // `UserSession` is in scope too: the overlay gives it to `Session`.
+          '(scoped to spec: 2/2 baseline symbols in scope)',
+          'compat: 100% (2/2 symbols preserved)',
           'Compat: converged after 1 retry iteration(s)',
           'Verify: all checks passed',
         ]);

@@ -219,6 +219,10 @@ export async function runOverlayRetryLoop(opts: {
    * overlay of `generate --api-surface` does. For a public-client SDK that
    * is `parsedSpec`, and not this spec. Without `publicClient` it is this
    * spec.
+   *
+   * For a public-client SDK, the overlay also reads this spec to find the
+   * models that a full run writes (`buildSdkOverlay`). A model that the two
+   * runs do not write then takes no part in the match of the overlay.
    */
   generateFrom?: { spec: ApiSpec; operationHints?: Record<string, OperationHint> };
   /**
@@ -265,6 +269,8 @@ export async function runOverlayRetryLoop(opts: {
   // the baseline.
   const emittedSpec = opts.publicClient ? parsedSpec : generateFrom.spec;
   let overlay = buildSdkOverlay(baseline, manifest, emittedSpec, extractor.hints, {
+    // For a public-client SDK: the spec that tells which models a full run writes.
+    fullSpec: opts.generateFrom?.spec,
     publicClient: opts.publicClient,
     publicClientOmitFields: opts.publicClientOmitFields,
   });
