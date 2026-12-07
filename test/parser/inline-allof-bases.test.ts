@@ -240,7 +240,7 @@ const variations = (openapi: Version): Record<string, Doc> => ({
   'a member that only describes': { allOf: [R('PetError'), { description: 'Annotated.' }, code] },
   'a member that only requires': { allOf: [R('Retryable'), { required: ['retryAfter'] }] },
   'a member that only allows more': { allOf: [R('PetError'), { type: 'object', additionalProperties: string }] },
-  'two components without fields': { allOf: [R('Empty'), R('Dict')] },
+  'a component without fields and a map component': { allOf: [R('Empty'), R('Dict')] },
   'a component without fields and an empty object': { allOf: [R('Empty'), { type: 'object' }] },
   'a component without fields and empty properties': { allOf: [R('Empty'), { type: 'object', properties: {} }] },
   ...(openapi === '3.1.0'
@@ -654,7 +654,7 @@ describe('#755 the bases of an inline `allOf`', () => {
           'an enum component: bases [] { code? }',
           'an array component: bases [] { code? }',
           'a primitive component: bases [] { code? }',
-          'a map component: bases [Dict] { code? }',
+          'a map component: bases [] { code? }',
           'an empty object component: bases [Empty] { code? }',
           'the same $ref twice: bases [PetError] { message ← PetError, code? }',
           // A later typing declaration is set aside: the field stays the base's.
@@ -683,7 +683,7 @@ describe('#755 the bases of an inline `allOf`', () => {
           'a member that only requires: bases [Retryable] { retryAfter }',
           'a member that only allows more: bases [PetError] { message ← PetError }',
           // A base that declares nothing is still named.
-          'two components without fields: bases [Empty, Dict] {  }',
+          'a component without fields and a map component: bases [Empty] {  }',
           'a component without fields and an empty object: bases [Empty] {  }',
           'a component without fields and empty properties: bases [Empty] {  }',
           'a merge that admits null: bases [PetError] { message ← PetError, code? }',

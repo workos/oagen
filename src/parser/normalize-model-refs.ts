@@ -88,9 +88,10 @@ export function validateModelRefs(spec: ApiSpec): void {
       for (const { type, source } of collectRequestBodyTypes(op)) {
         walkRef(type, `${service.name}.${op.name}.${source}`);
       }
-      // A body group's members are typed afresh from the body's variant
-      // schemas, so they are references of their own; a query group's are
-      // the operation's parameters, walked above.
+      // A member of a body group has the type of the field of the body that
+      // it names (`settleBodyGroupMembers`), so it names a model of the
+      // spec; it is walked here too, to report a group that does not. A
+      // query group's members are the operation's parameters, walked above.
       for (const group of op.parameterGroups ?? []) {
         for (const variant of group.variants) {
           for (const p of variant.parameters) {

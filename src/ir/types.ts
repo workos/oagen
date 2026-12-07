@@ -427,6 +427,30 @@ export interface Operation {
    * Emitters never serialize these to the URL.
    */
   bodyOwnedQueryParams?: Parameter[];
+  /**
+   * The names of the query parameters of the operation in the order of the
+   * document: each parameter of `queryParams` and each parameter of
+   * `bodyOwnedQueryParams`, one time. Present only when the operation has
+   * parameters in the two lists. One list alone holds its parameters in the
+   * order of the document, so the key is not necessary then.
+   *
+   * The key is a trace for a reader that moves a parameter between the two
+   * lists (`splitQueryParams` in `ir/body-owned-query-params.ts`): the
+   * public-client surface gives a parameter its place in the document when
+   * a narrowed body gets or loses that parameter. An emitter does not need
+   * the key. It sends the parameters of `queryParams` in the order of that
+   * list.
+   *
+   * An IR of an older version of the parser has no such key. The order is
+   * then `queryParams`, and after it `bodyOwnedQueryParams`
+   * (`documentQueryParams`).
+   *
+   * Example: the document declares the query parameters `q`, `name` and `z`
+   * in that order, and the body owns `name`. Then `queryParams` is `[q, z]`,
+   * `bodyOwnedQueryParams` is `[name]`, and `queryParamOrder` is
+   * `['q', 'name', 'z']`.
+   */
+  queryParamOrder?: string[];
   headerParams: Parameter[];
   cookieParams?: Parameter[];
   /**
@@ -530,7 +554,9 @@ export interface Operation {
    * declared: from its schema when it has one (an inline object materialized
    * as `<Op><MediaType>Request`, `ReplaceWidgetTextCsvRequest`), else a
    * binary string for `application/octet-stream`, a string for `text/plain`,
-   * and `unknown` for any other media type. Present only when
+   * and `unknown` for any other media type. One function types the schema of
+   * each media type. So a `oneOf` has one type in the two places. Only the
+   * names of its inline variants carry the media type. Present only when
    * `requestBodyContentTypes` is.
    */
   requestBodyContents?: RequestBodyContent[];
@@ -686,6 +712,10 @@ export interface Operation {
    * `-`), or from the path when none has one, as for an untagged operation;
    * the list is kept so an emitter can group or document the method by every
    * tag.
+   *
+   * The service does not always have the name of that entry. The parser
+   * splits a tag by the first path segment of its operations, so one tag can
+   * give more than one service (`splitTaggedServices`).
    */
   tags?: string[];
   /**
@@ -703,6 +733,12 @@ export interface Operation {
    * several subsets of query/path/header parameters. The grouped parameters remain
    * in their original arrays (queryParams, pathParams, etc.) for wire-format purposes;
    * this field adds the grouping metadata so emitters can render sum types.
+   *
+   * The groups of `x-mutually-exclusive-body-groups` are in this list too,
+   * after the groups of parameters. Such a group names fields of the request
+   * body, and its members are in no parameter array (see
+   * `ParameterGroupVariant.parameters`). `ParameterGroup.kind` says which of
+   * the two a group is.
    */
   parameterGroups?: ParameterGroup[];
   /**
@@ -737,6 +773,33 @@ export interface Operation {
 export interface ParameterGroup {
   /** Group name from the extension (e.g. "parent_resource"). */
   name: string;
+  /**
+   * What the members of the group are. The extension that declares the
+   * group gives the value:
+   *
+   * - `'parameter'`: a group of `x-mutually-exclusive-parameter-groups`.
+   *   Each member is a parameter of the operation, and a parameter array of
+   *   the operation holds it (`queryParams`, `pathParams`, `headerParams`,
+   *   `cookieParams`).
+   * - `'body'`: a group of `x-mutually-exclusive-body-groups`. Each member
+   *   names a field of the request body, and no parameter array holds it
+   *   (see `ParameterGroupVariant.parameters`).
+   *
+   * Example: `GET /pets` declares the query parameters `id` and `slug`, and
+   * the group `lookup: { by_id: [id], by_slug: [slug] }` in
+   * `x-mutually-exclusive-parameter-groups`. The group has `kind:
+   * 'parameter'`.
+   *
+   * The parser writes the key in each group. Read it to tell the two kinds
+   * apart: a parameter and a field of the body can have one name, and an IR
+   * that was written to JSON and read again does not share its objects.
+   *
+   * An IR that an older version of the parser wrote has no key. For such a
+   * group, a member that is the same object as a parameter of the operation
+   * is a parameter, and each other member is a field of the body
+   * (`isBodyGroupMember` in `ir/parameter-group-kind.ts`).
+   */
+  kind?: 'parameter' | 'body';
   /** True when the whole group may be omitted. */
   optional: boolean;
   /** Ordered variants (insertion order matches the spec). */
@@ -773,6 +836,36 @@ export interface ParameterGroupVariant {
    * References to the actual parameter IR nodes. These are the same
    * objects that live in operation.queryParams / .pathParams / .headerParams --
    * shared by identity, not duplicated.
+   *
+   * A group of `x-mutually-exclusive-body-groups` is different
+   * (`ParameterGroup.kind` is `'body'`): each member
+   * names a field of the request body, and is an object of its own. `name`
+   * is the name of the field, and `required` is `false`. `type` and
+   * `description` are those of the field of the model that declares it
+   * (`declaredBodyField` in `ir/body-field.ts`): the same `TypeRef`, so the
+   * same model name or enum name, and one that the spec holds. The body is
+   * the body that `requestBody` is read from.
+   *
+   * - A body that is a model gives the field of that model: one object, an
+   *   `allOf`, and a union component with inline variants, which has the
+   *   fields of its variants as its own.
+   * - A union body gives the field of the last variant that declares the
+   *   name: a `oneOf` or an `anyOf`, written inline or as a component of
+   *   `$ref`s. A field that a variant has through `allOf` is a field of that
+   *   variant.
+   * - A member that names no field of the body has the type `string`, and
+   *   the parser prints a warning.
+   *
+   * Example: the body is `oneOf` of two inline objects, and each declares
+   * `size` with an inline enum. The models are `CreatePetRequest` and
+   * `CreatePetRequestWithIndoor`. A member `size` has the type
+   * `CreatePetRequestWithIndoorSize`, the enum of the field of the last
+   * variant.
+   *
+   * One rule changes that type afterward. When two groups that share a
+   * `wrapperName` disagree on the nullability of a member, the member has
+   * the type of its field without the `nullable` wrapper in the two
+   * (`assignParameterGroupWrapperNames`).
    */
   parameters: Parameter[];
   /**
@@ -1321,9 +1414,13 @@ export interface UnionType {
    * with and without the keyword, as the same union with a `mapping:`
    * naming the pointer does (#682); a pointer that settles to no model
    * leaves its variant unnamed.
-   * A request body's union carries only the spec's own mapping; a body
+   * A request body union has the same discriminator. A derived mapping
+   * names an inline variant by the model of the body
+   * (`DogCreatePetRequest`). A body
    * that is a `oneOf` of inline objects under the keyword, each pinning the
    * property by the same reading, is folded into one object instead.
+   * A variant that carries `x-public-client: true` stops that fold: the
+   * body is then this union, and the model of the variant has the mark.
    */
   discriminator?: { property: string; mapping: Record<string, string> };
   /** Which OAS composition keyword produced this union. Emitters can use this to
@@ -1503,6 +1600,20 @@ export interface Model {
    * model and renames nothing (#441).
    */
   deprecated?: boolean;
+  /**
+   * The model's fields. A component's `additionalProperties` schema, when it
+   * declares values (an object with a keyword; not `true`, `{}` or `false`),
+   * is the last field, named `additionalProperties` and typed `map`: a
+   * catch-all beside the named properties, or the whole model of a component
+   * that declares no `properties` (`Keys: { type: object,
+   * additionalProperties: { $ref: Key } }` is `Keys { additionalProperties:
+   * map<Key> }`; a `$ref` to such a component stays a reference to the
+   * model). An emitter reads that field as the keys no named field claims,
+   * never as a property named `additionalProperties` on the wire. The field
+   * has a doc text of its own, which tells it from a property that the
+   * document names `additionalProperties` (`isCatchAllField` in
+   * `ir/body-field.ts`).
+   */
   fields: Field[];
   /**
    * The components the `allOf` a model is built from names, one `{ kind:
@@ -2524,6 +2635,9 @@ export function assignModelsToServices(
  * generation — where the complete model/service universe is known — so typos in
  * `modelHints` fail loud even though {@link assignModelsToServices} is
  * intentionally lenient about the partial slices it may be handed.
+ *
+ * A public-client run gives the models of the full spec and the copies that
+ * its surface adds (`<Name>PublicClient`). Thus a hint can place a copy.
  */
 export function validateModelHints(models: Model[], services: Service[], hints: Record<string, string>): void {
   const modelNames = new Set(models.map((m) => m.name));
@@ -2538,7 +2652,7 @@ export function validateModelHints(models: Model[], services: Service[], hints: 
     }
     if (!serviceNames.has(serviceName)) {
       const err = new Error(
-        `modelHints: unknown service "${serviceName}" for model "${modelName}". Hint values must match an IR service name (PascalCase, derived from the operation's first tag).`,
+        `modelHints: unknown service "${serviceName}" for model "${modelName}". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. \`oagen resolve\` prints the service of each operation.`,
       );
       err.name = 'ConfigError';
       throw err;
@@ -2807,6 +2921,30 @@ export interface ResponseContent {
 export interface RequestBodyContent {
   contentType: string;
   type: TypeRef;
+  /**
+   * Doc text for the body in this media type. It is the value that
+   * `requestBodyDescription` has for a document that declares this media
+   * type alone: the `description` of the Request Body Object, else the
+   * `description` on the schema of this entry, read by the same rule. The
+   * parser reads the text of a schema only where it reads the media type as
+   * `requestBody`. So an entry that it does not read (`application/xml`, a
+   * JSON entry without a schema) has the text of the Request Body Object
+   * only. The entry that `requestBody` is read from has the text of
+   * `requestBodyDescription`. Present only when the text has non-whitespace
+   * content, kept verbatim.
+   */
+  description?: string;
+  /**
+   * Present, and `true`, when the entry declares a schema and the parser
+   * reads no type from that schema (`{}`): `type` is `unknown`. An entry
+   * without a schema is `unknown` too, under each media type other than
+   * `application/octet-stream` and `text/plain`. The parser reads a JSON
+   * entry or a form entry as `requestBody` only when it declares a schema,
+   * so this flag tells the two apart (`pickRequestBodyContent`). Absent in
+   * each other case: a type other than `unknown` already says that a JSON
+   * entry or a form entry declares a schema.
+   */
+  untypedSchema?: true;
 }
 
 /**

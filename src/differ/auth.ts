@@ -2,7 +2,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { foldHttpAuthScheme } from '../ir/http-auth-scheme.js';
 import { foldParameterName } from '../ir/parameter-key.js';
 import type { ApiSpec, AuthScheme, Callback, SecurityRequirementSet } from '../ir/types.js';
-import type { SecuritySchemeChange } from './types.js';
+import type {
+  SecuritySchemeAdded,
+  SecuritySchemeChange,
+  SecuritySchemeModified,
+  SecuritySchemeRemoved,
+} from './types.js';
+import { classified, wholeIf } from './breaking-parts.js';
 
 /**
  * Compare the two documents' security scheme definitions — `ApiSpec.auth`,
@@ -96,12 +102,12 @@ export function diffAuthSchemes(oldSpec: ApiSpec, newSpec: ApiSpec): SecuritySch
     // In use in the old document under no definition its `auth` carried —
     // one the parser could not read, or none — so nothing says the old
     // requests carried what the new definition reads.
-    changes.push({
-      kind: 'security-scheme-added',
-      schemeName,
-      scheme,
-      classification: oldInUse.has(schemeName) ? 'breaking' : 'additive',
-    });
+    changes.push(
+      classified<SecuritySchemeAdded>(
+        { kind: 'security-scheme-added', schemeName, scheme },
+        wholeIf(oldInUse.has(schemeName)),
+      ),
+    );
   }
 
   for (const [schemeName, scheme] of oldByName) {
@@ -109,12 +115,9 @@ export function diffAuthSchemes(oldSpec: ApiSpec, newSpec: ApiSpec): SecuritySch
     // Read by some request on either side: the old document's carried it,
     // or the new document's still names what it no longer defines.
     const read = oldInUse.has(schemeName) || newInUse.has(schemeName);
-    changes.push({
-      kind: 'security-scheme-removed',
-      schemeName,
-      scheme,
-      classification: read ? 'breaking' : 'additive',
-    });
+    changes.push(
+      classified<SecuritySchemeRemoved>({ kind: 'security-scheme-removed', schemeName, scheme }, wholeIf(read)),
+    );
   }
 
   for (const [schemeName, newScheme] of newByName) {
@@ -122,16 +125,14 @@ export function diffAuthSchemes(oldSpec: ApiSpec, newSpec: ApiSpec): SecuritySch
     if (!oldScheme) continue;
     const shift = definitionShift(oldScheme, newScheme, newInUse.get(schemeName) ?? new Set());
     if (!shift) continue;
-    changes.push({
-      kind: 'security-scheme-modified',
-      schemeName,
-      oldScheme,
-      newScheme,
-      details: shift.details,
-      // Only a request the new document sends under the old form breaks;
-      // a scheme nothing there uses puts nothing different on the wire.
-      classification: shift.breaks && newInUse.has(schemeName) ? 'breaking' : 'additive',
-    });
+    changes.push(
+      classified<SecuritySchemeModified>(
+        { kind: 'security-scheme-modified', schemeName, oldScheme, newScheme, details: shift.details },
+        // Only a request the new document sends under the old form breaks;
+        // a scheme nothing there uses puts nothing different on the wire.
+        wholeIf(shift.breaks && newInUse.has(schemeName)),
+      ),
+    );
   }
 
   return changes;

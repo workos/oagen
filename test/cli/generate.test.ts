@@ -107,6 +107,37 @@ describe('generateCommand', () => {
     );
   });
 
+  it('passes --public-client and the omitted fields through to generation', async () => {
+    const { generate } = await import('../../src/engine/orchestrator.js');
+
+    await generateCommand({
+      spec: MINIMAL_SPEC,
+      lang: 'test-lang',
+      output: tmpDir,
+      dryRun: true,
+      publicClient: true,
+      publicClientOmitFields: ['client_secret'],
+    });
+
+    expect(generate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ publicClient: true, publicClientOmitFields: ['client_secret'] }),
+    );
+  });
+
+  it('defaults to a full run when --public-client is absent', async () => {
+    const { generate } = await import('../../src/engine/orchestrator.js');
+
+    await generateCommand({ spec: MINIMAL_SPEC, lang: 'test-lang', output: tmpDir, dryRun: true });
+
+    expect(generate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ publicClient: false }),
+    );
+  });
+
   it('loads API surface and builds overlay when --api-surface is provided', async () => {
     const surfacePath = resolve(tmpDir, 'surface.json');
     writeFileSync(surfacePath, JSON.stringify(EMPTY_SURFACE));
