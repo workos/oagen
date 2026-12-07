@@ -2090,3 +2090,156 @@ describe('#785 review: in an OAS 3.1 document the keywords beside a `$ref` rejec
     `);
   });
 });
+
+describe('#785 review: the values an `allOf` pins hold no `null` where the `$ref` it is read as has a `type` beside it (Greptile)', () => {
+  /** A nullable enum of one value, and a component that is an `allOf` of a `$ref` to it with a `type` beside the `$ref`. */
+  const cats = (openapi: Version): Doc => ({
+    CatKind: nullableOf(openapi, { type: 'string', enum: ['cat', null] }),
+    WrappedCat: { allOf: [{ ...ref('CatKind'), type: 'string' }] },
+  });
+  const variant = (kind: unknown, extra: string) => ({
+    type: 'object',
+    required: ['kind'],
+    properties: { kind, [extra]: string },
+  });
+  /** `Pet.owner`: an own `kind` beside a union of two variants. The first variant declares `kind` as `declared`. */
+  const owners = (openapi: Version, own: unknown, declared: unknown) => ({
+    openapi,
+    info,
+    paths: { '/pets': { get: { operationId: 'listPets', responses: ok(ref('Pet')) } } },
+    components: {
+      schemas: {
+        ...cats(openapi),
+        Pet: {
+          type: 'object',
+          properties: {
+            owner: { properties: { kind: own }, oneOf: [variant(declared, 'meow'), variant({ const: 'dog' }, 'bark')] },
+          },
+        },
+      },
+    },
+  });
+  const ownerKind = async (document: unknown) => typeOf(fieldOf(await parse(document), 'PetOwner', 'kind')?.type);
+  /** The three spellings of one schema: the `type` beside the `allOf`, beside the `$ref`, and beside the `$ref` in an `allOf`. */
+  const composed = { type: 'string', allOf: [ref('CatKind')] };
+  const twin = { ...ref('CatKind'), type: 'string' };
+  const wrapped = { allOf: [twin] };
+
+  it('a variant that declares its property so narrows an own `{ type: string }`, as the two other spellings do', async () => {
+    // Greptile on 236f622c: the reader of the pinned values went from the member `{ $ref: CatKind, type: 'string' }`
+    // to `CatKind`, and kept the `null` of `CatKind`. With a `null` among its values the variant was no narrower
+    // than the own string, and the field was `string`. The type builder typed the same declaration `CatKind`.
+    const narrowed = (openapi: Version, declared: unknown) => ownerKind(owners(openapi, string, declared));
+    const lines: string[] = [];
+    for (const [label, declared] of [
+      ['the `type` beside the `allOf`', composed],
+      ['the `type` beside the `$ref`', twin],
+      ['that `$ref` as the one member of an `allOf`', wrapped],
+      ['that member before a `description` member', { allOf: [twin, { description: 'Text.' }] }],
+      ['that member after a `description` member', { allOf: [{ description: 'Text.' }, twin] }],
+      ['that member in a wrapper', { allOf: [wrapped] }],
+      [
+        'a member of an `allOf` beside the `$ref` of the member',
+        { allOf: [{ ...ref('CatKind'), allOf: [{ type: 'string' }] }] },
+      ],
+      ['a `$ref` to a component written as that `allOf`', ref('WrappedCat')],
+      ['an `allOf` of that `$ref`', { allOf: [ref('WrappedCat')] }],
+      // What stays as it was: the declaration admits `null`, so it is no narrower than the own string.
+      ['the plain `$ref`', ref('CatKind')],
+      ['an `allOf` of the plain `$ref`', { allOf: [ref('CatKind')] }],
+      ['a `description` beside the `$ref` of the member', { allOf: [{ ...ref('CatKind'), description: 'Text.' }] }],
+      ['a `not` beside the `$ref` of the member', { allOf: [{ ...ref('CatKind'), ...notNull }] }],
+      ['a nullable union of the `$ref` and its `type`', { oneOf: [twin, { type: 'null' }] }],
+    ] as const) {
+      lines.push(`${label}: ${await narrowed('3.1.0', declared)}; on 3.0.3 ${await narrowed('3.0.3', declared)}`);
+    }
+    expect(lines.join('\n')).toMatchInlineSnapshot(`
+      "the \`type\` beside the \`allOf\`: CatKind; on 3.0.3 CatKind
+      the \`type\` beside the \`$ref\`: CatKind; on 3.0.3 string
+      that \`$ref\` as the one member of an \`allOf\`: CatKind; on 3.0.3 string
+      that member before a \`description\` member: CatKind; on 3.0.3 string
+      that member after a \`description\` member: CatKind; on 3.0.3 string
+      that member in a wrapper: CatKind; on 3.0.3 string
+      a member of an \`allOf\` beside the \`$ref\` of the member: CatKind; on 3.0.3 string
+      a \`$ref\` to a component written as that \`allOf\`: CatKind; on 3.0.3 string
+      an \`allOf\` of that \`$ref\`: CatKind; on 3.0.3 string
+      the plain \`$ref\`: string; on 3.0.3 string
+      an \`allOf\` of the plain \`$ref\`: string; on 3.0.3 string
+      a \`description\` beside the \`$ref\` of the member: string; on 3.0.3 string
+      a \`not\` beside the \`$ref\` of the member: string; on 3.0.3 string
+      a nullable union of the \`$ref\` and its \`type\`: string; on 3.0.3 string"
+    `);
+    // A type list beside the `$ref` of the member, an OAS 3.1 spelling: only a list that names no `null` rejects it.
+    expect(await narrowed('3.1.0', { allOf: [{ ...ref('CatKind'), type: ['string', 'integer'] }] })).toBe('CatKind');
+    expect(await narrowed('3.1.0', { allOf: [{ ...ref('CatKind'), type: ['string', 'null'] }] })).toBe('string');
+    // The three spellings are one document to `oagen diff`.
+    await expectNoDiff(owners('3.1.0', string, twin), owners('3.1.0', string, wrapped));
+    await expectNoDiff(owners('3.1.0', string, composed), owners('3.1.0', string, wrapped));
+    // On 3.0.3 the `type` beside the `$ref` is not read: the member is the plain `$ref`.
+    await expectNoDiff(owners('3.0.3', string, wrapped), owners('3.0.3', string, { allOf: [ref('CatKind')] }));
+  });
+
+  it('an own declaration written so pins no `null` either, and stays over a variant that repeats its value', async () => {
+    // The own `kind` pins `cat` alone, the value that the `const` of the variant pins. So the variant is no
+    // narrower, and the field stays `CatKind`. With the `null` of `CatKind` among its values, the own declaration
+    // gave way to the `const`, and the field was the literal.
+    const kept = (openapi: Version, own: unknown) => ownerKind(owners(openapi, own, { const: 'cat' }));
+    expect(await kept('3.1.0', composed)).toBe('CatKind');
+    expect(await kept('3.1.0', twin)).toBe('CatKind');
+    expect(await kept('3.1.0', wrapped)).toBe('CatKind');
+    expect(await kept('3.1.0', ref('WrappedCat'))).toBe('CatKind');
+    await expectNoDiff(owners('3.1.0', twin, { const: 'cat' }), owners('3.1.0', wrapped, { const: 'cat' }));
+    // What stays as it was: an own declaration that admits `null` pins it too, and the `const` is the narrower.
+    expect(await kept('3.1.0', ref('CatKind'))).toBe('"cat"');
+    expect(await kept('3.1.0', { allOf: [ref('CatKind')] })).toBe('"cat"');
+    expect(await kept('3.1.0', { allOf: [{ ...ref('CatKind'), type: ['string', 'null'] }] })).toBe('"cat"');
+    expect(await kept('3.0.3', twin)).toBe('"cat"');
+    expect(await kept('3.0.3', wrapped)).toBe('"cat"');
+  });
+
+  it('the other readers of that `allOf` gave this answer before, and give it still', async () => {
+    // The type builder, the walk to the one value a declaration pins, and the fold of a request body.
+    const field = async (openapi: Version, kind: unknown) => {
+      const spec = await parse({
+        openapi,
+        info,
+        paths: { '/pets': { get: { operationId: 'listPets', responses: ok(ref('Pet')) } } },
+        components: { schemas: { ...cats(openapi), Pet: { type: 'object', properties: { kind } } } },
+      });
+      return typeOf(fieldOf(spec, 'Pet', 'kind')?.type);
+    };
+    expect(await field('3.1.0', wrapped)).toBe('CatKind');
+    expect(await field('3.1.0', twin)).toBe('CatKind');
+    expect(await field('3.1.0', { allOf: [ref('CatKind')] })).toBe('CatKind | null');
+    expect(await field('3.0.3', wrapped)).toBe('CatKind | null');
+
+    const schemas = cats('3.1.0');
+    within(schemas, () => {
+      const admits = (declaration: Doc) =>
+        pinnedDeclarationAdmitsNull(declaration as SchemaObject, schemas as Record<string, SchemaObject>);
+      expect(admits(wrapped)).toBe(false);
+      expect(admits(twin)).toBe(false);
+      expect(admits(ref('WrappedCat'))).toBe(false);
+      expect(admits({ allOf: [ref('CatKind')] })).toBe(true);
+    });
+
+    const folded = async (kind: unknown): Promise<string> => {
+      const body = { oneOf: [variant(kind, 'meow'), variant({ const: 'dog' }, 'bark')] };
+      const post = {
+        operationId: 'createPet',
+        requestBody: json({ ...body, discriminator: { propertyName: 'kind' } }),
+        responses: { '204': { description: 'OK' } },
+      };
+      const spec = await parse({
+        openapi: '3.1.0',
+        info,
+        paths: { '/pets': { post } },
+        components: { schemas: cats('3.1.0') },
+      });
+      return typeOf(fieldOf(spec, 'CreatePetRequest', 'kind')?.type);
+    };
+    expect(await folded(wrapped)).toBe('CreatePetRequestKind');
+    expect(await folded(twin)).toBe('CreatePetRequestKind');
+    expect(await folded({ allOf: [ref('CatKind')] })).toBe('CreatePetRequestKind | null');
+  });
+});
