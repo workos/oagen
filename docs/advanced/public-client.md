@@ -373,7 +373,7 @@ The parser reads two properties of an operation from the body that `requestBody`
 
 `POST /pets` is kept with the body `Dog`. Its group `pet` keeps the variant `dog: [breed]` only, because the narrowed body has no field `indoor`. The rules:
 
-- A member stays only when the body that `requestBody` is read from has a field of its name. For a `oneOf` body, that is a field of a variant that stays. For a body that is not a union, that is a field of its model.
+- A member stays only when the body that `requestBody` is read from has a field of its name. For a `oneOf` body, that is a field of a variant that stays. For a component that composes a union, that is a field of a variant that stays or a field of the component itself. For a body that is not a union, that is a field of its model.
 - Each other member leaves: a field of a variant that left, and a member that no variant declares. The parser gives the second one the type `string`, with a warning.
 - The variant of the group leaves with a member that leaves, because the members of one variant go together. When `optionalFields` names the member, only the member leaves.
 - A variant of the group without a member leaves. A group without a variant leaves.
