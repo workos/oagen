@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
 import { isPublicClient, toPublicClientSurface } from '../../src/ir/public-client.js';
 import type { PublicClientOptions, PublicClientSurface } from '../../src/ir/public-client.js';
+import { ownFieldsOf, unionBehind, unionComponentOf } from '../../src/ir/union-component.js';
 import { resolveCommand } from '../../src/cli/resolve.js';
 import { generate } from '../../src/engine/orchestrator.js';
 import type { Emitter } from '../../src/engine/types.js';
@@ -893,6 +894,25 @@ describe.each(VERSIONS)('#g33: a variant that extends its own union is one varia
       const input = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Big') }, schemas }));
       expect(narrow(input).spec.services).toEqual([]);
     });
+
+    it.each([
+      ['Pet', 'Hound'],
+      ['Hound', 'Pet'],
+    ])('a model with the bases %s and %s extends the variant Hound, in each order of its bases', async (...bases) => {
+      // The union is a base of `Both` too. The body sends a `Hound`, so the mark of `Tabby` does not keep
+      // the operation. Before, the walk kept the first path only: with `Pet` first, `Both` was the union.
+      const schemas = { ...family(PETS[pet], 'Tabby'), Both: { allOf: bases.map((name) => schemaRef(name)) } };
+      const alone = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Both') }, schemas }));
+      expect(find(alone, 'Both').bases).toEqual(bases.map((name) => ({ kind: 'model', name })));
+      expect(narrow(alone).spec.services).toEqual([]);
+      // Beside a body that keeps the operation, the body `Both` stays as written.
+      const input = await parse(
+        petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('Both'), [FORM_TYPE]: schemaRef('Other') }, schemas }),
+      );
+      const { spec } = narrow(input);
+      expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: Both; ${FORM_TYPE}: Other`]);
+      for (const name of ['Both', 'Hound', 'Pet']) expect(find(spec, name)).toEqual(find(input, name));
+    });
   });
 
   it('without a mapping, the IR does not tell such a variant from an alias: the body is read as the union (#837)', async () => {
@@ -1641,6 +1661,71 @@ describe('#g33: an IR built by hand', () => {
     expect(find(narrow(one).spec, 'U').variants).toEqual([ref('Dog')]);
     const two = specWith([dog, cat, u, v, model('W', { bases: [ref('U'), ref('V')] })], ref('W'));
     expect(narrow(two).spec.services).toEqual([]);
+  });
+
+  it('two bases that reach one union: the result holds the models of each path, in each order of the bases', () => {
+    // `Pet` names `Hound` and `Tabby`. `Hound` extends `Pet`, and `W` has the bases `Pet` and `Hound`.
+    const pet = model('Pet', {
+      variants: [ref('Hound'), ref('Tabby')],
+      compositionKind: 'oneOf',
+      ...mapping({ hound: 'Hound', tabby: 'Tabby' }),
+    });
+    const hound = model('Hound', { bases: [ref('Pet')], fields: [field('bark')] });
+    const tabby = model('Tabby', { extensions: MARK, bases: [ref('Pet')], fields: [field('purr')] });
+    for (const bases of [
+      [ref('Pet'), ref('Hound')],
+      [ref('Hound'), ref('Pet')],
+    ]) {
+      const w = model('W', { bases });
+      const models = new Map([pet, hound, tabby, w].map((m) => [m.name, m]));
+      expect(unionBehind('W', models)?.union).toBe(pet);
+      expect(unionBehind('W', models)?.aliases).toEqual([w, hound]);
+      // The mapping of `Pet` names `Hound`, so the body `W` is one variant, and the mark of `Tabby` keeps nothing.
+      expect(unionComponentOf('W', models)).toBeUndefined();
+      expect(narrow(specWith([pet, hound, tabby, w], ref('W'))).spec.services).toEqual([]);
+    }
+  });
+
+  it('a model that two paths share is read on each path', () => {
+    // `A` and `B` extend `C`, and `C` extends `U`. Each of them has a copy of the mapping of `U`.
+    const copy = mapping({ dog: 'Dog', cat: 'Cat' });
+    const u = model('U', { variants: [ref('Dog'), ref('Cat')], compositionKind: 'oneOf', ...copy });
+    const c = model('C', { bases: [ref('U')], ...copy });
+    const a = model('A', { bases: [ref('C')], ...copy });
+    const b = model('B', { bases: [ref('C')], fields: [field('extra')], ...copy });
+    for (const bases of [
+      [ref('A'), ref('B')],
+      [ref('B'), ref('A')],
+    ]) {
+      const w = model('W', { bases, ...copy });
+      const models = new Map([dog, cat, u, c, a, b, w].map((m) => [m.name, m]));
+      const component = unionComponentOf('W', models);
+      expect(component?.union).toBe(u);
+      expect(new Set(component?.aliases)).toEqual(new Set([w, a, b, c]));
+      // `B` adds `extra`. It is a field of the body, also when `B` is the second base.
+      expect(component && ownFieldsOf(component, models).map((f) => f.name)).toEqual(['extra']);
+      const surface = narrow(specWith([dog, cat, u, c, a, b, w], ref('W')));
+      expect(modelLine(find(surface.spec, 'U'))).toBe('U {} variants (Dog) mapping {dog: Dog}');
+      for (const name of ['W', 'A', 'B', 'C']) {
+        expect(find(surface.spec, name).discriminator?.mapping).toEqual({ dog: 'Dog' });
+      }
+    }
+  });
+
+  it('a base that composes two unions gives no union to the model above it, in each order of the bases', () => {
+    const u = model('U', { variants: [ref('Dog'), ref('Cat')], compositionKind: 'oneOf' });
+    const v = model('V', { variants: [ref('Dog'), ref('Cat')], compositionKind: 'oneOf' });
+    const x = model('X', { bases: [ref('U'), ref('V')] });
+    for (const bases of [
+      [ref('X'), ref('U')],
+      [ref('U'), ref('X')],
+    ]) {
+      const w = model('W', { bases });
+      const models = new Map([dog, cat, u, v, x, w].map((m) => [m.name, m]));
+      expect(unionBehind('X', models)).toBeUndefined();
+      expect(unionBehind('W', models)).toBeUndefined();
+      expect(narrow(specWith([dog, cat, u, v, x, w], ref('W'))).spec.services).toEqual([]);
+    }
   });
 
   it('a base that leads to a union comes before the mapping of the model itself', () => {
