@@ -685,6 +685,83 @@ describe.each(VERSIONS)('#g03: the own fields of a narrowed union component, Ope
   });
 });
 
+describe.each(VERSIONS)('#g03: a body group of a narrowed union component, OpenAPI %s', (openapi) => {
+  // A member of a body group has the type of the field that it names (#827). For a union component
+  // with inline variants, that is the field of the component itself. So a member must have the type
+  // of the field of the narrowed component, and a member of a field that left must leave.
+  const schemas: Schemas = {
+    NewPet: oneOf(object({ breed: STR, owner: object({ name: STR }) }, MARK), object({ indoor: BOOL })),
+  };
+  const groups = {
+    'x-mutually-exclusive-body-groups': {
+      pet: { optional: false, variants: { dog: ['breed', 'owner'], cat: ['indoor'] } },
+    },
+  };
+  const members = (o: Operation): string[] =>
+    (o.parameterGroups ?? []).flatMap((group) =>
+      group.variants.map(
+        (v) => `${group.name}.${v.name}(${v.parameters.map((p) => `${p.name}: ${show(p.type)}`).join(', ')})`,
+      ),
+    );
+
+  it('gives a member the type of the field of the narrowed component, and removes a member of a field that left', async () => {
+    const content = { [JSON_TYPE]: schemaRef('NewPet') };
+    const input = await parse(petsDoc({ openapi, schemas, content, operation: groups }));
+    expect(members(opAt(input))).toEqual(['pet.dog(breed: string, owner: NewPetOwner)', 'pet.cat(indoor: boolean)']);
+    const { spec } = narrow(input);
+    expect(lines(spec, 'NewPet')).toEqual(['NewPet { breed, owner: NewPetOwner } = NewPetWithBreed']);
+    expect(members(opAt(spec))).toEqual(['pet.dog(breed: string, owner: NewPetOwner)']);
+    // Each member has the type of the field of the component that the body sends.
+    const sent = find(spec, 'NewPet');
+    for (const member of opAt(spec).parameterGroups![0].variants[0].parameters) {
+      expect(member.type).toEqual(sent.fields.find((f) => f.name === member.name)?.type);
+    }
+  });
+
+  it('gives a member the type of the field of the copy, when a response reads the component', async () => {
+    const content = { [JSON_TYPE]: schemaRef('NewPet') };
+    const input = await parse(petsDoc({ openapi, schemas, content, operation: { ...groups, ...returns('NewPet') } }));
+    const { spec } = narrow(input);
+    expect(bodies(spec)).toEqual([`POST /pets: ${JSON_TYPE}: NewPetPublicClient`]);
+    const sent = find(spec, 'NewPetPublicClient');
+    expect(fieldNames(sent)).toEqual(['breed', 'owner']);
+    expect(members(opAt(spec))).toHaveLength(1);
+    for (const member of opAt(spec).parameterGroups![0].variants[0].parameters) {
+      expect(member.type).toEqual(sent.fields.find((f) => f.name === member.name)?.type);
+    }
+  });
+});
+
+describe.each(VERSIONS)('#g03: an alias of a narrowed union component, OpenAPI %s', (openapi) => {
+  // A component that is only a `$ref` to a union component is an alias of it (#837). The parser gives
+  // the alias the properties of the variants too. The alias and the component lose the same fields,
+  // and the fields that stay have the same order: the order of the variants that stay.
+  it.each([
+    ['two inline variants', [object({ breed: STR }, MARK), object({ indoor: BOOL })], ['breed']],
+    [
+      'the unmarked variant declares a shared property first',
+      [object({ name: STR, indoor: BOOL }), object({ breed: STR, name: STR }, MARK)],
+      ['breed', 'name'],
+    ],
+    [
+      'two of three variants carry the mark',
+      [object({ name: STR, indoor: BOOL }), object({ breed: STR, name: STR }, MARK), object({ wings: STR }, MARK)],
+      ['breed', 'name', 'wings'],
+    ],
+  ] as const)('gives the alias the fields of the component: %s', async (_name, variants, fields) => {
+    const schemas: Schemas = { NewPet: oneOf(...variants), Alias: schemaRef('NewPet') };
+    const content = { [JSON_TYPE]: schemaRef('Alias') };
+    const input = await parse(petsDoc({ openapi, schemas, content }));
+    const { spec } = narrow(input);
+    expect(fieldNames(find(spec, 'NewPet'))).toEqual(fields);
+    expect(fieldNames(find(spec, 'Alias'))).toEqual(fields);
+    // The oracle: the document by hand.
+    const hand = await parse(petsDoc({ openapi, schemas: byHand(schemas, 'NewPet'), content }));
+    expect(find(spec, 'NewPet').fields).toEqual(find(hand, 'NewPet').fields);
+    expect(find(spec, 'Alias').fields).toEqual(find(hand, 'Alias').fields);
+  });
+});
+
 describe('#g03: the own fields of a narrowed union component, in an IR', () => {
   const dog = (): Model => model('Dog', ['breed'], PUBLIC);
   const cat = (): Model => model('Cat', ['indoor']);

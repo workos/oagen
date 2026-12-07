@@ -148,6 +148,18 @@ Approvals must be narrow:
 - Empty reason
 - Missing symbol or category
 
+`oagen verify` validates each approval before its first compat check. An approval of the second list stops the run with exit code 1, and the error names the entry: `ConfigError: compat.allow[0]: Approval must include a reason`.
+
+An approval that the matcher cannot read as it is written stops the run too. The matcher reads a key only with its name and its type, so each of these approvals matches more changes than the config says:
+
+- a key with a wrong type: `approved: 'false'`, `appliesTo: 'node'`;
+- a key that the schema does not have: `appliesto: ['php']`, `match: { paramter: 'id' }`;
+- a `match` value that is not a string with text: `match: { parameter: false }`, `match: { oldName: '' }`.
+
+`verify` does not read `allowedReleaseLevel` and `expiresAfterVersion`. An approval applies until the config removes it or sets `approved: false`.
+
+One approval covers one change. The removal of a type gives one `symbol_removed` change for the type and one for each of its members (`Pet`, `Pet.id`), and each of them needs an approval.
+
 ### Anti-patterns
 
 | Pattern                            | Problem                            |
@@ -174,6 +186,8 @@ The `failOn` level determines which unapproved changes cause `oagen verify` to f
 | `none`      | Never fails for compat                   |
 | `breaking`  | Unapproved breaking changes              |
 | `soft-risk` | Unapproved breaking OR soft-risk changes |
+
+`--compat-fail-on` comes before `failOn`, and `breaking` is the level without the two. When a change fails the run, the compat step of `oagen verify` exits with code 1. The retry of `verify` starts only then. See [Failure Thresholds](verify-compat.md#failure-thresholds) for the rule, the output and the retry.
 
 ## Remediation Hints
 
