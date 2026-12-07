@@ -123,9 +123,20 @@ export interface CompatConfig {
   reportPath?: string;
   /** Include provenance explanations in reports. */
   explain?: boolean;
-  /** Path to the baseline compatibility snapshot. */
+  /**
+   * Path to the baseline of the compat step of `oagen verify`: the API
+   * surface that `oagen extract` writes. With this key, `verify` makes the
+   * compat step without a flag. `--compat-baseline` and `--api-surface` come
+   * before this key. A relative path is relative to the directory of the
+   * config file (`resolveCompatBaseline`).
+   */
   baselinePath?: string;
-  /** Per-language policy overrides. Sparse — only override what diverges. */
+  /**
+   * Per-language policy overrides. Sparse — only override what diverges.
+   * `oagen verify` merges the entry of the language of the run over the
+   * built-in default of that language, and classifies each change with the
+   * result. An entry that is not valid stops `verify` (`languagePolicyOf`).
+   */
   languagePolicy?: Partial<Record<LanguageId, Partial<CompatPolicyHints>>>;
   /**
    * Intentional break approvals. A change that an approval matches does not

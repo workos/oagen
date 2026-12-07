@@ -79,9 +79,11 @@ model. An SDK that lost the type is a violation, and the loop writes the type ag
   patch to an approved change. See
   [Failure Thresholds](../core/verify-compat.md#failure-thresholds)
 
-**Guard rails:** The retry loop only activates when BOTH `--api-surface` AND
+**Guard rails:** The retry loop only activates when BOTH a baseline AND
 `--spec` are provided (the spec is needed to regenerate). Without both,
-verify runs a single pass.
+verify runs a single pass. The baseline comes from `--compat-baseline`, then
+from `--api-surface`, then from `compat.baselinePath`. See
+[The Baseline](../core/verify-compat.md#the-baseline).
 
 **A retry that stops:** Step 4 deletes the generated files before it writes
 them again, so that the writer does not merge old names into the new files.

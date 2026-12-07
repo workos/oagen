@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { patchOverlay, isPatchableChange } from '../compat/overlay.js';
 import { getExtractor } from '../compat/extractor-registry.js';
 import { resolveCompatFailPolicy } from '../compat/policy.js';
-import type { CompatFailPolicy } from '../compat/policy.js';
+import type { CompatFailPolicy, CompatPolicyHints } from '../compat/policy.js';
 import type { ApiSurface } from '../compat/types.js';
 import type { ApiSpec } from '../ir/types.js';
 import type { OperationHint, OperationNaming, OperationResolution } from '../ir/operation-hints.js';
@@ -192,6 +192,13 @@ export async function runOverlayRetryLoop(opts: {
    * each breaking change fails a check, as before.
    */
   failPolicy?: CompatFailPolicy;
+  /**
+   * The hints of the language policy that the run sets
+   * (`compat.languagePolicy`, see `languagePolicyOf`). Each check of the loop
+   * gets them, so the loop and the caller classify a change in one way.
+   * Without them, each check has the built-in default of `lang`, as before.
+   */
+  policyOverrides?: Partial<CompatPolicyHints>;
   onRetry?: (attemptNumber: number, maxRetries: number, patchableCount: number) => void;
 }): Promise<OverlayRetryResult> {
   const { baseline, parsedSpec, outputDir, lang, maxRetries, namespace, onRetry } = opts;
@@ -237,9 +244,10 @@ export async function runOverlayRetryLoop(opts: {
   });
   let prevFailing = -1;
   const patchedPerIteration: number[] = [];
-  // Each check reads the overlay of its attempt and the fail policy of the run.
+  // Each check reads the overlay of its attempt, and the fail policy and the
+  // language policy of the run.
   const check = (current: typeof overlay) =>
-    runCompatCheck(baseline, outputDir, lang, scopeSpec, undefined, resolution, current, failPolicy);
+    runCompatCheck(baseline, outputDir, lang, scopeSpec, opts.policyOverrides, resolution, current, failPolicy);
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const compatResult = await check(overlay);

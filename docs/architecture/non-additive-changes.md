@@ -8,7 +8,7 @@ The scope reads the spec as `generate` writes it. A service class is named by th
 
 ## Solution
 
-Staleness detection runs as an optional step in `oagen verify` when `--old-spec`, `--spec`, and `--api-surface` are all provided. It warns about symbols the spec no longer defines but that still exist in the live SDK.
+Staleness detection runs as an optional step in `oagen verify` when `--old-spec`, `--spec`, and a baseline are all provided. The baseline comes from `--api-surface`, from `--compat-baseline` or from `compat.baselinePath` (see [The Baseline](../core/verify-compat.md#the-baseline)). It warns about symbols the spec no longer defines but that still exist in the live SDK.
 
 All findings route through the existing compat `Violation` system with category `'staleness'` and severity `'warning'`. Stale symbols compile and run — they are dead code, not breakage.
 

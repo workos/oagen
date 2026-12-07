@@ -42,11 +42,15 @@ export { COMPAT_SCHEMA_VERSION, isCompatibleSchemaVersion, validateSnapshot } fr
 
 // Language policy
 export type { CompatPolicyHints } from './policy.js';
-export { getDefaultPolicy, mergePolicy, ALL_LANGUAGE_IDS } from './policy.js';
+export { getDefaultPolicy, mergePolicy, ALL_LANGUAGE_IDS, languagePolicyOf, withCompatPolicy } from './policy.js';
 
 // Fail policy
 export type { CompatFailPolicy, CompatVerdict } from './policy.js';
 export { COMPAT_FAIL_LEVELS, resolveCompatFailPolicy, applyCompatFailPolicy } from './policy.js';
+
+// The baseline of the compat step
+export type { CompatBaselineSource } from './policy.js';
+export { resolveCompatBaseline } from './policy.js';
 
 // Compat config types
 export type {

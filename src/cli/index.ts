@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import * as path from 'node:path';
 import { Command } from 'commander';
 import { parseCommand } from './parse.js';
 import { generateCommand } from './generate.js';
@@ -34,6 +35,10 @@ function handleError(err: unknown): never {
 // do a simple argv scan.
 const configArgIdx = process.argv.indexOf('--config');
 const explicitConfigPath = configArgIdx !== -1 ? process.argv[configArgIdx + 1] : undefined;
+// The directory of the config file that `loadConfig` reads: the directory of
+// `--config`, or the working directory, where it looks for a config without
+// the flag. A relative `compat.baselinePath` is relative to this directory.
+const configDir = explicitConfigPath ? path.dirname(path.resolve(explicitConfigPath)) : process.cwd();
 
 // Load config at startup so user-provided emitters/extractors are registered
 // before any command runs. loadConfig is async (dynamic import), so we use
@@ -243,7 +248,10 @@ program
   .option('--max-retries <n>', 'Max retry iterations for self-correcting overlay loop (default: 3)', '3')
   .option('--compat-report <path>', 'Write machine-readable compat report to this path')
   .option('--compat-fail-on <level>', 'Fail threshold: none, breaking, or soft-risk')
-  .option('--compat-baseline <path>', 'Path to baseline compatibility snapshot')
+  .option(
+    '--compat-baseline <path>',
+    'Baseline API surface JSON for compat verification; comes before --api-surface and compat.baselinePath',
+  )
   .option('--compat-explain', 'Include provenance explanations in compat output')
   .option(
     '--public-client',
@@ -261,6 +269,7 @@ program
       ...parseSettings,
       ...generationSettings(opts.lang),
       compatConfig: configCompat,
+      compatConfigDir: configDir,
       compatReport: opts.compatReport,
       compatFailOn: opts.compatFailOn,
       compatBaseline: opts.compatBaseline,
