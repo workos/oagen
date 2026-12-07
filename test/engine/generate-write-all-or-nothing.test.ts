@@ -412,6 +412,19 @@ const rows: Row[] = [
     stop: below('target'),
   },
   {
+    // Two paths of the output directory are one path of the target. The
+    // engine gives the target each of the three entries, in this order.
+    name: 'a target where three entries of two output paths give one path, over a file of the earlier run',
+    target: true,
+    first: [{ path: 'a.txt', content: 'the earlier run\n', overwriteExisting: true }],
+    second: [
+      { path: 'g11/a.txt', content: 'A\n', overwriteExisting: true },
+      { path: 'a.txt', content: 'B\n', overwriteExisting: true },
+      { path: 'g11/a.txt', content: 'A\n', overwriteExisting: true },
+    ],
+    stop: below('target'),
+  },
+  {
     name: 'a target whose manifest write stops after each file write of the two passes',
     target: true,
     first: [client(1), stale],
