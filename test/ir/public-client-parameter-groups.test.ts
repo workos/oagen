@@ -1023,6 +1023,7 @@ describe.each(VERSIONS)('#f11: a group of x-mutually-exclusive-parameter-groups,
     expect(queryLists(kept)).toEqual({ query: ['indoor', 'breed', 'limit'], bodyOwned: [] });
     const byHand = opNamed(await parse(petsDoc(doc(['Dog'], { pet: { variants: { dog: ['breed'] } } }))));
     expect(kept.parameterGroups).toEqual(byHand.parameterGroups);
+    expect(JSON.stringify(kept.parameterGroups)).toBe(JSON.stringify(byHand.parameterGroups));
     expect(queryLists(kept)).toEqual(queryLists(byHand));
   });
 
@@ -1099,6 +1100,7 @@ describe.each(VERSIONS)('#f11: the wrapper name of a group that the run changes,
     // The document by hand gives the group of `createPet` the same name.
     const byHand = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: oneOf('Dog') }, groups: BY_HAND, paths }));
     expect(opNamed(spec).parameterGroups).toEqual(opNamed(byHand).parameterGroups);
+    expect(JSON.stringify(opNamed(spec).parameterGroups)).toBe(JSON.stringify(opNamed(byHand).parameterGroups));
   });
 
   it('keeps one name for two operations kept through their variants that get the same changes', async () => {
@@ -1327,6 +1329,7 @@ describe.each(VERSIONS)('#f11: an omitted field in a body group, OpenAPI %s', (o
     // The oracle: the groups of the document without the name in the extension.
     const byHand = opNamed(await parse(petsDoc({ openapi, content, groups: WITHOUT_SECRET, operation: MARK })));
     expect(kept.parameterGroups).toEqual(byHand.parameterGroups);
+    expect(JSON.stringify(kept.parameterGroups)).toBe(JSON.stringify(byHand.parameterGroups));
   });
 
   it('leaves the groups of an operation kept through its variants too', async () => {
@@ -1346,6 +1349,7 @@ describe.each(VERSIONS)('#f11: an omitted field in a body group, OpenAPI %s', (o
       ),
     );
     expect(kept.parameterGroups).toEqual(byHand.parameterGroups);
+    expect(JSON.stringify(kept.parameterGroups)).toBe(JSON.stringify(byHand.parameterGroups));
   });
 
   it('leaves the groups also when a response reads the body model, and the run makes a copy', async () => {
@@ -1400,6 +1404,7 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
     expect(kept.queryParams[0]).toBe(opNamed(input).bodyOwnedQueryParams![0]);
     const byHand = opNamed(await parse(petsDoc(doc({ [FORM_TYPE]: oneOf('Dog') }, ['indoor']))));
     expect(kept.queryParams).toEqual(byHand.queryParams);
+    expect(JSON.stringify(kept.queryParams)).toBe(JSON.stringify(byHand.queryParams));
     expect(byHand.bodyOwnedQueryParams).toBeUndefined();
   });
 
@@ -1413,6 +1418,7 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
     const byHand = opNamed(await parse(petsDoc(doc({ [FORM_TYPE]: oneOf('Dog') }, ['name', 'indoor', 'q']))));
     expect(sorted(kept)).toEqual(sorted(byHand));
     expect(kept.bodyOwnedQueryParams).toEqual(byHand.bodyOwnedQueryParams);
+    expect(JSON.stringify(kept.bodyOwnedQueryParams)).toBe(JSON.stringify(byHand.bodyOwnedQueryParams));
   });
 
   it.each([
@@ -1438,6 +1444,7 @@ describe.each(VERSIONS)('#f11: a query parameter that a dropped body owned, Open
     expect(kept.bodyOwnedQueryParams).toBeUndefined();
     const byHand = opNamed(await parse(petsDoc(doc({ [XML_TYPE]: oneOf('Dog') }, ['indoor', 'name']))));
     expect(kept.queryParams).toEqual(byHand.queryParams);
+    expect(JSON.stringify(kept.queryParams)).toBe(JSON.stringify(byHand.queryParams));
   });
 
   it('reads a body that is not a union, when the parser reads it after the drop', async () => {
