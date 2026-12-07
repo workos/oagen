@@ -19,6 +19,7 @@ import {
   walkTypeRef,
 } from './types.js';
 import { declaredBodyField, type DeclaredField } from './body-field.js';
+import { declaresField, unionComponentOf, type UnionComponent } from './union-component.js';
 import { pickRequestBodyContent } from './media-type.js';
 import type { OperationHint, SplitHint } from './operation-hints.js';
 import { matchSplitTarget } from './split-target.js';
@@ -122,7 +123,9 @@ export interface PublicClientSurface {
  * An operation is kept when it carries `x-public-client: true`, or when its
  * request body is a union (a `oneOf`, an `anyOf`, a `type` list) in at least one of its media types — written
  * inline, or as a `$ref` to a union component, under a `nullable` wrapper
- * or not — and at least one variant model carries it. An operation that
+ * or not — and at least one variant model carries it. A `$ref` to an alias
+ * of a union component is a `$ref` to that component (`unionComponentOf`):
+ * `Alias: { $ref: NewPet }`, for example. An operation that
  * carries the mark itself keeps its body as written, with every variant, in
  * every media type.
  *
@@ -453,7 +456,9 @@ function unwrapNullable(ref: TypeRef): TypeRef {
 
 /**
  * The union a request body is (a `oneOf`, an `anyOf`, a `type` list), through a `nullable` wrapper and a `$ref`
- * to a union component. A union with no variant is a union too: a
+ * to a union component. A `$ref` to an alias of a union component is a
+ * `$ref` to that component (`unionComponentOf`), and `named` is then the
+ * component. A union with no variant is a union too: a
  * component that is `oneOf: []`, for example. The result is `undefined` for
  * a body that is not a union: an object, an array, a primitive.
  */
@@ -462,10 +467,53 @@ function bodyUnionOf(ref: TypeRef | undefined, modelsByName: ReadonlyMap<string,
   const inner = unwrapNullable(ref);
   if (inner.kind === 'union') return { variants: inner.variants, inline: inner };
   if (inner.kind === 'model') {
-    const model = modelsByName.get(inner.name);
-    if (model?.variants) return { variants: model.variants, named: model };
+    const component = unionComponentOf(inner.name, modelsByName);
+    if (component) return { variants: component.variants, named: component.union };
   }
   return undefined;
+}
+
+/**
+ * Alias `alias` of the union component `union`, for a reader that reads
+ * the component as `narrowed`: with its marked variants only. The alias
+ * has what the parser copied from the union, so it loses what the union
+ * loses:
+ *
+ * - The discriminator mapping loses each entry that names a model that
+ *   `union` names and `narrowed` does not: a variant that left, or the
+ *   target of a mapping entry that left (`narrowNamedUnion`).
+ * - The fields keep those that a variant of `narrowed` declares
+ *   (`declares`). The parser gives the alias of a union without a
+ *   discriminator mapping the properties of each variant as optional fields. A
+ *   field of a variant that left is not a field that the body can send.
+ *   Each field that stays is still a field of a variant, so the result is
+ *   still an alias (`unionComponentOf`).
+ *
+ * An alias loses nothing when its union loses nothing. Thus a second run,
+ * which finds no variant to remove, changes no alias. `nameOf` gives the
+ * name by which two references are compared. The result is `alias` itself
+ * when nothing leaves.
+ */
+function narrowAlias(
+  alias: Model,
+  union: Model,
+  narrowed: Model,
+  declares: (field: string) => boolean,
+  nameOf: (name: string) => string = (name) => name,
+): Model {
+  const namesIn = (model: Model): string[] =>
+    [...modelNamesOf(model.variants ?? []), ...Object.values(model.discriminator?.mapping ?? {})].map(nameOf);
+  const stays = new Set(namesIn(narrowed));
+  const left = new Set(namesIn(union).filter((name) => !stays.has(name)));
+  const fields = alias.fields.filter((f) => declares(f.name));
+  const entries = Object.entries(alias.discriminator?.mapping ?? {});
+  const mapping = entries.filter(([, target]) => !left.has(nameOf(target)));
+  if (fields.length === alias.fields.length && mapping.length === entries.length) return alias;
+  return {
+    ...alias,
+    fields,
+    ...(alias.discriminator ? { discriminator: { ...alias.discriminator, mapping: Object.fromEntries(mapping) } } : {}),
+  };
 }
 
 function variantModelName(ref: TypeRef): string | undefined {
@@ -754,15 +802,18 @@ class CopyNames {
  *
  * In a view, each component of `narrowed` has its marked variants only, at
  * each reference to it: in the body, in a field of a variant, in a base, in
- * a discriminator mapping. Each other model is as written. `narrowed` holds
+ * a discriminator mapping. An alias of such a component loses what the
+ * component loses (`BodyViews.modelIn`). Each other model is as written. `narrowed` holds
  * the components of `sent`. Those are the models that the operation reads
  * when it is the only kept operation of the document: the run then narrows
  * each component of `sent` in place. `narrowed` holds more components only
  * for the limit of `BodyViews`.
  */
 interface BodyView {
-  /** The union components that a body entry of the view refers to. */
+  /** The union components that a body entry of the view refers to: by name, or through an alias (`unionComponentOf`). */
   readonly sent: ReadonlySet<string>;
+  /** The components of `sent` that a body entry of the view names. A component that each entry reaches through an alias is not here. */
+  readonly named: Set<string>;
   /** The union components that the view reads with their marked variants only: `sent`, or more (the limit of `BodyViews`). */
   narrowed: ReadonlySet<string>;
   /** The models that the body entries of the view name, after `narrowBodies`. */
@@ -772,9 +823,10 @@ interface BodyView {
   /**
    * The models that have a narrowed form in the view, each with the key of
    * that form: the components of `narrowed` that lose a variant and that
-   * the model reaches in the view. Such a component reaches itself. Two
+   * the model reaches in the view, with the aliases that change with them
+   * (`BodyViews.changesIn`). Such a component reaches itself. Two
    * views read one form of a model when the two keys are equal. A component
-   * of `sent` that loses no variant, and that reaches no component that
+   * of `named` that loses no variant, and that reaches no component that
    * does, has the key `LOSES_NO_VARIANT`.
    */
   forms: Map<string, string>;
@@ -790,10 +842,12 @@ interface BodyView {
 }
 
 /**
- * The key of the form of a component that a body sends and that loses no
- * variant: each of its variants carries the mark. The form has the content
- * of the component, and it is a copy only for a reader of
- * `namesReadAsWritten`.
+ * The key of the form of a component that a body entry names and that
+ * loses no variant: each of its variants carries the mark. The form has
+ * the content of the component, and it is a copy only for a reader of
+ * `namesReadAsWritten`. An entry that names an alias of such a component
+ * gets no such form: the alias and the component stay as written
+ * (`BodyView.named`).
  */
 const LOSES_NO_VARIANT = 'loses no variant';
 
@@ -857,6 +911,8 @@ const NO_RENAMES: ReadonlyMap<string, string> = new Map();
 class BodyViews {
   private readonly views = new Map<string, BodyView>();
   private readonly narrowedForms = new Map<string, Model>();
+  /** The aliases of which `modelIn` builds the form at this time. */
+  private readonly aliasesInWork = new Set<string>();
 
   constructor(
     private readonly byName: ReadonlyMap<string, Model>,
@@ -878,21 +934,28 @@ class BodyViews {
   /**
    * The view of operation `op`, whose body entries are those that
    * `narrowBodies` kept. An entry that refers to a union component sends
-   * that component with its marked variants only. The operations that send
-   * the same components share one view.
+   * that component with its marked variants only. An entry that refers to
+   * an alias of a union component sends that component too
+   * (`unionComponentOf`). The operations that send the same components
+   * share one view.
    */
   viewOf(op: Operation): BodyView {
     const entries = bodyTypeRefsOf(op);
     const sent = new Set<string>();
+    const named = new Set<string>();
     for (const entry of entries) {
       const inner = unwrapNullable(entry);
-      if (inner.kind === 'model' && (this.byName.get(inner.name)?.variants?.length ?? 0) > 0) sent.add(inner.name);
+      const component = inner.kind === 'model' ? unionComponentOf(inner.name, this.byName) : undefined;
+      if (!component || component.variants.length === 0) continue;
+      sent.add(component.union.name);
+      if (component.aliases.length === 0) named.add(component.union.name);
     }
     const id = JSON.stringify([...sent].sort());
     let view = this.views.get(id);
     if (!view) {
       view = {
         sent,
+        named: new Set(),
         narrowed: sent,
         roots: new Set(),
         reached: new Set(),
@@ -902,6 +965,7 @@ class BodyViews {
       };
       this.views.set(id, view);
     }
+    for (const name of named) view.named.add(name);
     for (const name of modelNamesIn(entries)) view.roots.add(name);
     return view;
   }
@@ -952,8 +1016,7 @@ class BodyViews {
       (name) => copyNames.narrowedCopyOf(name, isSent(name)),
       (model, renames) => {
         const view = formIn.get(model.name)!;
-        const form = view.narrowed.has(model.name) ? this.narrowedForm(model.name) : model;
-        return renameModelRefs(form, copiesIn(view, renames, true));
+        return renameModelRefs(this.modelIn(view, model.name) ?? model, copiesIn(view, renames, true));
       },
     );
     for (const view of views) {
@@ -982,13 +1045,54 @@ class BodyViews {
   }
 
   /**
+   * Model `name` as `view` reads it. A component of `narrowed` has its
+   * marked variants only. An alias of such a component loses what the
+   * component loses (`narrowAlias`): the alias is that component for each
+   * reader (`unionComponentOf`). Each other model is as written.
+   *
+   * The fields of an alias that stay are those that a variant that stays
+   * declares, and the view reads that variant too. An alias that the call
+   * reads again on that walk is read as written, so a union that names its
+   * own alias as a variant ends.
+   */
+  private modelIn(view: BodyView, name: string): Model | undefined {
+    if (view.narrowed.has(name)) return this.narrowedForm(name);
+    const model = this.byName.get(name);
+    if (!model || model.variants || this.aliasesInWork.has(name)) return model;
+    const component = unionComponentOf(name, this.byName);
+    if (!component || !view.narrowed.has(component.union.name)) return model;
+    const narrowed = this.narrowedForm(component.union.name);
+    this.aliasesInWork.add(name);
+    try {
+      return narrowAlias(model, component.union, narrowed, (field) =>
+        (narrowed.variants ?? []).some((variant) =>
+          declaresField(variant, field, (other) => this.modelIn(view, other), new Set()),
+        ),
+      );
+    } finally {
+      this.aliasesInWork.delete(name);
+    }
+  }
+
+  /**
+   * Whether `view` reads model `name` in another form than the document
+   * has, apart from the names of the copies: a component of `narrowed` that
+   * loses a variant, or an alias that loses a field or an entry of its
+   * mapping with that component.
+   */
+  private changesIn(view: BodyView, name: string): boolean {
+    if (view.narrowed.has(name)) return this.losesVariant(name);
+    return this.modelIn(view, name) !== this.byName.get(name);
+  }
+
+  /**
    * Fill `reached` and `forms` of a view. The walk reads each component of
    * `narrowed` with its marked variants only, so it does not reach a model
-   * that only a variant that left refers to.
+   * that only a variant that left refers to. It reads an alias of such a
+   * component in the same way (`modelIn`).
    */
   private read(view: BodyView): void {
-    const read = (name: string): Model | undefined =>
-      view.narrowed.has(name) ? this.narrowedForm(name) : this.byName.get(name);
+    const read = (name: string): Model | undefined => this.modelIn(view, name);
     const refs = new Map<string, string[]>();
     const refsOf = (name: string): string[] => {
       let names = refs.get(name);
@@ -1000,13 +1104,15 @@ class BodyViews {
       return names;
     };
     view.reached = reachableModelNames(view.roots, read);
-    const members = [...view.narrowed].filter((name) => this.losesVariant(name)).sort();
+    const members = [...new Set([...view.narrowed, ...view.reached])]
+      .filter((name) => this.changesIn(view, name))
+      .sort();
     const reaching = members.map((member) => dependents(view.reached, (name) => name === member, refsOf));
     view.forms = new Map();
     for (const name of view.reached) {
       const key = members.filter((_, index) => reaching[index].has(name));
       if (key.length > 0) view.forms.set(name, JSON.stringify(key));
-      else if (view.sent.has(name)) view.forms.set(name, LOSES_NO_VARIANT);
+      else if (view.named.has(name)) view.forms.set(name, LOSES_NO_VARIANT);
     }
   }
 
@@ -1297,12 +1403,39 @@ function bodyHasField(
   if (!ref) return false;
   const inner = unwrapNullable(ref);
   if (inner.kind === 'union') return inner.variants.some((v) => bodyHasField(v, name, models, path));
-  if (inner.kind !== 'model' || path.has(inner.name)) return false;
-  const model = models.get(inner.name);
-  if (!model) return false;
-  if (!model.variants) return model.fields.some((f) => f.name === name);
-  const next = new Set([...path, model.name]);
-  return model.variants.some((v) => bodyHasField(v, name, models, next));
+  if (inner.kind !== 'model') return false;
+  const read = bodyModelOf(inner.name, models, path);
+  if (!read) return false;
+  if (!read.variants) return read.model.fields.some((f) => f.name === name);
+  return read.variants.some((v) => bodyHasField(v, name, models, read.path));
+}
+
+/** How a walk over a body reads one model: by its fields, or by the variants of the union component that it is. */
+type BodyModel =
+  | { model: Model; variants?: undefined }
+  | { model: Model; variants: readonly TypeRef[]; path: ReadonlySet<string> };
+
+/**
+ * How a walk over a body reads the model named `name`. A union component
+ * is read by its variants, and so is an alias of a union component
+ * (`unionComponentOf`): `model` is then that component, and `path` is the
+ * path of the walk with the component and its aliases. Each other model is
+ * read by its fields.
+ *
+ * `path` holds the models that the walk is in. The result is `undefined`
+ * for a model on the path, for an alias of a component on the path, and
+ * for a name that has no model. Thus a union that names itself ends, with
+ * or without an alias on the way.
+ */
+function bodyModelOf(name: string, models: ModelLookup, path: ReadonlySet<string>): BodyModel | undefined {
+  if (path.has(name)) return undefined;
+  const model = models.get(name);
+  if (!model) return undefined;
+  const component = unionComponentOf(name, models);
+  if (!component) return { model };
+  if (path.has(component.union.name)) return undefined;
+  const names = [...component.aliases.map((alias) => alias.name), component.union.name];
+  return { model: component.union, variants: component.variants, path: new Set([...path, ...names]) };
 }
 
 /**
@@ -1574,11 +1707,11 @@ function sharedFieldNames(
     return shared ?? new Set();
   };
   if (inner.kind === 'union') return inEach(inner.variants, path);
-  if (inner.kind !== 'model' || path.has(inner.name)) return new Set();
-  const model = models.get(inner.name);
-  if (!model) return new Set();
-  if (model.variants) return inEach(model.variants, new Set([...path, model.name]));
-  return new Set(model.fields.map((f) => f.name));
+  if (inner.kind !== 'model') return new Set();
+  const read = bodyModelOf(inner.name, models, path);
+  if (!read) return new Set();
+  if (read.variants) return inEach(read.variants, read.path);
+  return new Set(read.model.fields.map((f) => f.name));
 }
 
 /**
@@ -1996,7 +2129,9 @@ function namesReadAsWritten(kept: readonly KeptOperation[], modelsByName: Readon
  *   reaches it (`narrowedEntries` holds the entries of those bodies), and
  *   no reader as written reads it (`readAsWritten`).
  * - It has the content of `<Name>`, with every variant or with the marked
- *   variants only (`narrowNamedUnion`).
+ *   variants only (`narrowNamedUnion`). The copy of an alias of a union
+ *   component has the content of the alias, less what the component of the
+ *   copy lost (`narrowAlias`).
  * - Each of its references names the model that `<Name>` names in that
  *   place, a copy suffix aside (`writtenNames`).
  *
@@ -2029,9 +2164,25 @@ function narrowedCopiesIn(
   const reached = reachableModelNames(modelNamesIn(narrowedEntries), (name) => byName.get(name));
   const written = writtenNames(byName);
   const contentOf = (model: Model): Model => renameModelRefs({ ...model, name: '' }, written);
+  const writtenName = (name: string): string => written.get(name) ?? name;
+  // Alias `alias` of the component `union`, as a reader that reads the component as `to` reads it (`BodyViews.modelIn`).
+  const aliasFor = (alias: Model, union: Model, to: UnionComponent): Model =>
+    narrowAlias(
+      alias,
+      union,
+      to.union,
+      (field) => to.variants.some((v) => declaresField(v, field, (name) => byName.get(name), new Set())),
+      writtenName,
+    );
   for (const [copy, model] of candidates) {
     if (!reached.has(copy.name)) continue;
-    const forms = model.variants ? [narrowNamedUnion(model, publicModels), model] : [model];
+    const forms = [model];
+    if (model.variants) forms.push(narrowNamedUnion(model, publicModels));
+    // The copy of an alias leads to the form of the component that its
+    // body reads, so the alias loses what that form lost.
+    const component = model.variants ? undefined : unionComponentOf(model.name, byName);
+    const to = component && unionComponentOf(copy.name, byName);
+    if (component && to) forms.push(aliasFor(model, component.union, to));
     if (forms.some((form) => sameContent(contentOf(form), contentOf(copy)))) narrowed.add(model.name);
   }
   return narrowed;
