@@ -1191,6 +1191,8 @@ The rule holds at each site where a `$ref` is typed: a field, the items of an ar
 
 The rule holds at each `$ref` that a reader follows, not only at the first. With `NonNullTags: { $ref: Tags, type: 'array' }`, `{ $ref: Tags, allOf: [{ $ref: NonNullTags }] }` is `Tag[]`, as `{ $ref: NonNullTags }` is. A `$ref` member of an `allOf` that names a schema of annotations only is asked for the keywords beside it too. `{ allOf: [{ $ref: Tags }, { $ref: Described, type: 'array' }] }` is `Tag[]`, as `{ allOf: [{ $ref: Tags }, { type: 'array', allOf: [{ $ref: Described }] }] }` is, and the vote says the same for both.
 
+The rule holds for a `$ref` that is the member an `allOf` is read as. `{ allOf: [{ $ref: Owner, type: 'object' }] }` is `Owner`, as `{ $ref: Owner, type: 'object' }` is. The values that such an `allOf` pins hold no `null` either (see `properties` beside a composition). With `CatKind` a nullable enum of `cat`, a variant that declares `kind: { allOf: [{ $ref: CatKind, type: 'string' }] }` narrows an own `kind: { type: 'string' }` to `CatKind`. Before, the reader of the pinned values went from the member to its component and kept the `null`, so the field was `string` (#785 review).
+
 Three readings stay as they were in both versions. A `not` written directly beside a `$ref` is not read (#716), although a `not` in a member of an `allOf` beside the `$ref` is read on OAS 3.1. A `type` beside a `$ref` that names `null` adds no `null`: `{ $ref: Plain, type: ['object', 'null'] }` over a `Plain` that admits none is `Plain` (#618). A `nullable` flag that is truthy beside the `type` keeps the `null` of the component.
 
 ### Field Examples
