@@ -96,6 +96,7 @@ The run narrows `NewPet` as it does for a body that refers to `NewPet` (see [A `
 
 - Its discriminator mapping names `Dog` only.
 - It has no field that only `Cat` declares. The parser gives the alias of a union without a discriminator mapping the properties of each variant as optional fields.
+- Its fields that stay are in the order in which the variants that stay declare them, as the fields of the component are (see [The fields of a narrowed `oneOf` component](#the-fields-of-a-narrowed-oneof-component)).
 
 When only the narrowed bodies read the alias, it changes in place and keeps its name. When another reader reads it as written (a response, for example), the body gets the copy `PetInputPublicClient`, which refers to `NewPetPublicClient`. A narrowed body can also reach an alias at a deeper reference: a field of a variant, the items of an array body. An alias of a component that the body sends has the public variants only there too.
 
