@@ -1,4 +1,5 @@
 import type { Field, Model, TypeRef } from './types.js';
+import { unionComponentOf } from './union-component.js';
 
 /**
  * Which field of a request body a name refers to. A group of
@@ -36,6 +37,11 @@ export interface DeclaredField {
  *   and not the field of the variant model.
  * - A union component that has no field of that name itself is read by its
  *   variants. That is each union component whose variants are `$ref`s.
+ * - An alias of a union component that has no field of that name itself is
+ *   read by the variants of that component (`unionComponentOf`). For
+ *   example, the body is `Alias: { $ref: NewPet }`, and `NewPet` is
+ *   `oneOf: [Dog, Cat]` with a discriminator mapping. The parser gives such
+ *   an alias no field, so `breed` is the field of `Dog`.
  * - A body that is an inline union is read by its variants: a `oneOf`, an
  *   `anyOf`, a `type` list. No model has the fields of the body then.
  * - When two or more variants of a union declare the field, the result is
@@ -45,7 +51,8 @@ export interface DeclaredField {
  * - Each other body has no field: an array, a map, a primitive, an enum.
  *   An operation without `requestBody` has none.
  *
- * A model on `path` is not read again, so a union that names itself ends.
+ * A model on `path` is not read again, so a union that names itself ends,
+ * with or without an alias on the way.
  *
  * Example: the body is `oneOf: [Dog, Cat]`, and the two models declare
  * `size`. The result for `size` is the field of `Cat`, with the owner
@@ -71,7 +78,10 @@ export function declaredBodyField(
   if (!model) return undefined;
   const field = model.fields.find((f) => f.name === name);
   if (field) return { owner: model.name, field };
-  return model.variants ? lastOf(model.variants, new Set([...path, model.name])) : undefined;
+  const component = unionComponentOf(model.name, models);
+  if (!component || path.has(component.union.name)) return undefined;
+  const names = [...component.aliases.map((alias) => alias.name), component.union.name];
+  return lastOf(component.variants, new Set([...path, ...names]));
 }
 
 /**
@@ -112,7 +122,9 @@ export function isCatchAllField(field: Field): boolean {
  * - A union component is read by its variants (`Model.variants`). A value of
  *   the union is a value of one variant, so only a name that each variant
  *   has is in the result. The own `fields` of such a component hold the
- *   properties of its inline variants, and are not read.
+ *   properties of its inline variants, and are not read. An alias of a
+ *   union component is read by the variants of that component, as in
+ *   `declaredBodyField` (`unionComponentOf`).
  * - A model that dispatches on a discriminator without `Model.variants` has
  *   its own fields. A value of it is also a value of one model of
  *   `discriminator.mapping`, so the result holds the names that each of
@@ -175,8 +187,13 @@ export function sharedBodyFieldNames(
   if (body.kind !== 'model' || path.has(body.name)) return new Set();
   const model = models.get(body.name);
   if (!model) return new Set();
+  const component = unionComponentOf(model.name, models);
+  if (component) {
+    if (path.has(component.union.name)) return new Set();
+    const names = [...component.aliases.map((alias) => alias.name), component.union.name];
+    return inEach(component.variants, new Set([...path, ...names]));
+  }
   const on = new Set([...path, model.name]);
-  if (model.variants) return inEach(model.variants, on);
   const own = new Set(model.fields.filter((field) => !isCatchAllField(field)).map((field) => field.name));
   const dispatched = Object.values(model.discriminator?.mapping ?? {});
   if (dispatched.length === 0) return own;

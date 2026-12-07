@@ -1,7 +1,13 @@
 import type { ApiSpec, AuthScheme, EnumRef, Model } from '../ir/types.js';
-import { defaultSdkBehavior } from '../ir/sdk-behavior.js';
+import {
+  defaultSdkBehavior,
+  mergeSdkBehavior,
+  sdkBehaviorOverrideFaults,
+  type DeepPartial,
+  type SdkBehavior,
+} from '../ir/sdk-behavior.js';
 import { foldHttpAuthScheme, isHttpAuthScheme } from '../ir/http-auth-scheme.js';
-import { SpecParseError } from '../errors.js';
+import { ConfigError, SpecParseError } from '../errors.js';
 import { loadAndBundleSpec } from './refs.js';
 import {
   extractSchemas,
@@ -10,7 +16,13 @@ import {
   rehearse,
   resolveSchemaName,
 } from './schemas.js';
-import { attachSharedRefs, extractOperations, ownBodyNamesOf, type OperationExtractionResult } from './operations.js';
+import {
+  attachSharedRefs,
+  extractOperations,
+  keepMarkedPointerVariants,
+  ownBodyNamesOf,
+  type OperationExtractionResult,
+} from './operations.js';
 import type { OwnBodyNames } from './contested-body-names.js';
 import { sentOnlyComponentNames, type FieldInlineModelGroup } from './inline-models.js';
 import { collectExistingEnumNames, collectExistingNames, extractWebhooks, type SharedMinting } from './webhooks.js';
@@ -43,6 +55,7 @@ import { extractServers, type RawServerObject } from './servers.js';
 import { externalDocsEntry, type RawExternalDocs } from './external-docs.js';
 import type { SchemaNameTransform } from './schemas.js';
 import type { OperationHint } from '../ir/operation-hints.js';
+import type { FieldHintTargets } from '../ir/field-hints.js';
 
 /**
  * A bundled OpenAPI document, post-`$ref` resolution but pre-IR extraction.
@@ -79,8 +92,23 @@ export interface ParseOptions {
    * name: `{ Connection: { connection_type: 'type' } }`. Sets `Field.domainName`
    * so emitters expose the field under the friendlier name while keeping the
    * wire key. Language-agnostic — honored by any emitter that reads `domainName`.
+   *
+   * The parser reads an entry that names no model, or no field of its model,
+   * for no field, and it gives no message. `generate` stops on such an entry
+   * (`validateFieldHints`), when it gets the same map and the record of
+   * `onFieldHintTargets`.
    */
   fieldHints?: Record<string, Record<string, string>>;
+  /**
+   * Gets, one time for each call, the models that the keys of `fieldHints`
+   * named when the parser applied the map: each such key, with the wire
+   * names of the fields of its model (`FieldHintTargets`). The record holds
+   * the name of an error body that `collapseErrorBodies` folds after the
+   * parser read a hint for it. The spec does not hold that name. Give the
+   * record to `generate` with the same `fieldHints`, so that its check
+   * accepts such a key.
+   */
+  onFieldHintTargets?: (targets: FieldHintTargets) => void;
   /**
    * Per-operation overrides keyed by "METHOD /path" — the same map
    * `resolveOperations` reads. The parser applies only each hint's
@@ -125,6 +153,20 @@ export interface ParseOptions {
    * status code (`<Op>Error<code>`).
    */
   collapseErrorBodies?: boolean;
+  /**
+   * Overrides of the runtime policy of the SDK (`ApiSpec.sdk`): the
+   * `sdkBehavior` key of `oagen.config.ts`. The parser merges them over
+   * `defaultSdkBehavior()` with `mergeSdkBehavior()`. An object merges key by
+   * key. An array, a string, a number or a boolean replaces the default.
+   * Without the option, `ApiSpec.sdk` is `defaultSdkBehavior()`.
+   *
+   * An override that is not valid stops the parse with a `ConfigError` that
+   * names the key: a key that no policy has (`retry: { maxRetry: 5 }`), or a
+   * value that does not have the type of the key (`timeout: 30` in place of
+   * `timeout: { defaultTimeoutSeconds: 30 }`). See
+   * `sdkBehaviorOverrideFaults` for the rule, and for what it does not read.
+   */
+  sdkBehavior?: DeepPartial<SdkBehavior>;
   /**
    * Pre-IR overlay applied to the bundled OpenAPI document before any IR
    * extraction runs. Use this when the upstream spec can't be changed but you
@@ -420,6 +462,11 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
     { models: [...models, ...fieldInlineModels, ...inlineModels, ...webhookInlineModels], services, webhooks },
     spec.components?.schemas as Record<string, Record<string, unknown>> | undefined,
   );
+  // A request body that is one variant beside `null` keeps its union when
+  // the variant is such a pointer and the model that it names carries
+  // `x-public-client: true`. The mark of that model is known only now.
+  // Such a pointer names a component model, or a model of a field of a component.
+  keepMarkedPointerVariants(services, [...models, ...fieldInlineModels]);
 
   clearSchemaNameTransform();
 
@@ -504,7 +551,10 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
     componentNames,
     foldedEnums,
   );
-  applyFieldHints(finalModels, options?.fieldHints);
+  // The models that the keys of `fieldHints` name, for `onFieldHintTargets`.
+  // A body that the fold below replaces is in the record with its own name.
+  const fieldHintTargets: FieldHintTargets = {};
+  applyFieldHints(finalModels, options?.fieldHints, fieldHintTargets);
   // The inline error bodies, one model per operation and status code until here,
   // fold onto shared models named by shape (`ErrorBody`, `ErrorBodyWithCode`),
   // their pinned `code`s gathered into one enum the collectors below lift.
@@ -514,7 +564,8 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
       : collapseErrorBodies({ services, webhooks, models: finalModels }, { componentNames, componentSites, enums });
   // A hint keyed by a shared model's name (`ErrorBodyWithCode`) applies here;
   // one keyed by a folded model's name was applied above and rode along.
-  applyFieldHints(collapsedModels, options?.fieldHints);
+  applyFieldHints(collapsedModels, options?.fieldHints, fieldHintTargets);
+  options?.onFieldHintTargets?.(fieldHintTargets);
   // Each collector steps a renamed enum around every model name as well as
   // every enum's, so the merge passes above (which mint against every enum
   // name an `EnumRef` carries) and the collectors never meet on one name.
@@ -551,7 +602,7 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
     enums,
     auth,
     security: extractSecurityRequirements(spec.security, 'the document'),
-    sdk: defaultSdkBehavior(),
+    sdk: sdkBehaviorOf(options?.sdkBehavior),
   };
 
   // A member of a body group has the type of the field of the request body
@@ -575,19 +626,45 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
 
   return result;
 }
+
+/**
+ * `ApiSpec.sdk` of a parse: the defaults, with the `sdkBehavior` option
+ * merged over them. An override that is not valid must not get to an
+ * emitter, so it stops the parse here.
+ */
+function sdkBehaviorOf(overrides: ParseOptions['sdkBehavior']): SdkBehavior {
+  if (overrides === undefined) return defaultSdkBehavior();
+  const faults = sdkBehaviorOverrideFaults(overrides);
+  if (faults.length > 0) {
+    throw new ConfigError(
+      `sdkBehavior: the overrides are not valid:\n${faults.map((fault) => `  ${fault}`).join('\n')}`,
+      'Use the keys and the types that `SdkBehavior` declares. `defaultSdkBehavior()` returns the defaults.',
+    );
+  }
+  return mergeSdkBehavior(overrides);
+}
+
 /**
  * Apply `fieldHints` onto the built models, setting `Field.domainName` for each
  * matching (model name, wire field name) pair. Serialization still uses
  * `Field.name`; only the domain-facing identifier changes.
+ *
+ * Each model that a key names goes to `targets`, with the wire names of its
+ * fields. The two calls of `parseSpec` add to one record.
  */
 function applyFieldHints(
   models: import('../ir/types.js').Model[],
   fieldHints: Record<string, Record<string, string>> | undefined,
+  targets: FieldHintTargets,
 ): void {
   if (!fieldHints) return;
   for (const model of models) {
     const hints = fieldHints[model.name];
     if (!hints) continue;
+    if (Object.hasOwn(fieldHints, model.name)) {
+      const names = Object.hasOwn(targets, model.name) ? targets[model.name] : (targets[model.name] = []);
+      for (const field of model.fields) if (!names.includes(field.name)) names.push(field.name);
+    }
     for (const field of model.fields) {
       const domainName = hints[field.name];
       if (domainName) field.domainName = domainName;

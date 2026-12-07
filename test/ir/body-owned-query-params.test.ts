@@ -6,6 +6,7 @@ import {
   documentQueryParams,
   groupedParameterNames,
   queryParamLists,
+  settleQueryParamOrder,
   splitQueryParams,
 } from '../../src/ir/body-owned-query-params.js';
 import type { Field, HttpMethod, Model, Operation, Parameter, ParameterGroup, TypeRef } from '../../src/ir/types.js';
@@ -84,6 +85,34 @@ describe('#g30: sharedBodyFieldNames', () => {
     expect(sorted(sharedBodyFieldNames(union(ref('NewPet'), ref('Dog')), models))).toEqual(['name']);
     const OnlyDog = model('OnlyDog', ['name', 'breed', 'indoor'], { variants: [ref('Dog')] });
     expect(sorted(sharedBodyFieldNames(ref('OnlyDog'), lookup(Dog, OnlyDog)))).toEqual(['breed', 'name']);
+  });
+
+  it('reads an alias of a union component by the variants of that component', () => {
+    // `Alias: { $ref: NewPet }` is a model of its own, with `NewPet` as its one base and with
+    // the properties of the variants as its fields (`unionComponentOf`).
+    const NewPet = model('NewPet', [], { variants: [ref('Dog'), ref('Cat')] });
+    const Alias = model('Alias', ['name', 'breed', 'indoor'], { bases: [ref('NewPet')] });
+    const AliasAlias = model('AliasAlias', ['name', 'breed', 'indoor'], { bases: [ref('Alias')] });
+    const models = lookup(Dog, Cat, NewPet, Alias, AliasAlias);
+    expect(sorted(sharedBodyFieldNames(ref('Alias'), models))).toEqual(['name']);
+    expect(sorted(sharedBodyFieldNames(ref('AliasAlias'), models))).toEqual(['name']);
+    // A narrowed component gives its alias the names of the variants that stay. The alias of
+    // such a component holds the properties of those variants only.
+    const narrowedAlias = model('Alias', ['name', 'breed'], { bases: [ref('NewPet')] });
+    const narrowed = lookup(Dog, Cat, { ...NewPet, variants: [ref('Dog')] }, narrowedAlias);
+    expect(sorted(sharedBodyFieldNames(ref('Alias'), narrowed))).toEqual(['breed', 'name']);
+    // A model that adds a field to the union is not an alias: it is read by its own fields.
+    const More = model('More', ['name', 'breed', 'indoor', 'extra'], { bases: [ref('NewPet')] });
+    expect(sorted(sharedBodyFieldNames(ref('More'), lookup(Dog, Cat, NewPet, More)))).toEqual([
+      'breed',
+      'extra',
+      'indoor',
+      'name',
+    ]);
+    // An alias of a union that names the alias ends.
+    const Loop = model('Loop', [], { variants: [ref('LoopAlias'), ref('Dog')] });
+    const LoopAlias = model('LoopAlias', [], { bases: [ref('Loop')] });
+    expect(sorted(sharedBodyFieldNames(ref('LoopAlias'), lookup(Dog, Loop, LoopAlias)))).toEqual([]);
   });
 
   it('gives each field of a model that holds the fields of each branch of a oneOf', () => {
@@ -339,6 +368,71 @@ describe('#g30: queryParamLists', () => {
 
   it('gives an empty list for an operation without a query parameter', () => {
     expect(queryParamLists([], () => true)).toEqual({ queryParams: [] });
+  });
+});
+
+describe('#g30: settleQueryParamOrder', () => {
+  const [q, secret, name] = ['q', 'secret', 'name'].map(param);
+
+  it('gives the operation itself when the key has the names of the two lists', () => {
+    const op = operation({
+      queryParams: [q],
+      bodyOwnedQueryParams: [secret, name],
+      queryParamOrder: ['q', 'secret', 'name'],
+    });
+    expect(settleQueryParamOrder(op)).toBe(op);
+    const none = operation({ queryParams: [q, name] });
+    expect(settleQueryParamOrder(none)).toBe(none);
+  });
+
+  it('takes a name that no list has out of the key', () => {
+    // A reader removed the parameter `secret` from `bodyOwnedQueryParams`.
+    const op = operation({ queryParams: [q], bodyOwnedQueryParams: [name], queryParamOrder: ['q', 'secret', 'name'] });
+    const next = settleQueryParamOrder(op);
+    expect(next.queryParamOrder).toEqual(['q', 'name']);
+    expect(next.queryParams).toBe(op.queryParams);
+    expect(next.bodyOwnedQueryParams).toBe(op.bodyOwnedQueryParams);
+    expect(op.queryParamOrder).toEqual(['q', 'secret', 'name']);
+  });
+
+  it('removes the key when one of the two lists is empty', () => {
+    const noBody = settleQueryParamOrder(
+      operation({ queryParams: [q, name], bodyOwnedQueryParams: undefined, queryParamOrder: ['q', 'secret', 'name'] }),
+    );
+    expect('queryParamOrder' in noBody).toBe(false);
+    expect(noBody.queryParams).toEqual([q, name]);
+    const noQuery = settleQueryParamOrder(
+      operation({ queryParams: [], bodyOwnedQueryParams: [secret], queryParamOrder: ['q', 'secret'] }),
+    );
+    expect('queryParamOrder' in noQuery).toBe(false);
+    expect(noQuery.bodyOwnedQueryParams).toEqual([secret]);
+  });
+
+  it('gives an operation without the key no key', () => {
+    // An IR of an older version of the parser: the two lists have no trace of the order of the document.
+    const op = operation({ queryParams: [q], bodyOwnedQueryParams: [name] });
+    expect(settleQueryParamOrder(op)).toBe(op);
+  });
+
+  it('keeps the key at its place among the keys', () => {
+    const op: Operation = {
+      name: 'createPet',
+      httpMethod: 'post',
+      path: '/pets',
+      pathParams: [],
+      queryParams: [q],
+      bodyOwnedQueryParams: [name],
+      queryParamOrder: ['q', 'secret', 'name'],
+      headerParams: [],
+      response: { kind: 'primitive', type: 'unknown' },
+      errors: [],
+      injectIdempotencyKey: false,
+    };
+    expect(Object.keys(settleQueryParamOrder(op))).toEqual(Object.keys(op));
+    const { queryParamOrder: _order, ...without } = op;
+    expect(Object.keys(settleQueryParamOrder({ ...op, bodyOwnedQueryParams: undefined }))).toEqual(
+      Object.keys(without),
+    );
   });
 });
 

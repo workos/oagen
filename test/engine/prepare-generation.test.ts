@@ -182,7 +182,7 @@ describe('prepareGeneration (follow-up of #812)', () => {
         name: 'modelHints with an unknown service',
         settings: { modelHints: { Pet: 'Nope' } },
         stop: () =>
-          'ConfigError: modelHints: unknown service "Nope" for model "Pet". Hint values must match an IR service name (PascalCase, derived from the operation\'s first tag).',
+          'ConfigError: modelHints: unknown service "Nope" for model "Pet". Hint values must match an IR service name (PascalCase). The parser names a service from the first tag of its operations or from their path. One tag can give more than one service: the parser splits a tag by the first path segment of its operations. `oagen resolve` prints the service of each operation.',
       },
       {
         name: 'modelHints with an unknown model',

@@ -1,4 +1,5 @@
 import { sharedBodyFieldNames } from './body-field.js';
+import { inOperationKeyOrder } from './operation-key-order.js';
 import { isBodyGroupMember } from './parameter-group-kind.js';
 import type { HttpMethod, Model, Operation, Parameter } from './types.js';
 
@@ -74,24 +75,46 @@ export function queryParamLists(all: readonly Parameter[], owns: (param: Paramet
 
 /**
  * The operation with `lists` as its lists of query parameters. Each key has
- * the place that the parser gives it: `bodyOwnedQueryParams` after
- * `queryParams`, and `queryParamOrder` after the two. So the JSON text of an
- * operation does not depend on who wrote the lists.
+ * the place that the parser gives it (`inOperationKeyOrder`):
+ * `bodyOwnedQueryParams` after `queryParams`, and `queryParamOrder` after
+ * the two. So the JSON text of an operation does not depend on who wrote
+ * the lists.
  */
 function withQueryParamLists(op: Operation, lists: QueryParamLists): Operation {
-  const next: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(op)) {
-    if (key === 'bodyOwnedQueryParams' || key === 'queryParamOrder') continue;
-    next[key] = value;
-    if (key !== 'queryParams') continue;
-    next.queryParams = lists.queryParams;
-    // The parser writes the key `bodyOwnedQueryParams` in each operation, with no value when the body owns no parameter.
-    if (lists.bodyOwnedQueryParams || 'bodyOwnedQueryParams' in op) {
-      next.bodyOwnedQueryParams = lists.bodyOwnedQueryParams;
-    }
-    if (lists.queryParamOrder) next.queryParamOrder = lists.queryParamOrder;
-  }
-  return next as unknown as Operation;
+  const { queryParamOrder: _order, ...rest } = op;
+  const next: Operation = { ...rest, queryParams: lists.queryParams };
+  // The parser writes the key `bodyOwnedQueryParams` in each operation, with no value when the body owns no parameter.
+  if (lists.bodyOwnedQueryParams || 'bodyOwnedQueryParams' in op)
+    next.bodyOwnedQueryParams = lists.bodyOwnedQueryParams;
+  if (lists.queryParamOrder) next.queryParamOrder = lists.queryParamOrder;
+  return inOperationKeyOrder(next);
+}
+
+/**
+ * The operation with `queryParamOrder` as its two lists give it now. A
+ * reader that removes a parameter from `queryParams` or from
+ * `bodyOwnedQueryParams` asks this function then: the public-client surface
+ * removes each query parameter with a name of `omitFields`.
+ *
+ * The key loses each name that no parameter of the two lists has, and the
+ * key leaves when one of the two lists is empty (`queryParamLists`). An
+ * operation without the key gets none: the two lists then have no trace of
+ * the order of the document. The result is `op` itself when the key does
+ * not change.
+ *
+ * Example: `queryParams` is `[q]`, `bodyOwnedQueryParams` is `[name]`, and
+ * the key is `['q', 'secret', 'name']` because a reader removed `secret`.
+ * The result has the key `['q', 'name']`. When the reader removes `name`
+ * too, the result has no key.
+ */
+export function settleQueryParamOrder(op: Operation): Operation {
+  const order = op.queryParamOrder;
+  if (order === undefined) return op;
+  const owned = new Set(op.bodyOwnedQueryParams ?? []);
+  const next = queryParamLists(documentQueryParams(op), (param) => owned.has(param)).queryParamOrder;
+  if (next && next.length === order.length && next.every((name, index) => name === order[index])) return op;
+  const { queryParamOrder: _order, ...rest } = op;
+  return inOperationKeyOrder(next ? { ...rest, queryParamOrder: next } : rest);
 }
 
 /**

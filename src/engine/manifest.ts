@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { canonicalServiceKey } from './scoped-services.js';
+import { diskOf, type Disk, type WriteJournal } from './write-journal.js';
 
 /**
  * Prune-manifest support for `oagen generate`.
@@ -114,8 +115,13 @@ export interface WriteManifestOpts {
   publicClient?: boolean;
 }
 
-/** Write `.oagen-manifest.json` to a directory with sorted paths. */
-export async function writeManifest(dir: string, opts: WriteManifestOpts): Promise<void> {
+/**
+ * Write `.oagen-manifest.json` to a directory with sorted paths.
+ *
+ * With `journal`, the function keeps the manifest of the earlier run in it
+ * before the write (`WriteJournal`).
+ */
+export async function writeManifest(dir: string, opts: WriteManifestOpts, journal?: WriteJournal): Promise<void> {
   const manifestPath = path.join(dir, MANIFEST_FILENAME);
   const manifest: Manifest = {
     version: MANIFEST_VERSION,
@@ -131,8 +137,9 @@ export async function writeManifest(dir: string, opts: WriteManifestOpts): Promi
     ...(opts.operations !== undefined ? { operations: opts.operations } : {}),
     ...(opts.publicClient ? { publicClient: true } : {}),
   };
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
+  const disk = diskOf(journal);
+  await disk.mkdir(dir);
+  await disk.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
 }
 
 /** Return the set of previous paths no longer present in the current emission. */
@@ -211,15 +218,19 @@ export function manifestServiceKeys(manifest: Manifest | null): Set<string> {
  *
  * Returns lists for reporting.  Empty parent directories are removed after
  * deletion, up to (but not including) `dir` itself.
+ *
+ * With `journal`, the function keeps in it each file and each directory
+ * that it removes (`WriteJournal`).
  */
 export async function pruneStaleFiles(
   dir: string,
   paths: string[],
-  opts: { header?: string } = {},
+  opts: { header?: string; journal?: WriteJournal } = {},
 ): Promise<PruneResult> {
   const pruned: string[] = [];
   const preserved: string[] = [];
   const missing: string[] = [];
+  const disk = diskOf(opts.journal);
 
   for (const relPath of paths) {
     const fullPath = path.join(dir, relPath);
@@ -235,14 +246,14 @@ export async function pruneStaleFiles(
       continue;
     }
     try {
-      await fs.unlink(fullPath);
+      await disk.unlink(fullPath);
       pruned.push(relPath);
     } catch {
       // Racing deletion or permission issue — treat as missing rather than fatal.
       missing.push(relPath);
       continue;
     }
-    await removeEmptyParents(path.dirname(fullPath), dir);
+    await removeEmptyParents(path.dirname(fullPath), dir, disk);
   }
 
   return { pruned, preserved, missing };
@@ -252,7 +263,7 @@ export async function pruneStaleFiles(
  * Walk up from `startDir` removing empty directories until we hit `stopDir`
  * (exclusive) or a non-empty directory.  Silently ignores errors.
  */
-async function removeEmptyParents(startDir: string, stopDir: string): Promise<void> {
+async function removeEmptyParents(startDir: string, stopDir: string, disk: Disk): Promise<void> {
   let current = path.resolve(startDir);
   const stop = path.resolve(stopDir);
   while (current.startsWith(stop + path.sep) && current !== stop) {
@@ -264,7 +275,7 @@ async function removeEmptyParents(startDir: string, stopDir: string): Promise<vo
     }
     if (entries.length > 0) return;
     try {
-      await fs.rmdir(current);
+      await disk.rmdir(current);
     } catch {
       return;
     }

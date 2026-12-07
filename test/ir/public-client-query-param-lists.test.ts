@@ -274,6 +274,8 @@ describe.each(VERSIONS)('#g30: the two lists are those of the document changed b
   const schemas = {
     DogOrCat: oneOf('Dog', 'Cat'),
     DogOnly: oneOf('Dog'),
+    DogOrCatAlias: ref('DogOrCat'),
+    DogOnlyAlias: ref('DogOnly'),
     NewPet: { oneOf: [object(['breed', 'name'], MARK), object(['indoor', 'name']), object(['breed', 'age'], MARK)] },
     NewPetOnly: { oneOf: [object(['breed', 'name'], MARK), object(['breed', 'age'], MARK)] },
     // The mark is on the union component, so the run keeps it as one variant, with each of its variants.
@@ -287,6 +289,7 @@ describe.each(VERSIONS)('#g30: the two lists are those of the document changed b
     ['an inline oneOf', { [JSON_TYPE]: oneOf('Dog', 'Cat') }, { [JSON_TYPE]: oneOf('Dog') }],
     ['a $ref to a oneOf component', { [JSON_TYPE]: ref('DogOrCat') }, { [JSON_TYPE]: ref('DogOnly') }],
     ['a nullable wrapper', { [JSON_TYPE]: nullable(ref('DogOrCat')) }, { [JSON_TYPE]: nullable(ref('DogOnly')) }],
+    ['an alias of a oneOf component', { [JSON_TYPE]: ref('DogOrCatAlias') }, { [JSON_TYPE]: ref('DogOnlyAlias') }],
     ['an anyOf', { [JSON_TYPE]: { anyOf: [ref('Dog'), ref('Cat')] } }, { [JSON_TYPE]: { anyOf: [ref('Dog')] } }],
     [
       'a discriminator with a mapping',
@@ -390,6 +393,7 @@ describe.each(VERSIONS)('#g30: the two lists are those of the document changed b
         "a nullable wrapper": "[z,indoor,q,breed,id,age] [secret,name,kind] -> [z,indoor,q,id,age] [secret,breed,name,kind]",
         "a union component with inline variants": "[z,secret,indoor,q,breed,id,name,kind,age] [] -> [z,secret,indoor,q,id,name,kind,age] [breed]",
         "a variant that is a union component": "[z,indoor,q,breed,id,name,age] [secret,kind] -> [z,indoor,q,breed,id,age] [secret,name,kind]",
+        "an alias of a oneOf component": "[z,indoor,q,breed,id,age] [secret,name,kind] -> [z,indoor,q,id,age] [secret,breed,name,kind]",
         "an anyOf": "[z,indoor,q,breed,id,age] [secret,name,kind] -> [z,indoor,q,id,age] [secret,breed,name,kind]",
         "an inline oneOf": "[z,indoor,q,breed,id,age] [secret,name,kind] -> [z,indoor,q,id,age] [secret,breed,name,kind]",
         "each variant with the mark": "[z,indoor,q,id,age] [secret,breed,name,kind] -> [z,indoor,q,id,age] [secret,breed,name,kind]",
@@ -438,7 +442,7 @@ describe.each(VERSIONS)('#g30: what the run does not move, OpenAPI %s', (openapi
     const input = await parse(petsDoc({ openapi, content, params, method: 'delete' }));
     expect(lists(opNamed(input))).toEqual({ query: params, bodyOwned: [], order: undefined });
     const kept = opNamed(narrow(input).spec);
-    expect(kept.requestBody).toEqual({ kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] });
+    expect(kept.requestBody).toMatchObject({ kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] });
     expect(kept.queryParams).toBe(opNamed(input).queryParams);
     expect(kept.bodyOwnedQueryParams).toBeUndefined();
   });
@@ -620,31 +624,73 @@ describe.each(VERSIONS)('#g30: a name of publicClientOmitFields, OpenAPI %s', (o
   // `Cat` and `Bird` declare `secret` and `indoor`. `Stray` carries the mark and declares neither.
   const dropped = { [JSON_TYPE]: oneOf('Cat', 'Bird'), [FORM_TYPE]: oneOf('Stray', 'Bird') };
 
-  it('does not go back to `queryParams`, and each other parameter goes back to its place', async () => {
+  it('does not go back to `queryParams`: it leaves the operation, and each other parameter goes back to its place', async () => {
     const params = ['q', SECRET, 'indoor', 'z'];
     const input = await parse(petsDoc({ openapi, content: dropped, params }));
     expect(lists(opNamed(input))).toEqual({ query: ['q', 'z'], bodyOwned: [SECRET, 'indoor'], order: params });
     // Without `omitFields` the two parameters go back, each to its place.
     expect(lists(opNamed(narrow(input).spec))).toEqual({ query: params, bodyOwned: [], order: undefined });
-    // With it, `secret` stays where the parser put it, and no emitter sends it in the URL.
+    // With it, pass 2 does not move `secret` into the URL list, and pass 3 removes it from the
+    // operation (follow-up G02). So the body owns no parameter, and the key leaves too.
     const kept = opNamed(narrow(input, undefined, OMIT).spec);
-    expect(lists(kept)).toEqual({ query: ['q', 'indoor', 'z'], bodyOwned: [SECRET], order: params });
-    expect(kept.bodyOwnedQueryParams![0]).toBe(opNamed(input).bodyOwnedQueryParams![0]);
+    expect(lists(kept)).toEqual({ query: ['q', 'indoor', 'z'], bodyOwned: [], order: undefined });
+    expect('queryParamOrder' in kept).toBe(false);
   });
 
-  it('goes to `bodyOwnedQueryParams` when the narrowed body gets it', async () => {
-    // Only `Dog` declares `breed`. With `omitFields: ['breed']`, pass 3 removes the field of the
-    // body model, and the parameter is in no list that an emitter sends.
+  it('leaves the operation when the narrowed body gets it, and the key loses its name', async () => {
+    // Only `Dog` declares `breed`, so the narrowed body gets the parameter `breed`. With
+    // `omitFields: ['breed']`, pass 3 removes the field of the body model and the parameter.
     const params = ['q', 'breed', 'name'];
     const input = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: oneOf('Dog', 'Cat') }, params }));
+    expect(lists(opNamed(narrow(input).spec))).toEqual({ query: ['q'], bodyOwned: ['breed', 'name'], order: params });
     const { spec } = narrow(input, undefined, { omitFields: ['breed'] });
-    expect(lists(opNamed(spec))).toEqual({ query: ['q'], bodyOwned: ['breed', 'name'], order: params });
+    expect(lists(opNamed(spec))).toEqual({ query: ['q'], bodyOwned: ['name'], order: ['q', 'name'] });
     expect(spec.models.find((m) => m.name === 'Dog')?.fields.map((f) => f.name)).not.toContain('breed');
-    // Without the option the lists are the same: the option does not move a parameter.
-    expect(lists(opNamed(narrow(input).spec))).toEqual(lists(opNamed(spec)));
   });
 
-  it('is in `queryParams` of the surface only when the parser put it there', async () => {
+  it('takes the name of each parameter that leaves out of the key, and removes the key with a list', async () => {
+    // `Dog` and `Cat` declare `secret` and `name`, and no model declares `token`.
+    const params = ['token', 'q', SECRET, 'name'];
+    const content = { [JSON_TYPE]: oneOf('Dog', 'Cat') };
+    for (const operation of [{}, MARK]) {
+      const input = await parse(petsDoc({ openapi, content, params, operation }));
+      expect(lists(opNamed(input))).toEqual({ query: ['token', 'q'], bodyOwned: [SECRET, 'name'], order: params });
+      const surface = (omitFields: string[]) => opNamed(narrow(input, undefined, { omitFields }).spec);
+      // A parameter of the body leaves.
+      expect(lists(surface([SECRET]))).toEqual({
+        query: ['token', 'q'],
+        bodyOwned: ['name'],
+        order: ['token', 'q', 'name'],
+      });
+      // A parameter of the URL leaves.
+      expect(lists(surface(['token']))).toEqual({
+        query: ['q'],
+        bodyOwned: [SECRET, 'name'],
+        order: ['q', SECRET, 'name'],
+      });
+      // The key is at its place in the JSON text.
+      expect(keysAround(surface(['token']))).toEqual([
+        'pathParams',
+        'queryParams',
+        'bodyOwnedQueryParams',
+        'queryParamOrder',
+        'headerParams',
+      ]);
+      // Each parameter of one list leaves: the other list holds the order alone, and the key leaves.
+      const noBody = surface([SECRET, 'name']);
+      expect(lists(noBody)).toEqual({ query: ['token', 'q'], bodyOwned: [], order: undefined });
+      expect('queryParamOrder' in noBody).toBe(false);
+      const noQuery = surface(['token', 'q']);
+      expect(lists(noQuery)).toEqual({ query: [], bodyOwned: [SECRET, 'name'], order: undefined });
+      expect('queryParamOrder' in noQuery).toBe(false);
+      // The same for the surface of an IR that went through JSON.
+      expect(lists(opNamed(toPublicClientSurface(reread(input), undefined, { omitFields: ['token'] }).spec))).toEqual(
+        lists(surface(['token'])),
+      );
+    }
+  });
+
+  it('is in no list of the surface, and not in the key', async () => {
     const documents: PetsDoc[] = [
       { openapi, content: dropped, params: [SECRET, 'indoor', 'breed', 'q'] },
       { openapi, content: { [JSON_TYPE]: oneOf('Dog', 'Cat') }, params: [SECRET, 'breed', 'indoor', 'name', 'q'] },
@@ -659,17 +705,24 @@ describe.each(VERSIONS)('#g30: a name of publicClientOmitFields, OpenAPI %s', (o
     let checked = 0;
     for (const written of documents) {
       const input = await parse(petsDoc(written));
-      const before = names(opNamed(input).queryParams);
       for (const omitted of written.params) {
         for (const hints of [
           undefined,
           { 'POST /pets': { inferFromClient: [omitted], defaults: { [omitted]: 'x' } } },
         ]) {
           const kept = opNamed(narrow(input, hints, { omitFields: [omitted] }).spec);
-          if (!before.includes(omitted)) expect(names(kept.queryParams)).not.toContain(omitted);
+          expect(names(kept.queryParams)).not.toContain(omitted);
+          expect(names(kept.bodyOwnedQueryParams)).not.toContain(omitted);
+          expect(kept.queryParamOrder ?? []).not.toContain(omitted);
           // The key holds only the names of the parameters of the two lists.
           expect([...(kept.queryParamOrder ?? [])].sort()).toEqual(
             kept.queryParamOrder ? [...names(kept.queryParams), ...names(kept.bodyOwnedQueryParams)].sort() : [],
+          );
+          // The lists are those of the run without the option, without that one parameter.
+          const plain = opNamed(narrow(input, hints).spec);
+          expect(names(kept.queryParams)).toEqual(names(plain.queryParams).filter((name) => name !== omitted));
+          expect(names(kept.bodyOwnedQueryParams)).toEqual(
+            names(plain.bodyOwnedQueryParams).filter((name) => name !== omitted),
           );
           checked += 1;
         }
@@ -679,16 +732,35 @@ describe.each(VERSIONS)('#g30: a name of publicClientOmitFields, OpenAPI %s', (o
   });
 
   it('gives the result of one run for a later run without the name, also through JSON', async () => {
-    // Pass 3 of the first run removes the field `secret` of the body models. That is not a change
-    // of the later run, so the later run does not move the parameter `secret` back.
+    // Pass 3 of the first run removes the field `secret` of the body models, and the parameter
+    // `secret`. That is not a change of the later run, so the later run moves no parameter.
     const params = ['q', SECRET, 'breed', 'indoor'];
     for (const content of [dropped, { [JSON_TYPE]: oneOf('Dog', 'Cat') }]) {
       const input = await parse(petsDoc({ openapi, content, params }));
       const first = narrow(input, undefined, OMIT);
-      expect(names(opNamed(first.spec).bodyOwnedQueryParams)).toContain(SECRET);
+      expect(names(opNamed(first.spec).bodyOwnedQueryParams)).not.toContain(SECRET);
       expect(toPublicClientSurface(first.spec, first.operationHints, {})).toEqual(first);
       expect(reread(toPublicClientSurface(reread(first.spec), first.operationHints, {}))).toEqual(reread(first));
     }
+  });
+
+  it('keeps a parameter of the iterator with an omitted name in `queryParams`, and in the key', async () => {
+    // `Tail` declares `after` and `tag`. The cursor `after` stays a query parameter in pass 2
+    // (this follow-up) and in pass 3 (follow-up G02): the iterator sends it.
+    const page = {
+      type: 'object',
+      properties: { data: { type: 'array', items: ref('Pet') }, list_metadata: object(['after', 'before']) },
+    };
+    const schemas = { Tail: object(['after', 'tag', 'name'], MARK) };
+    const operation = { responses: { 200: { description: 'ok', content: { [JSON_TYPE]: { schema: page } } } } };
+    const params = ['after', 'tag', 'name'];
+    const input = await parse(
+      petsDoc({ openapi, content: { [JSON_TYPE]: oneOf('Tail', 'Cat') }, params, operation, schemas }),
+    );
+    expect(lists(opNamed(input))).toEqual({ query: ['after', 'tag'], bodyOwned: ['name'], order: params });
+    const kept = opNamed(narrow(input, undefined, { omitFields: ['after'] }).spec);
+    expect(kept.pagination?.param).toBe('after');
+    expect(lists(kept)).toEqual({ query: ['after'], bodyOwned: ['tag', 'name'], order: params });
   });
 });
 

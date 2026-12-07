@@ -227,8 +227,12 @@ describe.each(VERSIONS)('#f04: the document of the follow-up, OpenAPI %s', (vers
           json: ['CreatePetRequest', 'CreatePetRequest2'],
           form: ['CreatePetApplicationXWwwFormUrlencodedRequest', 'CreatePetApplicationXWwwFormUrlencodedRequest2'],
         };
-  const jsonUnion = `union(${names.json.join(' | ')})`;
-  const formUnion = `union(${names.form.join(' | ')})`;
+  // #g22: the union has the two keys that a field of the same schema has. F04 pinned a union
+  // without them.
+  const unionOf = ([dog, bird]: string[]): string =>
+    `union(${dog} | ${bird}; compositionKind oneOf; discriminator kind {"dog":"${dog}","bird":"${bird}"})`;
+  const jsonUnion = unionOf(names.json);
+  const formUnion = unionOf(names.form);
 
   it('gives the form body the type of the JSON body, with the names of its media type', async () => {
     const op = opOf((await parse(petsDoc({ [JSON_TYPE]: union(), [FORM_TYPE]: union() }, { version }))).spec);
@@ -683,7 +687,7 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
     // discriminator kind {"dog":"CreatePetTextCsvRequest","bird":"BirdCreatePetTextCsvRequest"})`.
     expect(await second({ oneOf: [pin('dog'), pin('bird')] })).toMatchInlineSnapshot(`
       [
-        "  text/csv: union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest)",
+        "  text/csv: union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetTextCsvRequest","bird":"BirdCreatePetTextCsvRequest"})",
         "model DogCreatePetTextCsvRequest { kind: "dog", name?: string }",
         "model BirdCreatePetTextCsvRequest { kind: "bird", name?: string }",
       ]
@@ -694,7 +698,7 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
     expect(await second({ oneOf: [obj({ a: str }), obj({ b: str }), obj({ a: str }, { required: ['a'] })] }))
       .toMatchInlineSnapshot(`
         [
-          "  text/csv: union(CreatePetTextCsvRequest | CreatePetTextCsvRequestWithB | CreatePetTextCsvRequest3)",
+          "  text/csv: union(CreatePetTextCsvRequest | CreatePetTextCsvRequestWithB | CreatePetTextCsvRequest3; compositionKind oneOf)",
           "model CreatePetTextCsvRequest { a?: string }",
           "model CreatePetTextCsvRequestWithB { b?: string }",
           "model CreatePetTextCsvRequest3 { a: string }",
@@ -707,7 +711,7 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
     const titled = (title: string, kind: string): Schema => ({ title, ...pin(kind) });
     expect(await second({ oneOf: [titled('DogForm', 'dog'), titled('BirdForm', 'bird')] })).toMatchInlineSnapshot(`
       [
-        "  text/csv: union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest)",
+        "  text/csv: union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetTextCsvRequest","bird":"BirdCreatePetTextCsvRequest"})",
         "model DogCreatePetTextCsvRequest { kind: "dog", name?: string }",
         "model BirdCreatePetTextCsvRequest { kind: "bird", name?: string }",
       ]
@@ -715,23 +719,25 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
     const untyped = (title: string, field: string): Schema => ({ title, ...obj({ [field]: str }) });
     expect(await second({ oneOf: [untyped('DogForm', 'bark'), untyped('BirdForm', 'song')] })).toMatchInlineSnapshot(`
       [
-        "  text/csv: union(DogFormCreatePetTextCsvRequest | BirdFormCreatePetTextCsvRequest)",
+        "  text/csv: union(DogFormCreatePetTextCsvRequest | BirdFormCreatePetTextCsvRequest; compositionKind oneOf)",
         "model DogFormCreatePetTextCsvRequest { bark?: string }",
         "model BirdFormCreatePetTextCsvRequest { song?: string }",
       ]
     `);
   });
 
-  it('gives the union the mapping of the document only, and no `compositionKind`', async () => {
+  it('gives the union `compositionKind` and the discriminator that a field has (#g22)', async () => {
     const refs = [ref('Dog'), ref('Bird')];
-    // Before the fix each of the three had `compositionKind oneOf` and the mapping `{"dog":"Dog","bird":"Bird"}`.
-    expect(await second({ oneOf: refs })).toEqual(['  text/csv: union(Dog | Bird)']);
-    expect(await second({ oneOf: refs, discriminator: { propertyName: 'kind' } })).toEqual([
-      '  text/csv: union(Dog | Bird; discriminator kind {})',
-    ]);
+    // F04 pinned the union of the pick here: no `compositionKind`, and the mapping of the
+    // document only (`union(Dog | Bird)`, `discriminator kind {}`). #g22 gives each `oneOf` body
+    // the two keys of a field: the mapping that the parser finds, or the mapping of the document.
+    const found =
+      '  text/csv: union(Dog | Bird; compositionKind oneOf; discriminator kind {"dog":"Dog","bird":"Bird"})';
+    expect(await second({ oneOf: refs })).toEqual([found]);
+    expect(await second({ oneOf: refs, discriminator: { propertyName: 'kind' } })).toEqual([found]);
     const mapping = { dog: '#/components/schemas/Dog' };
     expect(await second({ oneOf: refs, discriminator: { propertyName: 'kind', mapping } })).toEqual([
-      '  text/csv: union(Dog | Bird; discriminator kind {"dog":"Dog"})',
+      '  text/csv: union(Dog | Bird; compositionKind oneOf; discriminator kind {"dog":"Dog"})',
     ]);
   });
 
@@ -760,7 +766,7 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
     const schema = { oneOf: [pin('dog'), pin('bird'), { type: 'null' }], discriminator: { propertyName: 'kind' } };
     expect(await second(schema)).toMatchInlineSnapshot(`
       [
-        "  text/csv: nullable<union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest; discriminator kind {})>",
+        "  text/csv: nullable<union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetTextCsvRequest","bird":"BirdCreatePetTextCsvRequest"})>",
         "model DogCreatePetTextCsvRequest { kind: "dog", name?: string }",
         "model BirdCreatePetTextCsvRequest { kind: "bird", name?: string }",
       ]
@@ -773,7 +779,7 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
     };
     expect(await second(flagged, { version: '3.0.3' })).toMatchInlineSnapshot(`
       [
-        "  text/csv: nullable<union(CreatePetTextCsvRequest | CreatePetTextCsvRequest2; discriminator kind {})>",
+        "  text/csv: nullable<union(CreatePetTextCsvRequest | CreatePetTextCsvRequest2; compositionKind oneOf; discriminator kind {"dog":"CreatePetTextCsvRequest","bird":"CreatePetTextCsvRequest2"})>",
         "model CreatePetTextCsvRequest { kind: "dog", name?: string }",
         "model CreatePetTextCsvRequest2 { kind: "bird", name?: string }",
       ]
@@ -791,7 +797,7 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
     };
     expect(await second(schema)).toMatchInlineSnapshot(`
       [
-        "  text/csv: union(CreatePetTextCsvRequest | union(CreatePetTextCsvRequestVariant2 | BirdCreatePetTextCsvRequestVariant2; compositionKind oneOf; discriminator kind {"dog":"CreatePetTextCsvRequestVariant2","bird":"BirdCreatePetTextCsvRequestVariant2"}) | CreatePetTextCsvRequestItem[] | enum CreatePetTextCsvRequestVariant4)",
+        "  text/csv: union(CreatePetTextCsvRequest | union(CreatePetTextCsvRequestVariant2 | BirdCreatePetTextCsvRequestVariant2; compositionKind oneOf; discriminator kind {"dog":"CreatePetTextCsvRequestVariant2","bird":"BirdCreatePetTextCsvRequestVariant2"}) | CreatePetTextCsvRequestItem[] | enum CreatePetTextCsvRequestVariant4; compositionKind oneOf)",
         "model CreatePetTextCsvRequest { name?: string }",
         "model CreatePetTextCsvRequestVariant2 { kind: "dog", name?: string }",
         "model BirdCreatePetTextCsvRequestVariant2 { kind: "bird", name?: string }",
@@ -811,7 +817,7 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
   it('names the variants from the path when the operation has no `operationId`', async () => {
     expect(await second({ oneOf: [pin('dog'), pin('bird')] }, { operationId: null })).toMatchInlineSnapshot(`
       [
-        "  text/csv: union(DogPetsPostTextCsvRequest | BirdPetsPostTextCsvRequest)",
+        "  text/csv: union(DogPetsPostTextCsvRequest | BirdPetsPostTextCsvRequest; compositionKind oneOf; discriminator kind {"dog":"DogPetsPostTextCsvRequest","bird":"BirdPetsPostTextCsvRequest"})",
         "model DogPetsPostTextCsvRequest { kind: "dog", name?: string }",
         "model BirdPetsPostTextCsvRequest { kind: "bird", name?: string }",
       ]
@@ -823,9 +829,16 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
     const options = { schemaNameTransform: (name: string) => `Api${name}` };
     const { spec } = await parse(petsDoc({ [JSON_TYPE]: union, [CSV_TYPE]: union }), options);
     const op = opOf(spec);
-    expect(show(op.requestBody)).toBe('union(ApiDogCreatePetRequest | ApiBirdCreatePetRequest)');
+    // #g22: the mapping names the models, so it has the names that the transform gives.
+    expect(show(op.requestBody)).toBe(
+      'union(ApiDogCreatePetRequest | ApiBirdCreatePetRequest; compositionKind oneOf; ' +
+        'discriminator kind {"dog":"ApiDogCreatePetRequest","bird":"ApiBirdCreatePetRequest"})',
+    );
     // Before the fix: `CreatePetTextCsvRequest` and `BirdCreatePetTextCsvRequest`, which the transform did not get.
-    expect(show(entryOf(op, CSV_TYPE))).toBe('union(ApiDogCreatePetTextCsvRequest | ApiBirdCreatePetTextCsvRequest)');
+    expect(show(entryOf(op, CSV_TYPE))).toBe(
+      'union(ApiDogCreatePetTextCsvRequest | ApiBirdCreatePetTextCsvRequest; compositionKind oneOf; ' +
+        'discriminator kind {"dog":"ApiDogCreatePetTextCsvRequest","bird":"ApiBirdCreatePetTextCsvRequest"})',
+    );
   });
 
   it('types the same union under three media types with one rule', async () => {
@@ -834,10 +847,10 @@ describe('#f04: a `oneOf` outside the pick is the union that the pick gives', ()
     // No `application/json`: the pick is the `+json` media type.
     expect(requestSide(await parse(petsDoc(content)))).toMatchInlineSnapshot(`
       [
-        "createPet: requestBody union(DogCreatePetRequest | BirdCreatePetRequest)",
-        "  text/csv: union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest)",
-        "  application/vnd.pet+json: union(DogCreatePetRequest | BirdCreatePetRequest) (the TypeRef of requestBody)",
-        "  multipart/form-data: union(DogCreatePetMultipartFormDataRequest | BirdCreatePetMultipartFormDataRequest)",
+        "createPet: requestBody union(DogCreatePetRequest | BirdCreatePetRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetRequest","bird":"BirdCreatePetRequest"})",
+        "  text/csv: union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetTextCsvRequest","bird":"BirdCreatePetTextCsvRequest"})",
+        "  application/vnd.pet+json: union(DogCreatePetRequest | BirdCreatePetRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetRequest","bird":"BirdCreatePetRequest"}) (the TypeRef of requestBody)",
+        "  multipart/form-data: union(DogCreatePetMultipartFormDataRequest | BirdCreatePetMultipartFormDataRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetMultipartFormDataRequest","bird":"BirdCreatePetMultipartFormDataRequest"})",
         "model DogCreatePetRequest { kind: "dog", name?: string }",
         "model BirdCreatePetRequest { kind: "bird", name?: string }",
         "model DogCreatePetTextCsvRequest { kind: "dog", name?: string }",
@@ -866,7 +879,7 @@ describe('#f04: a variant outside the pick steps around a name that another shap
       [
         "createPet: requestBody Pet",
         "  application/json: Pet (the TypeRef of requestBody)",
-        "  text/csv: union(DogCreatePetTextCsvRequest2 | BirdCreatePetTextCsvRequest)",
+        "  text/csv: union(DogCreatePetTextCsvRequest2 | BirdCreatePetTextCsvRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetTextCsvRequest2","bird":"BirdCreatePetTextCsvRequest"})",
         "model DogCreatePetTextCsvRequest { other?: string }",
         "model DogCreatePetTextCsvRequest2 { kind: "dog", name?: string }",
         "model BirdCreatePetTextCsvRequest { kind: "bird", name?: string }",
@@ -882,7 +895,7 @@ describe('#f04: a variant outside the pick steps around a name that another shap
       [
         "createPet: requestBody Pet",
         "  application/json: Pet (the TypeRef of requestBody)",
-        "  text/csv: union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest)",
+        "  text/csv: union(DogCreatePetTextCsvRequest | BirdCreatePetTextCsvRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetTextCsvRequest","bird":"BirdCreatePetTextCsvRequest"})",
         "model DogCreatePetTextCsvRequest { kind: "dog", name?: string }",
         "model BirdCreatePetTextCsvRequest { kind: "bird", name?: string }",
       ]
@@ -898,7 +911,7 @@ describe('#f04: a variant outside the pick steps around a name that another shap
       [
         "createPet: requestBody Pet",
         "  application/json: Pet (the TypeRef of requestBody)",
-        "  text/csv: union(CreatePetTextCsvRequest2 | CreatePetTextCsvRequestWithB)",
+        "  text/csv: union(CreatePetTextCsvRequest2 | CreatePetTextCsvRequestWithB; compositionKind oneOf)",
         "model CreatePetTextCsvRequest { other?: string }",
         "model CreatePetTextCsvRequest2 { a?: string }",
         "model CreatePetTextCsvRequestWithB { b?: string }",
@@ -926,7 +939,7 @@ describe('#f04: a variant outside the pick steps around a name that another shap
     for (const doc of [first, second]) {
       const { spec } = await parse(doc);
       expect(show(entryOf(opOf(spec), CSV_TYPE))).toBe(
-        'union(CreatePetTextCsvRequest2 | CreatePetTextCsvRequestWithB)',
+        'union(CreatePetTextCsvRequest2 | CreatePetTextCsvRequestWithB; compositionKind oneOf)',
       );
       expect(show(opOf(spec, 'createPetTextCsv').requestBody)).toBe('CreatePetTextCsvRequest');
       expect(
@@ -949,7 +962,7 @@ describe('#f04: a variant outside the pick steps around a name that another shap
       [
         "createPet: requestBody Pet",
         "  application/json: Pet (the TypeRef of requestBody)",
-        "  text/csv: union(DogCreatePetTextCsvRequest2 | BirdCreatePetTextCsvRequest2)",
+        "  text/csv: union(DogCreatePetTextCsvRequest2 | BirdCreatePetTextCsvRequest2; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetTextCsvRequest2","bird":"BirdCreatePetTextCsvRequest2"})",
         "model DogCreatePetTextCsvRequestOwner { other?: string }",
         "model DogCreatePetTextCsvRequest2 { kind: "dog", owner?: DogCreatePetTextCsvRequest2Owner }",
         "model DogCreatePetTextCsvRequest2Owner { id?: string }",
@@ -994,8 +1007,8 @@ describe('#f04: a variant outside the pick steps around a name that another shap
       [
         "createPet: requestBody Pet",
         "  application/json: Pet (the TypeRef of requestBody)",
-        "  application/xml: union(DogCreatePetApplicationXmlRequest | BirdCreatePetApplicationXmlRequest)",
-        "  APPLICATION/XML: union(DogCreatePetApplicationXmlRequest | BirdCreatePetApplicationXmlRequest)",
+        "  application/xml: union(DogCreatePetApplicationXmlRequest | BirdCreatePetApplicationXmlRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetApplicationXmlRequest","bird":"BirdCreatePetApplicationXmlRequest"})",
+        "  APPLICATION/XML: union(DogCreatePetApplicationXmlRequest | BirdCreatePetApplicationXmlRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetApplicationXmlRequest","bird":"BirdCreatePetApplicationXmlRequest"})",
         "model DogCreatePetApplicationXmlRequest { kind: "dog", name?: string }",
         "model BirdCreatePetApplicationXmlRequest { kind: "bird", name?: string }",
       ]
@@ -1009,8 +1022,8 @@ describe('#f04: a variant outside the pick steps around a name that another shap
       [
         "createPet: requestBody Pet",
         "  application/json: Pet (the TypeRef of requestBody)",
-        "  application/xml: union(DogCreatePetApplicationXmlRequest | BirdCreatePetApplicationXmlRequest)",
-        "  APPLICATION/XML: union(DogCreatePetApplicationXmlRequest2 | CatCreatePetApplicationXmlRequest)",
+        "  application/xml: union(DogCreatePetApplicationXmlRequest | BirdCreatePetApplicationXmlRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetApplicationXmlRequest","bird":"BirdCreatePetApplicationXmlRequest"})",
+        "  APPLICATION/XML: union(DogCreatePetApplicationXmlRequest2 | CatCreatePetApplicationXmlRequest; compositionKind oneOf; discriminator kind {"dog":"DogCreatePetApplicationXmlRequest2","cat":"CatCreatePetApplicationXmlRequest"})",
         "model DogCreatePetApplicationXmlRequest { kind: "dog", name?: string }",
         "model BirdCreatePetApplicationXmlRequest { kind: "bird", name?: string }",
         "model DogCreatePetApplicationXmlRequest2 { kind: "dog", name: string }",
@@ -1078,8 +1091,14 @@ describe.each(VERSIONS)('#f04: the public-client surface, OpenAPI %s', (version)
     const surface = narrow((await parse(petsDoc(content, { version }))).spec);
     const { [JSON_TYPE]: _json, ...formOnly } = content;
     const byHand = narrow((await parse(petsDoc(formOnly, { version }))).spec);
-    expect(opOf(surface.spec).requestBody).toEqual({ kind: 'union', variants: [{ kind: 'model', name: 'Dog' }] });
-    // Before the fix the form body had two more keys: `compositionKind` and `discriminator`.
+    // #g22: the narrowed union keeps `compositionKind`, and its mapping has the variant that stays.
+    expect(opOf(surface.spec).requestBody).toEqual({
+      kind: 'union',
+      variants: [{ kind: 'model', name: 'Dog' }],
+      compositionKind: 'oneOf',
+      discriminator: { property: 'kind', mapping: { dog: 'Dog' } },
+    });
+    // Before F04 only a body outside the pick had the two keys. Now each `oneOf` body has them.
     expect(surface).toEqual(byHand);
   });
 
@@ -1093,32 +1112,55 @@ describe.each(VERSIONS)('#f04: the public-client surface, OpenAPI %s', (version)
       version === '3.1.0'
         ? 'DogCreatePetApplicationXWwwFormUrlencodedRequest'
         : 'CreatePetApplicationXWwwFormUrlencodedRequest';
-    expect(show(opOf(surface.spec).requestBody)).toBe(`union(${kept})`);
+    expect(show(opOf(surface.spec).requestBody)).toBe(
+      `union(${kept}; compositionKind oneOf; discriminator kind {"dog":"${kept}"})`,
+    );
     expect(opOf(surface.spec).requestBodyContentType).toBe(FORM_TYPE);
     // The document without the JSON media type gives the same surface, without the media type in the names.
     const withoutFragment = JSON.parse(JSON.stringify(surface).split(`${FRAGMENTS[FORM_TYPE]}Request`).join('Request'));
     expect(withoutFragment).toEqual(JSON.parse(JSON.stringify(byHand)));
   });
 
-  it('does not keep an operation through a variant of a folded `oneOf`, in the pick or outside it', async () => {
-    // A `oneOf` of inline objects under a `discriminator` is one object. Its variants, and their
-    // marks, are not in the IR. Before the fix this was true for the pick only.
-    const fold = {
-      oneOf: [kindObject(version, 'dog', MARK), kindObject(version, 'bird')],
+  it('keeps an operation through a marked variant of a `oneOf` under a `discriminator`, in the pick or outside it (#g23)', async () => {
+    // A `oneOf` of inline objects under a `discriminator` is one object when no variant carries
+    // the mark. Its variants are then not in the IR, in the pick or outside it.
+    const fold = (mark: Schema): Schema => ({
+      oneOf: [kindObject(version, 'dog', mark), kindObject(version, 'bird')],
       discriminator: { propertyName: 'kind' },
-    };
-    const asPick = await parse(petsDoc({ [JSON_TYPE]: fold }, { version }));
-    expect(show(opOf(asPick.spec).requestBody)).toBe('CreatePetRequest');
-    expect(narrow(asPick.spec).spec.services).toEqual([]);
-    const outside = await parse(petsDoc({ [JSON_TYPE]: ref('Pet'), [FORM_TYPE]: fold }, { version }));
-    expect(show(entryOf(opOf(outside.spec), FORM_TYPE))).toBe('CreatePetApplicationXWwwFormUrlencodedRequest');
-    expect(narrow(outside.spec).spec.services).toEqual([]);
+    });
+    const unmarkedPick = await parse(petsDoc({ [JSON_TYPE]: fold({}) }, { version }));
+    expect(show(opOf(unmarkedPick.spec).requestBody)).toBe('CreatePetRequest');
+    expect(narrow(unmarkedPick.spec).spec.services).toEqual([]);
+    const unmarkedOutside = await parse(petsDoc({ [JSON_TYPE]: ref('Pet'), [FORM_TYPE]: fold({}) }, { version }));
+    expect(show(entryOf(opOf(unmarkedOutside.spec), FORM_TYPE))).toBe('CreatePetApplicationXWwwFormUrlencodedRequest');
+    expect(narrow(unmarkedOutside.spec).spec.services).toEqual([]);
+    // A variant with the mark stops the fold (#g23). Before, the body was the one object, and the
+    // run kept no operation through it.
+    const [dog, bird] = version === '3.1.0' ? ['DogCreatePet', 'BirdCreatePet'] : ['CreatePet', 'CreatePet'];
+    const second = version === '3.1.0' ? '' : '2';
+    const asPick = await parse(petsDoc({ [JSON_TYPE]: fold(MARK) }, { version }));
+    expect(show(opOf(asPick.spec).requestBody)).toBe(
+      `union(${dog}Request | ${bird}Request${second}; compositionKind oneOf; ` +
+        `discriminator kind {"dog":"${dog}Request","bird":"${bird}Request${second}"})`,
+    );
+    expect(show(opOf(narrow(asPick.spec).spec).requestBody)).toBe(
+      `union(${dog}Request; compositionKind oneOf; discriminator kind {"dog":"${dog}Request"})`,
+    );
+    const outside = await parse(petsDoc({ [JSON_TYPE]: ref('Pet'), [FORM_TYPE]: fold(MARK) }, { version }));
+    const form = FRAGMENTS[FORM_TYPE];
+    expect(show(entryOf(opOf(outside.spec), FORM_TYPE))).toBe(
+      `union(${dog}${form}Request | ${bird}${form}Request${second}; compositionKind oneOf; ` +
+        `discriminator kind {"dog":"${dog}${form}Request","bird":"${bird}${form}Request${second}"})`,
+    );
+    expect(show(entryOf(opOf(narrow(outside.spec).spec), FORM_TYPE))).toBe(
+      `union(${dog}${form}Request; compositionKind oneOf; discriminator kind {"dog":"${dog}${form}Request"})`,
+    );
     // A variant written as a `$ref` to a component stops the fold: the union and the mark stay.
     const withRef = { oneOf: [ref('Dog'), kindObject(version, 'bird')], discriminator: { propertyName: 'kind' } };
     for (const content of [{ [JSON_TYPE]: withRef }, { [JSON_TYPE]: ref('Pet'), [FORM_TYPE]: withRef }]) {
       const kept = narrow((await parse(petsDoc(content, { version }))).spec).spec;
       const body = Object.keys(content).length === 1 ? opOf(kept).requestBody : entryOf(opOf(kept), FORM_TYPE);
-      expect(show(body)).toBe('union(Dog; discriminator kind {})');
+      expect(show(body)).toBe('union(Dog; compositionKind oneOf; discriminator kind {"dog":"Dog"})');
     }
   });
 });
@@ -1157,18 +1199,24 @@ describe.each(VERSIONS)('#f04: `oagen diff` between two documents, OpenAPI %s', 
 describe('#f04: what does not change', () => {
   const pin = (kind: string, extra: Schema = {}): Schema => kindObject('3.1.0', kind, extra);
 
-  it('keeps `requestBody` of a `oneOf` body: no `compositionKind`, and the mapping of the document only', async () => {
+  // This row changed in #g22. F04 left `requestBody` of a `oneOf` body as it was: no
+  // `compositionKind`, and the mapping of the document only. Now the body has the two keys that
+  // the same schema has as a field. The names of its variants and the fold did not change.
+  it('gives `requestBody` of a `oneOf` body the two keys of a field (#g22): `compositionKind`, and the discriminator that the parser finds', async () => {
     const lines = async (schema: Schema): Promise<string> =>
       show(opOf((await parse(petsDoc({ [JSON_TYPE]: schema }))).spec).requestBody);
-    expect(await lines({ oneOf: [pin('dog'), pin('bird')] })).toBe('union(DogCreatePetRequest | BirdCreatePetRequest)');
-    expect(await lines({ oneOf: [ref('Dog'), ref('Bird')] })).toBe('union(Dog | Bird)');
-    expect(await lines({ oneOf: [ref('Dog'), ref('Bird')], discriminator: { propertyName: 'kind' } })).toBe(
-      'union(Dog | Bird; discriminator kind {})',
+    expect(await lines({ oneOf: [pin('dog'), pin('bird')] })).toBe(
+      'union(DogCreatePetRequest | BirdCreatePetRequest; compositionKind oneOf; ' +
+        'discriminator kind {"dog":"DogCreatePetRequest","bird":"BirdCreatePetRequest"})',
     );
+    const found = 'union(Dog | Bird; compositionKind oneOf; discriminator kind {"dog":"Dog","bird":"Bird"})';
+    expect(await lines({ oneOf: [ref('Dog'), ref('Bird')] })).toBe(found);
+    expect(await lines({ oneOf: [ref('Dog'), ref('Bird')], discriminator: { propertyName: 'kind' } })).toBe(found);
     expect(await lines({ oneOf: [pin('dog'), pin('bird')], discriminator: { propertyName: 'kind' } })).toBe(
       'CreatePetRequest',
     );
-    expect(await lines({ oneOf: [] })).toBe('union()');
+    // #g25: a `oneOf` with no variant is no union. The body is `unknown`, as a field is.
+    expect(await lines({ oneOf: [] })).toBe('unknown');
   });
 
   it('keeps the type of a body outside the pick that is not a `oneOf`', async () => {
@@ -1329,7 +1377,9 @@ describe.each(VERSIONS)('#f04: what the pick lost, and each media type reads now
   it('reads a `null` beside the `type` of a `oneOf` body', async () => {
     // Before the fix `requestBody` was `union(Dog | Bird)`: the pick read `null` from a `null`
     // variant, and from the flag beside a `oneOf` without a `type`, and from no other place.
-    const nullable = { pick: 'nullable<union(Dog | Bird)>', outside: 'nullable<union(Dog | Bird)>', models: [] };
+    // #g22: the union has the two keys of a field.
+    const union = 'nullable<union(Dog | Bird; compositionKind oneOf; discriminator kind {"dog":"Dog","bird":"Bird"})>';
+    const nullable = { pick: union, outside: union, models: [] };
     expect(await both({ type: 'object', nullable: true, oneOf: [ref('Dog'), ref('Bird')] })).toEqual(nullable);
     if (version === '3.1.0') {
       expect(await both({ type: ['object', 'null'], oneOf: [ref('Dog'), ref('Bird')] })).toEqual(nullable);
@@ -1351,8 +1401,11 @@ describe.each(VERSIONS)('#f04: what the pick lost, and each media type reads now
     const typed = await both({ type: 'object', nullable: true, ...union });
     const flagged = await both({ nullable: true, ...union });
     expect(typed).toEqual(flagged);
-    expect(typed.pick).toMatch(/^nullable<union\(.*; discriminator kind \{\}\)>$/);
-    expect(typed.outside).toMatch(/^nullable<union\(.*; discriminator kind \{\}\)>$/);
+    // #g22: the mapping has the value that each variant pins. Before, it was `{}`.
+    const keys =
+      /^nullable<union\(.*; compositionKind oneOf; discriminator kind \{"dog":"[A-Za-z0-9]+","bird":"[A-Za-z0-9]+"\}\)>$/;
+    expect(typed.pick).toMatch(keys);
+    expect(typed.outside).toMatch(keys);
     expect(typed.models).toHaveLength(4);
   });
 
@@ -1376,26 +1429,38 @@ describe.each(VERSIONS)('#f04: what the pick lost, and each media type reads now
 // ---------------------------------------------------------------------------
 
 describe('#f04: left as it is', () => {
-  it('reads `properties` before an `enum`, a `const` or `items` beside it when the body has no `type`', async () => {
-    // Two keywords type such a schema. `requestBody` is the object of `properties`. Before the fix
-    // a media type outside the pick was the enum, the literal or the array. It follows the pick now.
+  // This row changed in #g27. F04 left such a body as the type of the pick: the object of
+  // `properties`, in each media type. Before F04 a media type outside the pick was the enum, the
+  // literal or the array. Now each media type has that reading, the reading of a field: the type
+  // builder reads an `enum`, a `const` and `items` before `properties`.
+  it('reads an `enum`, a `const` or `items` before `properties` beside it when the body has no `type` (#g27)', async () => {
     const second = async (schema: Schema): Promise<string[]> => {
       const { spec } = await parse(petsDoc({ [JSON_TYPE]: schema, [CSV_TYPE]: schema }));
       return [show(opOf(spec).requestBody), show(entryOf(opOf(spec), CSV_TYPE))];
     };
-    const object = ['CreatePetRequest', 'CreatePetTextCsvRequest'];
-    expect(await second({ properties: { note: str }, enum: ['x', 'y'] })).toEqual(object);
-    expect(await second({ properties: { note: str }, const: 'x' })).toEqual(object);
-    expect(await second({ properties: { note: str }, items: obj({ label: str }) })).toEqual(object);
+    expect(await second({ properties: { note: str }, enum: ['x', 'y'] })).toEqual([
+      'enum CreatePetRequest',
+      'enum CreatePetTextCsvRequest',
+    ]);
+    expect(await second({ properties: { note: str }, const: 'x' })).toEqual(['"x"', '"x"']);
+    expect(await second({ properties: { note: str }, items: obj({ label: str }) })).toEqual([
+      'CreatePetRequest[]',
+      'CreatePetTextCsvRequest[]',
+    ]);
   });
 
-  it('types a `oneOf` with no variant as a union of no variant, without a warning, in the pick and outside it', async () => {
-    // Before the fix a body outside the pick was `unknown`, with a warning.
+  // This row changed in #g25. F04 left a `oneOf` with no variant as the type of the pick: a union
+  // of no variant, without a warning (`union(; compositionKind oneOf)` after #g22). Before F04 a
+  // body outside the pick was `unknown`, with a warning. Now each media type has that reading, the
+  // reading of a field: an empty `oneOf` types nothing.
+  it('types a `oneOf` with no variant as `unknown`, with a warning, in the pick and outside it (#g25)', async () => {
     const parsed = await parse(petsDoc({ [JSON_TYPE]: { oneOf: [] }, [CSV_TYPE]: { oneOf: [] } }));
     expect(requestSide(parsed)).toEqual([
-      'createPet: requestBody union()',
-      '  application/json: union() (the TypeRef of requestBody)',
-      '  text/csv: union()',
+      'createPet: requestBody unknown',
+      '  application/json: unknown (the TypeRef of requestBody)',
+      '  text/csv: unknown',
+      'warning: [oagen] Warning: Unknown schema shape treated as unknown (context: CreatePetRequest)',
+      'warning: [oagen] Warning: Unknown schema shape treated as unknown (context: CreatePetTextCsvRequest)',
     ]);
   });
 });

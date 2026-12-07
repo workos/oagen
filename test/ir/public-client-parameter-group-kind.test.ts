@@ -124,6 +124,7 @@ const SCHEMAS: Record<string, unknown> = {
       kind: { type: 'string', enum: ['dog'] },
       breed: { type: 'string', description: 'The breed of the dog.' },
       name: { type: 'string' },
+      owner: object({ id: { type: 'string' }, [SECRET]: { type: 'string' } }),
       [SECRET]: { type: 'string' },
     },
     MARK,
@@ -161,12 +162,17 @@ const PARAMETERS = [
   { name: 'session', in: 'cookie', schema: { type: 'string' } },
 ];
 
+/** A query parameter whose type is a model of the body. A parameter reads that model as written. */
+const FILTER = { name: 'filter', in: 'query', schema: ref('Dog') };
+
 interface PetsDoc {
   openapi: string;
   /** The schema of each media type of the body of `POST /pets/{id}`, in document order. */
   content: Record<string, unknown>;
   parameterGroups?: Groups;
   bodyGroups?: Groups;
+  /** More parameters of each operation of the document, after `PARAMETERS`. */
+  parameters?: unknown[];
   /** More keys of the Operation Object of `POST /pets/{id}`, and more paths. */
   operation?: Record<string, unknown>;
   paths?: Record<string, unknown>;
@@ -181,7 +187,7 @@ const contentOf = (content: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(content).map(([mediaType, schema]) => [mediaType, { schema }]));
 
 /** A document with `POST /pets/{id}` (`createPet`), which carries no mark. */
-function petsDoc({ openapi, content, parameterGroups, bodyGroups, operation, paths }: PetsDoc) {
+function petsDoc({ openapi, content, parameterGroups, bodyGroups, parameters = [], operation, paths }: PetsDoc) {
   return {
     openapi,
     info: { title: 'Pets', version: '1.0.0' },
@@ -190,7 +196,7 @@ function petsDoc({ openapi, content, parameterGroups, bodyGroups, operation, pat
         post: {
           operationId: 'createPet',
           tags: ['Pets'],
-          parameters: PARAMETERS,
+          parameters: [...PARAMETERS, ...parameters],
           ...extensions({ parameterGroups, bodyGroups }),
           requestBody: { content: contentOf(content) },
           responses: { 204: { description: 'Done' } },
@@ -204,13 +210,17 @@ function petsDoc({ openapi, content, parameterGroups, bodyGroups, operation, pat
 }
 
 /** `POST /pets/{id}/import` (`importPet`): the same parameters and groups, and the mark on the operation. */
-const importPet = (content: Record<string, unknown>, groups: Pick<PetsDoc, 'parameterGroups' | 'bodyGroups'>) => ({
+const importPet = (
+  content: Record<string, unknown>,
+  groups: Pick<PetsDoc, 'parameterGroups' | 'bodyGroups'>,
+  parameters: unknown[] = [],
+) => ({
   '/pets/{id}/import': {
     post: {
       operationId: 'importPet',
       tags: ['Pets'],
       ...MARK,
-      parameters: PARAMETERS,
+      parameters: [...PARAMETERS, ...parameters],
       ...extensions(groups),
       requestBody: { content: contentOf(content) },
       responses: { 204: { description: 'Done' } },
@@ -242,6 +252,20 @@ const showGroups = (o: Operation): string[] =>
 
 const groupsOfKind = (o: Operation, kind: ParameterGroup['kind']): ParameterGroup[] =>
   (o.parameterGroups ?? []).filter((group) => group.kind === kind);
+
+/**
+ * `groups` as `omitFields` leaves groups of parameters (follow-up G02): a member with an omitted
+ * name leaves with its parameter. In these documents that member is the header `secret`. A
+ * variant without a member leaves, and a group without a variant leaves.
+ */
+const withoutOmittedMembers = (groups: ParameterGroup[], options: PublicClientOptions): ParameterGroup[] =>
+  groups.flatMap((group) => {
+    const variants = group.variants.flatMap((variant) => {
+      const parameters = variant.parameters.filter((p) => !(options.omitFields ?? []).includes(p.name));
+      return parameters.length > 0 ? [{ ...variant, parameters }] : [];
+    });
+    return variants.length > 0 ? [{ ...group, variants }] : [];
+  });
 
 /** Hints for each operation of `spec`, with `split`, `defaults` and `inferFromClient`. */
 const hintsFor = (spec: ApiSpec): Record<string, OperationHint> =>
@@ -303,7 +327,7 @@ describe.each(VERSIONS)('#g29: the document of the follow-up, OpenAPI %s', (open
     expect(reread(narrow(reread(input)))).toEqual(reread(narrow(input)));
   });
 
-  it('keeps a parameter with a name of `omitFields` in its group, and removes the field of that name', async () => {
+  it('removes a parameter with a name of `omitFields` from its group since follow-up G02, and removes the field of that name', async () => {
     const input = await parse(
       petsDoc({
         openapi,
@@ -312,19 +336,72 @@ describe.each(VERSIONS)('#g29: the document of the follow-up, OpenAPI %s', (open
         bodyGroups: { pet: { dog: ['breed', SECRET], named: ['name'] } },
       }),
     );
+    // Before follow-up G02 the group of parameters kept the member, and `headerParams` kept the
+    // header: `by_secret { secret: integer, q: string }`. The header leaves the operation now, and
+    // the member leaves its group with it. The variant stays with its other member.
     const expected = [
-      'lookup <parameter> (lookup): by_secret { secret: integer, q: string } | by_q { q: string }',
+      'lookup <parameter> (lookup): by_secret { q: string } | by_q { q: string }',
       'pet <body> (pet): dog { breed: string } | named { name: string }',
     ];
     expect(showGroups(opNamed(narrow(input, undefined, OMIT).spec))).toEqual(expected);
-    // Before the fix: the group of parameters left, and the body group was the same.
+    // Before the fix of #838: the group of parameters left, and the body group was the same.
     expect(showGroups(opNamed(narrow(reread(input), undefined, OMIT).spec))).toEqual(expected);
     expect(reread(narrow(reread(input), undefined, OMIT))).toEqual(reread(narrow(input, undefined, OMIT)));
-    // The header `secret` is a parameter of the operation in each case: `omitFields` names fields of the body.
+    // The header `secret` is a parameter of the operation in each case, and it leaves in each case.
     for (const surface of [narrow(input, undefined, OMIT), narrow(reread(input), undefined, OMIT)]) {
-      expect(opNamed(surface.spec).headerParams.map((p) => p.name)).toContain(SECRET);
+      expect(opNamed(surface.spec).headerParams.map((p) => p.name)).not.toContain(SECRET);
       expect(surface.spec.models.find((m) => m.name === 'Dog')!.fields.map((f) => f.name)).not.toContain(SECRET);
     }
+    // Without the option the group and the header are those of the document, for the two IRs.
+    for (const surface of [narrow(input), narrow(reread(input))]) {
+      expect(showGroups(opNamed(surface.spec))[0]).toBe(
+        'lookup <parameter> (lookup): by_secret { secret: integer, q: string } | by_q { q: string }',
+      );
+      expect(opNamed(surface.spec).headerParams.map((p) => p.name)).toContain(SECRET);
+    }
+  });
+
+  it('keeps the type of a parameter in its group when `omitFields` gives the bodies a copy of its model', async () => {
+    // The query parameter `filter` has the type `Dog`, and the body sends `Dog` and its field
+    // `owner: DogOwner`. A parameter reads a model as written. So with `omitFields` the bodies get
+    // the copies `DogPublicClient` and `DogOwnerPublicClient`, without `secret`. A member of a body
+    // group has the type of the field of the stripped model (#831): `owner` follows the copy. A
+    // member of a group of parameters is the parameter: `filter` keeps the type `Dog`.
+    const doc = petsDoc({
+      openapi,
+      content,
+      parameters: [FILTER],
+      parameterGroups: { lookup: { by_filter: ['filter'], by_q: ['q'] } },
+      bodyGroups: { pet: { dog: ['owner', 'breed'], cat: ['indoor'] } },
+      paths: importPet(
+        content,
+        {
+          parameterGroups: { lookup: { by_filter: ['filter'], by_q: ['q'] } },
+          bodyGroups: { pet: { dog: ['owner', 'breed'], cat: ['indoor'] } },
+        },
+        [FILTER],
+      ),
+    });
+    const input = await parse(doc);
+    const parameters = 'lookup <parameter> (lookup): by_filter { filter: Dog } | by_q { q: string }';
+    for (const from of [input, reread(input)]) {
+      const surface = narrow(from, undefined, OMIT);
+      // `createPet` is kept through its variants, and `importPet` carries the mark.
+      // Before the fix, for the IR from JSON: `createPet` had no group `lookup`, and the member
+      // `filter` of `importPet` had the type `DogPublicClient`.
+      expect(showGroups(opNamed(surface.spec))).toEqual([
+        parameters,
+        'pet <body> (createPet_pet): dog { owner: DogOwnerPublicClient, breed: string }',
+      ]);
+      expect(showGroups(opNamed(surface.spec, 'importPet'))).toEqual([
+        parameters,
+        'pet <body> (pet): dog { owner: DogOwnerPublicClient, breed: string } | cat { indoor: boolean }',
+      ]);
+      for (const op of allOps(surface.spec)) {
+        expect(op.queryParams.find((p) => p.name === 'filter')!.type).toEqual({ kind: 'model', name: 'Dog' });
+      }
+    }
+    expect(reread(narrow(reread(input), undefined, OMIT))).toEqual(reread(narrow(input, undefined, OMIT)));
   });
 
   it('narrows a body group beside a group of parameters with the same name and the same member names', async () => {
@@ -426,7 +503,7 @@ describe.each(VERSIONS)('#g29: the surface of an IR from JSON is the surface of 
   ];
 
   /** Groups of parameters: in each location, and with the names of fields of the body. */
-  const PARAMETER_SETS: [string, Groups | undefined][] = [
+  const PARAMETER_SETS: [string, Groups | undefined, unknown[]?][] = [
     ['no group of parameters', undefined],
     ['query parameters', { lookup: { by_indoor: ['indoor'], by_q: ['q'] } }],
     [
@@ -434,6 +511,7 @@ describe.each(VERSIONS)('#g29: the surface of an IR from JSON is the surface of 
       { lookup: { by_id: ['id'], by_breed: ['breed', 'q'], by_session: ['session'] } },
     ],
     ['a member with an omitted name', { lookup: { by_secret: [SECRET, 'q'], by_q: ['q'] }, pet: { cat: ['indoor'] } }],
+    ['a parameter of the type of a body model', { lookup: { by_filter: ['filter'], by_q: ['q'] } }, [FILTER]],
   ];
 
   const BODY_SETS: [string, Groups | undefined][] = [
@@ -443,14 +521,16 @@ describe.each(VERSIONS)('#g29: the surface of an IR from JSON is the surface of 
       'a body group with the name of the group of parameters',
       { lookup: { by_breed: ['breed'], by_indoor: ['indoor'] } },
     ],
+    ['a member whose type is a model', { pet: { dog: ['owner', 'breed'], cat: ['indoor'] } }],
   ];
 
   const cases = CONTENTS.flatMap(([body, content]) =>
-    PARAMETER_SETS.flatMap(([parameters, parameterGroups]) =>
+    PARAMETER_SETS.flatMap(([parameters, parameterGroups, more]) =>
       BODY_SETS.flatMap(([fields, bodyGroups]) =>
         [false, true].map((other) => {
           const groups = { parameterGroups, bodyGroups };
-          const doc = petsDoc({ openapi, content, ...groups, paths: other ? importPet(content, groups) : {} });
+          const paths = other ? importPet(content, groups, more) : {};
+          const doc = petsDoc({ openapi, content, ...groups, parameters: more, paths });
           const label = `${body}; ${parameters}; ${fields}${other ? '; beside an operation marked as a whole' : ''}`;
           return [label, doc] as const;
         }),
@@ -470,10 +550,18 @@ describe.each(VERSIONS)('#g29: the surface of an IR from JSON is the surface of 
         const later = toPublicClientSurface(read.spec, read.operationHints, OMIT);
         expect(reread(later)).toEqual(reread(toPublicClientSurface(direct.spec, direct.operationHints, OMIT)));
         // 3. A group of parameters stays as written, and each group of the surface says its kind.
-        for (const surface of [direct, narrow(reread(input), reread(hints), options), later]) {
+        //    Since follow-up G02 one thing leaves such a group: a member with a name of
+        //    `omitFields`, with its parameter. Before that, the group was the group of the document
+        //    with the option too.
+        const surfaces: [PublicClientSurface, PublicClientOptions][] = [
+          [direct, options],
+          [narrow(reread(input), reread(hints), options), options],
+          [later, OMIT],
+        ];
+        for (const [surface, ran] of surfaces) {
           for (const op of allOps(surface.spec)) {
             expect(reread(groupsOfKind(op, 'parameter'))).toEqual(
-              reread(groupsOfKind(opNamed(input, op.name), 'parameter')),
+              reread(withoutOmittedMembers(groupsOfKind(opNamed(input, op.name), 'parameter'), ran)),
             );
             expect((op.parameterGroups ?? []).every((g) => g.kind === 'parameter' || g.kind === 'body')).toBe(true);
           }
@@ -507,10 +595,11 @@ describe.each(VERSIONS)('#g29: an IR without the key is read by the objects, as 
       ['lookup (lookup): by_breed { breed: integer }'],
     ],
     [
+      // Before follow-up G02 the shared objects gave `by_secret { secret: integer, q: string }`.
       'a group of parameters with a member `secret`, and `omitFields`',
       { parameterGroups: { lookup: { by_secret: [SECRET, 'q'], by_q: ['q'] } } },
       OMIT,
-      ['lookup (lookup): by_secret { secret: integer, q: string } | by_q { q: string }'],
+      ['lookup (lookup): by_secret { q: string } | by_q { q: string }'],
       [],
     ],
     [
