@@ -16,6 +16,7 @@ import type { OperationResolution } from '../ir/operation-hints.js';
 import type { ApiSurface, OverlayLookup } from '../compat/types.js';
 import { buildOverlayLookup } from '../compat/overlay.js';
 import { readManifestSync } from '../engine/manifest-reader.js';
+import { reachableSpecOf } from '../engine/generate-files.js';
 import type { CompatCheckResult } from './types.js';
 
 /**
@@ -29,6 +30,29 @@ import type { CompatCheckResult } from './types.js';
  */
 export function manifestOverlay(baseline: ApiSurface, outputDir: string, spec: ApiSpec, lang: string): OverlayLookup {
   return buildOverlayLookup(baseline, readManifestSync(outputDir), spec, getExtractor(lang).hints);
+}
+
+/**
+ * The spec that the compat scope and the staleness check read for an SDK
+ * that `generate` wrote from `emittedSpec`. The scope holds each model and
+ * each enum of the spec that it reads, so this spec must hold the types of
+ * the SDK and no other.
+ *
+ * For a public-client SDK, `emittedSpec` is the surface of
+ * `toPublicClientSurface`. That surface leaves each model and each enum of
+ * the document in place, and the engine gives the emitter only the ones
+ * that a kept operation reaches. The result holds those types only: the
+ * function that the engine prunes with gives them (`reachableSpecOf`).
+ * Thus a model that only a confidential operation reaches is out of scope.
+ * `verify` does not report it as removed, and it is not stale when the two
+ * surfaces do not hold it. A model that the surface of `--old-spec` held
+ * and the surface of `--spec` does not hold is stale.
+ *
+ * Without `publicClient`, the result is `emittedSpec` itself: each model
+ * and each enum of the spec is in scope, as before.
+ */
+export function compatScopeSpec(emittedSpec: ApiSpec, mode: { publicClient?: boolean }): ApiSpec {
+  return mode.publicClient ? reachableSpecOf(emittedSpec, { publicClient: true }) : emittedSpec;
 }
 
 /**
@@ -47,6 +71,10 @@ export function manifestOverlay(baseline: ApiSurface, outputDir: string, spec: A
  * baseline method the overlay maps to one of the spec's operations stays in
  * scope under its own name, so an SDK that renamed `Animals.fetchAll` is
  * reported and the retry can restore it.
+ *
+ * Each model and each enum of `spec` is in scope. Thus `spec` must hold the
+ * types of the SDK and no other. For a public-client SDK, give the spec
+ * that `compatScopeSpec` makes from the surface.
  */
 export async function runCompatCheck(
   baseline: ApiSurface,

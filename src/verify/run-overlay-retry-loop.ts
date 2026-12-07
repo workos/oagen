@@ -19,7 +19,7 @@ import type { OperationHint, OperationNaming, OperationResolution } from '../ir/
 import { getEmitter } from '../engine/registry.js';
 import { generate } from '../engine/orchestrator.js';
 import { prepareGeneration } from '../engine/prepare-generation.js';
-import { runCompatCheck } from './run-compat-check.js';
+import { runCompatCheck, compatScopeSpec } from './run-compat-check.js';
 import type { OverlayRetryResult } from './types.js';
 import { readManifestSync } from '../engine/manifest-reader.js';
 
@@ -144,6 +144,12 @@ export async function runOverlayRetryLoop(opts: {
    * `outputDir` from. For a public-client SDK, it is the narrowed surface
    * (`toPublicClientSurface`), not the spec `generate` read. The retry
    * regenerates from it only when `generateFrom` is absent.
+   *
+   * With `publicClient`, the scope holds the models and the enums of this
+   * spec that the engine gives the emitter, and no other
+   * (`compatScopeSpec`). The surface leaves each type of the document in
+   * place, and a public-client SDK holds only the ones that a kept
+   * operation reaches.
    */
   parsedSpec: ApiSpec;
   outputDir: string;
@@ -187,6 +193,13 @@ export async function runOverlayRetryLoop(opts: {
   // What `generate` read when it wrote the SDK. Unless the caller sets
   // `generateFrom`, that is the spec and the hints of the compat scope.
   const generateFrom = opts.generateFrom ?? { spec: parsedSpec, operationHints: opts.operationHints };
+  // The compat scope holds the types that the SDK in `outputDir` holds. The
+  // loop regenerates a public-client SDK with `publicClient` set, and the
+  // engine then gives the emitter only the models and the enums that a kept
+  // operation reaches. The scope reads the same types. If not, a model that
+  // only a confidential operation reaches is reported as removed, and no
+  // retry can bring it back.
+  const scopeSpec = compatScopeSpec(parsedSpec, { publicClient: opts.publicClient });
   // The compat scope reads the classes and methods the same settings resolve
   // the operations to, so each check compares the SDK `generate` wrote (#600),
   // and the overlay of the attempt, so a baseline method it keeps (the
@@ -210,7 +223,7 @@ export async function runOverlayRetryLoop(opts: {
   const patchedPerIteration: number[] = [];
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const compatResult = await runCompatCheck(baseline, outputDir, lang, parsedSpec, undefined, resolution, overlay);
+    const compatResult = await runCompatCheck(baseline, outputDir, lang, scopeSpec, undefined, resolution, overlay);
     if (compatResult.passed) {
       return {
         status: 'passed',
@@ -299,7 +312,7 @@ export async function runOverlayRetryLoop(opts: {
     }
   }
 
-  const compatResult = await runCompatCheck(baseline, outputDir, lang, parsedSpec, undefined, resolution, overlay);
+  const compatResult = await runCompatCheck(baseline, outputDir, lang, scopeSpec, undefined, resolution, overlay);
   return {
     status: 'max-retries',
     attempts: maxRetries,

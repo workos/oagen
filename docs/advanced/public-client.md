@@ -277,6 +277,8 @@ export default {
 
 `oagen verify --public-client` reads the same narrowed surface for the compat and staleness checks. Its retry gives `generate` the full spec and the hints of the config with `--public-client` set, as `oagen generate --public-client` gets them. A patched SDK thus stays public, and a `modelHints` entry can place a model on a service the surface drops.
 
+The two checks hold the models and the enums of step 2, and no other. A baseline can hold more: the surface of the full SDK holds each type of a confidential operation. Such a type is out of scope, so `oagen verify --public-client` does not report it as removed. With `--old-spec`, a type is stale only when the public-client SDK of the old spec held it. See [`oagen verify`](../cli.md#oagen-verify).
+
 `oagen resolve --public-client` prints the narrowed operation table, so the surface can be reviewed before an SDK is generated.
 
 ## What it does not do

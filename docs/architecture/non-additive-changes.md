@@ -42,6 +42,10 @@ A live method on a class the new spec still names is stale when the old spec's r
 
 Both mechanisms cross-reference findings against the live SDK surface (`--api-surface`) to confirm the stale symbol actually exists. If a removed spec symbol was never in the SDK (e.g., never generated, or already cleaned up), no warning is emitted.
 
+### Public-client SDKs
+
+With `--public-client`, `verify` narrows each of the two specs to its public-client surface. Then it keeps only the models and the enums that a kept operation reaches: the types that `generate --public-client` gives the emitter. The two name sets come from those specs. Thus a type is stale when the public-client SDK of the old spec held it and the SDK of the new spec does not. An example is a model whose last public operation lost `x-public-client: true`. A type that only confidential operations reach in the two specs is not stale. See [`oagen verify`](../cli.md#oagen-verify).
+
 ## CLI Usage
 
 ```bash

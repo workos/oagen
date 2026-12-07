@@ -13,6 +13,11 @@ import type { StalenessCheckResult } from './types.js';
  * on the class `generate` wrote them to, and under the `overlay` `generate
  * --api-surface` wrote with (see `manifestOverlay`), so a baseline method the
  * manifest maps to a dropped operation is found stale under its own name.
+ *
+ * Each model and each enum of a spec counts as derived from it. For a
+ * public-client SDK, give the two specs that `compatScopeSpec` makes from
+ * the two surfaces. A type is then stale when the SDK of the old surface
+ * held it and the SDK of the new surface does not.
  */
 export function runStalenessCheck(
   baseline: ApiSurface,
