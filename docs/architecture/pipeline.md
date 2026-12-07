@@ -101,7 +101,7 @@ Every generator method receives:
 
 - `namespace` — snake_case version of the SDK namespace
 - `namespacePascal` — PascalCase version
-- `spec` — the full IR (for cross-references)
+- `spec` — the IR of the run, with the models and the enums that the run writes and no other (for cross-references)
 - `outputDir` — target directory
 
 The engine sets more fields of the context from the options of the run and from the config. The [Emitter Contract](emitter-contract.md#emittercontext) shows each field.

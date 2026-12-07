@@ -535,38 +535,55 @@ describe('modelHints for a public-client copy, through generate and verify (foll
       expect(recordOf(tree, 'models/Tokens/CodeGrantPublicClient.ts').domainNames).toEqual({ grant_type: 'grantType' });
     });
 
-    it('leaves split targets as they are: the config names the variant, and the run names its copy', async () => {
+    it('stops on a split target that the run cannot read: the config names the variant, and the run names its copy', async () => {
       const sdk = join(tmp, 'sdk');
       const spec = join(tmp, 'spec.json');
       writeFileSync(spec, JSON.stringify(grantDoc(openapi)));
-      const split = (prefix: string) => [
-        { name: `${prefix}_code`, targetVariant: 'CodeGrant' },
-        { name: `${prefix}_copy`, targetVariant: 'CodeGrantPublicClient' },
-        { name: `${prefix}_nope`, targetVariant: 'Nope' },
-      ];
+      const code = (prefix: string) => ({ name: `${prefix}_code`, targetVariant: 'CodeGrant' });
+      const copy = (prefix: string) => ({ name: `${prefix}_copy`, targetVariant: 'CodeGrantPublicClient' });
+      const nope = (prefix: string) => ({ name: `${prefix}_nope`, targetVariant: 'Nope' });
+      const generateWith = (create: OperationHint['split'], exchange: OperationHint['split']) =>
+        generateCommand({
+          spec,
+          lang: LANG,
+          output: sdk,
+          publicClient: true,
+          publicClientOmitFields: SECRET,
+          operationHints: { 'POST /token': { split: create }, 'POST /token/exchange': { split: exchange } },
+        });
 
-      await generateCommand({
-        spec,
-        lang: LANG,
-        output: sdk,
-        publicClient: true,
-        publicClientOmitFields: SECRET,
-        operationHints: {
-          'POST /token': { split: split('create') },
-          'POST /token/exchange': { split: split('exchange') },
-        },
-      });
+      // `prepareGeneration` checks each split target against the variants of
+      // the body of its operation. `Nope` names no variant, so the run stops
+      // and writes no file. Before, the operation with the mark kept that
+      // wrapper, and the narrowed operation dropped it with no message.
+      await expect(
+        generateWith([code('create'), copy('create'), nope('create')], [code('exchange')]).catch(errorText),
+      ).resolves.toBe(
+        'ConfigError: operationHints: unknown targetVariant "Nope" for the split wrapper "create_nope" of "POST /token". ' +
+          'A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ' +
+          'The request body of "POST /token" has the variants: PasswordGrant, CodeGrant. ' +
+          'In this run it also has: PasswordGrantPublicClient, CodeGrantPublicClient.',
+      );
+      await expect(generateWith([code('create')], [code('exchange'), nope('exchange')]).catch(errorText)).resolves.toBe(
+        'ConfigError: operationHints: unknown targetVariant "Nope" for the split wrapper "exchange_nope" of "POST /token/exchange". ' +
+          'A targetVariant must match the IR model name of a variant of the request body (post-cleanSchemaName/schemaNameTransform). ' +
+          'The request body of "POST /token/exchange" has the variants: PasswordGrant, CodeGrant.',
+      );
+      // The narrowed operation keeps a wrapper by the name of a public variant
+      // of the document. Before, it dropped the wrapper that names the copy
+      // with no message.
+      await expect(generateWith([code('create')], [code('exchange'), copy('exchange')]).catch(errorText)).resolves.toBe(
+        'ConfigError: operationHints: the split wrapper "exchange_copy" of "POST /token/exchange" names "CodeGrantPublicClient", a variant of the request body in this run only. ' +
+          'This run keeps "POST /token/exchange" through its variants, and it keeps a wrapper by the name that the document gives a marked variant: CodeGrant.',
+      );
+      expect(readTree(sdk)).toEqual({});
 
-      // No step checks a split target against a list of names, so no run
-      // stops. The operation with the mark keeps each wrapper as written. The
-      // narrowed operation keeps the wrappers that name a public variant of
-      // the document, and the run points each of them at the copy.
+      // The operation with the mark keeps each wrapper as written, so a
+      // wrapper can name the copy there. The run points each wrapper at the
+      // copy of its variant.
+      await generateWith([code('create'), copy('create')], [code('exchange')]);
       const [create, exchange] = recordOf(readTree(sdk), 'resources/Tokens.ts').methods!;
-      expect(create.wrappers).toEqual([
-        'create_code -> CodeGrantPublicClient',
-        'create_copy -> CodeGrantPublicClient',
-        'create_nope -> Nope',
-      ]);
+      expect(create.wrappers).toEqual(['create_code -> CodeGrantPublicClient', 'create_copy -> CodeGrantPublicClient']);
       expect(exchange.wrappers).toEqual(['exchange_code -> CodeGrantPublicClient']);
     });
   });

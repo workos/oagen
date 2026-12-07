@@ -56,7 +56,7 @@ Every generator method receives an `EmitterContext`:
 interface EmitterContext {
   namespace: string; // snake_case namespace for file paths
   namespacePascal: string; // PascalCase namespace for code identifiers
-  spec: ApiSpec; // The full parsed IR spec
+  spec: ApiSpec; // The IR spec of the run, with the models and the enums that the run writes
   outputDir?: string; // Output directory path
   apiSurface?: ApiSurface; // Baseline API surface (when --api-surface is provided)
   overlayLookup?: OverlayLookup; // Name preservation overlay (when --api-surface is provided)
@@ -72,6 +72,10 @@ interface EmitterContext {
   priorTargetManifestPaths?: Set<string>; // Paths of the files that the previous run wrote
 }
 ```
+
+`spec` holds the models and the enums that the run writes, and no other. The engine writes a type when an operation or a webhook of the run reaches it. A full run also writes each discriminated model. Without `--services`, `spec.models` and `spec.enums` are the lists that `generateModels` and `generateEnums` get. The spec of `generateClient`, `generateTypeSignatures`, `generateTests` and `buildOperationsMap` holds the same types. A `--services` run gets the spec of the run with no selection, and the two lists hold a part of its types.
+
+For example, `GET /pets` returns `Pet`, and no operation reads the component `Orphan`: `spec.models` holds `Pet` only. In a `--public-client` run, `spec` holds no type that only a confidential operation reaches. Thus an emitter can read `spec.models` and `spec.enums` to name a type or to write an index. In a run with no `--services` selection, each type that the emitter finds there is in the list of `generateModels` or of `generateEnums`.
 
 ## Overlay Integration
 
