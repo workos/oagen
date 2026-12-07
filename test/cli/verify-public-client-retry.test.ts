@@ -700,13 +700,15 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       expect(client.services).toEqual(['Pets', 'Auth']);
       expect(client.modelHints).toEqual({ Owner: 'Admin', Pet: 'Admin', CodeGrant: 'Auth' });
       expect(client.emitterOptions).toEqual({ flavor: 'retry' });
-      // The overlay comes from the full spec, as `generate --api-surface`
-      // builds it. The copy is not in that spec, so it has no entry.
+      // The overlay comes from the spec that the emitter gets, as `generate
+      // --api-surface` builds it. The copy is a model of that spec, so it has
+      // its entry.
       expect(client.modelNameByIR).toEqual([
         ['Pet', 'Pet'],
         ['Session', 'Session'],
         ['DeviceRequest', 'DeviceRequest'],
         ['CodeGrant', 'CodeGrant'],
+        ['CodeGrantPublicClient', 'CodeGrantPublicClient'],
       ]);
       const animals = recordOf(outcome.verified, 'Animals.ts');
       expect(animals.methods[0]).toMatchObject({
@@ -717,10 +719,12 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
 
     it('builds the overlay of the retry from the spec generate builds its overlay from', async () => {
       // The baseline holds the body as `TokenOptions { alpha, beta, gamma }`.
-      // The full spec declares six fields: 3 of 6 is no match, so `generate`
-      // writes `TokenRequest`. The narrowed surface keeps five fields: 3 of
-      // 5 is a match. Thus the retry wrote `models/TokenOptions.ts` where
-      // `generate` writes `models/TokenRequest.ts`.
+      // The full spec declares six fields: 3 of 6 is no match. The narrowed
+      // surface keeps five fields: 3 of 5 is a match. `generate` and the
+      // retry read the surface, which is the spec that the emitter gets. Thus
+      // the two write `models/TokenOptions.ts`, the name that the SDK has.
+      // The retry wrote that file before #809, where `generate` wrote
+      // `models/TokenRequest.ts`.
       const outcome = await run(openapi, {
         doc: tokenDoc,
         config: { publicClientOmitFields: ['client_secret'] },
@@ -749,7 +753,7 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
         'Tokens.ts',
         'client.ts',
         'models/Token.ts',
-        'models/TokenRequest.ts',
+        'models/TokenOptions.ts',
       ]);
       expect(outcome.verified).toEqual(outcome.generated);
     });

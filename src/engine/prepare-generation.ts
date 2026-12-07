@@ -49,12 +49,8 @@ export async function prepareGeneration(
   fullSpec: ApiSpec,
   options: PrepareGenerationOptions,
 ): Promise<PreparedGeneration> {
-  // A public-client run generates from a narrowed spec. Unlike a scoped run,
-  // the IR itself is filtered: the output is a different, smaller SDK, and
-  // nothing outside the kept operations may be wired into it.
-  const { spec, operationHints } = options.publicClient
-    ? toPublicClientSurface(fullSpec, options.operationHints, { omitFields: options.publicClientOmitFields })
-    : { spec: fullSpec, operationHints: options.operationHints };
+  // The narrow step of a public-client run. See `emittedSpecOf`.
+  const { spec, operationHints } = emittedSpecOf(fullSpec, options);
 
   // Fail loud on modelHints typos up front. Placement (assignModelsToServices)
   // is intentionally lenient because it runs over partial model/service
@@ -103,6 +99,31 @@ export async function prepareGeneration(
   );
 
   return { spec, operationHints, scopedServices, outputManifest, targetManifest };
+}
+
+/**
+ * The spec and the hints that the emitter gets, from the spec and the hints
+ * that `generate` gets. Without `publicClient`, they are the two inputs
+ * themselves. With it, they are the public-client surface: one call of
+ * `toPublicClientSurface` narrows the two, because only the hints of that
+ * call name the copy that replaced a `split` target.
+ *
+ * A public-client run generates from a narrowed spec. Unlike a scoped run,
+ * the IR itself is filtered: the output is a different, smaller SDK, and
+ * nothing outside the kept operations may be wired into it.
+ *
+ * `prepareGeneration` calls this function first. A step that must read the
+ * spec of the emitter before `generate` runs calls it too, with the same
+ * options: the compat overlay of `generate --api-surface`, and each check of
+ * `verify`. Thus each of them reads the surface that the emitter gets.
+ */
+export function emittedSpecOf(
+  fullSpec: ApiSpec,
+  options: Pick<PrepareGenerationOptions, 'operationHints' | 'publicClient' | 'publicClientOmitFields'>,
+): { spec: ApiSpec; operationHints?: Record<string, OperationHint> } {
+  return options.publicClient
+    ? toPublicClientSurface(fullSpec, options.operationHints, { omitFields: options.publicClientOmitFields })
+    : { spec: fullSpec, operationHints: options.operationHints };
 }
 
 /**
