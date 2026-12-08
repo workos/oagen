@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.43.0](https://github.com/workos/oagen/compare/v0.42.0...v0.43.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **engine:** give a DELETE operation the response model it declares ([#890](https://github.com/workos/oagen/issues/890))
+
+### Bug Fixes
+
+* **compat:** read the omitzero tag option of a Go field as optional ([#892](https://github.com/workos/oagen/issues/892)) ([a766065](https://github.com/workos/oagen/commit/a7660654674caf9771b389c794d4140e3d2c77e4))
+* **engine:** give a DELETE operation the response model it declares ([#890](https://github.com/workos/oagen/issues/890)) ([da6d47c](https://github.com/workos/oagen/commit/da6d47cc1f4c3e45380d10d3e0aacee20fff0957))
+
 ## [0.42.0](https://github.com/workos/oagen/compare/v0.41.0...v0.42.0) (2026-12-08)
 
 
