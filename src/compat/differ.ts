@@ -406,7 +406,7 @@ export function diffSnapshots(
  * field's optionality.
  *
  * Elsewhere `optional` says the field has a default (Python, PHP, Kotlin) or
- * an `omitempty` tag (Go), and a reader gets a value as before. Where the
+ * an `omitempty` or `omitzero` tag (Go), and a reader gets a value as before. Where the
  * value itself may be missing there, the type text says so (`Optional[X]`,
  * `?X`, `X?`, `*X`), which is also what C#, Rust and Swift derive `optional`
  * from, and the text is compared.
