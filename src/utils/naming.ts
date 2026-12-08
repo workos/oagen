@@ -80,6 +80,21 @@ export interface Casing {
 // Known initialisms, not every two-letter word: By, To, Is, Id and Ok stay words.
 const SHORT_INITIALISMS = ['IO', 'IP', 'OS', 'UI'];
 
+function caseWord(word: string, acronyms: ReadonlySet<string>, style: AcronymStyle): string {
+  const upper = word.toUpperCase();
+  if (acronyms.has(upper) && (style === 'capitals' || (style === 'two-letter' && upper.length === 2))) return upper;
+  if (upper === 'OAUTH') return 'OAuth';
+  if (upper === 'M2M') return 'M2M';
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+}
+
+/** The same start boundaries as splitWords, before a canonical spelling. */
+function startsWord(input: string, offset: number, word: string): boolean {
+  if (offset === 0 || !/[A-Za-z0-9]/.test(input[offset - 1])) return true;
+  const boundary = input[offset - 1] + word;
+  return /^[a-z][A-Z]|^[A-Z][A-Z][a-z]|^[A-Za-z][0-9]|^[0-9][A-Za-z]/.test(boundary);
+}
+
 /**
  * Bind one naming policy for an emitter. Word splitting is shared with the
  * other naming utilities. Explicit spellings take precedence over acronym
@@ -99,20 +114,31 @@ export function createCasing(options: CasingOptions = {}): Casing {
     compounds.push([words, canonical], [[canonical.toLowerCase()], canonical]);
   }
   compounds.sort(([a], [b]) => b.length - a.length);
+  // A trailing capital run can fuse with the next acronym: AcmeOSJWT splits
+  // as Acme + OSJWT. Protect exact canonical forms before splitting, without
+  // matching a spelling inside a larger word (OS in AOS, for example).
+  const canonicalPattern = spellings.size
+    ? new RegExp(
+        `(?:${[...spellings.values()]
+          .sort((a, b) => b.length - a.length)
+          .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+          .join('|')})(?![a-z])`,
+        'g',
+      )
+    : null;
   const wordCase = (word: string): string => {
-    const lower = word.toLowerCase();
-    const explicit = spellings.get(lower);
-    if (explicit !== undefined) return explicit;
-    const upper = word.toUpperCase();
-    if (acronyms.has(upper) && (style === 'capitals' || (style === 'two-letter' && upper.length === 2))) return upper;
-    if (upper === 'OAUTH') return 'OAuth';
-    if (upper === 'M2M') return 'M2M';
-    return lower.charAt(0).toUpperCase() + lower.slice(1);
+    return spellings.get(word.toLowerCase()) ?? caseWord(word, acronyms, style);
   };
-  const convert = (s: string, camel: boolean): string =>
-    recombineCompounds(splitWords(s), compounds)
+  const convert = (s: string, camel: boolean): string => {
+    const normalized = canonicalPattern
+      ? s.replace(canonicalPattern, (word: string, offset: number) =>
+          startsWord(s, offset, word) ? word.charAt(0).toUpperCase() + word.slice(1).toLowerCase() : word,
+        )
+      : s;
+    return recombineCompounds(splitWords(normalized), compounds)
       .map((word, i) => (camel && i === 0 ? word.toLowerCase() : wordCase(word)))
       .join('');
+  };
   return {
     toPascalCase: (s) => convert(s, false),
     toCamelCase: (s) => convert(s, true),
@@ -120,11 +146,17 @@ export function createCasing(options: CasingOptions = {}): Casing {
 }
 
 export function toPascalCase(s: string, acronyms?: Set<string>): string {
-  return createCasing({ acronyms }).toPascalCase(s);
+  const merged = acronyms ? new Set([...ACRONYM_SET, ...acronyms]) : ACRONYM_SET;
+  return splitWords(s)
+    .map((word) => caseWord(word, merged, 'capitals'))
+    .join('');
 }
 
 export function toCamelCase(s: string, acronyms?: Set<string>): string {
-  return createCasing({ acronyms }).toCamelCase(s);
+  const merged = acronyms ? new Set([...ACRONYM_SET, ...acronyms]) : ACRONYM_SET;
+  return splitWords(s)
+    .map((word, i) => (i === 0 ? word.toLowerCase() : caseWord(word, merged, 'capitals')))
+    .join('');
 }
 
 export function toSnakeCase(s: string): string {

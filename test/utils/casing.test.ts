@@ -63,6 +63,29 @@ describe('createCasing', () => {
     expect(casing.toPascalCase('SSOProfile')).toBe('SsoProfile');
   });
 
+  it.each(['capitals', 'title', 'two-letter'] as const)(
+    'preserves canonical spellings next to acronyms in %s style',
+    (acronymStyle) => {
+      const casing = createCasing({ acronymStyle, spellings: ['AcmeOS'] });
+      for (const input of ['acmeos_sso', 'acmeos_jwt', 'create_acmeos_jwt', 'jwt_acmeos_sso']) {
+        const pascal = casing.toPascalCase(input);
+        const camel = casing.toCamelCase(input);
+        expect(casing.toPascalCase(pascal)).toBe(pascal);
+        expect(casing.toCamelCase(camel)).toBe(camel);
+      }
+      const jwt = acronymStyle === 'capitals' ? 'JWT' : 'Jwt';
+      expect(casing.toPascalCase('AcmeOSJWT')).toBe(`AcmeOS${jwt}`);
+      expect(casing.toCamelCase('createAcmeOSJWT')).toBe(`createAcmeOS${jwt}`);
+      expect(casing.toPascalCase('AcmeOSlo')).toBe('AcmeOSlo');
+    },
+  );
+
+  it('does not protect a canonical spelling inside another word', () => {
+    const casing = createCasing({ spellings: ['OS', 'foo'] });
+    expect(casing.toPascalCase('AOS')).toBe('Aos');
+    expect(casing.toPascalCase('barefoo')).toBe('Barefoo');
+  });
+
   it('rejects an empty spelling instead of creating a non-advancing compound match', () => {
     expect(() => createCasing({ spellings: [''] })).toThrow('must contain a word');
     expect(() => createCasing({ spellings: ['---'] })).toThrow('must contain a word');
