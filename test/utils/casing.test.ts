@@ -175,6 +175,35 @@ describe('createCasing', () => {
   );
 
   it.each(['capitals', 'title', 'two-letter'] as const)(
+    'keeps a spelling whole after a protected spelling in %s style',
+    (acronymStyle) => {
+      const casing = createCasing({ acronymStyle, spellings: ['AcmeOS', 'B2B', 'XML2JSON'] });
+      // The capitals at the end of AcmeOS are not a prefix of the spelling after it.
+      for (const [cased, snake] of [
+        ['AcmeOSB2BJWT', 'acmeos_b2b_jwt'],
+        ['AcmeOSJWTB2BJWT', 'acmeos_jwt_b2b_jwt'],
+        ['AcmeOSB2BM2M', 'acmeos_b2b_m2m'],
+        ['AcmeOSB2BB2B', 'acmeos_b2b_b2b'],
+        ['AcmeOSXML2JSONSSO', 'acmeos_xml2json_sso'],
+        ['AcmeOSSSOOAuth', 'acmeos_sso_oauth'],
+        ['AcmeOSM2MJWT', 'acmeos_m2m_jwt'],
+        ['JWTAcmeOSB2BSSO', 'jwt_acmeos_b2b_sso'],
+      ]) {
+        expect(casing.toPascalCase(cased)).toBe(casing.toPascalCase(snake));
+        expect(casing.toCamelCase(cased)).toBe(casing.toCamelCase(snake));
+      }
+      const jwt = acronymStyle === 'capitals' ? 'JWT' : 'Jwt';
+      expect(casing.toPascalCase('AcmeOSB2BJWT')).toBe(`AcmeOSB2B${jwt}`);
+      expect(casing.toCamelCase('AcmeOSB2BJWT')).toBe(`acmeosB2B${jwt}`);
+      expect(casing.toPascalCase('AcmeOSJWTB2BJWT')).toBe(`AcmeOS${jwt}B2B${jwt}`);
+      expect(casing.toPascalCase('AcmeOSB2BM2M')).toBe('AcmeOSB2BM2M');
+      // An unknown run before a spelling is still an unknown prefix.
+      expect(casing.toPascalCase('AcmeOSXB2BJWT')).toBe('AcmeOsxb2Bjwt');
+      expect(casing.toPascalCase('AB2BM2MJWT')).toBe('Ab2Bm2Mjwt');
+    },
+  );
+
+  it.each(['capitals', 'title', 'two-letter'] as const)(
     'does not match a spelling when a word break splits one of its words in %s style',
     (acronymStyle) => {
       const casing = createCasing({ acronymStyle, spellings: ['NoteBook', 'PetStore', 'AcmeOS'] });

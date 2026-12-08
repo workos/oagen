@@ -217,17 +217,24 @@ export function createCasing(options: CasingOptions = {}): Casing {
     return spellings.get(word.toLowerCase()) ?? caseWord(word, acronyms, style);
   };
   const convert = (s: string, camel: boolean): string => {
+    // The offset after the last spelling that this call protected.
+    let protectedEnd = 0;
+    const protect = (word: string, offset: number, separator: string): string => {
+      protectedEnd = offset + word.length;
+      return `${separator}${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`;
+    };
     const normalized = canonicalPattern
       ? s.replace(canonicalPattern, (word: string, offset: number) => {
           // AcmeOS is not a whole compound in AcmeOSX, nor HTTP2 in HTTP23.
           if (!wordStartsAt(s, offset + word.length)) return word;
-          if (startsWord(s, offset, word)) return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+          if (startsWord(s, offset, word)) return protect(word, offset, '');
           // JWTB2B has no regex boundary before B2B. A fully recognized prefix
           // establishes one; an unknown prefix (AB in AB2B) stays untouched.
-          const prefix = s.slice(0, offset).match(/[A-Z0-9]+$/)?.[0];
-          return prefix && splitAcronymRun(prefix, knownAcronyms)
-            ? `_${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`
-            : word;
+          // The prefix starts after the last protected spelling, which is a
+          // whole word: OS is not a prefix in AcmeOSB2B or in AcmeOSJWTB2B.
+          const prefix = s.slice(protectedEnd, offset).match(/[A-Z0-9]+$/)?.[0];
+          const known = prefix ? splitAcronymRun(prefix, knownAcronyms) !== null : offset === protectedEnd;
+          return known ? protect(word, offset, '_') : word;
         })
       : s;
     const words = splitWords(normalized).flatMap((word) => splitAcronymRun(word, knownAcronyms) ?? [word]);
