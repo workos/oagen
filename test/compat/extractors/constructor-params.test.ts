@@ -342,6 +342,23 @@ class Token:
     expect(Object.keys(surface.interfaces.Token.fields)).toEqual(['KIND', 'id', 'name', 'seed']);
   });
 
+  it('records a catch-all map at the position that the class declares it in', async () => {
+    // An emitter keeps the shipped position of the map, so a field that the
+    // schema adds later comes after it. The list must say where the map is.
+    const surface = await extract(
+      pythonExtractor,
+      python(`@dataclass(slots=True)
+class Token:
+    id: str
+    name: Optional[str] = None
+    additional_properties: Dict[str, str] = dataclasses.field(default_factory=dict)
+    """The entries of the object that no named field holds."""
+    region: Optional[str] = None
+`),
+    );
+    expect(constructorOf(surface.interfaces.Token)).toEqual(['id', 'name?', 'additional_properties?', 'region?']);
+  });
+
   it('reads a field whose name is a member of every object', async () => {
     const surface = await extract(
       pythonExtractor,
