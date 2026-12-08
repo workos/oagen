@@ -26,6 +26,7 @@ interface ApiSpec {
   externalDocs?: ExternalDocs; // The document's top-level externalDocs, when usable
   baseUrl: string; // servers[0].url with each variable's default filled in
   servers?: ServerEntry[]; // The document's servers; every operation inherits them unless it carries its own
+  tags?: DocumentTag[]; // The document's top-level `tags`, one entry for each service name; absent when the document has none
   services: Service[]; // Grouped operations
   webhooks?: Webhook[]; // Top-level `webhooks` map (OpenAPI 3.1); absent when the document has none
   models: Model[]; // Schema objects
@@ -53,6 +54,34 @@ The differ reports a change as `serversChanged` on an `operation-modified` chang
 `security` is the document-level `security` list, in the same shape as `Operation.security`; every operation that declares no `security` of its own inherits it. It is `undefined` when the document declares none. The differ reports it differing between two documents as one `security-changed` change, with `oldSecurity`/`newSecurity` (`[]` for none); see the security paragraph under [Service & Operation](#service--operation) for how the lists are compared and classified.
 
 `webhooks` is the document's top-level `webhooks` map (OpenAPI 3.1) as a list of `Webhook`, in document order; see [Webhook](#webhook). The key is omitted — not set to an empty list — when the document declares none, so the IR of such a document is unchanged.
+
+`tags` is the document's top-level `tags` list as a list of `DocumentTag`, in document order; see [DocumentTag](#documenttag). The key is omitted, and not set to an empty list, when the document declares no tag with a name. Thus the IR of such a document is unchanged.
+
+### DocumentTag
+
+```typescript
+interface DocumentTag {
+  name: string; // The tag's name as the document writes it
+  serviceName: string; // The service name that the tag gives (`UserManagement` for `user-management`)
+  description?: string; // The tag's description, when it has text
+  externalDocs?: ExternalDocs; // The tag's link, when usable
+}
+```
+
+A tag gives a service its name, and `Service.description` and `Service.externalDocs` show the docs of that tag. But a service with that name does not always exist:
+
+- The path split can move all operations of a tag to other services. A tag `pipes` with operations below `/data-integrations` and below `/organizations` gives the services `DataIntegrations` and `Organizations`. No service is named `Pipes`.
+- A mount rule or an operation hint can put operations on an SDK class with a name that no service has, or with the name of a service that holds only some of the operations.
+
+For such a class, do not take the heading from the first operation or from the first service. That text changes when an unrelated operation joins the class. Find the entry with `serviceName` equal to the name of the class, and print its `description`. When no entry has that name, print a generic heading.
+
+The parser reads `tags` by the rules that it uses for `Service.description`:
+
+- An entry that is not an object, or that has no string `name`, is skipped. A tag with a name that gives no service name (`-`) is skipped.
+- `description` is present only when it has text. `externalDocs` is present only when it is usable.
+- When two or more spellings give one `serviceName` (`user_management`, `User Management`), the list has one entry. `name` is the first spelling. Each docs field comes from the first spelling that gives the field.
+
+`expandDocUrls` expands the relative links in `description` and in `externalDocs.description`, as it does for a service. The differ ignores `tags`, as it ignores every description.
 
 ### ExternalDocs
 

@@ -25,8 +25,9 @@ import type {
  * `pagination.dataDescription` too — and the `description` of a node's
  * `externalDocs`, whose `url` is left exactly as written (OpenAPI allows it
  * to be relative to the document's own location, which is not the doc site).
- * The nodes are every one that carries them — the spec, its services,
- * operations, webhooks, callbacks (an operation's, a webhook's and a
+ * The nodes are every one that carries them — the spec, its declared tags
+ * (`ApiSpec.tags`, the same text that a service takes from its tag), its
+ * services, operations, webhooks, callbacks (an operation's, a webhook's and a
  * callback's own, nested; each is walked as a webhook is, #382),
  * parameters, response headers, models, fields, enums and enum values —
  * reached through every collection that holds them: each parameter list (a
@@ -198,6 +199,9 @@ export function expandDocUrls(spec: ApiSpec, docUrl: string): ApiSpec {
     ...spec,
     ...expandText(spec, 'description'),
     ...expandExternalDocs(spec),
+    ...(spec.tags
+      ? { tags: spec.tags.map((tag) => ({ ...tag, ...expandText(tag, 'description'), ...expandExternalDocs(tag) })) }
+      : {}),
     ...(spec.webhooks ? { webhooks: spec.webhooks.map(webhook) } : {}),
     services: spec.services.map((service) => ({
       ...service,

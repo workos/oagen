@@ -2,6 +2,7 @@
 export type {
   ApiSpec,
   AuthScheme,
+  DocumentTag,
   ExternalDocs,
   Extensions,
   ServerEntry,

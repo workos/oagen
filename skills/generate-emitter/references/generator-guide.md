@@ -142,6 +142,7 @@ Use the shared utilities from `@workos/oagen` (`toPascalCase`, `toSnakeCase`, `t
   - `description?` — from the matching document tag
   - `externalDocs?` — the tag's link, when usable
   - `operations` — `Operation[]`
+- When a resource class groups operations from two or more services (mount rules, operation hints), take its doc comment from `ApiSpec.tags`: the entry with `serviceName` equal to the name of the class. Print a generic heading when no entry has that name. Do not print the description of the first operation's service.
 - Each `Operation` has (the authoritative list is `Operation` in `src/ir/types.ts`):
   - `name` — method name, e.g. `listUsers`
   - `summary?` — the `summary` alone: the operation's own, else its Path Item's

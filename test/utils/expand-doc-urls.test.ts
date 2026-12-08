@@ -793,3 +793,44 @@ describe('expandDocUrls – every collection that holds a documented node', () =
     expect('description' in service).toBe(false);
   });
 });
+
+// `ApiSpec.tags` holds the text that a service takes from its tag. An emitter
+// can print the text of a tag where no service shows it, so the relative
+// links must be expanded there too.
+describe('expandDocUrls – declared tags', () => {
+  const base = 'https://example.com/docs';
+
+  it('expands the description of a tag and the description of its externalDocs, and keeps the url', () => {
+    const spec = minimalSpec({
+      tags: [
+        {
+          name: 'pipes',
+          serviceName: 'Pipes',
+          description: 'See the [guide](/pipes).',
+          externalDocs: { url: '/reference/pipes', description: 'Read the [reference](/reference/pipes).' },
+        },
+        { name: 'pets', serviceName: 'Pets' },
+      ],
+    });
+
+    expect(expandDocUrls(spec, base).tags).toEqual([
+      {
+        name: 'pipes',
+        serviceName: 'Pipes',
+        description: `See the [guide](${base}/pipes).`,
+        externalDocs: {
+          url: '/reference/pipes',
+          description: `Read the [reference](${base}/reference/pipes).`,
+        },
+      },
+      { name: 'pets', serviceName: 'Pets' },
+    ]);
+  });
+
+  it('keeps the key absent on a spec with no tags, and adds no docs key to a tag that has none', () => {
+    expect('tags' in expandDocUrls(minimalSpec(), base)).toBe(false);
+    const [tag] = expandDocUrls(minimalSpec({ tags: [{ name: 'pets', serviceName: 'Pets' }] }), base).tags ?? [];
+    expect('description' in tag).toBe(false);
+    expect('externalDocs' in tag).toBe(false);
+  });
+});

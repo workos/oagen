@@ -18,6 +18,7 @@ import type {
   Field,
   PaginationMeta,
   PaginationEndOfIteration,
+  DocumentTag,
   ExternalDocs,
   ServerEntry,
   StatusRange,
@@ -1700,18 +1701,57 @@ function fillMissingTagDocs(base: TagDocs, extra: TagDocs): TagDocs {
  * `externalDocs` is dropped the same way (see `readExternalDocs`).
  */
 function indexDocumentTags(documentTags: unknown): Map<string, TagDocs> {
-  const index = new Map<string, TagDocs>();
-  if (!Array.isArray(documentTags)) return index;
+  return new Map(
+    extractDocumentTags(documentTags).map(({ serviceName, description, externalDocs }) => [
+      serviceName,
+      {
+        ...(description !== undefined ? { description } : {}),
+        ...(externalDocs !== undefined ? { externalDocs } : {}),
+      },
+    ]),
+  );
+}
+
+/**
+ * The top-level `tags[]` of the document as `ApiSpec.tags` has them: one entry
+ * for each service name that the tags give, in the order in which each name
+ * first shows.
+ *
+ * This function is the one reader of `tags[]`. `indexDocumentTags` makes its
+ * index from the result, so the docs of a service and the docs in
+ * `ApiSpec.tags` obey the same rules:
+ *
+ * - An entry that is not an object is skipped. An entry with no `name`, or
+ *   with a `name` that is not a string, is skipped. No error is thrown.
+ * - A tag with a name that gives no service name (`-`) is skipped. No
+ *   operation gets its service from such a tag (see `serviceTag`).
+ * - `description` is kept only when it has text. `externalDocs` is kept only
+ *   when it is usable (see `readExternalDocs`).
+ * - When two or more spellings give one service name, the entry keeps the
+ *   first spelling as `name`. It takes each docs field from the first
+ *   spelling that gives the field (see `fillMissingTagDocs`).
+ */
+export function extractDocumentTags(documentTags: unknown): DocumentTag[] {
+  const byServiceName = new Map<string, DocumentTag>();
+  if (!Array.isArray(documentTags)) return [];
   for (const tag of documentTags as unknown[]) {
     if (typeof tag !== 'object' || tag === null) continue;
     const { name, description, externalDocs } = tag as TagObject;
     if (typeof name !== 'string' || name === '') continue;
     const serviceName = toPascalCase(name);
+    if (serviceName === '') continue;
     const described = typeof description === 'string' && description.trim() !== '';
     const docs: TagDocs = { ...(described ? { description } : {}), ...externalDocsEntry(externalDocs) };
-    index.set(serviceName, fillMissingTagDocs(index.get(serviceName) ?? {}, docs));
+    const earlier = byServiceName.get(serviceName);
+    const { description: text, externalDocs: link } = earlier ? fillMissingTagDocs(earlier, docs) : docs;
+    byServiceName.set(serviceName, {
+      name: earlier?.name ?? name,
+      serviceName,
+      ...(text !== undefined ? { description: text } : {}),
+      ...(link !== undefined ? { externalDocs: link } : {}),
+    });
   }
-  return index;
+  return [...byServiceName.values()];
 }
 
 /**
