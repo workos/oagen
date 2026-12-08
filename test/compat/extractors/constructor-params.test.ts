@@ -828,3 +828,57 @@ describe('ConstructorParamsByName', () => {
     expect(interfaces.Empty.constructorParams).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// PHP: a default value that does not make a parameter optional
+// ---------------------------------------------------------------------------
+
+describe('php: a default before a required parameter', () => {
+  it('is no optional parameter', async () => {
+    // PHP takes a parameter with a default for a required one when a required
+    // parameter comes after it: `new Token(name: 'a')` is an ArgumentCountError.
+    const surface = await extract(phpExtractor, {
+      'lib/Resource/Models.php': `<?php
+
+namespace Acme\\Resource;
+
+class Token
+{
+    public function __construct(
+        public string $id = '',
+        public string $name,
+        public ?string $region = null,
+        public int $limit = 10,
+    ) {
+    }
+}
+`,
+    });
+    expect(constructorOf(surface.interfaces.Token)).toEqual(['id', 'name', 'region?', 'limit?']);
+    expect(surface.interfaces.Token.constructorParams![0]).toEqual({
+      name: 'id',
+      type: 'string',
+      optional: false,
+      passingStyle: 'named',
+    });
+  });
+
+  it('is an optional parameter when each parameter after it has a default', async () => {
+    const surface = await extract(phpExtractor, {
+      'lib/Resource/Models.php': `<?php
+
+namespace Acme\\Resource;
+
+class Token
+{
+    public function __construct(
+        public string $id = '',
+        public ?string $name = null,
+    ) {
+    }
+}
+`,
+    });
+    expect(constructorOf(surface.interfaces.Token)).toEqual(['id?', 'name?']);
+  });
+});

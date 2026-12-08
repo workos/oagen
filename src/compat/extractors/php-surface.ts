@@ -78,7 +78,13 @@ function isExceptionClass(cls: PhpClass, exceptionBases: Set<string>): boolean {
 /**
  * The parameters of the public `__construct` of a class, in declaration
  * order: each promoted property and each plain parameter. `optional` is true
- * for a parameter with a default value.
+ * for a parameter that a caller can leave out.
+ *
+ * A default value is not enough for that. PHP reads a parameter with a
+ * default as required when a required parameter comes after it: a call
+ * without it is an `ArgumentCountError`, also a call with named arguments.
+ * So only a parameter with a default after the last required one is
+ * optional.
  *
  * `fields` gives a part of this only. It has the public properties of the
  * class, so it leaves out a plain parameter and a promoted property that is
@@ -93,10 +99,11 @@ function publicConstructor(cls: PhpClass): ApiParam[] | undefined {
   if (constructors.length !== 1) return undefined;
   const [constructor] = constructors;
   if (constructor.visibility !== 'public' || constructor.hasUnreadParams) return undefined;
-  return constructor.params.map((param) => ({
+  const lastRequired = constructor.params.map((param) => param.optional).lastIndexOf(false);
+  return constructor.params.map((param, index) => ({
     name: param.name,
     type: param.type,
-    optional: param.optional,
+    optional: param.optional && index > lastRequired,
     passingStyle: 'named' as const,
   }));
 }
