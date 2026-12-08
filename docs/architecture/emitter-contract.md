@@ -228,6 +228,7 @@ function planOperation(op: Operation): OperationPlan;
 ```
 
 - `responseModelName` is `null` for void/primitive responses. Each emitter maps this to its own fallback (`'void'` in Node, `'Object'` in Ruby).
+- `isDelete` is the HTTP method and no more. A DELETE operation that declares a response body has that body's model in `responseModelName`, and `isModelResponse` is `true`. An emitter must test `isModelResponse` before it writes a method that returns nothing for a DELETE operation.
 - `resolveResponseModelName(op)` is also exported for cases that only need the model name.
 
 ## Existing Emitters

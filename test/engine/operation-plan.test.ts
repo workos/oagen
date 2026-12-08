@@ -323,10 +323,13 @@ describe('planOperation', () => {
 });
 
 describe('resolveResponseModelName', () => {
-  it('returns null for DELETE regardless of response type', () => {
-    expect(
-      resolveResponseModelName(makeOp({ httpMethod: 'delete', response: { kind: 'model', name: 'Foo' } })),
-    ).toBeNull();
+  // This test held the opposite rule before: null for DELETE regardless of
+  // the response type. That rule dropped the body of each DELETE operation
+  // that declares one.
+  it('returns the model for DELETE when the response declares one', () => {
+    expect(resolveResponseModelName(makeOp({ httpMethod: 'delete', response: { kind: 'model', name: 'Foo' } }))).toBe(
+      'Foo',
+    );
   });
 });
 
@@ -402,5 +405,32 @@ describe('planOperation with nullable items (#615)', () => {
       }),
     );
     expect(plan.responseModelName).toBe('PetOwner');
+  });
+});
+
+describe('a DELETE operation that declares a response body', () => {
+  it('has the model of that body', () => {
+    const plan = planOperation(
+      makeOp({ httpMethod: 'delete', response: { kind: 'model', name: 'DeleteVaultKeyResponse' } }),
+    );
+    expect(plan.isDelete).toBe(true);
+    expect(plan.responseModelName).toBe('DeleteVaultKeyResponse');
+    expect(plan.isModelResponse).toBe(true);
+  });
+
+  it('has that model under a nullable wrapper', () => {
+    const op = makeOp({
+      httpMethod: 'delete',
+      response: { kind: 'nullable', inner: { kind: 'model', name: 'Role' } },
+    });
+    expect(resolveResponseModelName(op)).toBe('Role');
+    expect(planOperation(op).isModelResponse).toBe(true);
+  });
+
+  it('has no model when the response declares none', () => {
+    const plan = planOperation(makeOp({ httpMethod: 'delete', response: { kind: 'primitive', type: 'unknown' } }));
+    expect(plan.isDelete).toBe(true);
+    expect(plan.responseModelName).toBeNull();
+    expect(plan.isModelResponse).toBe(false);
   });
 });
