@@ -100,13 +100,19 @@ function fieldText(node: SyntaxNode, field: string): string | null {
   return child ? child.text : null;
 }
 
-/** Extract the JSON field name from a struct tag. */
+/**
+ * Extract the JSON field name from a struct tag, and whether the tag lets the
+ * field stay out of the encoded object. Two options do that: `omitempty`, and
+ * `omitzero` (Go 1.24 and later), which leaves out a nil slice or map but
+ * keeps an explicit empty one. A caller can leave a field with either option
+ * unset, so both make the field optional.
+ */
 function extractJsonTag(tagText: string): { name: string; omitempty: boolean } | null {
   const match = tagText.match(/json:"([^"]*)"/);
   if (!match) return null;
   const parts = match[1].split(',');
   const name = parts[0].trim();
-  const omitempty = parts.includes('omitempty');
+  const omitempty = parts.includes('omitempty') || parts.includes('omitzero');
   if (name === '-') return null;
   return { name, omitempty };
 }
