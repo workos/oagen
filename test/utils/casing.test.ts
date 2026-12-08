@@ -42,13 +42,14 @@ describe('createCasing', () => {
   });
 
   it.each(['capitals', 'title', 'two-letter'] as const)('keeps custom spellings in %s style', (acronymStyle) => {
-    const casing = createCasing({ acronymStyle, spellings: ['AcmeOS', 'AcmeOSCloud'] });
+    const casing = createCasing({ acronymStyle, spellings: ['AcmeOS', 'AcmeOSCloud', 'AcmeOSFOOBar'] });
     for (const input of ['acmeos_client', 'AcmeOSClient', 'AcmeosClient', 'ACMEOSClient']) {
       expect(casing.toPascalCase(input)).toBe('AcmeOSClient');
       expect(casing.toCamelCase(input)).toBe('acmeosClient');
     }
     expect(casing.toCamelCase('create_acmeos_client')).toBe('createAcmeOSClient');
     expect(casing.toPascalCase('AcmeOSCloudClient')).toBe('AcmeOSCloudClient');
+    expect(casing.toPascalCase('AcmeOSFOOBarClient')).toBe('AcmeOSFOOBarClient');
     expect(casing.toPascalCase('AcmeOslo')).toBe('AcmeOslo');
     expect(casing.toPascalCase('Acmeosaurus')).toBe('Acmeosaurus');
     expect(casing.toPascalCase('acmeos_2_client')).toBe('AcmeOS2Client');
@@ -81,9 +82,14 @@ describe('createCasing', () => {
   );
 
   it('does not protect a canonical spelling inside another word', () => {
-    const casing = createCasing({ spellings: ['OS', 'foo'] });
+    const casing = createCasing({ spellings: ['OS', 'foo', 'HTTP'] });
     expect(casing.toPascalCase('AOS')).toBe('Aos');
     expect(casing.toPascalCase('barefoo')).toBe('Barefoo');
+    expect(casing.toCamelCase('HTTPS_client')).toBe('httpsClient');
+    expect(casing.toPascalCase('HTTPS_client')).toBe('HttpsClient');
+    expect(casing.toCamelCase('use_HTTPS_client')).toBe('useHttpsClient');
+    expect(casing.toPascalCase('HTTPClient')).toBe('HTTPClient');
+    expect(casing.toCamelCase('useHTTPClient')).toBe('useHTTPClient');
   });
 
   it('rejects an empty spelling instead of creating a non-advancing compound match', () => {

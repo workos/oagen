@@ -115,11 +115,13 @@ export function createCasing(options: CasingOptions = {}): Casing {
   }
   compounds.sort(([a], [b]) => b.length - a.length);
   // A trailing capital run can fuse with the next acronym: AcmeOSJWT splits
-  // as Acme + OSJWT. Protect exact canonical forms before splitting, without
-  // matching a spelling inside a larger word (OS in AOS, for example).
-  const canonicalPattern = spellings.size
+  // as Acme + OSJWT. Protect exact mixed-case compounds before splitting.
+  // All-uppercase spellings use existing word boundaries: protecting HTTP
+  // would incorrectly split the unrelated word HTTPS into HTTP + S.
+  const protectedSpellings = [...spellings.values()].filter((word) => /[a-z]/.test(word) && /[A-Z]/.test(word));
+  const canonicalPattern = protectedSpellings.length
     ? new RegExp(
-        `(?:${[...spellings.values()]
+        `(?:${protectedSpellings
           .sort((a, b) => b.length - a.length)
           .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
           .join('|')})(?![a-z])`,
