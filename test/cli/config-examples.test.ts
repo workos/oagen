@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { execFile } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { sdkBehaviorOverrideFaults, type SdkBehavior } from '../../src/ir/sdk-behavior.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #817. README.md showed a `sdkBehavior` key of
 // `oagen.config.ts` that `OagenConfig` did not declare and that no code
@@ -14,7 +14,6 @@ import { sdkBehaviorOverrideFaults, type SdkBehavior } from '../../src/ir/sdk-be
 // and they give the `sdkBehavior` example of README.md to the CLI.
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const CLI = resolve(ROOT, 'src/cli/index.ts');
 
 /** The Markdown files that a user reads: README.md, and each file below `docs/` and `skills/`. */
 function markdownFiles(): string[] {
@@ -187,13 +186,9 @@ describe('follow-up of #817: the config examples of the docs', () => {
         .sdkBehavior;
       expect(sdkBehaviorOverrideFaults(overrides)).toEqual([]);
 
-      const stdout = await new Promise<string>((done, fail) => {
-        execFile(
-          'node',
-          ['--import', 'tsx', CLI, '--config', config, 'parse', '--spec', spec],
-          { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-          (error, out) => (error ? fail(error) : done(out)),
-        );
+      const stdout = await runCli(['--config', config, 'parse', '--spec', spec]).then((run) => {
+        if (run.code !== 0) throw new Error(`The CLI exited with ${run.code}: ${run.stderr}`);
+        return run.stdout;
       });
       const { sdk } = JSON.parse(stdout) as { sdk: SdkBehavior };
       expect(sdk.retry.backoff).toEqual({ initialDelay: 0.5, multiplier: 2, maxDelay: 8, jitterFactor: 0.5 });

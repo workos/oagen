@@ -1,22 +1,18 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { diffCommand } from '../../src/cli/diff.js';
 import { diffSpecs } from '../../src/differ/diff.js';
 import type { DiffApproval, DiffConfig } from '../../src/differ/types.js';
 import { parseSpec } from '../../src/parser/parse.js';
+import { runCli } from '../helpers/run-cli.js';
 
 /**
  * Issue #754: `oagen diff` exits `2` for each breaking change, and
  * `oagen.config.ts` had no way to say that one is accepted. The `diff`
  * section lists the accepted changes (`diff.allow`).
  */
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const CLI = resolve(__dirname, '../../src/cli/index.ts');
 
 /** `POST /pets` (`createPet`) that takes `NewPet` and answers `status` with `Pet`: the documents of the issue. */
 const document = (status: string, parameters: unknown[] = []) => ({
@@ -232,16 +228,7 @@ describe('diffCommand — approvals (#754)', () => {
 
 describe('oagen diff --config — approvals (#754)', () => {
   function cli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-    return new Promise((done) => {
-      execFile(
-        'node',
-        ['--import', 'tsx', CLI, ...args],
-        { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-        (error, stdout, stderr) => {
-          done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr });
-        },
-      );
-    });
+    return runCli(args);
   }
 
   const config = (name: string, value: unknown): string => {

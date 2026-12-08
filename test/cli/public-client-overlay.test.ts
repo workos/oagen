@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join, relative } from 'node:path';
@@ -25,6 +24,7 @@ import { toPublicClientSurface } from '../../src/ir/public-client.js';
 import type { TypeRef } from '../../src/ir/types.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { compatScopeSpec } from '../../src/verify/run-compat-check.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #812. `generate --public-client --api-surface` and the two
 // overlays of `verify --public-client` built the compat overlay from the full
@@ -1965,15 +1965,7 @@ export default {
 `,
       );
       const cli = (...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-        new Promise((done) => {
-          execFile(
-            'node',
-            ['--import', 'tsx', join(src, 'cli/index.ts'), ...args, '--config', config, '--lang', 'pets'],
-            { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-            (error, stdout, stderr) =>
-              done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-          );
-        });
+        runCli([...args, '--config', config, '--lang', 'pets']);
       const spec = write('repro.json', doc({ markedOperation: true })(openapi));
       const sdk = join(tmp, 'sdk');
       const models = () =>

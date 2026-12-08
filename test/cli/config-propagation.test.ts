@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
@@ -9,26 +8,17 @@ import { applyConfig } from '../../src/cli/plugin-loader.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import type { OagenConfig } from '../../src/cli/config-loader.js';
 import type { ApiSurface } from '../../src/compat/types.js';
+import { runCli } from '../helpers/run-cli.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const CLI = resolve(__dirname, '../../src/cli/index.ts');
 const FIXTURES = resolve(__dirname, '../fixtures');
 const POLICY_CONFIG = resolve(FIXTURES, 'oagen.config.policy.mjs');
 const MINIMAL_SPEC = resolve(FIXTURES, 'minimal.yml');
 const DTO_SPEC = resolve(FIXTURES, 'dto-schemas.yml');
 
 function run(args: string[], env?: Record<string, string>): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
-    execFile(
-      'node',
-      ['--import', 'tsx', CLI, ...args],
-      {
-        env: { ...process.env, ...env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' },
-      },
-      (error, stdout, stderr) => {
-        resolve({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr });
-      },
-    );
+  return runCli(args, {
+    env: { ...process.env, ...env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' },
   });
 }
 

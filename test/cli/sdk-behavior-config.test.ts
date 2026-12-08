@@ -1,30 +1,19 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { defaultSdkBehavior, mergeSdkBehavior, type DeepPartial, type SdkBehavior } from '../../src/ir/sdk-behavior.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #817. README.md shows a `sdkBehavior` key of `oagen.config.ts`.
 // No code read the key: an emitter always got `defaultSdkBehavior()` in
 // `ctx.spec.sdk`. Now `OagenConfig` has the key, and each command that parses
 // a spec gives it to the parser. These tests run the real CLI.
 
-const CLI = resolve(dirname(fileURLToPath(import.meta.url)), '../../src/cli/index.ts');
 const VERSIONS = ['3.0.3', '3.1.0'];
 
 function run(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((done) => {
-    execFile(
-      'node',
-      ['--import', 'tsx', CLI, ...args],
-      { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-      (error, stdout, stderr) => {
-        done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr });
-      },
-    );
-  });
+  return runCli(args);
 }
 
 /** The overrides of the example of README.md, and one array. */

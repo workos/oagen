@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join, relative } from 'node:path';
@@ -19,6 +18,7 @@ import type { ApiSurface } from '../../src/compat/types.js';
 import { registerEmitter } from '../../src/engine/registry.js';
 import type { Emitter } from '../../src/engine/types.js';
 import type { OperationHint } from '../../src/ir/operation-hints.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #821. A full run writes no file for a type that no operation
 // and no webhook reaches, unless the type is a discriminated model or a
@@ -882,15 +882,7 @@ export default {
 `,
       );
       const cli = (...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-        new Promise((done) => {
-          execFile(
-            'node',
-            ['--import', 'tsx', join(src, 'cli/index.ts'), ...args, '--config', config, '--lang', 'pets'],
-            { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-            (error, stdout, stderr) =>
-              done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-          );
-        });
+        runCli([...args, '--config', config, '--lang', 'pets']);
       const spec = write('repro.json', orphanDoc(openapi));
       const oldSpec = write('old.json', readOrphanDoc(openapi));
       const sdk = join(tmp, 'sdk');

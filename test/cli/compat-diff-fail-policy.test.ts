@@ -1,12 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { compatDiffCommand } from '../../src/cli/compat-diff.js';
 import type { CompatParameter, CompatSnapshot, CompatSymbol } from '../../src/compat/ir.js';
 import { COMPAT_SCHEMA_VERSION } from '../../src/compat/schema.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #817. `compat-diff` and `verify` each decided with their own
 // expression. Now the two ask one function (`applyCompatFailPolicy`).
@@ -123,17 +122,8 @@ describe('#G12 compat-diff: the fail policy decides the exit code', () => {
   );
 
   it('through the CLI: the exit codes, and the error of an unknown level', async () => {
-    const root = fileURLToPath(new URL('../..', import.meta.url));
     const cli = (...args: string[]): Promise<{ code: number; stderr: string }> =>
-      new Promise((done) => {
-        execFile(
-          process.execPath,
-          [join(root, 'node_modules/tsx/dist/cli.mjs'), join(root, 'src/cli/index.ts'), 'compat-diff', ...args],
-          { cwd: tmp, env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-          (error, _stdout, stderr) =>
-            done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stderr }),
-        );
-      });
+      runCli(['compat-diff', ...args], { cwd: tmp }).then(({ code, stderr }) => ({ code, stderr }));
     const { baseline, candidate } = files('soft-risk');
     const paths = ['--baseline', baseline, '--candidate', candidate];
 

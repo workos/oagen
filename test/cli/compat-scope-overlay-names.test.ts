@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join, relative } from 'node:path';
@@ -19,6 +18,7 @@ import type { ApiSurface } from '../../src/compat/types.js';
 import { registerEmitter } from '../../src/engine/registry.js';
 import type { Emitter, EmitterContext } from '../../src/engine/types.js';
 import type { TypeRef } from '../../src/ir/types.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #825 and of #830. `oagen generate --api-surface` keeps the
 // names of an existing SDK: the compat overlay maps a model to the name of
@@ -1264,15 +1264,7 @@ export default {
 `,
       );
       const cli = (...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-        new Promise((done) => {
-          execFile(
-            'node',
-            ['--import', 'tsx', join(src, 'cli/index.ts'), ...args, '--config', config, '--lang', 'pets'],
-            { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-            (error, stdout, stderr) =>
-              done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-          );
-        });
+        runCli([...args, '--config', config, '--lang', 'pets']);
       const models = (sdk: string) =>
         Object.fromEntries(
           Object.entries(readTree(join(sdk, 'models'))).map(([path, text]) => {

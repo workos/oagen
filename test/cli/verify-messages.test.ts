@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -30,6 +29,7 @@ import type { ApiSurface } from '../../src/compat/types.js';
 import { registerEmitter } from '../../src/engine/registry.js';
 import type { Emitter } from '../../src/engine/types.js';
 import type { OperationHint } from '../../src/ir/operation-hints.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #821 and #818. Two lines of `verify` said something false.
 //
@@ -920,23 +920,7 @@ export default {
 `,
         );
         const cli = (cwd: string, ...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-          new Promise((done) => {
-            execFile(
-              process.execPath,
-              [
-                join(root, 'node_modules/tsx/dist/cli.mjs'),
-                join(src, 'cli/index.ts'),
-                ...args,
-                '--config',
-                config,
-                '--lang',
-                'pets',
-              ],
-              { cwd, env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-              (error, stdout, stderr) =>
-                done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-            );
-          });
+          runCli([...args, '--config', config, '--lang', 'pets'], { cwd });
         const linesOf = (stdout: string): string[] =>
           stdout
             .split('\n')

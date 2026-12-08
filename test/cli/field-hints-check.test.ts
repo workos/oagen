@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join, relative } from 'node:path';
@@ -20,6 +19,7 @@ import { nodeHints } from '../../src/compat/language-hints.js';
 import type { ApiSurface } from '../../src/compat/types.js';
 import { registerEmitter } from '../../src/engine/registry.js';
 import type { Emitter } from '../../src/engine/types.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #823. A `fieldHints` entry that names no field got no message
 // in any command: a key or a field name with a typing error, and a key with
@@ -591,15 +591,7 @@ export default {
     };
 
     const cli = (config: string, ...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-      new Promise((done) => {
-        execFile(
-          'node',
-          ['--import', 'tsx', join(src, 'cli/index.ts'), ...args, '--config', config],
-          { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-          (error, stdout, stderr) =>
-            done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-        );
-      });
+      runCli([...args, '--config', config]);
     const sources = (dir: string): string[] => Object.keys(readTree(dir)).filter((path) => path.endsWith('.ts'));
     /** The line that the emitter of the config file wrote for one model, below the header. */
     const modelLine = (dir: string, name: string): string =>

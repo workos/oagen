@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -30,6 +29,7 @@ import type { CompatApproval, CompatConfig, CompatFailLevel } from '../../src/co
 import type { ApiSurface } from '../../src/compat/types.js';
 import { registerEmitter } from '../../src/engine/registry.js';
 import type { Emitter } from '../../src/engine/types.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #817. `verify` read `--compat-fail-on`, `compat.failOn` and
 // `compat.allow`, and did not use them for its exit code: a breaking change
@@ -843,15 +843,7 @@ export default {
         return file;
       };
       const cli = (cwd: string, ...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-        new Promise((done) => {
-          execFile(
-            process.execPath,
-            [join(root, 'node_modules/tsx/dist/cli.mjs'), join(src, 'cli/index.ts'), ...args, '--lang', 'node'],
-            { cwd, env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-            (error, stdout, stderr) =>
-              done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-          );
-        });
+        runCli([...args, '--lang', 'node'], { cwd });
 
       const spec = join(tmp, 'repro.json');
       writeFileSync(spec, JSON.stringify(doc(openapi)));

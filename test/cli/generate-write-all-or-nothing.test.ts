@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -13,7 +12,6 @@ import {
 } from 'node:fs';
 import * as os from 'node:os';
 import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // Count each write-back of the engine and of the retry. The write itself stays real.
 const writtenBack = vi.hoisted(() => ({ on: false, files: [] as string[] }));
@@ -40,6 +38,7 @@ import { nodeHints } from '../../src/compat/language-hints.js';
 import type { ApiSurface } from '../../src/compat/types.js';
 import { registerEmitter } from '../../src/engine/registry.js';
 import type { Emitter } from '../../src/engine/types.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #818, through the CLI. When a write of `oagen generate` fails
 // in the middle, each file of `--output` and of `--target` is as it was
@@ -334,7 +333,6 @@ describe('generate and verify: the write step is all or nothing (follow-up of #8
     ])(
       'through the CLI with $mode: exit 1, the error of the write, and each file as before',
       async ({ flags }) => {
-        const src = fileURLToPath(new URL('../../src', import.meta.url));
         const configOf = (name: string, emitterOptions: Record<string, unknown>): string => {
           const file = join(tmp, name);
           writeFileSync(
@@ -373,15 +371,7 @@ export default {
           return file;
         };
         const cli = (config: string, ...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-          new Promise((done) => {
-            execFile(
-              'node',
-              ['--import', 'tsx', join(src, 'cli/index.ts'), ...args, '--config', config, '--lang', 'pets'],
-              { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-              (error, stdout, stderr) =>
-                done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-            );
-          });
+          runCli([...args, '--config', config, '--lang', 'pets']);
         const spec = write('repro.json', doc(openapi));
         const target = join(tmp, 'live');
         const run = ['generate', '--spec', spec, '--output', sdk, '--target', target, ...flags];

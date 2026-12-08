@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join, relative } from 'node:path';
@@ -20,6 +19,7 @@ import { registerEmitter } from '../../src/engine/registry.js';
 import type { Emitter, EmitterContext } from '../../src/engine/types.js';
 import { collectRequestBodyTypes } from '../../src/ir/types.js';
 import type { TypeRef } from '../../src/ir/types.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #825. `generate --api-surface` and `verify --api-surface` give
 // each model the name of its type in the existing SDK. Two limits kept a
@@ -850,15 +850,7 @@ export default {
 `,
       );
       const cli = (...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-        new Promise((done) => {
-          execFile(
-            'node',
-            ['--import', 'tsx', join(src, 'cli/index.ts'), ...args, '--config', config, '--lang', 'pets'],
-            { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-            (error, stdout, stderr) =>
-              done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-          );
-        });
+        runCli([...args, '--config', config, '--lang', 'pets']);
       // The parser says one time for each run that it does not read the XML body as `requestBody`.
       const xmlWarning = /^\[oagen\] Warning: Request body of importTokens is not read as requestBody: [^\n]*\n$/;
       /** Each model file of an SDK: the name of the file, the model in it, and its entry of the overlay. */

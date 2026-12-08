@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { join, relative } from 'node:path';
@@ -20,6 +19,7 @@ import { registerEmitter } from '../../src/engine/registry.js';
 import type { Emitter } from '../../src/engine/types.js';
 import type { OperationHint } from '../../src/ir/operation-hints.js';
 import { assignModelsToServices } from '../../src/ir/types.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #812. A `modelHints` key that names a public-client copy
 // (`GrantPublicClient`) stopped `generate --public-client` and the retry of
@@ -693,15 +693,7 @@ export default {
     };
 
     const cli = (config: string, ...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-      new Promise((done) => {
-        execFile(
-          'node',
-          ['--import', 'tsx', join(src, 'cli/index.ts'), ...args, '--config', config],
-          { env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-          (error, stdout, stderr) =>
-            done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-        );
-      });
+      runCli([...args, '--config', config]);
     const sources = (dir: string): string[] => Object.keys(readTree(dir)).filter((path) => path.endsWith('.ts'));
     const writeSpec = (): string => {
       const spec = join(tmp, 'repro.json');

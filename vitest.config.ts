@@ -11,9 +11,10 @@ export default defineConfig({
   test: {
     globals: true,
     include: ['test/**/*.test.ts'],
-    // The CLI tests spawn the CLI per case, and a few parser tests parse large
-    // documents; under a loaded machine they pass the default 5 s and time out
-    // without hanging. 20 s keeps a real hang visible and stops the reruns.
+    // Some CLI tests start the CLI in a real process, and a few parser tests
+    // parse large documents; under a loaded machine they pass the default 5 s
+    // and time out without hanging. 20 s keeps a real hang visible and stops
+    // the reruns.
     testTimeout: 20_000,
     // A teardown hook that removes the temp directory of a CLI test file
     // deletes some thousand files. Under a loaded machine that passes the

@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFile } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -31,6 +30,7 @@ import type { CompatConfig } from '../../src/compat/config.js';
 import type { ApiSurface } from '../../src/compat/types.js';
 import { registerEmitter } from '../../src/engine/registry.js';
 import type { Emitter } from '../../src/engine/types.js';
+import { runCli } from '../helpers/run-cli.js';
 
 // Follow-up of #817. `verify` declared `--compat-baseline`, and the config
 // declared `compat.baselinePath` and `compat.languagePolicy`. No command read
@@ -984,15 +984,7 @@ export default {
         return file;
       };
       const cli = (cwd: string, ...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> =>
-        new Promise((done) => {
-          execFile(
-            process.execPath,
-            [join(root, 'node_modules/tsx/dist/cli.mjs'), join(src, 'cli/index.ts'), ...args],
-            { cwd, env: { ...process.env, OPENAPI_SPEC_PATH: undefined, DOTENV_CONFIG_PATH: '/dev/null' } },
-            (error, stdout, stderr) =>
-              done({ code: typeof error?.code === 'number' ? error.code : error ? 1 : 0, stdout, stderr }),
-          );
-        });
+        runCli(args, { cwd });
 
       // One SDK and its baselines for each language.
       const spec = join(tmp, 'repro.json');
