@@ -144,7 +144,9 @@ word of camelCase is always lowercase, including a canonical spelling:
 The factory also recognizes adjacent acronyms when the entire capital run is
 known: `SSOJWT` stays `SSOJWT` in capitals style and becomes `SsoJwt` in title
 style. An unknown run stays one word, so registering `HTTP` does not split
-`HTTPS`. The legacy helpers keep their original splitting behavior.
+`HTTPS`. A spelling obeys the same rule: `AcmeOSJWT` keeps `AcmeOS`, because
+`JWT` is known, but `AcmeOSXClient` becomes `AcmeOsxClient`, the same as
+`acme_osx_client`. The legacy helpers keep their original splitting behavior.
 
 Emitters are pure functions over the IR. They receive typed IR nodes and return `GeneratedFile[]`.
 

@@ -110,6 +110,70 @@ describe('createCasing', () => {
     },
   );
 
+  it.each(['capitals', 'title', 'two-letter'] as const)(
+    'leaves a spelling at the start of a longer capital run in %s style',
+    (acronymStyle) => {
+      const acme = createCasing({ acronymStyle, spellings: ['AcmeOS'] });
+      for (const input of ['acme_osx_client', 'AcmeOSXClient']) {
+        expect(acme.toPascalCase(input)).toBe('AcmeOsxClient');
+        expect(acme.toCamelCase(input)).toBe('acmeOsxClient');
+      }
+      expect(acme.toPascalCase('AcmeOSX')).toBe('AcmeOsx');
+      expect(acme.toPascalCase('AcmeOSX2')).toBe('AcmeOsx2');
+      expect(acme.toPascalCase('AcmeOSJWTX')).toBe('AcmeOsjwtx');
+      expect(acme.toCamelCase('createAcmeOSXClient')).toBe('createAcmeOsxClient');
+      expect(acme.toPascalCase('AcmeOSAcmeOSX')).toBe('AcmeOSAcmeOsx');
+      // UI is a known acronym only in the two-letter style.
+      expect(acme.toPascalCase('AcmeOSUI')).toBe(acronymStyle === 'two-letter' ? 'AcmeOSUI' : 'AcmeOsui');
+
+      const builtIn = createCasing({ acronymStyle });
+      for (const input of ['m2mx', 'M2MX']) {
+        expect(builtIn.toPascalCase(input)).toBe('M2Mx');
+        expect(builtIn.toCamelCase(input)).toBe('m2Mx');
+      }
+      const digits = createCasing({ acronymStyle, spellings: ['B2B'] });
+      for (const input of ['b2bx', 'B2BX']) {
+        expect(digits.toPascalCase(input)).toBe('B2Bx');
+        expect(digits.toCamelCase(input)).toBe('b2Bx');
+      }
+    },
+  );
+
+  it.each(['capitals', 'title', 'two-letter'] as const)(
+    'keeps a spelling before a capital run that known words account for in %s style',
+    (acronymStyle) => {
+      const casing = createCasing({ acronymStyle, spellings: ['AcmeOS', 'B2B', 'XML2JSON', 'HTTP2'] });
+      const jwt = acronymStyle === 'capitals' ? 'JWT' : 'Jwt';
+      expect(casing.toPascalCase('AcmeOSJWT')).toBe(`AcmeOS${jwt}`);
+      expect(casing.toPascalCase('AcmeOSJWTClient')).toBe(`AcmeOS${jwt}Client`);
+      expect(casing.toPascalCase('AcmeOSJWT2')).toBe(`AcmeOS${jwt}2`);
+      expect(casing.toCamelCase('AcmeOSJWT')).toBe(`acmeos${jwt}`);
+      // A protected spelling accounts for the run as an acronym does.
+      for (const name of [
+        'AcmeOSM2M',
+        'AcmeOSOAuth',
+        'AcmeOSB2B',
+        'AcmeOSXML2JSON',
+        'AcmeOSHTTP2Client',
+        'AcmeOSXcode',
+        'AcmeOS2Client',
+        'B2BM2M',
+        'M2MOAuth',
+        'OAuthX',
+        'HTTP2X',
+      ]) {
+        expect(casing.toPascalCase(name)).toBe(name);
+      }
+      // HTTP2 is not whole in HTTP23, so nothing accounts for HTTP.
+      expect(casing.toPascalCase('AcmeOSHTTP23')).toBe('AcmeOshttp23');
+      // An acronym of the caller accounts for the run, but only all of it.
+      const x = createCasing({ acronymStyle, spellings: ['AcmeOS'], acronyms: new Set(['X']) });
+      expect(x.toPascalCase('AcmeOSX')).toBe('AcmeOSX');
+      expect(x.toPascalCase('AcmeOSXClient')).toBe('AcmeOSXClient');
+      expect(x.toPascalCase('AcmeOSXY')).toBe('AcmeOsxy');
+    },
+  );
+
   it('does not protect a canonical spelling inside another word', () => {
     const casing = createCasing({ spellings: ['OS', 'foo', 'HTTP'] });
     expect(casing.toPascalCase('AOS')).toBe('Aos');

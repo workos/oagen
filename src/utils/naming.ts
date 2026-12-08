@@ -88,7 +88,7 @@ function caseWord(word: string, acronyms: ReadonlySet<string>, style: AcronymSty
   return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
 }
 
-/** The same start boundaries as splitWords, before a canonical spelling. */
+/** The same start boundaries as splitWords, before or after a canonical spelling. */
 function startsWord(input: string, offset: number, word: string): boolean {
   if (offset === 0 || !/[A-Za-z0-9]/.test(input[offset - 1])) return true;
   const boundary = input[offset - 1] + word;
@@ -179,14 +179,34 @@ export function createCasing(options: CasingOptions = {}): Casing {
         'g',
       )
     : null;
+  // A protected spelling is whole only when a word starts after it: at the
+  // end of the name, at a separator or at a splitWords boundary. Known
+  // acronyms and protected spellings can come first when a word starts after
+  // them, as JWT does in AcmeOSJWT and M2M does in AcmeOSM2M. The X of
+  // AcmeOSX is none of these, so OSX stays one unknown run.
+  const followers = [...new Set([...knownAcronyms, ...protectedSpellings])].filter((word) => word.length > 0);
+  const wordStartsAt = (s: string, from: number): boolean => {
+    const tried = new Set<number>();
+    const pending = [from];
+    while (pending.length) {
+      const at = pending.pop()!;
+      if (tried.has(at)) continue;
+      tried.add(at);
+      if (at >= s.length || !/[A-Za-z0-9]/.test(s[at]) || startsWord(s, at, s.slice(at))) return true;
+      // A number continues: HTTP2 is not a whole compound in HTTP23.
+      if (/[0-9]/.test(s[at - 1]) && /[0-9]/.test(s[at])) continue;
+      for (const word of followers) if (s.startsWith(word, at)) pending.push(at + word.length);
+    }
+    return false;
+  };
   const wordCase = (word: string): string => {
     return spellings.get(word.toLowerCase()) ?? caseWord(word, acronyms, style);
   };
   const convert = (s: string, camel: boolean): string => {
     const normalized = canonicalPattern
       ? s.replace(canonicalPattern, (word: string, offset: number) => {
-          // HTTP2 is not a whole compound in HTTP23.
-          if (/[0-9]$/.test(word) && /^[0-9]/.test(s.slice(offset + word.length))) return word;
+          // AcmeOS is not a whole compound in AcmeOSX, nor HTTP2 in HTTP23.
+          if (!wordStartsAt(s, offset + word.length)) return word;
           if (startsWord(s, offset, word)) return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
           // JWTB2B has no regex boundary before B2B. A fully recognized prefix
           // establishes one; an unknown prefix (AB in AB2B) stays untouched.
