@@ -9,7 +9,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 /** The name that this file gives to the program itself, as the owner of the options of all commands. */
 const PROGRAM = '(program)';
 
-/** One `.option(…)` or `.requiredOption(…)` call of `src/cli/index.ts`. */
+/** One `.option(…)` or `.requiredOption(…)` call of `src/cli/run.ts`. */
 interface DeclaredOption {
   /** The first argument, as written: `--spec <path>`. */
   flags: string;
@@ -52,11 +52,11 @@ function ownerOf(call: ts.CallExpression): string {
 }
 
 /**
- * The options that `src/cli/index.ts` declares, by command, in the order of
+ * The options that `src/cli/run.ts` declares, by command, in the order of
  * the file. A command without an option has an empty list.
  */
 function declaredOptions(): Map<string, DeclaredOption[]> {
-  const file = resolve(ROOT, 'src/cli/index.ts');
+  const file = resolve(ROOT, 'src/cli/run.ts');
   const source = ts.createSourceFile(file, readFileSync(file, 'utf-8'), ts.ScriptTarget.Latest, true);
   const commands = new Map<string, DeclaredOption[]>();
   const optionsOf = (command: string): DeclaredOption[] => {
@@ -172,7 +172,7 @@ function flagsByCommand(options: Map<string, { flags: string }[]>): Record<strin
 // adds an option to a command must add its row, and a row must not stay for a
 // removed option. The test holds no list of commands and no list of options.
 describe('the argument tables of docs/cli.md', () => {
-  it('finds the commands and the options of src/cli/index.ts', () => {
+  it('finds the commands and the options of src/cli/run.ts', () => {
     // An empty list means that the test did not find the declarations.
     expect(declared.size).toBeGreaterThan(1);
     expect(declared.get('generate')?.length).toBeGreaterThan(0);

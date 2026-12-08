@@ -112,5 +112,5 @@ All three must be provided for staleness detection to run. When `--diagnostics` 
 - `src/compat/staleness.ts` — `detectStaleSymbols()` core detection logic
 - `src/compat/spec-filter.ts` — `specDerivedNames()` and `specDerivedMethodPaths()`, resolved as `generate` resolves (`OperationResolution`)
 - `src/cli/verify.ts` — wires staleness detection into the verify command, with the config's `mountRules`, `operationHints` and `operationNaming`
-- `src/cli/index.ts` — registers `--old-spec` CLI flag
+- `src/cli/run.ts` — registers `--old-spec` CLI flag
 - `test/compat/staleness.test.ts` — unit tests
