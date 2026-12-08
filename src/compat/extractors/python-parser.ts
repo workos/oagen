@@ -60,6 +60,14 @@ export interface PythonClass {
    */
   total?: boolean | 'unknown';
   fields: PythonField[];
+  /**
+   * The source text of the value that the class body assigns to an annotated
+   * field, by the name of the field: `field(default_factory=dict)` for
+   * `tags: Dict[str, str] = field(default_factory=dict)`. Absent when no
+   * annotated field of the class has a value. A reader of a dataclass needs
+   * the text: `field(init=False)` takes the field out of `__init__`.
+   */
+  fieldDefaults?: Record<string, string>;
   methods: PythonMethod[];
   decorators: string[];
   sourceFile: string;
@@ -448,6 +456,21 @@ function extractClassFields(bodyNode: SyntaxNode, aliases: ImportAliases): Pytho
   return fields;
 }
 
+/** Returns the value text of each annotated field of a class body that has one (see `PythonClass.fieldDefaults`). */
+function extractFieldDefaults(bodyNode: SyntaxNode): Record<string, string> | undefined {
+  const defaults = new Map<string, string>();
+  for (const child of bodyNode.namedChildren) {
+    if (child.type !== 'expression_statement') continue;
+    const statement = child.namedChildren[0];
+    if (!statement || statement.type !== 'assignment') continue;
+    const left = statement.childForFieldName('left');
+    const right = statement.childForFieldName('right');
+    if (!left || left.type !== 'identifier' || !statement.childForFieldName('type') || !right) continue;
+    defaults.set(left.text, right.text);
+  }
+  return defaults.size > 0 ? Object.fromEntries(defaults) : undefined;
+}
+
 /** Extract methods from a class body. */
 function extractClassMethods(bodyNode: SyntaxNode): PythonMethod[] {
   const methods: PythonMethod[] = [];
@@ -725,9 +748,17 @@ function extractClassesFromTree(tree: Parser.Tree, sourceFile: string): PythonCl
     }
 
     const fields = extractClassFields(bodyNode, aliases);
+    const fieldDefaults = extractFieldDefaults(bodyNode);
     const methods = extractClassMethods(bodyNode);
 
-    classes.push({ ...statement, fields, methods, decorators, sourceFile });
+    classes.push({
+      ...statement,
+      fields,
+      ...(fieldDefaults ? { fieldDefaults } : {}),
+      methods,
+      decorators,
+      sourceFile,
+    });
   }
 
   return classes;

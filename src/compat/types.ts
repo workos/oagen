@@ -88,6 +88,26 @@ export interface ApiInterface {
   extends: string[];
   /** True if the resource class defines its own constructFromResponse (not inherited). */
   hasCustomConstructor?: boolean;
+  /** The parameters of the public constructor that takes the fields of the
+   *  type, in declaration order: the primary constructor of a Kotlin data
+   *  class, the `__init__` of a Python dataclass, the memberwise `init` of a
+   *  Swift struct, the `__construct` of a PHP class. `fields` does not hold
+   *  that order. It is a record, most extractors sort its keys, and a key
+   *  can be the wire name of a field. An emitter reads this list to keep the
+   *  position of each parameter across regenerations, so that a positional
+   *  call keeps its meaning.
+   *
+   *  `name` is the name a caller writes for the argument, without escape
+   *  characters: `in` for the Kotlin parameter `` `in` ``. `optional` is true
+   *  when the parameter has a default value, so a caller can leave it out. A
+   *  nullable parameter without a default is not optional.
+   *
+   *  The list is the whole constructor, or the key is absent. A reader takes
+   *  a parameter that the list does not have for a new one and puts it after
+   *  the others, so a list with a gap moves a shipped parameter. An extractor
+   *  leaves the key out when it cannot read each parameter, when the type has
+   *  no such constructor, and when it does not look. */
+  constructorParams?: ApiParam[];
   /** True when the extractor cannot tell which of the fields may be left out
    *  and writes `optional: false` on each as a placeholder (a PHP class's
    *  declared properties, the keys of a Python class that extends a

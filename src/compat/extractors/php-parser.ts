@@ -24,6 +24,11 @@ export interface PhpMethod {
   visibility: 'public' | 'protected' | 'private';
   isStatic: boolean;
   params: PhpParam[];
+  /** True when the method has a parameter that is not in `params`: the
+   *  parser reads a plain parameter and a promoted property, and no other
+   *  kind (a variadic `...$rest`). `params` then has a gap, and it does not
+   *  give the position of a parameter. Absent when `params` is each one. */
+  hasUnreadParams?: true;
   returnType: string;
 }
 
@@ -228,13 +233,21 @@ function parseMethods(classBody: SyntaxNode): { methods: PhpMethod[]; promotedPr
     //     compat differ has no field-level signal to pair renamed types.
     const promotedProperties: PhpProperty[] = [];
     const params: PhpParam[] = [];
+    let hasUnreadParams = false;
     const paramsList = child.childForFieldName('parameters');
     if (paramsList) {
       for (const paramNode of paramsList.namedChildren) {
-        if (paramNode.type !== 'simple_parameter' && paramNode.type !== 'property_promotion_parameter') continue;
+        if (paramNode.type === 'comment') continue;
+        if (paramNode.type !== 'simple_parameter' && paramNode.type !== 'property_promotion_parameter') {
+          hasUnreadParams = true;
+          continue;
+        }
 
         const paramNameNode = paramNode.namedChildren.find((c) => c.type === 'variable_name');
-        if (!paramNameNode) continue;
+        if (!paramNameNode) {
+          hasUnreadParams = true;
+          continue;
+        }
 
         const paramName = paramNameNode.text.replace(/^\$/, '');
 
@@ -297,6 +310,7 @@ function parseMethods(classBody: SyntaxNode): { methods: PhpMethod[]; promotedPr
       visibility,
       isStatic,
       params,
+      ...(hasUnreadParams ? { hasUnreadParams: true as const } : {}),
       returnType,
     });
 

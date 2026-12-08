@@ -23,7 +23,7 @@ import type {
   LanguageHints,
 } from '../types.js';
 import type { PythonClass, ParsedPythonFile } from './python-parser.js';
-import { sortRecord, ExportCollector, overloadsOf } from './shared.js';
+import { sortRecord, ExportCollector, overloadsOf, ConstructorParamsByName } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -62,6 +62,52 @@ function hasBase(cls: PythonClass, bases: Set<string>): boolean {
  */
 function isDataclass(cls: PythonClass): boolean {
   return cls.decorators.some((d) => /^dataclass(\s*\(.*\))?$/.test(d));
+}
+
+/** `init=` or `kw_only=` as a keyword argument, or a `**` argument that can hold one. */
+const SETS_INIT_OR_KW_ONLY = /\b(?:init|kw_only)\s*=|\*\*/;
+
+/**
+ * The parameters of the `__init__` that `@dataclass` writes for a class, in
+ * order: its fields, in declaration order. A caller can pass each one by
+ * position or by keyword. `optional` is true for a field with a value in the
+ * class body.
+ *
+ * There is no result when the class body does not give that list:
+ *
+ * - The class has a base. A base that is a dataclass gives the first
+ *   parameters, and they are not in the body of this class.
+ * - The class writes its own `__init__`. The decorator keeps it.
+ * - The decorator sets `init` or `kw_only`, or a field does with `field(...)`
+ *   or with a `KW_ONLY` marker. Such a field is not a parameter, or it comes
+ *   after each parameter that a caller can pass by position.
+ *
+ * A `ClassVar` is not a field of the dataclass, and it is not in the list. An
+ * `InitVar` is a parameter, and it is.
+ */
+function dataclassConstructor(cls: PythonClass): ApiParam[] | undefined {
+  if (cls.bases.length > 0 || cls.baseNames.length > 0) return undefined;
+  if (cls.methods.some((method) => method.name === '__init__')) return undefined;
+  if (cls.decorators.some((decorator) => /^dataclass\b/.test(decorator) && SETS_INIT_OR_KW_ONLY.test(decorator))) {
+    return undefined;
+  }
+  const params: ApiParam[] = [];
+  for (const field of cls.fields) {
+    const annotation = field.type.replace(/^['"]/, '');
+    if (/^(?:\w+\.)*ClassVar\b/.test(annotation)) continue;
+    if (/\bKW_ONLY\b/.test(annotation)) return undefined;
+    // Only the names the class body gives: `toString` is a name of every object.
+    const value =
+      cls.fieldDefaults && Object.hasOwn(cls.fieldDefaults, field.name) ? cls.fieldDefaults[field.name] : undefined;
+    if (value !== undefined && SETS_INIT_OR_KW_ONLY.test(value)) return undefined;
+    params.push({
+      name: field.name,
+      type: field.type,
+      optional: field.hasDefault,
+      passingStyle: 'keyword_or_positional',
+    });
+  }
+  return params;
 }
 
 /** Check if a class is a model class (inherits from BaseModel or configured model bases,
@@ -235,11 +281,16 @@ export function buildSurface(
 
   // Collect all classes for transitive base lookups
   const allClassesByName = new Map<string, PythonClass>();
+  // A name that two classes of the SDK have is one record in the surface. The
+  // constructor of such a name is not recorded (see `ConstructorParamsByName`).
+  const declarationsByName = new Map<string, number>();
   for (const file of parsedFiles) {
     for (const cls of file.classes) {
       allClassesByName.set(cls.name, cls);
+      declarationsByName.set(cls.name, (declarationsByName.get(cls.name) ?? 0) + 1);
     }
   }
+  const statedConstructors = new ConstructorParamsByName();
 
   // Track protocol class names to skip sync/async impls
   const protocolNames = new Set<string>();
@@ -435,6 +486,12 @@ export function buildSurface(
           fields: sortRecord(fields),
           extends: [],
         };
+        // The fields of a dataclass are the parameters of its `__init__`, in
+        // declaration order. `fields` has sorted keys and cannot give it.
+        statedConstructors.add(
+          cls.name,
+          declarationsByName.get(cls.name) === 1 ? dataclassConstructor(cls) : undefined,
+        );
         collector.add(cls.sourceFile, cls.name);
         continue;
       }
@@ -510,6 +567,8 @@ export function buildSurface(
       }
     }
   }
+
+  statedConstructors.writeTo(interfaces);
 
   const exports = collector.toRecord();
 

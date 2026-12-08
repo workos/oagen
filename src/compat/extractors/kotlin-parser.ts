@@ -17,9 +17,23 @@ export interface KotlinField {
   optional: boolean;
 }
 
+/** A parameter of the primary constructor of a data class. */
+export interface KotlinConstructorParam {
+  /** The name of the property, without the backticks of an escaped name. */
+  name: string;
+  type: string;
+  /** Whether the parameter has a default value. A nullable type without a
+   *  default has none: a caller must pass it. */
+  hasDefault: boolean;
+}
+
 export interface KotlinDataClass {
   name: string;
   fields: KotlinField[];
+  /** The parameters of the primary constructor, in declaration order. Absent
+   *  when the parser could not read each one (see `parsePrimaryConstructor`).
+   *  `fields` is not this list: its pattern does not read each parameter. */
+  constructorParams?: KotlinConstructorParam[];
   sourceFile: string;
   packageName: string;
 }
@@ -160,6 +174,83 @@ function parseConstructorParams(paramsBlock: string): KotlinField[] {
   return fields;
 }
 
+/** A `val`/`var` declaration with a type: a property name, plain or in backticks, and a colon. */
+const PROPERTY_DECLARATION = /\b(?:val|var)\s+(?:\w+|`[^`\n]+`)\s*:/g;
+
+/**
+ * Parse the primary constructor of a data class for
+ * `ApiInterface.constructorParams`: each parameter, in declaration order.
+ * There is no result when the list would have a gap, because a reader of
+ * that key takes a parameter that is not in the list for a new one.
+ *
+ * `parseConstructorParams` reads the same block for `ApiInterface.fields`,
+ * and its pattern does not read a parameter whose type has a comma
+ * (`Map<String, String>`) or whose name is in backticks (`` `object` ``).
+ * This pattern reads both. `fields` keeps the other pattern: the compat
+ * snapshot is built from `fields`, and `compat-diff` between a snapshot from
+ * before and one from now would report each such parameter as a new field of
+ * an SDK that did not change.
+ *
+ * The result is absent when a part of the block does not match the pattern,
+ * and when the block declares more properties than the pattern found. The
+ * second case is a split at the wrong comma: the splitter counts each `>` as
+ * the end of a type argument list, so the `->` of a function type hides the
+ * commas after it.
+ */
+function parsePrimaryConstructor(paramsBlock: string): KotlinConstructorParam[] | undefined {
+  const params: KotlinConstructorParam[] = [];
+
+  for (const param of splitTopLevelCommas(paramsBlock)) {
+    const trimmed = param.trim();
+    if (!trimmed) continue;
+
+    // The text is one top-level parameter, so a comma in it belongs to the
+    // type. The name is the text between the backticks of an escaped name.
+    const paramMatch = trimmed.match(
+      /(?:(?:override|private|protected)\s+)?(?:val|var)\s+(\w+|`[^`\n]+`)\s*:\s*([^=]+?)(?:\s*=\s*(.+))?$/m,
+    );
+    if (!paramMatch) return undefined;
+
+    params.push({
+      name: paramMatch[1].replace(/`/g, ''),
+      type: paramMatch[2].trim(),
+      hasDefault: paramMatch[3] !== undefined,
+    });
+  }
+
+  if ((paramsBlock.match(PROPERTY_DECLARATION) ?? []).length !== params.length) return undefined;
+
+  return params;
+}
+
+/**
+ * The index after the `)` that closes the parameter list whose first
+ * character is at `start`. A parenthesis in a string literal or in a
+ * character literal does not count.
+ */
+function endOfParameterList(source: string, start: number): number {
+  let depth = 1;
+  let idx = start;
+  while (idx < source.length && depth > 0) {
+    const ch = source[idx];
+    if (source.startsWith('"""', idx)) {
+      const close = source.indexOf('"""', idx + 3);
+      idx = close === -1 ? source.length : close + 3;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      idx++;
+      while (idx < source.length && source[idx] !== ch) idx += source[idx] === '\\' ? 2 : 1;
+      idx++;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    idx++;
+  }
+  return idx;
+}
+
 /** Split a string by top-level commas, ignoring commas inside angle brackets, parens, or strings. */
 function splitTopLevelCommas(text: string): string[] {
   const result: string[] = [];
@@ -269,7 +360,13 @@ function parseDataClasses(source: string, sourceFile: string, packageName: strin
     const paramsBlock = source.slice(startIdx, idx - 1);
     const fields = parseConstructorParams(paramsBlock);
 
-    dataClasses.push({ name, fields, sourceFile, packageName });
+    // The loop above counts each parenthesis, also one in a string. When a
+    // scan that skips strings ends at another place, the block is not the
+    // whole parameter list, and the constructor is not recorded.
+    const constructorParams =
+      idx === endOfParameterList(source, startIdx) ? parsePrimaryConstructor(paramsBlock) : undefined;
+
+    dataClasses.push({ name, fields, ...(constructorParams ? { constructorParams } : {}), sourceFile, packageName });
   }
 
   return dataClasses;
