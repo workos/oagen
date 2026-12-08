@@ -192,10 +192,10 @@ const PROPERTY_DECLARATION = /\b(?:val|var)\s+(?:\w+|`[^`\n]+`)\s*:/g;
  * an SDK that did not change.
  *
  * The result is absent when a part of the block does not match the pattern,
- * and when the block declares more properties than the pattern found. The
- * second case is a split at the wrong comma: the splitter counts each `>` as
- * the end of a type argument list, so the `->` of a function type hides the
- * commas after it.
+ * when the type that the pattern found ends in an open bracket, and when the
+ * block declares more properties than the pattern found. The last case is a
+ * split at the wrong comma: the splitter counts each `>` as the end of a type
+ * argument list, so the `->` of a function type hides the commas after it.
  */
 function parsePrimaryConstructor(paramsBlock: string): KotlinConstructorParam[] | undefined {
   const params: KotlinConstructorParam[] = [];
@@ -211,9 +211,15 @@ function parsePrimaryConstructor(paramsBlock: string): KotlinConstructorParam[] 
     );
     if (!paramMatch) return undefined;
 
+    // The pattern takes the first `=` for the start of a default value. An
+    // `=` in an argument of an annotation of the type comes first
+    // (`@Size(min = 1) String`), and it cuts the type at an open bracket.
+    const type = paramMatch[2].trim();
+    if (!hasBalancedBrackets(type)) return undefined;
+
     params.push({
       name: paramMatch[1].replace(/`/g, ''),
-      type: paramMatch[2].trim(),
+      type,
       hasDefault: paramMatch[3] !== undefined,
     });
   }
@@ -221,6 +227,13 @@ function parsePrimaryConstructor(paramsBlock: string): KotlinConstructorParam[] 
   if ((paramsBlock.match(PROPERTY_DECLARATION) ?? []).length !== params.length) return undefined;
 
   return params;
+}
+
+/** Whether each bracket of a type text has its pair. The `>` of `->` is no bracket. */
+function hasBalancedBrackets(type: string): boolean {
+  const text = type.replace(/->/g, '');
+  const count = (bracket: string): number => text.split(bracket).length - 1;
+  return count('(') === count(')') && count('<') === count('>') && count('[') === count(']');
 }
 
 /**

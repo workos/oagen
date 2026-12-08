@@ -882,3 +882,38 @@ class Token
     expect(constructorOf(surface.interfaces.Token)).toEqual(['id?', 'name?']);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Kotlin: an `=` sign that is no default value
+// ---------------------------------------------------------------------------
+
+describe('kotlin: an = sign in the type of a parameter', () => {
+  const kotlin = (source: string): Files => ({ 'src/main/kotlin/com/acme/Models.kt': `package com.acme\n\n${source}` });
+
+  it('leaves the key out when the = sign is in an annotation of the type', async () => {
+    // The pattern takes the text before the first `=` for the type. Here that
+    // `=` is the argument of an annotation, and `id` has no default value.
+    const surface = await extract(
+      kotlinExtractor,
+      kotlin(`data class Token(
+  val id: @Size(min = 1) String,
+  val name: String = ""
+)
+`),
+    );
+    expect(constructorOf(surface.interfaces.Token)).toBeUndefined();
+  });
+
+  it('reads a default value after a function type and after a type with arguments', async () => {
+    const surface = await extract(
+      kotlinExtractor,
+      kotlin(`data class Token(
+  val id: String,
+  val tags: Map<String, List<String>> = emptyMap(),
+  val name: String? = null
+)
+`),
+    );
+    expect(constructorOf(surface.interfaces.Token)).toEqual(['id', 'tags?', 'name?']);
+  });
+});
