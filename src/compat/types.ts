@@ -100,7 +100,10 @@ export interface ApiInterface {
    *  `name` is the name a caller writes for the argument, without escape
    *  characters: `in` for the Kotlin parameter `` `in` ``. `optional` is true
    *  when the parameter has a default value, so a caller can leave it out. A
-   *  nullable parameter without a default is not optional.
+   *  nullable parameter without a default is not optional, and neither is a
+   *  parameter with a value that the language does not use as a default
+   *  (Python's `field(repr=False)`, a PHP default before a required
+   *  parameter).
    *
    *  The list is the whole constructor, or the key is absent. A reader takes
    *  a parameter that the list does not have for a new one and puts it after

@@ -23,6 +23,7 @@ import type {
   LanguageHints,
 } from '../types.js';
 import type { PythonClass, ParsedPythonFile } from './python-parser.js';
+import { PythonSdkNames } from './python-sdk-names.js';
 import { sortRecord, ExportCollector, overloadsOf, ConstructorParamsByName } from './shared.js';
 
 // ---------------------------------------------------------------------------
@@ -64,50 +65,26 @@ function isDataclass(cls: PythonClass): boolean {
   return cls.decorators.some((d) => /^dataclass(\s*\(.*\))?$/.test(d));
 }
 
-/** `init=` or `kw_only=` as a keyword argument, or a `**` argument that can hold one. */
-const SETS_INIT_OR_KW_ONLY = /\b(?:init|kw_only)\s*=|\*\*/;
-
 /**
- * The parameters of the `__init__` that `@dataclass` writes for a class, in
- * order: its fields, in declaration order. A caller can pass each one by
- * position or by keyword. `optional` is true for a field with a value in the
- * class body.
+ * The parameters of the `__init__` that `dataclasses.dataclass` writes for a
+ * class, in order: its fields, in declaration order. A caller can pass each
+ * one by position or by keyword. `optional` is true for a field with a
+ * default value or a default factory.
  *
- * There is no result when the class body does not give that list:
- *
- * - The class has a base. A base that is a dataclass gives the first
- *   parameters, and they are not in the body of this class.
- * - The class writes its own `__init__`. The decorator keeps it.
- * - The decorator sets `init` or `kw_only`, or a field does with `field(...)`
- *   or with a `KW_ONLY` marker. Such a field is not a parameter, or it comes
- *   after each parameter that a caller can pass by position.
- *
- * A `ClassVar` is not a field of the dataclass, and it is not in the list. An
- * `InitVar` is a parameter, and it is.
+ * There is no result when the parser could not read the `__init__` for sure
+ * (`readDataclassInit`), and when the reading takes a name of another module
+ * for an ordinary name and the SDK does not show that it is one
+ * (`PythonSdkNames`).
  */
-function dataclassConstructor(cls: PythonClass): ApiParam[] | undefined {
-  if (cls.bases.length > 0 || cls.baseNames.length > 0) return undefined;
-  if (cls.methods.some((method) => method.name === '__init__')) return undefined;
-  if (cls.decorators.some((decorator) => /^dataclass\b/.test(decorator) && SETS_INIT_OR_KW_ONLY.test(decorator))) {
-    return undefined;
-  }
-  const params: ApiParam[] = [];
-  for (const field of cls.fields) {
-    const annotation = field.type.replace(/^['"]/, '');
-    if (/^(?:\w+\.)*ClassVar\b/.test(annotation)) continue;
-    if (/\bKW_ONLY\b/.test(annotation)) return undefined;
-    // Only the names the class body gives: `toString` is a name of every object.
-    const value =
-      cls.fieldDefaults && Object.hasOwn(cls.fieldDefaults, field.name) ? cls.fieldDefaults[field.name] : undefined;
-    if (value !== undefined && SETS_INIT_OR_KW_ONLY.test(value)) return undefined;
-    params.push({
-      name: field.name,
-      type: field.type,
-      optional: field.hasDefault,
-      passingStyle: 'keyword_or_positional',
-    });
-  }
-  return params;
+function dataclassConstructor(cls: PythonClass, sdkNames: PythonSdkNames): ApiParam[] | undefined {
+  const init = cls.dataclassInit;
+  if (init === undefined || !sdkNames.areOrdinary(cls.sourceFile, init.external)) return undefined;
+  return init.params.map((param) => ({
+    name: param.name,
+    type: param.type,
+    optional: param.hasDefault,
+    passingStyle: 'keyword_or_positional' as const,
+  }));
 }
 
 /** Check if a class is a model class (inherits from BaseModel or configured model bases,
@@ -291,6 +268,7 @@ export function buildSurface(
     }
   }
   const statedConstructors = new ConstructorParamsByName();
+  const sdkNames = new PythonSdkNames(parsedFiles);
 
   // Track protocol class names to skip sync/async impls
   const protocolNames = new Set<string>();
@@ -490,7 +468,7 @@ export function buildSurface(
         // declaration order. `fields` has sorted keys and cannot give it.
         statedConstructors.add(
           cls.name,
-          declarationsByName.get(cls.name) === 1 ? dataclassConstructor(cls) : undefined,
+          declarationsByName.get(cls.name) === 1 ? dataclassConstructor(cls, sdkNames) : undefined,
         );
         collector.add(cls.sourceFile, cls.name);
         continue;

@@ -5,6 +5,12 @@ import Parser from 'tree-sitter';
 import Python from 'tree-sitter-python';
 import type { SyntaxNode } from 'tree-sitter';
 import { safeParse } from '../../utils/tree-sitter.js';
+import { readDataclassInit } from './python-dataclass.js';
+import { moduleScopeOf } from './python-module-scope.js';
+import { moduleNamesOf } from './python-sdk-names.js';
+import type { PythonDataclassInit } from './python-dataclass.js';
+import type { AnnotationSyntax, ModuleScope } from './python-module-scope.js';
+import type { PythonModuleNames } from './python-sdk-names.js';
 
 // ---------------------------------------------------------------------------
 // Internal types
@@ -61,13 +67,11 @@ export interface PythonClass {
   total?: boolean | 'unknown';
   fields: PythonField[];
   /**
-   * The source text of the value that the class body assigns to an annotated
-   * field, by the name of the field: `field(default_factory=dict)` for
-   * `tags: Dict[str, str] = field(default_factory=dict)`. Absent when no
-   * annotated field of the class has a value. A reader of a dataclass needs
-   * the text: `field(init=False)` takes the field out of `__init__`.
+   * The `__init__` that `dataclasses.dataclass` writes for the class. Absent
+   * when the class is no such dataclass, and when the source does not give
+   * the parameters for sure (see `readDataclassInit`).
    */
-  fieldDefaults?: Record<string, string>;
+  dataclassInit?: PythonDataclassInit;
   methods: PythonMethod[];
   decorators: string[];
   sourceFile: string;
@@ -456,21 +460,6 @@ function extractClassFields(bodyNode: SyntaxNode, aliases: ImportAliases): Pytho
   return fields;
 }
 
-/** Returns the value text of each annotated field of a class body that has one (see `PythonClass.fieldDefaults`). */
-function extractFieldDefaults(bodyNode: SyntaxNode): Record<string, string> | undefined {
-  const defaults = new Map<string, string>();
-  for (const child of bodyNode.namedChildren) {
-    if (child.type !== 'expression_statement') continue;
-    const statement = child.namedChildren[0];
-    if (!statement || statement.type !== 'assignment') continue;
-    const left = statement.childForFieldName('left');
-    const right = statement.childForFieldName('right');
-    if (!left || left.type !== 'identifier' || !statement.childForFieldName('type') || !right) continue;
-    defaults.set(left.text, right.text);
-  }
-  return defaults.size > 0 ? Object.fromEntries(defaults) : undefined;
-}
-
 /** Extract methods from a class body. */
 function extractClassMethods(bodyNode: SyntaxNode): PythonMethod[] {
   const methods: PythonMethod[] = [];
@@ -711,16 +700,21 @@ function extractAllExports(tree: Parser.Tree): string[] {
   return exports;
 }
 
-function extractClassesFromTree(tree: Parser.Tree, sourceFile: string): PythonClass[] {
+/** The readers of an annotation that `readDataclassInit` shares with the readers of this file. */
+const ANNOTATION_SYNTAX: AnnotationSyntax = { withoutParentheses, quotedExpression };
+
+function extractClassesFromTree(tree: Parser.Tree, sourceFile: string, scope: ModuleScope): PythonClass[] {
   const classes: PythonClass[] = [];
   const aliases = extractImportAliases(tree);
 
   for (const node of tree.rootNode.namedChildren) {
     let classNode: SyntaxNode | null = null;
     let decorators: string[] = [];
+    let decoratorNodes: SyntaxNode[] = [];
 
     if (node.type === 'decorated_definition') {
       decorators = getDecorators(node);
+      decoratorNodes = node.namedChildren.filter((c) => c.type === 'decorator');
       classNode = node.namedChildren.find((c) => c.type === 'class_definition') || null;
     } else if (node.type === 'class_definition') {
       classNode = node;
@@ -748,13 +742,13 @@ function extractClassesFromTree(tree: Parser.Tree, sourceFile: string): PythonCl
     }
 
     const fields = extractClassFields(bodyNode, aliases);
-    const fieldDefaults = extractFieldDefaults(bodyNode);
+    const dataclassInit = readDataclassInit(decoratorNodes, classNode, scope, ANNOTATION_SYNTAX);
     const methods = extractClassMethods(bodyNode);
 
     classes.push({
       ...statement,
       fields,
-      ...(fieldDefaults ? { fieldDefaults } : {}),
+      ...(dataclassInit ? { dataclassInit } : {}),
       methods,
       decorators,
       sourceFile,
@@ -772,6 +766,8 @@ export interface ParsedPythonFile {
   classes: PythonClass[];
   typeAliases: PythonTypeAlias[];
   allExports: string[];
+  /** What the names of the module tell the reader of a dataclass of another module. */
+  moduleNames: PythonModuleNames;
   sourceFile: string;
 }
 
@@ -781,9 +777,11 @@ export function parsePythonFile(filePath: string, sdkPath: string): ParsedPython
   const relPath = relative(sdkPath, filePath);
   const tree = safeParse(pythonParser, source);
 
-  const classes = extractClassesFromTree(tree, relPath);
+  const scope = moduleScopeOf(tree);
+  const classes = extractClassesFromTree(tree, relPath, scope);
   const typeAliases = extractTypeAliases(tree, relPath);
   const allExports = extractAllExports(tree);
+  const moduleNames = moduleNamesOf(scope, ANNOTATION_SYNTAX);
 
-  return { classes, typeAliases, allExports, sourceFile: relPath };
+  return { classes, typeAliases, allExports, moduleNames, sourceFile: relPath };
 }

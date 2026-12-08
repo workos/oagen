@@ -8,6 +8,7 @@ import { kotlinExtractor } from '../../../src/compat/extractors/kotlin.js';
 import { phpExtractor } from '../../../src/compat/extractors/php.js';
 import { pythonExtractor } from '../../../src/compat/extractors/python.js';
 import { ConstructorParamsByName } from '../../../src/compat/extractors/shared.js';
+import { DATACLASS_INIT_CASES } from './dataclass-init-cases.js';
 
 /**
  * `ApiInterface.constructorParams` is the constructor of a model, in
@@ -826,6 +827,88 @@ describe('ConstructorParamsByName', () => {
     const interfaces = { Empty: type('Empty') };
     stated.writeTo(interfaces);
     expect(interfaces.Empty.constructorParams).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Python: the names and the values of a dataclass, as Python reads them
+// ---------------------------------------------------------------------------
+
+describe('python: a dataclass as Python reads its names and its values', () => {
+  // Python decides by the object that a name stands for, and by the arguments
+  // of `field(...)`. Each case has the `__init__` that CPython writes for the
+  // class, or `undefined` for a class that a reader of the source cannot
+  // decide. The extractor gives that list, or it leaves the key out.
+  it.each(DATACLASS_INIT_CASES.map((testCase) => [testCase.name, testCase] as const))('%s', async (_name, testCase) => {
+    const surface = await extract(pythonExtractor, testCase.files);
+    expect(constructorOf(surface.interfaces.Token)).toEqual(testCase.init);
+  });
+
+  it('writes a field as required when field(...) gives it no default', async () => {
+    const surface = await extract(pythonExtractor, {
+      'src/acme/__init__.py': '',
+      'src/acme/models.py': `from dataclasses import dataclass, field
+
+
+@dataclass
+class Token:
+    id: str = field(repr=False)
+    name: str = field(default="")
+`,
+    });
+    expect(surface.interfaces.Token.constructorParams).toEqual([
+      { name: 'id', type: 'str', optional: false, passingStyle: 'keyword_or_positional' },
+      { name: 'name', type: 'str', optional: true, passingStyle: 'keyword_or_positional' },
+    ]);
+    // `fields` did not change: it says that the class body gives `id` a value.
+    expect(surface.interfaces.Token.fields.id.optional).toBe(true);
+  });
+
+  it('leaves a class variable out under a second name of ClassVar, and keeps it in fields', async () => {
+    const surface = await extract(pythonExtractor, {
+      'src/acme/__init__.py': '',
+      'src/acme/models.py': `from dataclasses import dataclass
+from typing import ClassVar as CV
+
+
+@dataclass
+class Token:
+    kind: CV[str] = "token"
+    id: str = ""
+`,
+    });
+    expect(constructorOf(surface.interfaces.Token)).toEqual(['id?']);
+    expect(Object.keys(surface.interfaces.Token.fields)).toEqual(['id', 'kind']);
+  });
+
+  it('answers for each class of a module by itself', async () => {
+    // `Marker` is `ClassVar` under a second name, so the reader does not
+    // answer for `Token`. `Grant` does not use the name.
+    const surface = await extract(pythonExtractor, {
+      'src/acme/__init__.py': '',
+      'src/acme/compat.py': 'from typing import ClassVar\n\nMarker = ClassVar\n',
+      'src/acme/owners.py': 'class Owner:\n    pass\n',
+      'src/acme/inner/__init__.py': '',
+      'src/acme/inner/token.py': `from dataclasses import dataclass
+
+from ..compat import Marker
+from ..owners import Owner
+
+
+@dataclass
+class Token:
+    kind: Marker[str] = "token"
+    id: str = ""
+
+
+@dataclass
+class Grant:
+    owner: Owner
+    id: str = ""
+`,
+    });
+    expect(constructorOf(surface.interfaces.Token)).toBeUndefined();
+    expect(constructorOf(surface.interfaces.Grant)).toEqual(['owner', 'id?']);
   });
 });
 
