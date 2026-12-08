@@ -13,7 +13,7 @@ import {
 import { constraintsShift, constraintsSides, pairVariants } from './constraints.js';
 import type { DirectionIndex, ModelDirection } from './direction.js';
 import { directionOf } from './direction.js';
-import { renamedFieldType, type DocumentShapes } from './shapes.js';
+import { oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 
 /**
  * `directions` (from `buildDirectionIndex`) lets requiredness and limits
@@ -503,7 +503,8 @@ function variantLabel(ref: TypeRef): string {
  * same shape and a different name is an additive `field-type-changed`
  * entry. Its `details` name the two types (`renameDetails`). The models
  * diff or the enums diff reports the rename. The limits of the two types
- * are then compared in the order that `renamedFieldType` gives. Without
+ * are then compared with the pairs of a type that kept its name: two
+ * variants that are one shape are the same type (`SameVariant`). Without
  * `shapes`, each such type is a breaking `field-type-changed` entry.
  */
 export function diffFields(
@@ -536,10 +537,8 @@ export function diffFields(
     const oldField = oldByName.get(name);
     if (!oldField) continue;
 
-    // When the new type is the same shape with a different name (#867),
-    // `renamedFrom` is the old type with its variants in the new order.
-    // The limits comparison below uses that order.
-    const renamedFrom = renamedFieldType(oldField.type, newField.type, shapes);
+    // True when the new type is the same shape with a different name (#867).
+    const renamed = renamedFieldType(oldField.type, newField.type, shapes);
     if (!typeRefsEqual(oldField.type, newField.type)) {
       const added = addedUnionVariants(oldField.type, newField.type);
       if (primitivesDifferOnlyByFormat(oldField.type, newField.type)) {
@@ -554,7 +553,7 @@ export function diffFields(
           classification: 'additive',
           details: `variant${added.length > 1 ? 's' : ''} ${added.join(', ')} added`,
         });
-      } else if (renamedFrom) {
+      } else if (renamed) {
         changes.push({
           kind: 'field-type-changed',
           fieldName: name,
@@ -574,9 +573,14 @@ export function diffFields(
     // The limits the field and its type carry, at every level, which
     // `typeRefsEqual` passes over; reported beside, not instead of, a type
     // change, and softened on a response-only model as `field-added` is.
-    const limits = renamedFrom
-      ? constraintsShift({ ...oldField, type: renamedFrom }, newField, 'inOrder')
-      : constraintsShift(oldField, newField);
+    // For a type with a new name, two variants are also the same type when
+    // they are one shape. `pairVariants` then makes the pairs that it makes
+    // for a type that kept its name (Greptile, #887 review round 1).
+    const limits = constraintsShift(
+      oldField,
+      newField,
+      renamed ? (old, variant) => oneShape(old, variant, shapes) : 'byType',
+    );
     if (limits) {
       changes.push({
         ...classifyFieldChange('field-constraints-changed', name, limits.tightened, direction),

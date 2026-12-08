@@ -21,7 +21,7 @@ import { documentTypes, renamedFieldType, type DocumentShapes } from '../../src/
 import type { Change, DiffConfig, DiffReport, FieldChange } from '../../src/differ/types.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import { parseSpec } from '../../src/parser/parse.js';
-import type { Enum, Field, Model, TypeRef } from '../../src/ir/types.js';
+import type { Enum, Field, Model, TypeRef, UnionType } from '../../src/ir/types.js';
 
 const OPENAPI_VERSIONS = ['3.1.0', '3.0.3'] as const;
 
@@ -442,6 +442,39 @@ describe.each(OPENAPI_VERSIONS)('a field typed by a model that was only renamed 
         renamed('owner', 'union<Owner|string|string>', 'union<PetOwner|string|string>'),
       ]);
     });
+
+    // Greptile, #887 review round 1: `[10, 5]` → `[5, 20]` keeps `5` and only loosens `10`.
+    it('pair two variants of one type as on a type that kept its name', async () => {
+      const union = (inner: Schema, first: number, second: number): Schema => ({
+        anyOf: [inner, { type: 'string', maxLength: first }, { type: 'string', maxLength: second }],
+      });
+      const paths = { ...getPet, ...createPet };
+      const kept = (first: number, second: number) =>
+        document(openapi, { Pet: pet(union(ref('Owner'), first, second)), Owner: owner }, paths);
+      const moved = (first: number, second: number) =>
+        document(openapi, { Pet: pet(union(ref('PetOwner'), first, second)), PetOwner: owner }, paths);
+      const example = await diffDocuments(kept(10, 5), moved(5, 20));
+      expect(petFields(example)).toEqual([
+        renamed('owner', 'union<Owner|string|string>', 'union<PetOwner|string|string>'),
+        {
+          kind: 'field-constraints-changed',
+          fieldName: 'owner',
+          classification: 'additive',
+          details: 'variants[2].maxLength 10 → 20',
+        },
+      ]);
+      expect(modified(example, 'Pet')?.classification).toBe('additive');
+      // Each pair of limits to each pair of limits: the entries are the entries of the edit in place.
+      const limits = [5, 10, 20];
+      const pairs = limits.flatMap((first) => limits.map((second) => [first, second] as const));
+      for (const [a, b] of pairs) {
+        for (const [c, d] of pairs) {
+          const inPlace = await diffDocuments(kept(a, b), kept(c, d));
+          const beside = await diffDocuments(kept(a, b), moved(c, d));
+          expect(constraints(beside), `[${a}, ${b}] → [${c}, ${d}]`).toEqual(constraints(inPlace));
+        }
+      }
+    });
   });
 
   it('reads a list envelope field the same way', async () => {
@@ -499,7 +532,7 @@ describe('renamedFieldType and diffFields on hand-built IR (#867)', () => {
   const shapes = shapesOf(oldModels, newModels);
 
   it('compares by name alone without the documents, as before', () => {
-    expect(renamedFieldType(named('Owner'), named('PetOwner'))).toBeUndefined();
+    expect(renamedFieldType(named('Owner'), named('PetOwner'))).toBe(false);
     expect(diffFields(oldModels[0], newModels[0])).toEqual([
       { kind: 'field-type-changed', fieldName: 'owner', classification: 'breaking', details: 'type changed' },
     ]);
@@ -517,25 +550,52 @@ describe('renamedFieldType and diffFields on hand-built IR (#867)', () => {
   });
 
   it('is no rename for a type that kept its name, or for a name a document lacks', () => {
-    expect(renamedFieldType(named('Owner'), named('Owner'), shapes)).toBeUndefined();
-    expect(renamedFieldType(text, text, shapes)).toBeUndefined();
-    expect(renamedFieldType(named('Owner'), named('Missing'), shapes)).toBeUndefined();
-    expect(renamedFieldType(named('Missing'), named('PetOwner'), shapes)).toBeUndefined();
-    expect(renamedFieldType(named('Owner'), text, shapes)).toBeUndefined();
+    expect(renamedFieldType(named('Owner'), named('Owner'), shapes)).toBe(false);
+    expect(renamedFieldType(text, text, shapes)).toBe(false);
+    expect(renamedFieldType(named('Owner'), named('Missing'), shapes)).toBe(false);
+    expect(renamedFieldType(named('Missing'), named('PetOwner'), shapes)).toBe(false);
+    expect(renamedFieldType(named('Owner'), text, shapes)).toBe(false);
   });
 
-  it('hands back the old type with its variants beside the new ones they are', () => {
+  it('is a rename for the same shape with a different name, whatever limits the two types carry', () => {
     const short: TypeRef = { kind: 'primitive', type: 'string', constraints: { maxLength: 5 } };
     const long: TypeRef = { kind: 'primitive', type: 'string', constraints: { maxLength: 10 } };
-    const oldType: TypeRef = { kind: 'union', variants: [named('Owner'), long, short], compositionKind: 'anyOf' };
-    const newType: TypeRef = { kind: 'union', variants: [named('PetOwner'), short, long], compositionKind: 'anyOf' };
-    expect(renamedFieldType(oldType, newType, shapes)).toEqual({
-      kind: 'union',
-      variants: [named('Owner'), short, long],
-      compositionKind: 'anyOf',
+    const oldType: UnionType = { kind: 'union', variants: [named('Owner'), long, short], compositionKind: 'anyOf' };
+    const newType: UnionType = { kind: 'union', variants: [named('PetOwner'), short, long], compositionKind: 'anyOf' };
+    expect(renamedFieldType(named('Owner'), named('PetOwner'), shapes)).toBe(true);
+    expect(renamedFieldType(oldType, newType, shapes)).toBe(true);
+    // A different composition keyword is a different type.
+    expect(renamedFieldType(oldType, { ...newType, compositionKind: 'oneOf' }, shapes)).toBe(false);
+  });
+
+  it('pairs two variants that are one shape when their limits are compared', () => {
+    // `pairVariants` pairs by name, so it needs the test of the caller for `array<Owner>`.
+    const list = (name: string, maxItems: number): TypeRef => ({
+      kind: 'array',
+      items: named(name),
+      constraints: { maxItems },
     });
-    // A type with no union comes back unchanged.
-    expect(renamedFieldType(named('Owner'), named('PetOwner'), shapes)).toEqual(named('Owner'));
+    const union = (variant: TypeRef): TypeRef => ({
+      kind: 'union',
+      variants: [variant, text],
+      compositionKind: 'oneOf',
+    });
+    const before = model('Pet', [field('owners', union(list('Owner', 10)))]);
+    const after = model('Pet', [field('owners', union(list('PetOwner', 5)))]);
+    expect(diffFields(before, after, 'request', shapes)).toEqual([
+      {
+        kind: 'field-type-changed',
+        fieldName: 'owners',
+        classification: 'additive',
+        details: 'type renamed from union<array<Owner>|string> to union<array<PetOwner>|string>',
+      },
+      {
+        kind: 'field-constraints-changed',
+        fieldName: 'owners',
+        classification: 'breaking',
+        details: 'variants[0].maxItems 10 → 5',
+      },
+    ]);
   });
 
   it('names no types when only a discriminator mapping names the renamed model', () => {

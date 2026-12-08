@@ -142,16 +142,17 @@ function bothDeclared(
  * review round 1). A model both types name is the same type, as it is
  * everywhere in the differ: what changed about it is its own
  * `model-modified`.
+ *
+ * `diffFields` also uses it for a field type (`renamedFieldType`, #867).
  */
-function oneShape(a: TypeRef, b: TypeRef, shapes?: DocumentShapes): boolean {
+export function oneShape(a: TypeRef, b: TypeRef, shapes?: DocumentShapes): boolean {
   return sameShapeWithin(a, b, shapes, new Set(), 'vouched');
 }
 
 /**
- * Reads a field type that has the same shape as the old type and a
+ * Tells whether a field type has the same shape as the old type and a
  * different name (#867). `diffFields` calls this function for two types
- * that `typeRefsEqual` finds different. The result is `undefined` when
- * the two types are different shapes.
+ * that `typeRefsEqual` finds different.
  *
  * The rule is the rule that `compatibleShape` uses for a field type
  * (`oneShape`):
@@ -168,17 +169,13 @@ function oneShape(a: TypeRef, b: TypeRef, shapes?: DocumentShapes): boolean {
  * cases are a different type: a model that also changed, an identical
  * model that both documents declare, and a wrapper that changed.
  *
- * When the shapes agree, the result is the old type with its union
- * variants in the order of the new variants (`inStep`). The caller then
- * compares the limits of the two types level by level, in that order
- * (`constraintsShift(…, 'inOrder')`). `pairVariants` pairs variants by
- * name, so it does not pair `array<Owner>` with `array<PetOwner>`, and it
- * gives no report for a limit tightened on that variant. Without
- * `shapes`, the function reads no model, and the result is `undefined`.
+ * The limits of the two types are not part of this rule. The caller
+ * compares them with `constraintsShift`, and gives `oneShape` as the test
+ * for two variants of the same type (`SameVariant`). Without `shapes`,
+ * the function reads no model, and the result is `false`.
  */
-export function renamedFieldType(oldType: TypeRef, newType: TypeRef, shapes?: DocumentShapes): TypeRef | undefined {
-  if (!shapes || typeRefsEqual(oldType, newType) || !oneShape(oldType, newType, shapes)) return undefined;
-  return inStep(oldType, newType, shapes, new WeakMap());
+export function renamedFieldType(oldType: TypeRef, newType: TypeRef, shapes?: DocumentShapes): boolean {
+  return shapes !== undefined && !typeRefsEqual(oldType, newType) && oneShape(oldType, newType, shapes);
 }
 
 /** `sameShape` or `oneShape` by `reading`, with the model pairs already being compared (`seen`). */
