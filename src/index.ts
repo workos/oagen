@@ -254,7 +254,9 @@ export { buildDirectionIndex, directionOf } from './differ/direction.js';
 export type { DirectionIndex, ModelDirection } from './differ/direction.js';
 
 // Utilities
+export type { AcronymStyle, Casing, CasingOptions } from './utils/naming.js';
 export {
+  createCasing,
   toSnakeCase,
   toCamelCase,
   toPascalCase,

@@ -11,12 +11,12 @@ const COMPOUND_WORDS: [string[], string][] = [
 /**
  * Recombine adjacent words that form a known compound token.
  */
-function recombineCompounds(words: string[]): string[] {
+function recombineCompounds(words: string[], compounds = COMPOUND_WORDS): string[] {
   const result: string[] = [];
   let i = 0;
   while (i < words.length) {
     let matched = false;
-    for (const [pattern, canonical] of COMPOUND_WORDS) {
+    for (const [pattern, canonical] of compounds) {
       if (i + pattern.length <= words.length) {
         const matches = pattern.every((p, j) => words[i + j].toLowerCase() === p);
         if (matches) {
@@ -60,32 +60,71 @@ export function splitWords(s: string): string[] {
 
 export const ACRONYM_SET = new Set(['SSO', 'FGA', 'SAML', 'SCIM', 'JWT', 'HMAC', 'M2M']);
 
+/** How recognized acronyms are rendered inside PascalCase and camelCase names. */
+export type AcronymStyle = 'capitals' | 'title' | 'two-letter';
+
+export interface CasingOptions {
+  /** Additional acronyms, extending ACRONYM_SET. Entries are uppercase words. */
+  acronyms?: ReadonlySet<string>;
+  /** Defaults to capitals. two-letter keeps only two-letter acronyms uppercase. */
+  acronymStyle?: AcronymStyle;
+  /** Canonical spellings for whole words or compounds, e.g. ['AcmeOS']. */
+  spellings?: readonly string[];
+}
+
+export interface Casing {
+  toPascalCase(s: string): string;
+  toCamelCase(s: string): string;
+}
+
+// Known initialisms, not every two-letter word: By, To, Is, Id and Ok stay words.
+const SHORT_INITIALISMS = ['IO', 'IP', 'OS', 'UI'];
+
+/**
+ * Bind one naming policy for an emitter. Word splitting is shared with the
+ * other naming utilities. Explicit spellings take precedence over acronym
+ * style and match whole words, including their already-cased compound form.
+ * OAuth and M2M retain their conventional spelling in every style. The first
+ * word of camelCase is always lowercase, including explicit spellings.
+ */
+export function createCasing(options: CasingOptions = {}): Casing {
+  const style = options.acronymStyle ?? 'capitals';
+  const acronyms = new Set([...ACRONYM_SET, ...(options.acronyms ?? [])]);
+  if (style === 'two-letter') for (const word of SHORT_INITIALISMS) acronyms.add(word);
+  const spellings = new Map((options.spellings ?? []).map((word) => [word.toLowerCase(), word]));
+  const compounds: [string[], string][] = [];
+  for (const canonical of spellings.values()) {
+    const words = splitWords(canonical).map((word) => word.toLowerCase());
+    if (words.length === 0) throw new Error('A canonical spelling must contain a word');
+    compounds.push([words, canonical], [[canonical.toLowerCase()], canonical]);
+  }
+  compounds.sort(([a], [b]) => b.length - a.length);
+  const wordCase = (word: string): string => {
+    const lower = word.toLowerCase();
+    const explicit = spellings.get(lower);
+    if (explicit !== undefined) return explicit;
+    const upper = word.toUpperCase();
+    if (acronyms.has(upper) && (style === 'capitals' || (style === 'two-letter' && upper.length === 2))) return upper;
+    if (upper === 'OAUTH') return 'OAuth';
+    if (upper === 'M2M') return 'M2M';
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  };
+  const convert = (s: string, camel: boolean): string =>
+    recombineCompounds(splitWords(s), compounds)
+      .map((word, i) => (camel && i === 0 ? word.toLowerCase() : wordCase(word)))
+      .join('');
+  return {
+    toPascalCase: (s) => convert(s, false),
+    toCamelCase: (s) => convert(s, true),
+  };
+}
+
 export function toPascalCase(s: string, acronyms?: Set<string>): string {
-  const merged = acronyms ? new Set([...ACRONYM_SET, ...acronyms]) : ACRONYM_SET;
-  return splitWords(s)
-    .map((w) => {
-      const upper = w.toUpperCase();
-      if (merged.has(upper)) return upper;
-      // Special case: OAuth should stay as OAuth, not OAUTH
-      if (upper === 'OAUTH') return 'OAuth';
-      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-    })
-    .join('');
+  return createCasing({ acronyms }).toPascalCase(s);
 }
 
 export function toCamelCase(s: string, acronyms?: Set<string>): string {
-  const merged = acronyms ? new Set([...ACRONYM_SET, ...acronyms]) : ACRONYM_SET;
-  const words = splitWords(s);
-  if (words.length === 0) return '';
-  return words
-    .map((w, i) => {
-      if (i === 0) return w.toLowerCase();
-      const upper = w.toUpperCase();
-      if (merged.has(upper)) return upper;
-      if (upper === 'OAUTH') return 'OAuth';
-      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-    })
-    .join('');
+  return createCasing({ acronyms }).toCamelCase(s);
 }
 
 export function toSnakeCase(s: string): string {

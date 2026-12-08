@@ -108,6 +108,39 @@ import { runCompatCheck, runOverlayRetryLoop } from "@workos/oagen/verify";
 
 ## Building an Emitter
 
+Bind a naming policy once with `createCasing` instead of implementing casing in
+an emitter. The existing `toPascalCase` and `toCamelCase` helpers keep their
+defaults and optional acronym `Set` argument.
+
+```ts
+import { createCasing } from "@workos/oagen";
+
+const { toPascalCase, toCamelCase } = createCasing({
+  acronymStyle: "two-letter",
+  acronyms: new Set(["MFA", "DB"]),
+  spellings: ["AcmeOS"],
+});
+
+toPascalCase("sso_profile"); // SsoProfile
+toPascalCase("io_stream"); // IOStream
+toCamelCase("read_io_stream"); // readIOStream
+toPascalCase("acmeos_client"); // AcmeOSClient
+```
+
+`acronymStyle` accepts `capitals` (the default, `SSOProfile`), `title`
+(`SsoProfile`, `IoStream`, as in Rust), or `two-letter` (`SsoProfile`,
+`IOStream`, as in C# and Kotlin). `two-letter` recognizes `IO`, `IP`, `OS`,
+and `UI`, plus two-letter entries in `acronyms`; ordinary words such as `By`
+and `To`, and abbreviations such as `Id` and `Ok`, remain words.
+
+`acronyms` extends `ACRONYM_SET`. `spellings` supplies canonical spellings of
+whole words or compounds, taking precedence over acronym style. Both raw and
+already-cased forms match, so `AcmeOSClient` stays `AcmeOSClient`, while
+`AcmeOslo` stays `AcmeOslo`. Longer compounds match first. `OAuth` and `M2M`
+keep their conventional spellings unless explicitly overridden. The first
+word of camelCase is always lowercase, including a canonical spelling:
+`acmeosClient`, `ioStream`.
+
 Emitters are pure functions over the IR. They receive typed IR nodes and return `GeneratedFile[]`.
 
 ```ts
