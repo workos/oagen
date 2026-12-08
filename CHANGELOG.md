@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.0](https://github.com/workos/oagen/compare/v0.39.0...v0.40.0) (2026-12-08)
+
+
+### Features
+
+* add configurable acronym casing ([#879](https://github.com/workos/oagen/issues/879)) ([4915e8d](https://github.com/workos/oagen/commit/4915e8d3c647b98e64635abd5e90c87604fdc373))
+
 ## [0.39.0](https://github.com/workos/oagen/compare/v0.38.0...v0.39.0) (2026-12-07)
 
 
