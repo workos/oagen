@@ -12,7 +12,8 @@ export interface DocumentTypes {
 /**
  * The two documents' named types. `diffSpecs` supplies them so paired bodies
  * compare by shape (`sameShape`); a direct caller may leave them out, in
- * which case bodies compare by name alone, as `typeRefsEqual` does.
+ * which case bodies compare by name alone, as `typeRefsEqual` does. A
+ * field type compares by shape with them too (`renamedFieldType`, #867).
  */
 export interface DocumentShapes {
   old: DocumentTypes;
@@ -141,9 +142,40 @@ function bothDeclared(
  * review round 1). A model both types name is the same type, as it is
  * everywhere in the differ: what changed about it is its own
  * `model-modified`.
+ *
+ * `diffFields` also uses it for a field type (`renamedFieldType`, #867).
  */
-function oneShape(a: TypeRef, b: TypeRef, shapes?: DocumentShapes): boolean {
+export function oneShape(a: TypeRef, b: TypeRef, shapes?: DocumentShapes): boolean {
   return sameShapeWithin(a, b, shapes, new Set(), 'vouched');
+}
+
+/**
+ * Tells whether a field type has the same shape as the old type and a
+ * different name (#867). `diffFields` calls this function for two types
+ * that `typeRefsEqual` finds different.
+ *
+ * The rule is the rule that `compatibleShape` uses for a field type
+ * (`oneShape`):
+ *
+ * - It reads each model through to its fields and each enum through to
+ *   its values.
+ * - It applies the guard of `sameShape` (`bothDeclared`).
+ * - It compares the composition keyword of each inline union.
+ *
+ * Thus a field keeps its type when its model or enum only has a new name.
+ * Examples are a component with a new name, an inline object moved to a
+ * component, and a component moved inline. The models diff or the enums
+ * diff reports the rename one time, as for a body (`sameShape`). These
+ * cases are a different type: a model that also changed, an identical
+ * model that both documents declare, and a wrapper that changed.
+ *
+ * The limits of the two types are not part of this rule. The caller
+ * compares them with `constraintsShift`, and gives `oneShape` as the test
+ * for two variants of the same type (`SameVariant`). Without `shapes`,
+ * the function reads no model, and the result is `false`.
+ */
+export function renamedFieldType(oldType: TypeRef, newType: TypeRef, shapes?: DocumentShapes): boolean {
+  return shapes !== undefined && !typeRefsEqual(oldType, newType) && oneShape(oldType, newType, shapes);
 }
 
 /** `sameShape` or `oneShape` by `reading`, with the model pairs already being compared (`seen`). */

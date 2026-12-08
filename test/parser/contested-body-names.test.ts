@@ -246,7 +246,7 @@ describe('#683', () => {
           expect(changes(old, next).sort()).toMatchInlineSnapshot(`
             [
               "model-added CreatePetResponseDraftResponse2",
-              "model-modified CreatePetResponse (breaking)",
+              "model-modified CreatePetResponse",
               "model-modified CreatePetResponseDraftResponse (breaking)",
               "service-added PetDrafts",
             ]
@@ -255,7 +255,7 @@ describe('#683', () => {
           // Removing it again gives the name back.
           expect(changes(next, old).sort()).toMatchInlineSnapshot(`
             [
-              "model-modified CreatePetResponse (breaking)",
+              "model-modified CreatePetResponse",
               "model-modified CreatePetResponseDraftResponse (breaking)",
               "model-removed CreatePetResponseDraftResponse2 (breaking)",
               "service-removed PetDrafts (breaking)",
@@ -1213,7 +1213,7 @@ describe('#683', () => {
         expect(changes(withRef, inline).sort()).toMatchInlineSnapshot(`
           [
             "model-added CreatePetResponseDraftResponse2",
-            "model-modified CreatePetResponse (breaking)",
+            "model-modified CreatePetResponse",
             "model-modified CreatePetResponseDraftResponse (breaking)",
             "operation-modified  (breaking)",
           ]

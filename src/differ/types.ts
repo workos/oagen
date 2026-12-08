@@ -386,7 +386,9 @@ export interface FieldChange {
    * For `field-deprecated-changed`: `live → deprecated` or `deprecated → live`.
    * For `field-type-changed`: `type changed`, breaking, or — additive, for a
    * field typed by an inline union that only gained variants — `variant Bird
-   * added` / `variants Bird, Fish added`. For `field-constraints-changed`:
+   * added` / `variants Bird, Fish added`. A type that has the same shape and
+   * a different name is additive too (#867): `type renamed from Owner to
+   * PetOwner`. For `field-constraints-changed`:
    * every keyword that moved, old → new, joined with `; ` and prefixed with
    * the path to a nested level (`maxLength 100 → 10`, `pattern '^pet_' →
    * '^pt_'`, `minimum <unset> → 5`, `items.pattern '^tag_' → '^tg_'`,

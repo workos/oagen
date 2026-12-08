@@ -87,7 +87,7 @@ export function diffSpecs(
     // Then what carrying it puts on the wire: the scheme definitions the
     // requirements name (#384).
     ...diffAuthSchemes(oldSpec, newSpec),
-    ...diffModels(oldSpec.models, newSpec.models, directions),
+    ...diffModels(oldSpec.models, newSpec.models, directions, shapes),
     ...diffEnums(oldSpec.enums, newSpec.enums, read),
     // The documents' servers travel along so an operation is judged by where
     // it is actually served from, not by whether it carries an override.

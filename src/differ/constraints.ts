@@ -52,8 +52,21 @@ export interface ConstraintsShift {
  * leaves unpaired, so a limit tightened on that variant went unread
  * (Greptile, #758 review round 1), and it decides itself, by shape, which
  * variant is which (`inStep` in `shapes.ts`).
+ *
+ * A `SameVariant` function is `byType` with one more test for the same
+ * type (#867).
  */
-export type VariantPairing = 'byType' | 'inOrder';
+export type VariantPairing = 'byType' | 'inOrder' | SameVariant;
+
+/**
+ * A test of the caller for two variants of the same type (#867).
+ * `pairVariants` pairs two variants when `typeRefsEqual` finds them equal,
+ * when the new variant only widened the old union, or when this function
+ * returns `true`. `diffFields` gives a function that reads a model or an
+ * enum with a new name as the same type (`oneShape` in `shapes.ts`). The
+ * pairs are then the pairs of a type that kept its name.
+ */
+export type SameVariant = (old: TypeRef, variant: TypeRef) => boolean;
 
 /** The two sides of `shift` alone, each present when the site declares limits there, to spread onto the entry that reports it. */
 export function constraintsSides(shift: ConstraintsShift): Pick<ConstraintsShift, 'oldConstraints' | 'newConstraints'> {
@@ -363,7 +376,7 @@ function childLevels(path: string, a: TypeRef, b: TypeRef, memo: PairMemo, pairi
     const pairs: Array<[number, TypeRef]> =
       pairing === 'inOrder'
         ? x.variants.slice(0, y.variants.length).map((old, i) => [i, old])
-        : [...pairVariants(x.variants, y.variants, memo)];
+        : [...pairVariants(x.variants, y.variants, memo, pairing)];
     return pairs.flatMap(([i, old]) => typeLevels(`${path}variants[${i}].`, old, y.variants[i], memo, pairing));
   }
   return [];
@@ -713,16 +726,23 @@ function unwrap(ref: TypeRef): TypeRef {
  * `typeRefsEqual` passes over limits, so this is what tells a kept variant
  * whose `pattern` moved from one that was swapped for another type. `memo`
  * is the comparison's own (`PairMemo`); a direct caller may leave it out.
+ *
+ * A `SameVariant` function as `pairing` adds one more test for the same
+ * type (#867). The two passes do not change, and each level under a pair
+ * uses the same function.
  */
 export function pairVariants(
   oldVariants: readonly TypeRef[],
   newVariants: readonly TypeRef[],
   memo: PairMemo = new WeakMap(),
+  pairing: Exclude<VariantPairing, 'inOrder'> = 'byType',
 ): Map<number, TypeRef> {
   const pairs = new Map<number, TypeRef>();
   const taken = new Set<number>();
   const sameType = (old: TypeRef, variant: TypeRef): boolean =>
-    typeRefsEqual(old, variant) || addedUnionVariants(old, variant) !== undefined;
+    typeRefsEqual(old, variant) ||
+    addedUnionVariants(old, variant) !== undefined ||
+    (typeof pairing === 'function' && pairing(old, variant));
   // The old variants each new one may pair with, by index, read once per pair.
   const candidates = newVariants.map((variant) => oldVariants.flatMap((old, k) => (sameType(old, variant) ? [k] : [])));
   const claim = (i: number, accept: (old: TypeRef) => boolean): void => {
@@ -731,7 +751,7 @@ export function pairVariants(
     taken.add(j);
     pairs.set(i, oldVariants[j]);
   };
-  newVariants.forEach((variant, i) => claim(i, (old) => typeLevels('', old, variant, memo).length === 0));
+  newVariants.forEach((variant, i) => claim(i, (old) => typeLevels('', old, variant, memo, pairing).length === 0));
   newVariants.forEach((_, i) => {
     if (!pairs.has(i)) claim(i, () => true);
   });
