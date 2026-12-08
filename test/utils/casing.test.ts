@@ -67,8 +67,20 @@ describe('createCasing', () => {
   it.each(['capitals', 'title', 'two-letter'] as const)(
     'preserves canonical spellings next to acronyms in %s style',
     (acronymStyle) => {
-      const casing = createCasing({ acronymStyle, spellings: ['AcmeOS'] });
-      for (const input of ['acmeos_sso', 'acmeos_jwt', 'create_acmeos_jwt', 'jwt_acmeos_sso']) {
+      const casing = createCasing({ acronymStyle, spellings: ['AcmeOS', 'B2B', 'XML2JSON'] });
+      for (const input of [
+        'acmeos_sso',
+        'acmeos_jwt',
+        'create_acmeos_jwt',
+        'jwt_acmeos_sso',
+        'b2b_jwt',
+        'create_b2b_jwt',
+        'xml2json_jwt',
+        'm2m_jwt',
+        'oauth_jwt',
+        'create_m2m_jwt',
+        'create_oauth_jwt',
+      ]) {
         const pascal = casing.toPascalCase(input);
         const camel = casing.toCamelCase(input);
         expect(casing.toPascalCase(pascal)).toBe(pascal);
@@ -76,6 +88,9 @@ describe('createCasing', () => {
       }
       const jwt = acronymStyle === 'capitals' ? 'JWT' : 'Jwt';
       expect(casing.toPascalCase('AcmeOSJWT')).toBe(`AcmeOS${jwt}`);
+      expect(casing.toPascalCase('B2BJWT')).toBe(`B2B${jwt}`);
+      expect(casing.toPascalCase('M2MJWT')).toBe(`M2M${jwt}`);
+      expect(casing.toPascalCase('OAuthJWT')).toBe(`OAuth${jwt}`);
       expect(casing.toCamelCase('createAcmeOSJWT')).toBe(`createAcmeOS${jwt}`);
       expect(casing.toPascalCase('AcmeOSlo')).toBe('AcmeOSlo');
     },

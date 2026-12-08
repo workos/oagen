@@ -84,7 +84,7 @@ function caseWord(word: string, acronyms: ReadonlySet<string>, style: AcronymSty
   const upper = word.toUpperCase();
   if (acronyms.has(upper) && (style === 'capitals' || (style === 'two-letter' && upper.length === 2))) return upper;
   if (upper === 'OAUTH') return 'OAuth';
-  if (upper === 'M2M') return 'M2M';
+  if (upper === 'M2M' && style !== 'capitals') return 'M2M';
   return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
 }
 
@@ -115,10 +115,13 @@ export function createCasing(options: CasingOptions = {}): Casing {
   }
   compounds.sort(([a], [b]) => b.length - a.length);
   // A trailing capital run can fuse with the next acronym: AcmeOSJWT splits
-  // as Acme + OSJWT. Protect exact mixed-case compounds before splitting.
+  // as Acme + OSJWT. Protect mixed-case and digit compounds before splitting,
+  // including the built-in OAuth and M2M spellings.
   // All-uppercase spellings use existing word boundaries: protecting HTTP
   // would incorrectly split the unrelated word HTTPS into HTTP + S.
-  const protectedSpellings = [...spellings.values()].filter((word) => /[a-z]/.test(word) && /[A-Z]/.test(word));
+  const protectedSpellings = [...new Set(['OAuth', 'M2M', ...spellings.values()])].filter(
+    (word) => (/[a-z]/.test(word) && /[A-Z]/.test(word)) || /[0-9]/.test(word),
+  );
   const canonicalPattern = protectedSpellings.length
     ? new RegExp(
         `(?:${protectedSpellings
