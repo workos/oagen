@@ -227,6 +227,7 @@ export function diffOperations(
           { fields: oldPagination?.envelopeFields ?? [] },
           { fields: newPagination?.envelopeFields ?? [] },
           'response',
+          shapes,
         )
       : [];
     const envelopeFieldsChanged = envelopeFieldChanges.length > 0;

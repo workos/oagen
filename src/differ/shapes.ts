@@ -12,7 +12,8 @@ export interface DocumentTypes {
 /**
  * The two documents' named types. `diffSpecs` supplies them so paired bodies
  * compare by shape (`sameShape`); a direct caller may leave them out, in
- * which case bodies compare by name alone, as `typeRefsEqual` does.
+ * which case bodies compare by name alone, as `typeRefsEqual` does. A
+ * field type compares by shape with them too (`renamedFieldType`, #867).
  */
 export interface DocumentShapes {
   old: DocumentTypes;
@@ -144,6 +145,40 @@ function bothDeclared(
  */
 function oneShape(a: TypeRef, b: TypeRef, shapes?: DocumentShapes): boolean {
   return sameShapeWithin(a, b, shapes, new Set(), 'vouched');
+}
+
+/**
+ * Reads a field type that has the same shape as the old type and a
+ * different name (#867). `diffFields` calls this function for two types
+ * that `typeRefsEqual` finds different. The result is `undefined` when
+ * the two types are different shapes.
+ *
+ * The rule is the rule that `compatibleShape` uses for a field type
+ * (`oneShape`):
+ *
+ * - It reads each model through to its fields and each enum through to
+ *   its values.
+ * - It applies the guard of `sameShape` (`bothDeclared`).
+ * - It compares the composition keyword of each inline union.
+ *
+ * Thus a field keeps its type when its model or enum only has a new name.
+ * Examples are a component with a new name, an inline object moved to a
+ * component, and a component moved inline. The models diff or the enums
+ * diff reports the rename one time, as for a body (`sameShape`). These
+ * cases are a different type: a model that also changed, an identical
+ * model that both documents declare, and a wrapper that changed.
+ *
+ * When the shapes agree, the result is the old type with its union
+ * variants in the order of the new variants (`inStep`). The caller then
+ * compares the limits of the two types level by level, in that order
+ * (`constraintsShift(…, 'inOrder')`). `pairVariants` pairs variants by
+ * name, so it does not pair `array<Owner>` with `array<PetOwner>`, and it
+ * gives no report for a limit tightened on that variant. Without
+ * `shapes`, the function reads no model, and the result is `undefined`.
+ */
+export function renamedFieldType(oldType: TypeRef, newType: TypeRef, shapes?: DocumentShapes): TypeRef | undefined {
+  if (!shapes || typeRefsEqual(oldType, newType) || !oneShape(oldType, newType, shapes)) return undefined;
+  return inStep(oldType, newType, shapes, new WeakMap());
 }
 
 /** `sameShape` or `oneShape` by `reading`, with the model pairs already being compared (`seen`). */
