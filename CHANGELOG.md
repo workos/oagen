@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.41.0](https://github.com/workos/oagen/compare/v0.40.0...v0.41.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **differ:** read a field typed by a model that was only renamed as additive ([#887](https://github.com/workos/oagen/issues/887))
+* **casing:** keep a spelling whole when it follows another spelling in one capital run ([#885](https://github.com/workos/oagen/issues/885))
+* **casing:** match a spelling only when no word break splits one of its words ([#884](https://github.com/workos/oagen/issues/884))
+* **casing:** keep an unknown capital run whole when a spelling starts it ([#883](https://github.com/workos/oagen/issues/883))
+
+### Bug Fixes
+
+* **casing:** keep a spelling whole when it follows another spelling in one capital run ([#885](https://github.com/workos/oagen/issues/885)) ([8dd67f5](https://github.com/workos/oagen/commit/8dd67f52199b861bb6f10ce970b4d0df4dfeb285))
+* **casing:** keep an unknown capital run whole when a spelling starts it ([#883](https://github.com/workos/oagen/issues/883)) ([4dedfc7](https://github.com/workos/oagen/commit/4dedfc7db2d81ba37bd852c3464f6dec768c2065))
+* **casing:** match a spelling only when no word break splits one of its words ([#884](https://github.com/workos/oagen/issues/884)) ([19ded4f](https://github.com/workos/oagen/commit/19ded4f6ba2ce435b517b0e0c4dbb1e15636ddd5))
+* **differ:** read a field typed by a model that was only renamed as additive ([#887](https://github.com/workos/oagen/issues/887)) ([2819a6e](https://github.com/workos/oagen/commit/2819a6e85bab7df30a8a873004c0524de8f44c73))
+
 ## [0.40.0](https://github.com/workos/oagen/compare/v0.39.0...v0.40.0) (2026-12-08)
 
 
