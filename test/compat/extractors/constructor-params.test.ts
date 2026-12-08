@@ -1000,3 +1000,137 @@ describe('kotlin: an = sign in the type of a parameter', () => {
     expect(constructorOf(surface.interfaces.Token)).toEqual(['id', 'tags?', 'name?']);
   });
 });
+
+// ---------------------------------------------------------------------------
+// A parameter that goes over more than one line
+// ---------------------------------------------------------------------------
+
+/** Each parameter as `name: type`, with `?` after the name of one with a default. */
+function signatureOf(type: ApiInterface | undefined): string[] | undefined {
+  expect(type).toBeDefined();
+  return type!.constructorParams?.map((param) => `${param.name}${param.optional ? '?' : ''}: ${param.type}`);
+}
+
+describe('kotlin: a parameter over more than one line', () => {
+  const kotlin = (source: string): Files => ({ 'src/main/kotlin/com/acme/Models.kt': `package com.acme\n\n${source}` });
+
+  // The end of a line is not the end of a parameter. The type is the text up
+  // to the `=` sign, on one line, and the text after the `=` is a default.
+  const cases: Record<string, { source: string; expected: string[] }> = {
+    'a type that goes on after a comma': {
+      source: `data class Pet(
+  val tags: Map<String,
+    String> = emptyMap(),
+  val name: String,
+)
+`,
+      expected: ['tags?: Map<String, String>', 'name: String'],
+    },
+    'a type that goes on after the opening bracket': {
+      source: `data class Pet(
+  val tags: Map<
+    String, String> = emptyMap(),
+  val name: String,
+)
+`,
+      expected: ['tags?: Map<String, String>', 'name: String'],
+    },
+    'a type with the closing bracket on the next line': {
+      source: `data class Pet(
+  val tags: Map<String, String
+  > = emptyMap(),
+  val name: String,
+)
+`,
+      expected: ['tags?: Map<String, String>', 'name: String'],
+    },
+    'a type over lines with no default': {
+      source: `data class Pet(
+  val tags: Map<String,
+    List<
+      String
+    >>,
+  val name: String?,
+)
+`,
+      expected: ['tags: Map<String, List<String>>', 'name: String?'],
+    },
+    'a type on the line after the colon': {
+      source: `data class Pet(
+  val id:
+    String,
+  val name:
+    String = "",
+)
+`,
+      expected: ['id: String', 'name?: String'],
+    },
+    'the = sign on the next line': {
+      source: `data class Pet(
+  val tags: Map<String, String>
+    = emptyMap(),
+  val name: String,
+)
+`,
+      expected: ['tags?: Map<String, String>', 'name: String'],
+    },
+    'the default value on the line after the = sign': {
+      source: `data class Pet(
+  val tags: Map<String, String> =
+    emptyMap(),
+  val name: String,
+)
+`,
+      expected: ['tags?: Map<String, String>', 'name: String'],
+    },
+    'a default value over several lines': {
+      source: `data class Pet(
+  val tags: Map<String, String> = mapOf(
+    "a" to "b",
+    "c" to "d",
+  ),
+  val names: List<String> = listOf(
+    "x",
+  ),
+  val name: String,
+)
+`,
+      expected: ['tags?: Map<String, String>', 'names?: List<String>', 'name: String'],
+    },
+    'a function type that goes on after the arrow': {
+      source: `data class Pet(
+  val name: String,
+  val onDone: (String) ->
+    Unit = {},
+)
+`,
+      expected: ['name: String', 'onDone?: (String) -> Unit'],
+    },
+    'an annotation over lines before a parameter': {
+      source: `data class Pet(
+  @JsonProperty(
+    "grant_type"
+  )
+  val grantType: String,
+  @JsonProperty("client_id")
+  val clientId: String?
+    = null,
+)
+`,
+      expected: ['grantType: String', 'clientId?: String?'],
+    },
+  };
+
+  it.each(Object.keys(cases))('%s', async (name) => {
+    const surface = await extract(kotlinExtractor, kotlin(cases[name].source));
+    expect(signatureOf(surface.interfaces.Pet)).toEqual(cases[name].expected);
+  });
+
+  it('gives the type of one line for the same parameter on one line', async () => {
+    const surface = await extract(
+      kotlinExtractor,
+      kotlin(`data class Pet(val tags: Map<String, String> = emptyMap(), val name: String)\n`),
+    );
+    expect(signatureOf(surface.interfaces.Pet)).toEqual(['tags?: Map<String, String>', 'name: String']);
+  });
+});

@@ -5,6 +5,7 @@
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { typeOnOneLine } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // Internal types
@@ -191,6 +192,10 @@ const PROPERTY_DECLARATION = /\b(?:val|var)\s+(?:\w+|`[^`\n]+`)\s*:/g;
  * before and one from now would report each such parameter as a new field of
  * an SDK that did not change.
  *
+ * A parameter can go over more than one line: its type after a comma or a
+ * bracket, its default value after the `=` sign. So the pattern reads the
+ * text of a parameter to its end, and the type is written on one line.
+ *
  * The result is absent when a part of the block does not match the pattern,
  * when the type that the pattern found ends in an open bracket, and when the
  * block declares more properties than the pattern found. The last case is a
@@ -206,15 +211,17 @@ function parsePrimaryConstructor(paramsBlock: string): KotlinConstructorParam[] 
 
     // The text is one top-level parameter, so a comma in it belongs to the
     // type. The name is the text between the backticks of an escaped name.
+    // `$` is the end of the parameter, not the end of a line: the type is
+    // the text up to the first `=`, and the default value is the rest.
     const paramMatch = trimmed.match(
-      /(?:(?:override|private|protected)\s+)?(?:val|var)\s+(\w+|`[^`\n]+`)\s*:\s*([^=]+?)(?:\s*=\s*(.+))?$/m,
+      /(?:(?:override|private|protected)\s+)?(?:val|var)\s+(\w+|`[^`\n]+`)\s*:\s*([^=]+?)(?:\s*=\s*([\s\S]+))?$/,
     );
     if (!paramMatch) return undefined;
 
     // The pattern takes the first `=` for the start of a default value. An
     // `=` in an argument of an annotation of the type comes first
     // (`@Size(min = 1) String`), and it cuts the type at an open bracket.
-    const type = paramMatch[2].trim();
+    const type = typeOnOneLine(paramMatch[2]);
     if (!hasBalancedBrackets(type)) return undefined;
 
     params.push({

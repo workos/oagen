@@ -88,3 +88,22 @@ export class ConstructorParamsByName {
     }
   }
 }
+
+/**
+ * Returns the text of a type as one line has it, for a parameter of
+ * `ApiInterface.constructorParams`. A type can go over more than one line in
+ * the source: `Map<String,\n    String>`. A line break and the indentation
+ * around it are no part of the type. They become nothing after an opening
+ * bracket and before a closing bracket or a comma, and one space in each
+ * other place.
+ *
+ * A text with a comment in it stays as it is: the end of a line is the end
+ * of the comment.
+ */
+export function typeOnOneLine(type: string): string {
+  const text = type.trim();
+  if (!text.includes('\n') || /#|\/\/|\/\*/.test(text)) return text;
+  return text.replace(/([<([]?)[ \t]*(?:\r?\n[ \t]*)+([>)\],]?)/g, (_lineBreak, open: string, close: string) =>
+    open || close ? `${open}${close}` : ' ',
+  );
+}
