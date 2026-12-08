@@ -131,16 +131,28 @@ export function createCasing(options: CasingOptions = {}): Casing {
   if (style === 'two-letter') for (const word of SHORT_INITIALISMS) acronyms.add(word);
   const spellings = new Map((options.spellings ?? []).map((word) => [word.toLowerCase(), word]));
   const knownAcronyms = new Set([...acronyms, ...[...spellings.values()].filter((word) => /^[A-Z0-9]+$/.test(word))]);
-  const compounds = new Map<string, string>();
+  // The key of a compound is its letters and digits in lowercase. A lowercase
+  // letter after a letter continues a word of the spelling, so a break at
+  // that offset of the key (t|e in NoteBook) splits the word.
+  const compounds = new Map<string, { canonical: string; inner: ReadonlySet<number> }>();
   for (const canonical of spellings.values()) {
-    const key = splitWords(canonical).join('').toLowerCase();
+    let key = '';
+    const inner = new Set<number>();
+    for (const part of canonical.split(/[^A-Za-z0-9]+/)) {
+      for (let at = 1; at < part.length; at++) {
+        if (/[A-Za-z][a-z]/.test(part.slice(at - 1, at + 1))) inner.add(key.length + at);
+      }
+      key += part.toLowerCase();
+    }
     if (!key) throw new Error('A canonical spelling must contain a word');
-    compounds.set(key, canonical);
+    compounds.set(key, { canonical, inner });
   }
   const maxCompoundLength = Math.max(0, ...[...compounds.keys()].map((word) => word.length));
   // Compare complete adjacent words by their combined spelling. Protecting an
   // inner compound may change the token boundaries (M2MJWT + cloud becomes
   // M2M + JWT + cloud), but it must not invalidate an outer configured name.
+  // Each break between the words must lie between words of the spelling:
+  // note + book spells NoteBook, and not + ebook does not.
   const combineSpellings = (words: string[]): string[] => {
     if (!compounds.size) return words;
     const result: string[] = [];
@@ -148,14 +160,16 @@ export function createCasing(options: CasingOptions = {}): Casing {
       let key = '';
       let matched = words[i];
       let next = i + 1;
+      const breaks: number[] = [];
       for (let end = i; end < words.length; end++) {
         key += words[end].toLowerCase();
         if (key.length > maxCompoundLength) break;
-        const canonical = compounds.get(key);
-        if (canonical !== undefined) {
-          matched = canonical;
+        const compound = compounds.get(key);
+        if (compound !== undefined && !breaks.some((at) => compound.inner.has(at))) {
+          matched = compound.canonical;
           next = end + 1;
         }
+        breaks.push(key.length);
       }
       result.push(matched);
       i = next;
