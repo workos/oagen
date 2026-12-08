@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.0](https://github.com/workos/oagen/compare/v0.41.0...v0.42.0) (2026-12-08)
+
+
+### Features
+
+* **parser:** list the declared tags of the document in the IR ([#888](https://github.com/workos/oagen/issues/888)) ([0efeaf0](https://github.com/workos/oagen/commit/0efeaf047bfcefe33fe4ac0e18bfa968c0c38201))
+
 ## [0.41.0](https://github.com/workos/oagen/compare/v0.40.0...v0.41.0) (2026-12-08)
 
 
