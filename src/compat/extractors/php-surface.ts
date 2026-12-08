@@ -21,7 +21,7 @@ import type {
   LanguageHints,
 } from '../types.js';
 import type { PhpClass } from './php-parser.js';
-import { sortRecord, ExportCollector, overloadsOf, ConstructorParamsByName } from './shared.js';
+import { sortRecord, ExportCollector, overloadsOf, ConstructorParamsByName, typeOnOneLine } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -102,7 +102,7 @@ function publicConstructor(cls: PhpClass): ApiParam[] | undefined {
   const lastRequired = constructor.params.map((param) => param.optional).lastIndexOf(false);
   return constructor.params.map((param, index) => ({
     name: param.name,
-    type: param.type,
+    type: typeOnOneLine(param.type),
     optional: param.optional && index > lastRequired,
     passingStyle: 'named' as const,
   }));

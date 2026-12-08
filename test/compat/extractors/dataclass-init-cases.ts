@@ -1204,6 +1204,49 @@ class Token:
   },
 ];
 
+/** A field can go over more than one line: its annotation in brackets, its value in parentheses. */
+const overLines: DataclassInitCase[] = [
+  {
+    name: 'an annotation and a default over more than one line',
+    files: models(`from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass, field
+from typing import Dict, List, Literal, Optional
+
+
+@dataclass
+class Token:
+    tags: Dict[
+        str,
+        str,
+    ]
+    required: str = field(
+        repr=False,
+    )
+    names: Optional[
+        List[str]
+    ] = None
+    kind: Literal[
+        "a",
+        "b",
+    ] | None = None
+    name: Optional[str] = (
+        None
+    )
+    labels: List[str] = dataclasses.field(
+        default_factory=lambda: [
+            "a",
+            "b",
+        ]
+    )
+    limit: int = \\
+        10
+`),
+    init: ['tags', 'required', 'names?', 'kind?', 'name?', 'labels?', 'limit?'],
+  },
+];
+
 export const DATACLASS_INIT_CASES: DataclassInitCase[] = [
   ...fieldCalls,
   ...plainValues,
@@ -1212,4 +1255,5 @@ export const DATACLASS_INIT_CASES: DataclassInitCase[] = [
   ...otherModules,
   ...bindings,
   ...classShapes,
+  ...overLines,
 ];

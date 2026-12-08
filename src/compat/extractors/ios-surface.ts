@@ -24,7 +24,7 @@ import type {
   ApiEnum,
 } from '../types.js';
 import type { SwiftTypeDecl, SwiftEnum, SwiftTypeAlias } from './ios-parser.js';
-import { sortRecord, ExportCollector, overloadsOf } from './shared.js';
+import { sortRecord, ExportCollector, overloadsOf, typeOnOneLine } from './shared.js';
 
 interface MergedType {
   name: string;
@@ -95,7 +95,7 @@ function memberwiseInitializer(type: MergedType): ApiParam[] | undefined {
   if (candidates.length !== 1) return undefined;
   return candidates[0].map((param) => ({
     name: param.name,
-    type: param.type,
+    type: typeOnOneLine(param.type),
     optional: param.hasDefault,
     passingStyle: 'positional' as const,
   }));

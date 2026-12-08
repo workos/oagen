@@ -27,6 +27,7 @@ import {
   unionMembers,
   valueKind,
 } from './python-module-scope.js';
+import { typeOnOneLine } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -375,7 +376,7 @@ export function readDataclassInit(
     if (role === 'class-variable') continue;
     const value = readFieldValue(reader, field.value, statements.bound, external);
     if (value === undefined) return undefined;
-    params.push({ name: field.name, type: field.annotation.text, hasDefault: value === 'default' });
+    params.push({ name: field.name, type: typeOnOneLine(field.annotation.text), hasDefault: value === 'default' });
   }
   return { params, external: external.toRecord() };
 }

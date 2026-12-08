@@ -1134,3 +1134,199 @@ describe('kotlin: a parameter over more than one line', () => {
     expect(signatureOf(surface.interfaces.Pet)).toEqual(['tags?: Map<String, String>', 'name: String']);
   });
 });
+
+describe('ios: a parameter over more than one line', () => {
+  const swift = (parameters: string): Files => ({
+    'Sources/Acme/Models.swift': `import Foundation
+
+public struct Pet: Codable {
+    public let tags: [String: String]
+    public let names: [String]
+    public let name: String
+
+    public init(
+${parameters}
+    ) {
+        self.tags = tags
+        self.names = names
+        self.name = name
+    }
+}
+`,
+  });
+
+  const cases: Record<string, { parameters: string; expected: string[] }> = {
+    'a type that goes on after the colon of a dictionary type': {
+      parameters: `        tags: [String:
+            String] = [:],
+        names: [String],
+        name: String`,
+      expected: ['tags?: [String: String]', 'names: [String]', 'name: String'],
+    },
+    'a type with each bracket on a line of its own': {
+      parameters: `        tags: Dictionary<
+            String, String
+        > = [:],
+        names: Array<
+            String
+        >,
+        name: String`,
+      expected: ['tags?: Dictionary<String, String>', 'names: Array<String>', 'name: String'],
+    },
+    'the = sign on the next line, and the value on the line after it': {
+      parameters: `        tags: [String: String]
+            = [:],
+        names: [String] =
+            [],
+        name: String`,
+      expected: ['tags?: [String: String]', 'names?: [String]', 'name: String'],
+    },
+    'a default value over several lines': {
+      parameters: `        tags: [String: String] = [
+            "a": "b",
+            "c": "d",
+        ],
+        names: [String] = [
+            "x",
+        ],
+        name:
+            String`,
+      expected: ['tags?: [String: String]', 'names?: [String]', 'name: String'],
+    },
+  };
+
+  it.each(Object.keys(cases))('%s', async (name) => {
+    const surface = await extract(iosExtractor, swift(cases[name].parameters));
+    expect(signatureOf(surface.interfaces.Pet)).toEqual(cases[name].expected);
+  });
+});
+
+describe('php: a parameter over more than one line', () => {
+  const php = (parameters: string): Files => ({
+    'lib/Resource/Models.php': `<?php
+
+namespace Acme\\Resource;
+
+class Pet
+{
+    public function __construct(
+${parameters}
+    ) {
+    }
+}
+`,
+  });
+
+  const cases: Record<string, { parameters: string; expected: string[] }> = {
+    'a union type over lines, and the = sign on the next line': {
+      parameters: `        public string
+            |int
+            |null $id = null,
+        public ?string $name
+            = null,`,
+      expected: ['id?: string |int |null', 'name?: ?string'],
+    },
+    'a default value over several lines': {
+      parameters: `        public string $id,
+        public array $tags = [
+            'a' => 'b',
+            'c' => 'd',
+        ],
+        public array $names =
+            [
+                'x',
+            ],
+        public ?string $name = null,`,
+      expected: ['id: string', 'tags?: array', 'names?: array', 'name?: ?string'],
+    },
+    'a default value over several lines before a required parameter': {
+      parameters: `        public array $tags = [
+            'a',
+        ],
+        public string $name,`,
+      expected: ['tags: array', 'name: string'],
+    },
+    'an attribute and a doc comment over lines before a parameter': {
+      parameters: `        #[\\SensitiveParameter]
+        public string $secret,
+        #[Deprecated(
+            reason: 'use the name',
+            since: '2.0'
+        )]
+        public ?string $label = null,
+        /**
+         * The name. A default: = 'x', a comma, and a (parenthesis.
+         */
+        public ?string $name = null,`,
+      expected: ['secret: string', 'label?: ?string', 'name?: ?string'],
+    },
+  };
+
+  it.each(Object.keys(cases))('%s', async (name) => {
+    const surface = await extract(phpExtractor, php(cases[name].parameters));
+    expect(signatureOf(surface.interfaces.Pet)).toEqual(cases[name].expected);
+  });
+});
+
+describe('python: a field over more than one line', () => {
+  const python = (fields: string): Files => ({
+    'src/acme/__init__.py': '',
+    'src/acme/models.py': `from dataclasses import dataclass, field
+from typing import Dict, List, Literal, Optional
+
+
+@dataclass
+class Pet:
+${fields}
+`,
+  });
+
+  it('writes the annotation on one line', async () => {
+    const surface = await extract(
+      pythonExtractor,
+      python(`    tags: Dict[
+        str,
+        str,
+    ]
+    names: Optional[
+        List[str]
+    ] = None
+    kind: Literal[
+        "a",
+        "b",
+    ] | None = None
+    name: Optional[str] = (
+        None
+    )
+    labels: List[str] = field(
+        default_factory=list,
+        repr=False,
+    )`),
+    );
+    expect(signatureOf(surface.interfaces.Pet)).toEqual([
+      'tags: Dict[str, str,]',
+      'names?: Optional[List[str]]',
+      'kind?: Literal["a", "b",] | None',
+      'name?: Optional[str]',
+      'labels?: List[str]',
+    ]);
+    // `fields` has the annotation as the source has it, as before.
+    expect(surface.interfaces.Pet.fields.names.type).toBe('Optional[\n        List[str]\n    ]');
+  });
+
+  it('keeps the lines of an annotation with a comment in it', async () => {
+    // The end of a line is the end of the comment, so the text stays as it is.
+    const surface = await extract(
+      pythonExtractor,
+      python(`    tags: Dict[
+        str,  # the key
+        str,
+    ]
+    name: str = ""`),
+    );
+    expect(constructorOf(surface.interfaces.Pet)).toEqual(['tags', 'name?']);
+    expect(surface.interfaces.Pet.constructorParams![0].type).toBe(
+      'Dict[\n        str,  # the key\n        str,\n    ]',
+    );
+  });
+});
