@@ -64,6 +64,17 @@ describe('createCasing', () => {
     expect(casing.toPascalCase('SSOProfile')).toBe('SsoProfile');
   });
 
+  it.each(['capitals', 'title', 'two-letter'] as const)('matches nested compounds in %s style', (acronymStyle) => {
+    const casing = createCasing({ acronymStyle, spellings: ['M2MJWTCloud', 'OAuthJWTCloud', 'B2B', 'B2BJWTCloud'] });
+    for (const name of ['M2MJWTCloud', 'OAuthJWTCloud', 'B2BJWTCloud']) {
+      for (const input of [name, name.toLowerCase(), name.replace('Cloud', '_cloud'), name.replace('JWT', '_jwt_')]) {
+        expect(casing.toPascalCase(input)).toBe(name);
+        expect(casing.toCamelCase(`create_${input}`)).toBe(`create${name}`);
+      }
+      expect(casing.toPascalCase(`${name}s`)).not.toBe(name);
+    }
+  });
+
   it.each(['capitals', 'title', 'two-letter'] as const)(
     'preserves canonical spellings next to acronyms in %s style',
     (acronymStyle) => {

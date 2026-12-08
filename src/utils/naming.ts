@@ -11,12 +11,12 @@ const COMPOUND_WORDS: [string[], string][] = [
 /**
  * Recombine adjacent words that form a known compound token.
  */
-function recombineCompounds(words: string[], compounds = COMPOUND_WORDS): string[] {
+function recombineCompounds(words: string[]): string[] {
   const result: string[] = [];
   let i = 0;
   while (i < words.length) {
     let matched = false;
-    for (const [pattern, canonical] of compounds) {
+    for (const [pattern, canonical] of COMPOUND_WORDS) {
       if (i + pattern.length <= words.length) {
         const matches = pattern.every((p, j) => words[i + j].toLowerCase() === p);
         if (matches) {
@@ -131,13 +131,37 @@ export function createCasing(options: CasingOptions = {}): Casing {
   if (style === 'two-letter') for (const word of SHORT_INITIALISMS) acronyms.add(word);
   const spellings = new Map((options.spellings ?? []).map((word) => [word.toLowerCase(), word]));
   const knownAcronyms = new Set([...acronyms, ...[...spellings.values()].filter((word) => /^[A-Z0-9]+$/.test(word))]);
-  const compounds: [string[], string][] = [];
+  const compounds = new Map<string, string>();
   for (const canonical of spellings.values()) {
-    const words = splitWords(canonical).map((word) => word.toLowerCase());
-    if (words.length === 0) throw new Error('A canonical spelling must contain a word');
-    compounds.push([words, canonical], [[canonical.toLowerCase()], canonical]);
+    const key = splitWords(canonical).join('').toLowerCase();
+    if (!key) throw new Error('A canonical spelling must contain a word');
+    compounds.set(key, canonical);
   }
-  compounds.sort(([a], [b]) => b.length - a.length);
+  const maxCompoundLength = Math.max(0, ...[...compounds.keys()].map((word) => word.length));
+  // Compare complete adjacent words by their combined spelling. Protecting an
+  // inner compound may change the token boundaries (M2MJWT + cloud becomes
+  // M2M + JWT + cloud), but it must not invalidate an outer configured name.
+  const combineSpellings = (words: string[]): string[] => {
+    if (!compounds.size) return words;
+    const result: string[] = [];
+    for (let i = 0; i < words.length;) {
+      let key = '';
+      let matched = words[i];
+      let next = i + 1;
+      for (let end = i; end < words.length; end++) {
+        key += words[end].toLowerCase();
+        if (key.length > maxCompoundLength) break;
+        const canonical = compounds.get(key);
+        if (canonical !== undefined) {
+          matched = canonical;
+          next = end + 1;
+        }
+      }
+      result.push(matched);
+      i = next;
+    }
+    return result;
+  };
   // A trailing capital run can fuse with the next acronym: AcmeOSJWT splits
   // as Acme + OSJWT. Protect mixed-case and digit compounds before splitting,
   // including the built-in OAuth and M2M spellings.
@@ -173,7 +197,7 @@ export function createCasing(options: CasingOptions = {}): Casing {
         })
       : s;
     const words = splitWords(normalized).flatMap((word) => splitAcronymRun(word, knownAcronyms) ?? [word]);
-    return recombineCompounds(words, compounds)
+    return combineSpellings(words)
       .map((word, i) => (camel && i === 0 ? word.toLowerCase() : wordCase(word)))
       .join('');
   };
