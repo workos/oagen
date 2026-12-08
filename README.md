@@ -141,6 +141,11 @@ keep their conventional spellings unless explicitly overridden. The first
 word of camelCase is always lowercase, including a canonical spelling:
 `acmeosClient`, `ioStream`.
 
+The factory also recognizes adjacent acronyms when the entire capital run is
+known: `SSOJWT` stays `SSOJWT` in capitals style and becomes `SsoJwt` in title
+style. An unknown run stays one word, so registering `HTTP` does not split
+`HTTPS`. The legacy helpers keep their original splitting behavior.
+
 Emitters are pure functions over the IR. They receive typed IR nodes and return `GeneratedFile[]`.
 
 ```ts

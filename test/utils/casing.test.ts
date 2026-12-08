@@ -75,6 +75,9 @@ describe('createCasing', () => {
         'jwt_acmeos_sso',
         'b2b_jwt',
         'create_b2b_jwt',
+        'jwt_b2b_sso',
+        'sso_jwt_b2b',
+        'sso_jwt_b2b_sso_jwt',
         'xml2json_jwt',
         'm2m_jwt',
         'oauth_jwt',
@@ -105,6 +108,21 @@ describe('createCasing', () => {
     expect(casing.toCamelCase('use_HTTPS_client')).toBe('useHttpsClient');
     expect(casing.toPascalCase('HTTPClient')).toBe('HTTPClient');
     expect(casing.toCamelCase('useHTTPClient')).toBe('useHTTPClient');
+    expect(createCasing({ spellings: ['B2B'] }).toPascalCase('AB2BToken')).toBe('Ab2BToken');
+    const digitSpelling = createCasing({ spellings: ['HTTP2'] });
+    expect(digitSpelling.toPascalCase('HTTP23Client')).toBe('Http23Client');
+    expect(digitSpelling.toPascalCase('JWTHTTP23')).toBe('Jwthttp23');
+    expect(digitSpelling.toPascalCase('JWTHTTP2Client')).toBe('JWTHTTP2Client');
+  });
+
+  it('recognizes adjacent acronyms only when the entire run is known', () => {
+    const casing = createCasing({ spellings: ['HTTP'], acronyms: new Set(['MFA']) });
+    expect(casing.toPascalCase('SSOJWT')).toBe('SSOJWT');
+    expect(casing.toCamelCase('getHTTPSSO')).toBe('getHTTPSSO');
+    expect(casing.toPascalCase('MFACtor')).toBe('MFACtor');
+    expect(casing.toPascalCase('MFACTOR')).toBe('Mfactor');
+    expect(createCasing({ acronymStyle: 'title' }).toPascalCase('SSOJWT')).toBe('SsoJwt');
+    expect(toPascalCase('SSOJWT')).toBe('Ssojwt');
   });
 
   it('rejects an empty spelling instead of creating a non-advancing compound match', () => {

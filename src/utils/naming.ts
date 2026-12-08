@@ -95,6 +95,29 @@ function startsWord(input: string, offset: number, word: string): boolean {
   return /^[a-z][A-Z]|^[A-Z][A-Z][a-z]|^[A-Za-z][0-9]|^[0-9][A-Za-z]/.test(boundary);
 }
 
+/** Split a capital run only when registered acronyms account for all of it. */
+function splitAcronymRun(word: string, acronyms: ReadonlySet<string>): string[] | null {
+  if (!word || !/^[A-Z0-9]+$/.test(word)) return null;
+  if (acronyms.has(word)) return [word];
+  const previous = new Map<number, { start: number; acronym: string }>();
+  for (let start = 0; start < word.length; start++) {
+    if (start !== 0 && !previous.has(start)) continue;
+    for (const acronym of acronyms) {
+      if (!acronym || !word.startsWith(acronym, start)) continue;
+      const end = start + acronym.length;
+      if (!previous.has(end)) previous.set(end, { start, acronym });
+    }
+  }
+  if (!previous.has(word.length)) return null;
+  const parts: string[] = [];
+  for (let end = word.length; end > 0;) {
+    const part = previous.get(end)!;
+    parts.push(part.acronym);
+    end = part.start;
+  }
+  return parts.reverse();
+}
+
 /**
  * Bind one naming policy for an emitter. Word splitting is shared with the
  * other naming utilities. Explicit spellings take precedence over acronym
@@ -107,6 +130,7 @@ export function createCasing(options: CasingOptions = {}): Casing {
   const acronyms = new Set([...ACRONYM_SET, ...(options.acronyms ?? [])]);
   if (style === 'two-letter') for (const word of SHORT_INITIALISMS) acronyms.add(word);
   const spellings = new Map((options.spellings ?? []).map((word) => [word.toLowerCase(), word]));
+  const knownAcronyms = new Set([...acronyms, ...[...spellings.values()].filter((word) => /^[A-Z0-9]+$/.test(word))]);
   const compounds: [string[], string][] = [];
   for (const canonical of spellings.values()) {
     const words = splitWords(canonical).map((word) => word.toLowerCase());
@@ -136,11 +160,20 @@ export function createCasing(options: CasingOptions = {}): Casing {
   };
   const convert = (s: string, camel: boolean): string => {
     const normalized = canonicalPattern
-      ? s.replace(canonicalPattern, (word: string, offset: number) =>
-          startsWord(s, offset, word) ? word.charAt(0).toUpperCase() + word.slice(1).toLowerCase() : word,
-        )
+      ? s.replace(canonicalPattern, (word: string, offset: number) => {
+          // HTTP2 is not a whole compound in HTTP23.
+          if (/[0-9]$/.test(word) && /^[0-9]/.test(s.slice(offset + word.length))) return word;
+          if (startsWord(s, offset, word)) return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+          // JWTB2B has no regex boundary before B2B. A fully recognized prefix
+          // establishes one; an unknown prefix (AB in AB2B) stays untouched.
+          const prefix = s.slice(0, offset).match(/[A-Z0-9]+$/)?.[0];
+          return prefix && splitAcronymRun(prefix, knownAcronyms)
+            ? `_${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`
+            : word;
+        })
       : s;
-    return recombineCompounds(splitWords(normalized), compounds)
+    const words = splitWords(normalized).flatMap((word) => splitAcronymRun(word, knownAcronyms) ?? [word]);
+    return recombineCompounds(words, compounds)
       .map((word, i) => (camel && i === 0 ? word.toLowerCase() : wordCase(word)))
       .join('');
   };
