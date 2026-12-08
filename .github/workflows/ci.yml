@@ -6,16 +6,16 @@ on:
   pull_request:
 
 jobs:
-  test:
+  typecheck:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
 
@@ -31,4 +31,58 @@ jobs:
         env:
           NPM_CONFIG_REPLACE_REGISTRY_HOST: npmjs
       - run: npm run typecheck
-      - run: npm test
+
+  # The test suite runs in shards, one job for each entry of the matrix.
+  # Vitest gives each test file to one shard, by the hash of its path. To
+  # change the number of shards, change only the list of the matrix: the
+  # command reads the total from `strategy.job-total`.
+  shard:
+    name: shard ${{ matrix.shard }}/${{ strategy.job-total }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      # Each shard runs to its end, so one run shows each test that fails.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+
+      # Route npm dependency downloads through Socket Firewall. The fallback is
+      # only active for external public forks; trusted runs fail closed.
+      - name: Set up Socket Firewall
+        uses: workos/setup-socket-firewall@ca93dd8aa351f54f4729fe3377a9be23c631c25d
+        with:
+          token: ${{ secrets.PUBLIC_SOCKET_FIREWALL_TOKEN }}
+          allow-external-fork-fallback: true
+
+      - run: npm install
+        env:
+          NPM_CONFIG_REPLACE_REGISTRY_HOST: npmjs
+      - run: npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # The ruleset of `main` requires a check with the name `test`. This job is
+  # that check. It passes only when the typecheck and each shard passed. It
+  # runs also when one of them failed or was canceled (`always()`): a job that
+  # is skipped counts as a check that passed.
+  test:
+    if: ${{ always() }}
+    needs: [typecheck, shard]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail unless the typecheck and each shard passed
+        env:
+          TYPECHECK: ${{ needs.typecheck.result }}
+          SHARDS: ${{ needs.shard.result }}
+        run: |
+          echo "typecheck: $TYPECHECK"
+          echo "shards: $SHARDS"
+          [ "$TYPECHECK" = "success" ] && [ "$SHARDS" = "success" ]
