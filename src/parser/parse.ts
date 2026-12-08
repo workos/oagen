@@ -18,6 +18,7 @@ import {
 } from './schemas.js';
 import {
   attachSharedRefs,
+  extractDocumentTags,
   extractOperations,
   keepMarkedPointerVariants,
   ownBodyNamesOf,
@@ -596,6 +597,8 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   // A `$ref` entry's sibling text is read by the document's version, as for operations.
   const auth = extractAuthSchemes(spec.components?.securitySchemes, siblingDocsMode(version));
 
+  const tags = extractDocumentTags(spec.tags);
+
   const result: ApiSpec = {
     name: spec.info?.title ?? 'Unknown API',
     version: spec.info?.version ?? '0.0.0',
@@ -604,6 +607,10 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
     ...externalDocsEntry(spec.externalDocs),
     baseUrl,
     servers,
+    // The key is absent, and not an empty list, for a document with no named
+    // tag. Thus the IR of that document keeps the shape that it had before
+    // the key was added.
+    ...(tags.length > 0 ? { tags } : {}),
     services,
     // Omitted, not an empty list, for a document without webhooks so its IR
     // keeps the shape it had before the key existed.

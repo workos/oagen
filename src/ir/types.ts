@@ -74,6 +74,35 @@ export interface ExternalDocs {
 }
 
 /**
+ * A tag that the document declares in its top-level `tags`, with the docs
+ * that it gives.
+ *
+ * A tag gives a service its name, but a service with that name does not
+ * always exist. The path split can move all operations of a tag to other
+ * services. Then `Service.description` shows the text of the tag only on the
+ * services that the split made. An SDK class can also have a name that no
+ * service has, when the consumer groups services under it. An emitter looks
+ * up `serviceName` to find the docs that the document gives for such a name.
+ */
+export interface DocumentTag {
+  /**
+   * The name of the tag as the document writes it. When two or more
+   * spellings give one `serviceName`, this is the first spelling.
+   */
+  name: string;
+  /**
+   * The service name that the tag gives: `UserManagement` for
+   * `user-management`. A service that takes its name from this tag has this
+   * `Service.name`.
+   */
+  serviceName: string;
+  /** The description of the tag. Absent when the tag has no text. */
+  description?: string;
+  /** The `externalDocs` of the tag. Absent when the tag has no usable link. */
+  externalDocs?: ExternalDocs;
+}
+
+/**
  * The specification extensions (`x-*` keys) an OpenAPI object declares,
  * each under the key as written with its value verbatim — a string, a
  * boolean, a number, `null`, an array or an object, nested values
@@ -103,6 +132,13 @@ export interface ApiSpec {
   externalDocs?: ExternalDocs;
   baseUrl: string;
   servers?: ServerEntry[];
+  /**
+   * The tags that the document declares in its top-level `tags`, in document
+   * order, one entry for each service name. See `DocumentTag`. Absent, and
+   * not an empty list, when the document declares no tag with a name. Thus
+   * the IR of a document without tags does not change.
+   */
+  tags?: DocumentTag[];
   services: Service[];
   /**
    * The requests the API sends to its users, from the document's top-level
