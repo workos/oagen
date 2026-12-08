@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import { createCasing, toCamelCase, toPascalCase } from '../../src/index.js';
+
+describe('createCasing', () => {
+  it.each([
+    ['capitals', 'SSOProfile', 'readIoStream'],
+    ['title', 'SsoProfile', 'readIoStream'],
+    ['two-letter', 'SsoProfile', 'readIOStream'],
+  ] as const)('uses the %s acronym style', (acronymStyle, pascal, camel) => {
+    const casing = createCasing({ acronymStyle });
+    expect(casing.toPascalCase('sso_profile')).toBe(pascal);
+    expect(casing.toCamelCase('read_io_stream')).toBe(camel);
+    expect(casing.toPascalCase('IOStream')).toBe(acronymStyle === 'two-letter' ? 'IOStream' : 'IoStream');
+    expect(casing.toCamelCase('IOStream')).toBe('ioStream');
+    expect(casing.toPascalCase('oauth2_m2m_token')).toBe('OAuth2M2MToken');
+    expect(casing.toPascalCase('constructor')).toBe('Constructor');
+    expect(casing.toPascalCase('')).toBe('');
+    expect(casing.toCamelCase('')).toBe('');
+  });
+
+  it('recognizes technical two-letter initialisms without changing ordinary words', () => {
+    const casing = createCasing({ acronymStyle: 'two-letter' });
+    for (const acronym of ['IO', 'UI', 'IP', 'OS']) {
+      for (const input of [acronym, acronym.toLowerCase(), acronym[0] + acronym[1].toLowerCase()]) {
+        expect(casing.toPascalCase(`${input}_value`)).toBe(`${acronym}Value`);
+        expect(casing.toCamelCase(`get_${input}_value`)).toBe(`get${acronym}Value`);
+      }
+    }
+    expect(casing.toCamelCase('get_by_id')).toBe('getById');
+    expect(casing.toCamelCase('go_to_ui')).toBe('goToUI');
+    expect(casing.toCamelCase('is_ok')).toBe('isOk');
+    expect(casing.toPascalCase('ioctl')).toBe('Ioctl');
+    expect(casing.toPascalCase('ios_version')).toBe('IosVersion');
+  });
+
+  it('applies additional acronyms according to the selected style', () => {
+    const acronyms = new Set(['MFA', 'DB']);
+    expect(createCasing({ acronyms }).toPascalCase('mfa_db')).toBe('MFADB');
+    expect(createCasing({ acronyms, acronymStyle: 'title' }).toPascalCase('mfa_db')).toBe('MfaDb');
+    expect(createCasing({ acronyms, acronymStyle: 'two-letter' }).toPascalCase('mfa_db')).toBe('MfaDB');
+    expect([...acronyms]).toEqual(['MFA', 'DB']);
+  });
+
+  it.each(['capitals', 'title', 'two-letter'] as const)('keeps custom spellings in %s style', (acronymStyle) => {
+    const casing = createCasing({ acronymStyle, spellings: ['AcmeOS', 'AcmeOSCloud', 'AcmeOSFOOBar'] });
+    for (const input of ['acmeos_client', 'AcmeOSClient', 'AcmeosClient', 'ACMEOSClient']) {
+      expect(casing.toPascalCase(input)).toBe('AcmeOSClient');
+      expect(casing.toCamelCase(input)).toBe('acmeosClient');
+    }
+    expect(casing.toCamelCase('create_acmeos_client')).toBe('createAcmeOSClient');
+    expect(casing.toPascalCase('AcmeOSCloudClient')).toBe('AcmeOSCloudClient');
+    expect(casing.toPascalCase('AcmeOSFOOBarClient')).toBe('AcmeOSFOOBarClient');
+    expect(casing.toPascalCase('AcmeOslo')).toBe('AcmeOslo');
+    expect(casing.toPascalCase('Acmeosaurus')).toBe('Acmeosaurus');
+    expect(casing.toPascalCase('acmeos_2_client')).toBe('AcmeOS2Client');
+    const pascal = casing.toPascalCase('acmeos_client');
+    const camel = casing.toCamelCase('create_acmeos_client');
+    expect(casing.toPascalCase(pascal)).toBe(pascal);
+    expect(casing.toCamelCase(camel)).toBe(camel);
+  });
+
+  it('gives explicit spellings priority over acronym style', () => {
+    const casing = createCasing({ spellings: ['Sso'], acronyms: new Set(['SSO']) });
+    expect(casing.toPascalCase('SSOProfile')).toBe('SsoProfile');
+  });
+
+  it.each(['capitals', 'title', 'two-letter'] as const)('matches nested compounds in %s style', (acronymStyle) => {
+    const casing = createCasing({ acronymStyle, spellings: ['M2MJWTCloud', 'OAuthJWTCloud', 'B2B', 'B2BJWTCloud'] });
+    for (const name of ['M2MJWTCloud', 'OAuthJWTCloud', 'B2BJWTCloud']) {
+      for (const input of [name, name.toLowerCase(), name.replace('Cloud', '_cloud'), name.replace('JWT', '_jwt_')]) {
+        expect(casing.toPascalCase(input)).toBe(name);
+        expect(casing.toCamelCase(`create_${input}`)).toBe(`create${name}`);
+      }
+      expect(casing.toPascalCase(`${name}s`)).not.toBe(name);
+    }
+  });
+
+  it.each(['capitals', 'title', 'two-letter'] as const)(
+    'preserves canonical spellings next to acronyms in %s style',
+    (acronymStyle) => {
+      const casing = createCasing({ acronymStyle, spellings: ['AcmeOS', 'B2B', 'XML2JSON'] });
+      for (const input of [
+        'acmeos_sso',
+        'acmeos_jwt',
+        'create_acmeos_jwt',
+        'jwt_acmeos_sso',
+        'b2b_jwt',
+        'create_b2b_jwt',
+        'jwt_b2b_sso',
+        'sso_jwt_b2b',
+        'sso_jwt_b2b_sso_jwt',
+        'xml2json_jwt',
+        'm2m_jwt',
+        'oauth_jwt',
+        'create_m2m_jwt',
+        'create_oauth_jwt',
+      ]) {
+        const pascal = casing.toPascalCase(input);
+        const camel = casing.toCamelCase(input);
+        expect(casing.toPascalCase(pascal)).toBe(pascal);
+        expect(casing.toCamelCase(camel)).toBe(camel);
+      }
+      const jwt = acronymStyle === 'capitals' ? 'JWT' : 'Jwt';
+      expect(casing.toPascalCase('AcmeOSJWT')).toBe(`AcmeOS${jwt}`);
+      expect(casing.toPascalCase('B2BJWT')).toBe(`B2B${jwt}`);
+      expect(casing.toPascalCase('M2MJWT')).toBe(`M2M${jwt}`);
+      expect(casing.toPascalCase('OAuthJWT')).toBe(`OAuth${jwt}`);
+      expect(casing.toCamelCase('createAcmeOSJWT')).toBe(`createAcmeOS${jwt}`);
+      expect(casing.toPascalCase('AcmeOSlo')).toBe('AcmeOSlo');
+    },
+  );
+
+  it('does not protect a canonical spelling inside another word', () => {
+    const casing = createCasing({ spellings: ['OS', 'foo', 'HTTP'] });
+    expect(casing.toPascalCase('AOS')).toBe('Aos');
+    expect(casing.toPascalCase('barefoo')).toBe('Barefoo');
+    expect(casing.toCamelCase('HTTPS_client')).toBe('httpsClient');
+    expect(casing.toPascalCase('HTTPS_client')).toBe('HttpsClient');
+    expect(casing.toCamelCase('use_HTTPS_client')).toBe('useHttpsClient');
+    expect(casing.toPascalCase('HTTPClient')).toBe('HTTPClient');
+    expect(casing.toCamelCase('useHTTPClient')).toBe('useHTTPClient');
+    expect(createCasing({ spellings: ['B2B'] }).toPascalCase('AB2BToken')).toBe('Ab2BToken');
+    const digitSpelling = createCasing({ spellings: ['HTTP2'] });
+    expect(digitSpelling.toPascalCase('HTTP23Client')).toBe('Http23Client');
+    expect(digitSpelling.toPascalCase('JWTHTTP23')).toBe('Jwthttp23');
+    expect(digitSpelling.toPascalCase('JWTHTTP2Client')).toBe('JWTHTTP2Client');
+  });
+
+  it('recognizes adjacent acronyms only when the entire run is known', () => {
+    const casing = createCasing({ spellings: ['HTTP'], acronyms: new Set(['MFA']) });
+    expect(casing.toPascalCase('SSOJWT')).toBe('SSOJWT');
+    expect(casing.toCamelCase('getHTTPSSO')).toBe('getHTTPSSO');
+    expect(casing.toPascalCase('MFACtor')).toBe('MFACtor');
+    expect(casing.toPascalCase('MFACTOR')).toBe('Mfactor');
+    expect(createCasing({ acronymStyle: 'title' }).toPascalCase('SSOJWT')).toBe('SsoJwt');
+    expect(toPascalCase('SSOJWT')).toBe('Ssojwt');
+  });
+
+  it('rejects an empty spelling instead of creating a non-advancing compound match', () => {
+    expect(() => createCasing({ spellings: [''] })).toThrow('must contain a word');
+    expect(() => createCasing({ spellings: ['---'] })).toThrow('must contain a word');
+  });
+
+  it('preserves the legacy defaults and Set argument, including the OAuth override', () => {
+    expect(toPascalCase('mfa_factor')).toBe('MfaFactor');
+    expect(toPascalCase('mfa_factor', new Set(['MFA']))).toBe('MFAFactor');
+    expect(toCamelCase('use_oauth', new Set(['OAUTH']))).toBe('useOAUTH');
+    expect(toPascalCase('io_stream')).toBe('IoStream');
+    expect(toPascalCase('AcmeOSClient')).toBe('AcmeOsClient');
+  });
+});

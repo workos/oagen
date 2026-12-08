@@ -60,31 +60,164 @@ export function splitWords(s: string): string[] {
 
 export const ACRONYM_SET = new Set(['SSO', 'FGA', 'SAML', 'SCIM', 'JWT', 'HMAC', 'M2M']);
 
+/** How recognized acronyms are rendered inside PascalCase and camelCase names. */
+export type AcronymStyle = 'capitals' | 'title' | 'two-letter';
+
+export interface CasingOptions {
+  /** Additional acronyms, extending ACRONYM_SET. Entries are uppercase words. */
+  acronyms?: ReadonlySet<string>;
+  /** Defaults to capitals. two-letter keeps only two-letter acronyms uppercase. */
+  acronymStyle?: AcronymStyle;
+  /** Canonical spellings for whole words or compounds, e.g. ['AcmeOS']. */
+  spellings?: readonly string[];
+}
+
+export interface Casing {
+  toPascalCase(s: string): string;
+  toCamelCase(s: string): string;
+}
+
+// Known initialisms, not every two-letter word: By, To, Is, Id and Ok stay words.
+const SHORT_INITIALISMS = ['IO', 'IP', 'OS', 'UI'];
+
+function caseWord(word: string, acronyms: ReadonlySet<string>, style: AcronymStyle): string {
+  const upper = word.toUpperCase();
+  if (acronyms.has(upper) && (style === 'capitals' || (style === 'two-letter' && upper.length === 2))) return upper;
+  if (upper === 'OAUTH') return 'OAuth';
+  if (upper === 'M2M' && style !== 'capitals') return 'M2M';
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+}
+
+/** The same start boundaries as splitWords, before a canonical spelling. */
+function startsWord(input: string, offset: number, word: string): boolean {
+  if (offset === 0 || !/[A-Za-z0-9]/.test(input[offset - 1])) return true;
+  const boundary = input[offset - 1] + word;
+  return /^[a-z][A-Z]|^[A-Z][A-Z][a-z]|^[A-Za-z][0-9]|^[0-9][A-Za-z]/.test(boundary);
+}
+
+/** Split a capital run only when registered acronyms account for all of it. */
+function splitAcronymRun(word: string, acronyms: ReadonlySet<string>): string[] | null {
+  if (!word || !/^[A-Z0-9]+$/.test(word)) return null;
+  if (acronyms.has(word)) return [word];
+  const previous = new Map<number, { start: number; acronym: string }>();
+  for (let start = 0; start < word.length; start++) {
+    if (start !== 0 && !previous.has(start)) continue;
+    for (const acronym of acronyms) {
+      if (!acronym || !word.startsWith(acronym, start)) continue;
+      const end = start + acronym.length;
+      if (!previous.has(end)) previous.set(end, { start, acronym });
+    }
+  }
+  if (!previous.has(word.length)) return null;
+  const parts: string[] = [];
+  for (let end = word.length; end > 0;) {
+    const part = previous.get(end)!;
+    parts.push(part.acronym);
+    end = part.start;
+  }
+  return parts.reverse();
+}
+
+/**
+ * Bind one naming policy for an emitter. Word splitting is shared with the
+ * other naming utilities. Explicit spellings take precedence over acronym
+ * style and match whole words, including their already-cased compound form.
+ * OAuth and M2M retain their conventional spelling in every style. The first
+ * word of camelCase is always lowercase, including explicit spellings.
+ */
+export function createCasing(options: CasingOptions = {}): Casing {
+  const style = options.acronymStyle ?? 'capitals';
+  const acronyms = new Set([...ACRONYM_SET, ...(options.acronyms ?? [])]);
+  if (style === 'two-letter') for (const word of SHORT_INITIALISMS) acronyms.add(word);
+  const spellings = new Map((options.spellings ?? []).map((word) => [word.toLowerCase(), word]));
+  const knownAcronyms = new Set([...acronyms, ...[...spellings.values()].filter((word) => /^[A-Z0-9]+$/.test(word))]);
+  const compounds = new Map<string, string>();
+  for (const canonical of spellings.values()) {
+    const key = splitWords(canonical).join('').toLowerCase();
+    if (!key) throw new Error('A canonical spelling must contain a word');
+    compounds.set(key, canonical);
+  }
+  const maxCompoundLength = Math.max(0, ...[...compounds.keys()].map((word) => word.length));
+  // Compare complete adjacent words by their combined spelling. Protecting an
+  // inner compound may change the token boundaries (M2MJWT + cloud becomes
+  // M2M + JWT + cloud), but it must not invalidate an outer configured name.
+  const combineSpellings = (words: string[]): string[] => {
+    if (!compounds.size) return words;
+    const result: string[] = [];
+    for (let i = 0; i < words.length;) {
+      let key = '';
+      let matched = words[i];
+      let next = i + 1;
+      for (let end = i; end < words.length; end++) {
+        key += words[end].toLowerCase();
+        if (key.length > maxCompoundLength) break;
+        const canonical = compounds.get(key);
+        if (canonical !== undefined) {
+          matched = canonical;
+          next = end + 1;
+        }
+      }
+      result.push(matched);
+      i = next;
+    }
+    return result;
+  };
+  // A trailing capital run can fuse with the next acronym: AcmeOSJWT splits
+  // as Acme + OSJWT. Protect mixed-case and digit compounds before splitting,
+  // including the built-in OAuth and M2M spellings.
+  // All-uppercase spellings use existing word boundaries: protecting HTTP
+  // would incorrectly split the unrelated word HTTPS into HTTP + S.
+  const protectedSpellings = [...new Set(['OAuth', 'M2M', ...spellings.values()])].filter(
+    (word) => (/[a-z]/.test(word) && /[A-Z]/.test(word)) || /[0-9]/.test(word),
+  );
+  const canonicalPattern = protectedSpellings.length
+    ? new RegExp(
+        `(?:${protectedSpellings
+          .sort((a, b) => b.length - a.length)
+          .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+          .join('|')})(?![a-z])`,
+        'g',
+      )
+    : null;
+  const wordCase = (word: string): string => {
+    return spellings.get(word.toLowerCase()) ?? caseWord(word, acronyms, style);
+  };
+  const convert = (s: string, camel: boolean): string => {
+    const normalized = canonicalPattern
+      ? s.replace(canonicalPattern, (word: string, offset: number) => {
+          // HTTP2 is not a whole compound in HTTP23.
+          if (/[0-9]$/.test(word) && /^[0-9]/.test(s.slice(offset + word.length))) return word;
+          if (startsWord(s, offset, word)) return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+          // JWTB2B has no regex boundary before B2B. A fully recognized prefix
+          // establishes one; an unknown prefix (AB in AB2B) stays untouched.
+          const prefix = s.slice(0, offset).match(/[A-Z0-9]+$/)?.[0];
+          return prefix && splitAcronymRun(prefix, knownAcronyms)
+            ? `_${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`
+            : word;
+        })
+      : s;
+    const words = splitWords(normalized).flatMap((word) => splitAcronymRun(word, knownAcronyms) ?? [word]);
+    return combineSpellings(words)
+      .map((word, i) => (camel && i === 0 ? word.toLowerCase() : wordCase(word)))
+      .join('');
+  };
+  return {
+    toPascalCase: (s) => convert(s, false),
+    toCamelCase: (s) => convert(s, true),
+  };
+}
+
 export function toPascalCase(s: string, acronyms?: Set<string>): string {
   const merged = acronyms ? new Set([...ACRONYM_SET, ...acronyms]) : ACRONYM_SET;
   return splitWords(s)
-    .map((w) => {
-      const upper = w.toUpperCase();
-      if (merged.has(upper)) return upper;
-      // Special case: OAuth should stay as OAuth, not OAUTH
-      if (upper === 'OAUTH') return 'OAuth';
-      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-    })
+    .map((word) => caseWord(word, merged, 'capitals'))
     .join('');
 }
 
 export function toCamelCase(s: string, acronyms?: Set<string>): string {
   const merged = acronyms ? new Set([...ACRONYM_SET, ...acronyms]) : ACRONYM_SET;
-  const words = splitWords(s);
-  if (words.length === 0) return '';
-  return words
-    .map((w, i) => {
-      if (i === 0) return w.toLowerCase();
-      const upper = w.toUpperCase();
-      if (merged.has(upper)) return upper;
-      if (upper === 'OAUTH') return 'OAuth';
-      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-    })
+  return splitWords(s)
+    .map((word, i) => (i === 0 ? word.toLowerCase() : caseWord(word, merged, 'capitals')))
     .join('');
 }
 
