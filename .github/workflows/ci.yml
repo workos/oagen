@@ -68,21 +68,57 @@ jobs:
           NPM_CONFIG_REPLACE_REGISTRY_HOST: npmjs
       - run: npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
+  # The tests of the CLI run the CLI in the test process
+  # (`test/helpers/run-cli.ts`). This job runs the same tests with a real
+  # process for each call of the CLI, so that the two ways stay equal. It runs
+  # at the same time as the shards.
+  cli-process:
+    name: CLI tests on real processes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+
+      # Route npm dependency downloads through Socket Firewall. The fallback is
+      # only active for external public forks; trusted runs fail closed.
+      - name: Set up Socket Firewall
+        uses: workos/setup-socket-firewall@ca93dd8aa351f54f4729fe3377a9be23c631c25d
+        with:
+          token: ${{ secrets.PUBLIC_SOCKET_FIREWALL_TOKEN }}
+          allow-external-fork-fallback: true
+
+      - run: npm install
+        env:
+          NPM_CONFIG_REPLACE_REGISTRY_HOST: npmjs
+      - run: npm test -- test/cli
+        env:
+          OAGEN_CLI_TESTS: process
+
   # The ruleset of `main` requires a check with the name `test`. This job is
-  # that check. It passes only when the typecheck and each shard passed. It
-  # runs also when one of them failed or was canceled (`always()`): a job that
-  # is skipped counts as a check that passed.
+  # that check. It passes only when the typecheck, each shard and the CLI
+  # tests on real processes passed. It runs also when one of them failed or
+  # was canceled (`always()`): a job that is skipped counts as a check that
+  # passed.
   test:
     if: ${{ always() }}
-    needs: [typecheck, shard]
+    needs: [typecheck, shard, cli-process]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Fail unless the typecheck and each shard passed
+      - name: Fail unless the typecheck, each shard and the CLI job passed
         env:
           TYPECHECK: ${{ needs.typecheck.result }}
           SHARDS: ${{ needs.shard.result }}
+          CLI_PROCESS: ${{ needs.cli-process.result }}
         run: |
           echo "typecheck: $TYPECHECK"
           echo "shards: $SHARDS"
-          [ "$TYPECHECK" = "success" ] && [ "$SHARDS" = "success" ]
+          echo "CLI tests on real processes: $CLI_PROCESS"
+          [ "$TYPECHECK" = "success" ] && [ "$SHARDS" = "success" ] && [ "$CLI_PROCESS" = "success" ]

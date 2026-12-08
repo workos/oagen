@@ -49,7 +49,7 @@ expect(result).toMatchObject({ code: 0, stderr: "" });
 OAGEN_CLI_TESTS=process npm test -- test/cli test/helpers
 ```
 
-Do this after a change to `src/cli/index.ts`, to `src/cli/run.ts` or to `test/helpers/run-cli.ts`. Each test must pass in the two modes.
+Do this after a change to `src/cli/index.ts`, to `src/cli/run.ts` or to `test/helpers/run-cli.ts`. Each test must pass in the two modes. The CI job `CLI tests on real processes` runs `test/cli` in this mode for each push, at the same time as the shards, and the check `test` fails when that job fails.
 
 `OAGEN_CLI_TESTS_LOG=<directory>` writes one JSON line for each call: the test, the arguments, the exit code, stdout and stderr. To find a call that differs, run the tests one time in each mode and compare the lines.
 
