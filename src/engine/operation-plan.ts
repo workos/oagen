@@ -3,6 +3,11 @@ import { assertNever } from '../ir/types.js';
 
 export interface OperationPlan {
   operation: Operation;
+  /** True when the HTTP method is DELETE. It says nothing about the
+   *  response: most DELETE operations declare no response body, but one that
+   *  declares a body has that body's model in `responseModelName`, and
+   *  `isModelResponse` is true. An emitter must test for a model response
+   *  before it writes a method that returns nothing. */
   isDelete: boolean;
   hasBody: boolean;
   isIdempotentPost: boolean;
@@ -62,8 +67,13 @@ export function planOperation(op: Operation): OperationPlan {
   };
 }
 
+/**
+ * The model that the response of `op` deserializes to, or null when the
+ * response names none. The HTTP method does not change the answer: a DELETE
+ * operation that declares a response body (the date a key is scheduled for
+ * deletion, say) has the model of that body, as a GET has.
+ */
 export function resolveResponseModelName(op: Operation): string | null {
-  if (op.httpMethod === 'delete') return null;
   return extractModelName(op.response);
 }
 

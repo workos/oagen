@@ -549,9 +549,12 @@ export function resolveOperations(
   return resolved;
 }
 
-/** Extract the response model name from an operation (for wrapper metadata). */
+/**
+ * Extract the response model name from an operation (for wrapper metadata).
+ * The HTTP method does not change the answer: a DELETE operation that
+ * declares a response body has the model of that body.
+ */
 function resolveResponseModelName(op: Operation): string | null {
-  if (op.httpMethod === 'delete') return null;
   const ref = op.response;
   if (ref.kind === 'model') return ref.name;
   if (ref.kind === 'nullable' && ref.inner.kind === 'model') return ref.inner.name;

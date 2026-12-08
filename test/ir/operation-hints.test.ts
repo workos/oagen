@@ -844,3 +844,36 @@ describe('findResolvedMethodCollisions', () => {
     expect(findResolvedMethodCollisions(resolveOperations(twoServices, undefined, mountRules))).toEqual([]);
   });
 });
+
+// The wrapper metadata reads the response model with a function of its own,
+// not with the `resolveResponseModelName` of the engine. The HTTP method must
+// not change its answer either: a DELETE operation that declares a response
+// body has the model of that body.
+describe('wrappers of a DELETE operation', () => {
+  function wrapperResponseModelName(response: Operation['response']): string | null {
+    const deleteOp = op('delete', '/vault/v1/keys/{id}');
+    deleteOp.response = response;
+    const hints: Record<string, OperationHint> = {
+      'DELETE /vault/v1/keys/{id}': {
+        split: [{ name: 'delete_key', targetVariant: 'DeleteKeyRequest' }],
+      },
+    };
+
+    const resolved = resolveOperations(spec([svc('Vault', [deleteOp])]), hints);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0].wrappers).toHaveLength(1);
+    return resolved[0].wrappers![0].responseModelName;
+  }
+
+  it('has the model that the response declares', () => {
+    expect(wrapperResponseModelName({ kind: 'model', name: 'DeleteVaultKeyResponse' })).toBe('DeleteVaultKeyResponse');
+  });
+
+  it('has that model under a nullable wrapper', () => {
+    expect(wrapperResponseModelName({ kind: 'nullable', inner: { kind: 'model', name: 'Role' } })).toBe('Role');
+  });
+
+  it('has no model when the response declares none', () => {
+    expect(wrapperResponseModelName({ kind: 'primitive', type: 'unknown' })).toBeNull();
+  });
+});
