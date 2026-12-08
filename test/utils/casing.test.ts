@@ -174,6 +174,52 @@ describe('createCasing', () => {
     },
   );
 
+  it.each(['capitals', 'title', 'two-letter'] as const)(
+    'does not match a spelling when a word break splits one of its words in %s style',
+    (acronymStyle) => {
+      const casing = createCasing({ acronymStyle, spellings: ['NoteBook', 'PetStore', 'AcmeOS'] });
+      for (const input of ['note_book', 'NoteBook', 'notebook', 'Notebook', 'NOTE_BOOK']) {
+        expect(casing.toPascalCase(input)).toBe('NoteBook');
+        expect(casing.toCamelCase(input)).toBe('notebook');
+      }
+      for (const input of ['not_ebook', 'NotEbook', 'NOT_EBOOK']) {
+        expect(casing.toPascalCase(input)).toBe('NotEbook');
+        expect(casing.toCamelCase(input)).toBe('notEbook');
+      }
+      expect(casing.toPascalCase('pet_store')).toBe('PetStore');
+      expect(casing.toCamelCase('pet_store')).toBe('petstore');
+      for (const input of ['pets_tore', 'PetsTore']) {
+        expect(casing.toPascalCase(input)).toBe('PetsTore');
+        expect(casing.toCamelCase(input)).toBe('petsTore');
+      }
+      expect(casing.toPascalCase('acm_eos')).toBe('AcmEos');
+      expect(casing.toPascalCase('a_cmeos')).toBe('ACmeos');
+      expect(casing.toCamelCase('create_not_ebook')).toBe('createNotEbook');
+      expect(casing.toCamelCase('create_note_book')).toBe('createNoteBook');
+      // A break before a capital or beside a digit lies between words of the spelling.
+      for (const input of ['acme_os', 'acme_o_s', 'acmeo_s', 'AcmeOs']) {
+        expect(casing.toPascalCase(input)).toBe('AcmeOS');
+      }
+      const digits = createCasing({ acronymStyle, spellings: ['B2B', 'M2MJWTCloud', 'Web3js'] });
+      for (const input of ['b_2_b', 'b2_b', 'b_2b']) {
+        expect(digits.toPascalCase(input)).toBe('B2B');
+      }
+      for (const input of ['M2MJWT_cloud', 'm2m_jwt_cloud', 'm_2_m_jwt_cloud', 'm2mjw_tcloud']) {
+        expect(digits.toPascalCase(input)).toBe('M2MJWTCloud');
+      }
+      expect(digits.toPascalCase('m2mjwtclou_d')).toBe('M2MjwtclouD');
+      expect(digits.toPascalCase('web_3_js')).toBe('Web3js');
+      expect(digits.toPascalCase('web3j_s')).toBe('Web3JS');
+    },
+  );
+
+  it('reads a separator in a spelling as a break between its words', () => {
+    const casing = createCasing({ spellings: ['note_book'] });
+    expect(casing.toPascalCase('note_book')).toBe('note_book');
+    expect(casing.toPascalCase('notebook')).toBe('note_book');
+    expect(casing.toPascalCase('not_ebook')).toBe('NotEbook');
+  });
+
   it('does not protect a canonical spelling inside another word', () => {
     const casing = createCasing({ spellings: ['OS', 'foo', 'HTTP'] });
     expect(casing.toPascalCase('AOS')).toBe('Aos');

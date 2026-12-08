@@ -136,8 +136,10 @@ and `To`, and abbreviations such as `Id` and `Ok`, remain words.
 `acronyms` extends `ACRONYM_SET`. `spellings` supplies canonical spellings of
 whole words or compounds, taking precedence over acronym style. Both raw and
 already-cased forms match, so `AcmeOSClient` stays `AcmeOSClient`, while
-`AcmeOslo` stays `AcmeOslo`. Longer compounds match first. `OAuth` and `M2M`
-keep their conventional spellings unless explicitly overridden. The first
+`AcmeOslo` stays `AcmeOslo`. Longer compounds match first. Adjacent words
+match a spelling only when each break lies between its words: with `NoteBook`,
+`note_book` becomes `NoteBook` and `not_ebook` stays `NotEbook`. `OAuth` and
+`M2M` keep their conventional spellings unless explicitly overridden. The first
 word of camelCase is always lowercase, including a canonical spelling:
 `acmeosClient`, `ioStream`.
 
