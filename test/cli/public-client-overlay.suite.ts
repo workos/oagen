@@ -2,10 +2,12 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } 
 import { execFile } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The smoke step finds nothing here: these tests are about the compat overlay.
+// The mock is in this module, which imports the commands: vitest moves the call
+// above the imports of the module that holds it.
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   execFileSync: vi.fn(),
@@ -644,7 +646,7 @@ interface Document {
 }
 
 /** Each way to write the narrowed body, and each way to share the component that it sends. */
-const documents: Document[] = [
+const allDocuments: Document[] = [
   {
     name: 'the document of #808: a marked operation sends the component, and a response reads it',
     options: { markedOperation: true },
@@ -719,11 +721,59 @@ const documents: Document[] = [
   },
 ];
 
-/** Each document, without and with `publicClientOmitFields`. */
-const runs = documents.flatMap((document) => [
-  { ...document, label: `${document.name}`, omit: false },
-  { ...document, label: `${document.name}, with publicClientOmitFields`, omit: true },
-]);
+/** Each document of a list, without and with `publicClientOmitFields`. */
+const runsOf = (documents: Document[]) =>
+  documents.flatMap((document) => [
+    { ...document, label: `${document.name}`, omit: false },
+    { ...document, label: `${document.name}, with publicClientOmitFields`, omit: true },
+  ]);
+
+/** The documents are in this number of parts. One test file runs one part. */
+const DOCUMENT_PARTS = 5;
+
+/**
+ * What one test file runs.
+ *
+ * - `'cases'`: the tests that have a document of their own, and the tests
+ *   through the CLI.
+ * - a number `n`: the tests that run one time for each document, for part `n`
+ *   of the documents.
+ */
+type OverlayPart = 'cases' | number;
+
+/** Each part: the cases, and then the parts of the documents. */
+const PARTS: OverlayPart[] = ['cases', ...Array.from({ length: DOCUMENT_PARTS }, (_, index) => index + 1)];
+
+/** The name of the test file of one part. The file is in the directory of this module. */
+const fileNameOf = (part: OverlayPart): string =>
+  `public-client-overlay.${part === 'cases' ? part : `documents-${part}`}.test.ts`;
+
+/**
+ * The part of one test file. The name of the file gives the part. Thus a test
+ * file that gives its own URL runs the part of its name, and a file with a
+ * different name fails.
+ */
+function partOf(testFileUrl: string): OverlayPart {
+  const name = basename(fileURLToPath(testFileUrl));
+  const part = PARTS.find((candidate) => fileNameOf(candidate) === name);
+  if (part === undefined) {
+    throw new Error(`${name} is not the test file of a part. The test files are: ${PARTS.map(fileNameOf).join(', ')}`);
+  }
+  // A part with no test file does not run, and no test fails. Thus each part must have its file.
+  const missing = PARTS.map(fileNameOf).filter((file) => !existsSync(new URL(`./${file}`, import.meta.url)));
+  if (missing.length > 0) throw new Error(`These parts have no test file: ${missing.join(', ')}`);
+  return part;
+}
+
+/**
+ * The documents of one part. The parts are slices of `allDocuments` with
+ * almost the same length, so each document is in one part.
+ */
+function documentsOf(part: OverlayPart): Document[] {
+  if (part === 'cases') return [];
+  const start = (index: number) => Math.floor((allDocuments.length * index) / DOCUMENT_PARTS);
+  return allDocuments.slice(start(part - 1), start(part));
+}
 
 // ── The baselines ───────────────────────────────────────────────────────
 
@@ -765,7 +815,12 @@ function rename(surface: ApiSurface, names: Record<string, string | null>): ApiS
   };
 }
 
-describe('generate and verify --public-client: the overlay maps the models of the public-client SDK (follow-up of #812)', () => {
+/** The hooks, the helpers and the tests of one test file. */
+function overlayTests(part: OverlayPart): void {
+  // The documents of this test file, and their runs. A file of the cases has none.
+  const documents = documentsOf(part);
+  const runs = runsOf(documents);
+
   // One directory for the file: each run writes below a path of its own, and
   // the tests of one document share the runs of that document (`rowOf`).
   let tmp: string;
@@ -992,7 +1047,13 @@ describe('generate and verify --public-client: the overlay maps the models of th
   const signatures = (sdk: Sdk) =>
     sdk.methods.map((m) => `${m.name}(${m.params.map((p) => p.type).join(', ')}): ${m.returnType}`);
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The blocks of one OpenAPI version are in four groups, in the order of the
+  // source. Each group is a function, so a block has the indentation that it
+  // has in a `describe.each` callback. A test file runs the groups of its
+  // part.
+
+  /** Part `cases`: the document of the follow-up. */
+  const followUpCases = (openapi: string): void => {
     describe('the document of the follow-up', () => {
       // `POST /token` carries the mark and sends each variant of `Grant`.
       // `POST /token/exchange` is kept through `CodeGrant`, and it returns
@@ -1102,7 +1163,14 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.sdk.tree).toEqual(sdk.tree);
       });
     });
+  };
 
+  /**
+   * Parts of the documents: the blocks with one test for each run. These
+   * blocks stay in one test file for one document. The first test that reads
+   * a row of `rowOf` makes it, and the next blocks read it.
+   */
+  const eachRun = (openapi: string): void => {
     describe('the surface of each document is stable', () => {
       it.each(runs)('$label', async (run) => {
         // The overlay reads the surface. A second narrow step with the same
@@ -1270,7 +1338,10 @@ describe('generate and verify --public-client: the overlay maps the models of th
         }
       });
     });
+  };
 
+  /** Part `cases`: the other tests that have a document of their own. */
+  const moreCases = (openapi: string): void => {
     describe('each kind of model', () => {
       // A copy (`GrantPublicClient`, `CodeGrantPublicClient`), a body that
       // loses a field in place (`SessionRequest`), a model that only a
@@ -1844,7 +1915,10 @@ describe('generate and verify --public-client: the overlay maps the models of th
         }
       });
     });
+  };
 
+  /** Parts of the documents: the block with one test for each document. */
+  const eachDocument = (openapi: string): void => {
     describe('without --public-client nothing changes', () => {
       it.each(documents)('$name', async (document) => {
         const config = { operationHints: document.operationHints, publicClientOmitFields: SECRET };
@@ -1869,7 +1943,19 @@ describe('generate and verify --public-client: the overlay maps the models of th
         expect(verified.sdk.tree).toEqual(generated.tree);
       });
     });
+  };
+
+  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+    if (part === 'cases') {
+      followUpCases(openapi);
+      moreCases(openapi);
+    } else {
+      eachRun(openapi);
+      eachDocument(openapi);
+    }
   });
+  // The tests through the CLI are in the part `cases`.
+  if (part !== 'cases') return;
 
   describe.each(['3.0.3', '3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
     const src = fileURLToPath(new URL('../../src', import.meta.url));
@@ -2039,4 +2125,19 @@ export default {
       expect(models()).toEqual(first);
     }, 60_000);
   });
-});
+}
+
+/**
+ * The tests of the compat overlay in a public-client run, for one test file.
+ * vitest gives one file to one worker, and these tests are slow. Thus each
+ * `public-client-overlay.*.test.ts` file runs one part, and each test is in
+ * one part.
+ *
+ * @param testFileUrl - The `import.meta.url` of the test file.
+ */
+export function publicClientOverlaySuite(testFileUrl: string): void {
+  const part = partOf(testFileUrl);
+  describe('generate and verify --public-client: the overlay maps the models of the public-client SDK (follow-up of #812)', () => {
+    overlayTests(part);
+  });
+}
