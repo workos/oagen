@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.44.0](https://github.com/workos/oagen/compare/v0.43.0...v0.44.0) (2026-12-09)
+
+
+### Features
+
+* **compat:** record the constructor parameters of a model in the surface ([#894](https://github.com/workos/oagen/issues/894)) ([b31558f](https://github.com/workos/oagen/commit/b31558f2c3f83b3076a0d9f4706fc1881a0d9415))
+
+
+### Bug Fixes
+
+* **examples:** return the declared response body from a DELETE method ([#896](https://github.com/workos/oagen/issues/896)) ([05642dc](https://github.com/workos/oagen/commit/05642dc360a73fa3ef47797308c3f01cd589bfb8))
+
 ## [0.43.0](https://github.com/workos/oagen/compare/v0.42.0...v0.43.0) (2026-12-08)
 
 
