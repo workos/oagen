@@ -99,10 +99,33 @@ export class ConstructorParamsByName {
  *
  * A text with a comment in it stays as it is: the end of a line is the end
  * of the comment.
+ *
+ * A quoted string stays as it is. A line break in a string is a part of its
+ * value: `Literal["""a\nb"""]` names the value `a\nb`, and `a b` is a
+ * different value.
  */
 export function typeOnOneLine(type: string): string {
   const text = type.trim();
   if (!text.includes('\n') || /#|\/\/|\/\*/.test(text)) return text;
+  let joined = '';
+  let end = 0;
+  for (const quoted of text.matchAll(QUOTED_STRING)) {
+    joined += joinLines(text.slice(end, quoted.index)) + quoted[0];
+    end = quoted.index + quoted[0].length;
+  }
+  return joined + joinLines(text.slice(end));
+}
+
+/**
+ * A quoted string in the text of a type: a string in three quotes, which can
+ * have a line break, or a string in one quote. A backslash keeps the character
+ * after it in the string.
+ */
+const QUOTED_STRING =
+  /"""(?:\\[\s\S]|[^\\])*?"""|'''(?:\\[\s\S]|[^\\])*?'''|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'/g;
+
+/** Joins the lines of a text that has no quoted string in it. */
+function joinLines(text: string): string {
   return text.replace(/([<([]?)[ \t]*(?:\r?\n[ \t]*)+([>)\],]?)/g, (_lineBreak, open: string, close: string) =>
     open || close ? `${open}${close}` : ' ',
   );

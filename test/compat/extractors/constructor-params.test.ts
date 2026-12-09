@@ -7,7 +7,7 @@ import { iosExtractor } from '../../../src/compat/extractors/ios.js';
 import { kotlinExtractor } from '../../../src/compat/extractors/kotlin.js';
 import { phpExtractor } from '../../../src/compat/extractors/php.js';
 import { pythonExtractor } from '../../../src/compat/extractors/python.js';
-import { ConstructorParamsByName } from '../../../src/compat/extractors/shared.js';
+import { ConstructorParamsByName, typeOnOneLine } from '../../../src/compat/extractors/shared.js';
 import { DATACLASS_INIT_CASES } from './dataclass-init-cases.js';
 
 /**
@@ -1328,5 +1328,63 @@ ${fields}
     expect(surface.interfaces.Pet.constructorParams![0].type).toBe(
       'Dict[\n        str,  # the key\n        str,\n    ]',
     );
+  });
+
+  it('keeps a line break that is in a quoted string', async () => {
+    // `Literal["""a\nb"""]` names the value `a\nb`. `a b` is a different value.
+    const surface = await extract(
+      pythonExtractor,
+      python(`    kind: Literal[
+        """a
+b""",
+        "c",
+    ] = "c"
+    name: str = ""`),
+    );
+    expect(constructorOf(surface.interfaces.Pet)).toEqual(['kind?', 'name?']);
+    expect(surface.interfaces.Pet.constructorParams![0].type).toBe('Literal["""a\nb""", "c",]');
+  });
+});
+
+describe('typeOnOneLine: a quoted string in the type', () => {
+  // A line break in a string is a part of its value. The lines of the text
+  // around the string join as they do in a type that has no string.
+  const cases: Record<string, { type: string; expected: string }> = {
+    'a string in three double quotes keeps its line break': {
+      type: 'Literal[\n    """a\nb""",\n    "c",\n]',
+      expected: 'Literal["""a\nb""", "c",]',
+    },
+    'a string in three single quotes keeps its line break': {
+      type: "Literal[\n    '''a\n    b''',\n]",
+      expected: "Literal['''a\n    b''',]",
+    },
+    'a string in three quotes keeps the indentation of its lines': {
+      type: 'Literal["""a\n      b\n"""] |\n    None',
+      expected: 'Literal["""a\n      b\n"""] | None',
+    },
+    'a quote after a backslash does not end a string in three quotes': {
+      type: 'Literal["""a\\"""\nb"""] |\n    None',
+      expected: 'Literal["""a\\"""\nb"""] | None',
+    },
+    'a string on one line stays as it is': {
+      type: 'Literal[\n    "a  b",\n    \'c,\',\n] | None',
+      expected: 'Literal["a  b", \'c,\',] | None',
+    },
+    'a bracket in a string is no bracket of the type': {
+      type: 'Annotated[\n    str,\n    "[",\n    "x",\n]',
+      expected: 'Annotated[str, "[", "x",]',
+    },
+    'a string in a Kotlin annotation stays as it is': {
+      type: '@Pattern(regexp = """a\nb""")\n    String',
+      expected: '@Pattern(regexp = """a\nb""") String',
+    },
+    'a type with no string has the same text as before': {
+      type: 'Map<String,\n    String>',
+      expected: 'Map<String, String>',
+    },
+  };
+
+  it.each(Object.keys(cases))('%s', (name) => {
+    expect(typeOnOneLine(cases[name].type)).toBe(cases[name].expected);
   });
 });

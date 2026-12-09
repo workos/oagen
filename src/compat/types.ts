@@ -104,7 +104,8 @@ export interface ApiInterface {
    *  parameter with a value that the language does not use as a default
    *  (Python's `field(repr=False)`, a PHP default before a required
    *  parameter). `type` is the text of the type on one line, also for a
-   *  type that the source has on more than one.
+   *  type that the source has on more than one. A quoted string in the type
+   *  keeps its line breaks, and a type with a comment in it keeps its lines.
    *
    *  The list is the whole constructor, or the key is absent. A reader takes
    *  a parameter that the list does not have for a new one and puts it after
