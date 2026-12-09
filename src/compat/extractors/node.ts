@@ -19,6 +19,7 @@ import type { CompatSnapshot } from '../ir.js';
 import { apiSurfaceToSnapshot } from '../ir.js';
 import { nodeHints } from '../language-hints.js';
 import { identifiersIn, withoutRepeatedIntersectionMembers } from '../type-names.js';
+import { createProgramWithSharedLibraries } from './node-program.js';
 import { sortRecord, overloadsOf } from './shared.js';
 
 export const nodeExtractor: Extractor = {
@@ -41,7 +42,7 @@ export const nodeExtractor: Extractor = {
 
     const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
     const parsedConfig = ts.parseJsonConfigFileContent(configFile.config, ts.sys, sdkPath);
-    const program = ts.createProgram(parsedConfig.fileNames, parsedConfig.options);
+    const program = createProgramWithSharedLibraries(parsedConfig.fileNames, parsedConfig.options);
     const checker = program.getTypeChecker();
 
     const entryPoint = resolveEntryPoint(sdkPath, program);
