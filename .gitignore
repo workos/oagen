@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .claude/ideation/
+.claude/worktrees/
 .env
 smoke-*.json
 src/emitters
