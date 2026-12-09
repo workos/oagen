@@ -21,7 +21,7 @@ import type {
   LanguageHints,
 } from '../types.js';
 import type { PhpClass } from './php-parser.js';
-import { sortRecord, ExportCollector, overloadsOf } from './shared.js';
+import { sortRecord, ExportCollector, overloadsOf, ConstructorParamsByName, typeOnOneLine } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -75,6 +75,39 @@ function isExceptionClass(cls: PhpClass, exceptionBases: Set<string>): boolean {
   return exceptionBases.has(cls.extends);
 }
 
+/**
+ * The parameters of the public `__construct` of a class, in declaration
+ * order: each promoted property and each plain parameter. `optional` is true
+ * for a parameter that a caller can leave out.
+ *
+ * A default value is not enough for that. PHP reads a parameter with a
+ * default as required when a required parameter comes after it: a call
+ * without it is an `ArgumentCountError`, also a call with named arguments.
+ * So only a parameter with a default after the last required one is
+ * optional.
+ *
+ * `fields` gives a part of this only. It has the public properties of the
+ * class, so it leaves out a plain parameter and a promoted property that is
+ * not public, and it has a property that the class body declares.
+ *
+ * There is no result when the class does not declare a public constructor
+ * (it can inherit one, and the surface does not follow the base), and when
+ * the parser did not read each parameter.
+ */
+function publicConstructor(cls: PhpClass): ApiParam[] | undefined {
+  const constructors = cls.methods.filter((method) => method.name === '__construct');
+  if (constructors.length !== 1) return undefined;
+  const [constructor] = constructors;
+  if (constructor.visibility !== 'public' || constructor.hasUnreadParams) return undefined;
+  const lastRequired = constructor.params.map((param) => param.optional).lastIndexOf(false);
+  return constructor.params.map((param, index) => ({
+    name: param.name,
+    type: typeOnOneLine(param.type),
+    optional: param.optional && index > lastRequired,
+    passingStyle: 'named' as const,
+  }));
+}
+
 // ---------------------------------------------------------------------------
 // Surface builder
 // ---------------------------------------------------------------------------
@@ -96,6 +129,13 @@ export function buildSurface(
   const enums: Record<string, ApiEnum> = {};
 
   const collector = new ExportCollector();
+
+  // A name that two classes of the SDK have (one in each of two namespaces)
+  // is one record in the surface. The constructor of such a name is not
+  // recorded (see `ConstructorParamsByName`).
+  const declarationsByName = new Map<string, number>();
+  for (const cls of allClasses) declarationsByName.set(cls.name, (declarationsByName.get(cls.name) ?? 0) + 1);
+  const statedConstructors = new ConstructorParamsByName();
 
   for (const cls of allClasses) {
     if (cls.isInterface) {
@@ -167,6 +207,7 @@ export function buildSurface(
         extends: cls.extends ? [cls.extends] : [],
         ...(optionalityKnown ? {} : { fieldOptionalityUnknown: true as const }),
       };
+      statedConstructors.add(cls.name, declarationsByName.get(cls.name) === 1 ? publicConstructor(cls) : undefined);
       collector.add(cls.sourceFile, cls.name);
     } else if (isEnumClass(cls)) {
       // Enum-like class → ApiEnum
@@ -231,6 +272,8 @@ export function buildSurface(
       }
     }
   }
+
+  statedConstructors.writeTo(interfaces);
 
   const exports = collector.toRecord();
 

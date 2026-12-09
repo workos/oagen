@@ -23,7 +23,8 @@ import type {
   LanguageHints,
 } from '../types.js';
 import type { PythonClass, ParsedPythonFile } from './python-parser.js';
-import { sortRecord, ExportCollector, overloadsOf } from './shared.js';
+import { PythonSdkNames } from './python-sdk-names.js';
+import { sortRecord, ExportCollector, overloadsOf, ConstructorParamsByName } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -62,6 +63,28 @@ function hasBase(cls: PythonClass, bases: Set<string>): boolean {
  */
 function isDataclass(cls: PythonClass): boolean {
   return cls.decorators.some((d) => /^dataclass(\s*\(.*\))?$/.test(d));
+}
+
+/**
+ * The parameters of the `__init__` that `dataclasses.dataclass` writes for a
+ * class, in order: its fields, in declaration order. A caller can pass each
+ * one by position or by keyword. `optional` is true for a field with a
+ * default value or a default factory.
+ *
+ * There is no result when the parser could not read the `__init__` for sure
+ * (`readDataclassInit`), and when the reading takes a name of another module
+ * for an ordinary name and the SDK does not show that it is one
+ * (`PythonSdkNames`).
+ */
+function dataclassConstructor(cls: PythonClass, sdkNames: PythonSdkNames): ApiParam[] | undefined {
+  const init = cls.dataclassInit;
+  if (init === undefined || !sdkNames.areOrdinary(cls.sourceFile, init.external)) return undefined;
+  return init.params.map((param) => ({
+    name: param.name,
+    type: param.type,
+    optional: param.hasDefault,
+    passingStyle: 'keyword_or_positional' as const,
+  }));
 }
 
 /** Check if a class is a model class (inherits from BaseModel or configured model bases,
@@ -235,11 +258,17 @@ export function buildSurface(
 
   // Collect all classes for transitive base lookups
   const allClassesByName = new Map<string, PythonClass>();
+  // A name that two classes of the SDK have is one record in the surface. The
+  // constructor of such a name is not recorded (see `ConstructorParamsByName`).
+  const declarationsByName = new Map<string, number>();
   for (const file of parsedFiles) {
     for (const cls of file.classes) {
       allClassesByName.set(cls.name, cls);
+      declarationsByName.set(cls.name, (declarationsByName.get(cls.name) ?? 0) + 1);
     }
   }
+  const statedConstructors = new ConstructorParamsByName();
+  const sdkNames = new PythonSdkNames(parsedFiles);
 
   // Track protocol class names to skip sync/async impls
   const protocolNames = new Set<string>();
@@ -435,6 +464,12 @@ export function buildSurface(
           fields: sortRecord(fields),
           extends: [],
         };
+        // The fields of a dataclass are the parameters of its `__init__`, in
+        // declaration order. `fields` has sorted keys and cannot give it.
+        statedConstructors.add(
+          cls.name,
+          declarationsByName.get(cls.name) === 1 ? dataclassConstructor(cls, sdkNames) : undefined,
+        );
         collector.add(cls.sourceFile, cls.name);
         continue;
       }
@@ -510,6 +545,8 @@ export function buildSurface(
       }
     }
   }
+
+  statedConstructors.writeTo(interfaces);
 
   const exports = collector.toRecord();
 

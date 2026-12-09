@@ -24,15 +24,18 @@ import type {
   ApiEnum,
 } from '../types.js';
 import type { SwiftTypeDecl, SwiftEnum, SwiftTypeAlias } from './ios-parser.js';
-import { sortRecord, ExportCollector, overloadsOf } from './shared.js';
+import { sortRecord, ExportCollector, overloadsOf, typeOnOneLine } from './shared.js';
 
 interface MergedType {
   name: string;
   /** Kind of the type's own declaration; null when only extensions were seen. */
   declKind: 'struct' | 'class' | 'actor' | null;
+  /** How many declarations other than an extension have the name. */
+  declarations: number;
   properties: SwiftTypeDecl['properties'];
   methods: SwiftTypeDecl['methods'];
   initOverloads: SwiftTypeDecl['initOverloads'];
+  initOverloadsComplete: SwiftTypeDecl['initOverloadsComplete'];
   sourceFile: string;
 }
 
@@ -44,13 +47,16 @@ function mergeTypes(allTypes: SwiftTypeDecl[]): MergedType[] {
       entry = {
         name: decl.name,
         declKind: null,
+        declarations: 0,
         properties: [],
         methods: [],
         initOverloads: [],
+        initOverloadsComplete: [],
         sourceFile: decl.sourceFile,
       };
       byName.set(decl.name, entry);
     }
+    if (decl.kind !== 'extension') entry.declarations++;
     if (decl.kind !== 'extension' && entry.declKind === null) {
       entry.declKind = decl.kind;
       entry.sourceFile = decl.sourceFile;
@@ -58,8 +64,41 @@ function mergeTypes(allTypes: SwiftTypeDecl[]): MergedType[] {
     entry.properties.push(...decl.properties);
     entry.methods.push(...decl.methods);
     entry.initOverloads.push(...decl.initOverloads);
+    entry.initOverloadsComplete.push(...decl.initOverloadsComplete);
   }
   return [...byName.values()];
+}
+
+/**
+ * The parameters of the memberwise initializer of a model struct, in
+ * declaration order: the one public `init` whose parameters are all
+ * properties of the struct. Swift takes the labels of a call in declaration
+ * order, so the order is part of the API. `optional` is true for a parameter
+ * with a default value.
+ *
+ * There is no result when the surface cannot name that initializer:
+ *
+ * - The parser could not read each parameter of a public `init` of the
+ *   struct.
+ * - No public `init`, or more than one, takes only properties of the struct.
+ *   The initializer that Swift writes for a struct is not public.
+ * - Two declarations of the SDK have the name. The surface merges them, and
+ *   the initializer can be of one or of the other.
+ */
+function memberwiseInitializer(type: MergedType): ApiParam[] | undefined {
+  if (type.declarations !== 1) return undefined;
+  if (type.initOverloadsComplete.includes(false)) return undefined;
+  const propertyNames = new Set(type.properties.map((prop) => prop.name));
+  const candidates = type.initOverloads.filter(
+    (params) => params.length > 0 && params.every((param) => propertyNames.has(param.name)),
+  );
+  if (candidates.length !== 1) return undefined;
+  return candidates[0].map((param) => ({
+    name: param.name,
+    type: typeOnOneLine(param.type),
+    optional: param.hasDefault,
+    passingStyle: 'positional' as const,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -97,11 +136,13 @@ export function buildSurface(
           optional: prop.optional,
         };
       }
+      const memberwise = memberwiseInitializer(type);
       interfaces[type.name] = {
         name: type.name,
         sourceFile: type.sourceFile,
         fields: sortRecord(fields),
         extends: [],
+        ...(memberwise ? { constructorParams: memberwise } : {}),
       };
       collector.add(type.sourceFile, type.name);
       continue;

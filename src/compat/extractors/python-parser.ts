@@ -5,6 +5,12 @@ import Parser from 'tree-sitter';
 import Python from 'tree-sitter-python';
 import type { SyntaxNode } from 'tree-sitter';
 import { safeParse } from '../../utils/tree-sitter.js';
+import { readDataclassInit } from './python-dataclass.js';
+import { moduleScopeOf } from './python-module-scope.js';
+import { moduleNamesOf } from './python-sdk-names.js';
+import type { PythonDataclassInit } from './python-dataclass.js';
+import type { AnnotationSyntax, ModuleScope } from './python-module-scope.js';
+import type { PythonModuleNames } from './python-sdk-names.js';
 
 // ---------------------------------------------------------------------------
 // Internal types
@@ -60,6 +66,12 @@ export interface PythonClass {
    */
   total?: boolean | 'unknown';
   fields: PythonField[];
+  /**
+   * The `__init__` that `dataclasses.dataclass` writes for the class. Absent
+   * when the class is no such dataclass, and when the source does not give
+   * the parameters for sure (see `readDataclassInit`).
+   */
+  dataclassInit?: PythonDataclassInit;
   methods: PythonMethod[];
   decorators: string[];
   sourceFile: string;
@@ -688,16 +700,21 @@ function extractAllExports(tree: Parser.Tree): string[] {
   return exports;
 }
 
-function extractClassesFromTree(tree: Parser.Tree, sourceFile: string): PythonClass[] {
+/** The readers of an annotation that `readDataclassInit` shares with the readers of this file. */
+const ANNOTATION_SYNTAX: AnnotationSyntax = { withoutParentheses, quotedExpression };
+
+function extractClassesFromTree(tree: Parser.Tree, sourceFile: string, scope: ModuleScope): PythonClass[] {
   const classes: PythonClass[] = [];
   const aliases = extractImportAliases(tree);
 
   for (const node of tree.rootNode.namedChildren) {
     let classNode: SyntaxNode | null = null;
     let decorators: string[] = [];
+    let decoratorNodes: SyntaxNode[] = [];
 
     if (node.type === 'decorated_definition') {
       decorators = getDecorators(node);
+      decoratorNodes = node.namedChildren.filter((c) => c.type === 'decorator');
       classNode = node.namedChildren.find((c) => c.type === 'class_definition') || null;
     } else if (node.type === 'class_definition') {
       classNode = node;
@@ -725,9 +742,17 @@ function extractClassesFromTree(tree: Parser.Tree, sourceFile: string): PythonCl
     }
 
     const fields = extractClassFields(bodyNode, aliases);
+    const dataclassInit = readDataclassInit(decoratorNodes, classNode, scope, ANNOTATION_SYNTAX);
     const methods = extractClassMethods(bodyNode);
 
-    classes.push({ ...statement, fields, methods, decorators, sourceFile });
+    classes.push({
+      ...statement,
+      fields,
+      ...(dataclassInit ? { dataclassInit } : {}),
+      methods,
+      decorators,
+      sourceFile,
+    });
   }
 
   return classes;
@@ -741,6 +766,8 @@ export interface ParsedPythonFile {
   classes: PythonClass[];
   typeAliases: PythonTypeAlias[];
   allExports: string[];
+  /** What the names of the module tell the reader of a dataclass of another module. */
+  moduleNames: PythonModuleNames;
   sourceFile: string;
 }
 
@@ -750,9 +777,11 @@ export function parsePythonFile(filePath: string, sdkPath: string): ParsedPython
   const relPath = relative(sdkPath, filePath);
   const tree = safeParse(pythonParser, source);
 
-  const classes = extractClassesFromTree(tree, relPath);
+  const scope = moduleScopeOf(tree);
+  const classes = extractClassesFromTree(tree, relPath, scope);
   const typeAliases = extractTypeAliases(tree, relPath);
   const allExports = extractAllExports(tree);
+  const moduleNames = moduleNamesOf(scope, ANNOTATION_SYNTAX);
 
-  return { classes, typeAliases, allExports, sourceFile: relPath };
+  return { classes, typeAliases, allExports, moduleNames, sourceFile: relPath };
 }

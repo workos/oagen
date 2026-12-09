@@ -5,6 +5,7 @@
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { typeOnOneLine } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // Internal types
@@ -17,9 +18,23 @@ export interface KotlinField {
   optional: boolean;
 }
 
+/** A parameter of the primary constructor of a data class. */
+export interface KotlinConstructorParam {
+  /** The name of the property, without the backticks of an escaped name. */
+  name: string;
+  type: string;
+  /** Whether the parameter has a default value. A nullable type without a
+   *  default has none: a caller must pass it. */
+  hasDefault: boolean;
+}
+
 export interface KotlinDataClass {
   name: string;
   fields: KotlinField[];
+  /** The parameters of the primary constructor, in declaration order. Absent
+   *  when the parser could not read each one (see `parsePrimaryConstructor`).
+   *  `fields` is not this list: its pattern does not read each parameter. */
+  constructorParams?: KotlinConstructorParam[];
   sourceFile: string;
   packageName: string;
 }
@@ -160,6 +175,102 @@ function parseConstructorParams(paramsBlock: string): KotlinField[] {
   return fields;
 }
 
+/** A `val`/`var` declaration with a type: a property name, plain or in backticks, and a colon. */
+const PROPERTY_DECLARATION = /\b(?:val|var)\s+(?:\w+|`[^`\n]+`)\s*:/g;
+
+/**
+ * Parse the primary constructor of a data class for
+ * `ApiInterface.constructorParams`: each parameter, in declaration order.
+ * There is no result when the list would have a gap, because a reader of
+ * that key takes a parameter that is not in the list for a new one.
+ *
+ * `parseConstructorParams` reads the same block for `ApiInterface.fields`,
+ * and its pattern does not read a parameter whose type has a comma
+ * (`Map<String, String>`) or whose name is in backticks (`` `object` ``).
+ * This pattern reads both. `fields` keeps the other pattern: the compat
+ * snapshot is built from `fields`, and `compat-diff` between a snapshot from
+ * before and one from now would report each such parameter as a new field of
+ * an SDK that did not change.
+ *
+ * A parameter can go over more than one line: its type after a comma or a
+ * bracket, its default value after the `=` sign. So the pattern reads the
+ * text of a parameter to its end, and the type is written on one line.
+ *
+ * The result is absent when a part of the block does not match the pattern,
+ * when the type that the pattern found ends in an open bracket, and when the
+ * block declares more properties than the pattern found. The last case is a
+ * split at the wrong comma: the splitter counts each `>` as the end of a type
+ * argument list, so the `->` of a function type hides the commas after it.
+ */
+function parsePrimaryConstructor(paramsBlock: string): KotlinConstructorParam[] | undefined {
+  const params: KotlinConstructorParam[] = [];
+
+  for (const param of splitTopLevelCommas(paramsBlock)) {
+    const trimmed = param.trim();
+    if (!trimmed) continue;
+
+    // The text is one top-level parameter, so a comma in it belongs to the
+    // type. The name is the text between the backticks of an escaped name.
+    // `$` is the end of the parameter, not the end of a line: the type is
+    // the text up to the first `=`, and the default value is the rest.
+    const paramMatch = trimmed.match(
+      /(?:(?:override|private|protected)\s+)?(?:val|var)\s+(\w+|`[^`\n]+`)\s*:\s*([^=]+?)(?:\s*=\s*([\s\S]+))?$/,
+    );
+    if (!paramMatch) return undefined;
+
+    // The pattern takes the first `=` for the start of a default value. An
+    // `=` in an argument of an annotation of the type comes first
+    // (`@Size(min = 1) String`), and it cuts the type at an open bracket.
+    const type = typeOnOneLine(paramMatch[2]);
+    if (!hasBalancedBrackets(type)) return undefined;
+
+    params.push({
+      name: paramMatch[1].replace(/`/g, ''),
+      type,
+      hasDefault: paramMatch[3] !== undefined,
+    });
+  }
+
+  if ((paramsBlock.match(PROPERTY_DECLARATION) ?? []).length !== params.length) return undefined;
+
+  return params;
+}
+
+/** Whether each bracket of a type text has its pair. The `>` of `->` is no bracket. */
+function hasBalancedBrackets(type: string): boolean {
+  const text = type.replace(/->/g, '');
+  const count = (bracket: string): number => text.split(bracket).length - 1;
+  return count('(') === count(')') && count('<') === count('>') && count('[') === count(']');
+}
+
+/**
+ * The index after the `)` that closes the parameter list whose first
+ * character is at `start`. A parenthesis in a string literal or in a
+ * character literal does not count.
+ */
+function endOfParameterList(source: string, start: number): number {
+  let depth = 1;
+  let idx = start;
+  while (idx < source.length && depth > 0) {
+    const ch = source[idx];
+    if (source.startsWith('"""', idx)) {
+      const close = source.indexOf('"""', idx + 3);
+      idx = close === -1 ? source.length : close + 3;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      idx++;
+      while (idx < source.length && source[idx] !== ch) idx += source[idx] === '\\' ? 2 : 1;
+      idx++;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    idx++;
+  }
+  return idx;
+}
+
 /** Split a string by top-level commas, ignoring commas inside angle brackets, parens, or strings. */
 function splitTopLevelCommas(text: string): string[] {
   const result: string[] = [];
@@ -269,7 +380,13 @@ function parseDataClasses(source: string, sourceFile: string, packageName: strin
     const paramsBlock = source.slice(startIdx, idx - 1);
     const fields = parseConstructorParams(paramsBlock);
 
-    dataClasses.push({ name, fields, sourceFile, packageName });
+    // The loop above counts each parenthesis, also one in a string. When a
+    // scan that skips strings ends at another place, the block is not the
+    // whole parameter list, and the constructor is not recorded.
+    const constructorParams =
+      idx === endOfParameterList(source, startIdx) ? parsePrimaryConstructor(paramsBlock) : undefined;
+
+    dataClasses.push({ name, fields, ...(constructorParams ? { constructorParams } : {}), sourceFile, packageName });
   }
 
   return dataClasses;

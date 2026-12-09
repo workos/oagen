@@ -409,7 +409,7 @@ This enrichment happens after extraction, as a post-step in the CLI. Extractors 
 
 ### Bridge: ApiSurface → CompatSnapshot
 
-The `apiSurfaceToSnapshot()` function converts an `ApiSurface` to a `CompatSnapshot`, applying language-appropriate passing styles and sensitivity flags. This is what `extractSnapshot()` uses internally. It keeps what the surface states about each type (see [Types and Their Members](#types-and-their-members)): a field's `optional`, an interface's `extends` and `hasUnlistedMembers`, a type alias's `value` as `aliasOf`, and an alias's `fields` as `field` symbols. The snapshot's `policies` are the language's defaults (see [Compatibility Policy → Language Policy](compatibility-policy.md#language-policy)), `parameterTypesAreStructural` among them.
+The `apiSurfaceToSnapshot()` function converts an `ApiSurface` to a `CompatSnapshot`, applying language-appropriate passing styles and sensitivity flags. This is what `extractSnapshot()` uses internally. It keeps what the surface states about each type (see [Types and Their Members](#types-and-their-members)): a field's `optional`, an interface's `extends` and `hasUnlistedMembers`, a type alias's `value` as `aliasOf`, and an alias's `fields` as `field` symbols. It does not keep an interface's `constructorParams` (see [Extractor Contract](../architecture/extractor-contract.md), rule 5): that list is for an emitter, which reads it from the surface to keep the position of each constructor parameter, and `compat-diff` does not compare it. The snapshot's `policies` are the language's defaults (see [Compatibility Policy → Language Policy](compatibility-policy.md#language-policy)), `parameterTypesAreStructural` among them.
 
 ```ts
 import { apiSurfaceToSnapshot } from "@workos/oagen";

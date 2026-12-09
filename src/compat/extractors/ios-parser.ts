@@ -31,6 +31,9 @@ export interface SwiftParam {
   name: string;
   type: string;
   optional: boolean;
+  /** Whether the parameter has a default value. `optional` is also true for
+   *  an optional type, which a caller must still pass. */
+  hasDefault: boolean;
 }
 
 export interface SwiftMethod {
@@ -48,6 +51,10 @@ export interface SwiftTypeDecl {
   properties: SwiftProperty[];
   methods: SwiftMethod[];
   initOverloads: SwiftParam[][];
+  /** For each entry of `initOverloads`, whether it is each parameter of the
+   *  initializer. False when the parser could not read one of them: the entry
+   *  then has a gap, and it does not give the position of a parameter. */
+  initOverloadsComplete: boolean[];
   sourceFile: string;
 }
 
@@ -292,20 +299,59 @@ const VISIBILITY_PUBLIC = /\b(?:public|open)\b/;
 /** Parse `label name: Type = default` parameter fragments. The public name is
  *  the external argument label; `_ name:` falls back to the internal name. */
 function parseParams(paramsBlock: string): SwiftParam[] {
+  return parseParamList(paramsBlock).params;
+}
+
+/**
+ * Parse a parameter list as `parseParams` does, and say whether the result
+ * is each parameter of the list.
+ *
+ * `complete` is false when a fragment did not match the pattern, and when the
+ * list has more parameters than the pattern found. Each parameter has one
+ * colon outside parentheses and brackets, so the count of those colons is the
+ * count of the parameters. The splitter counts each `>` as the end of a type
+ * argument list, so the `->` of a closure type hides the commas after it, and
+ * one fragment then holds two parameters.
+ */
+function parseParamList(paramsBlock: string): { params: SwiftParam[]; complete: boolean } {
   const params: SwiftParam[] = [];
+  let complete = true;
   for (const part of splitTopLevelCommas(paramsBlock)) {
     const trimmed = part.trim();
     if (!trimmed) continue;
     const paramMatch = trimmed.match(/^(?:(\w+|_)\s+)?(\w+)\s*:\s*([^=]+?)(?:\s*=\s*(.+))?$/s);
-    if (!paramMatch) continue;
+    if (!paramMatch) {
+      complete = false;
+      continue;
+    }
     const label = paramMatch[1];
     const internalName = paramMatch[2];
     const type = paramMatch[3].trim();
     const hasDefault = paramMatch[4] !== undefined;
     const name = !label || label === '_' ? internalName : label;
-    params.push({ name, type, optional: type.endsWith('?') || hasDefault });
+    params.push({ name, type, optional: type.endsWith('?') || hasDefault, hasDefault });
   }
-  return params;
+  if (countTopLevelColons(paramsBlock) !== params.length) complete = false;
+  return { params, complete };
+}
+
+/** Count the colons of a parameter list that are not in parentheses, brackets, braces or a string. */
+function countTopLevelColons(text: string): number {
+  let count = 0;
+  let depth = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"') {
+      i = skipString(text, i);
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (ch === ':' && depth === 0) count++;
+    i++;
+  }
+  return count;
 }
 
 /** Parse stored and computed property declarations from top-level type text. */
@@ -371,9 +417,10 @@ function parseMethods(surfaceText: string, defaultPublic: boolean): SwiftMethod[
   return methods;
 }
 
-/** Parse `init` declarations from top-level type text. */
-function parseInits(surfaceText: string, defaultPublic: boolean): SwiftParam[][] {
+/** Parse `init` declarations from top-level type text. `complete` has one entry for each overload (see `SwiftTypeDecl.initOverloadsComplete`). */
+function parseInits(surfaceText: string, defaultPublic: boolean): { overloads: SwiftParam[][]; complete: boolean[] } {
   const overloads: SwiftParam[][] = [];
+  const complete: boolean[] = [];
   const initRegex =
     /((?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|open|package|internal|fileprivate|private|convenience|required|nonisolated)\s+)*)init\s*\??\s*\(/g;
   let match;
@@ -386,10 +433,12 @@ function parseInits(surfaceText: string, defaultPublic: boolean): SwiftParam[][]
       continue;
     const parenOpen = match.index + match[0].length - 1;
     const parenClose = matchParen(surfaceText, parenOpen);
-    overloads.push(parseParams(surfaceText.slice(parenOpen + 1, parenClose - 1)));
+    const parsed = parseParamList(surfaceText.slice(parenOpen + 1, parenClose - 1));
+    overloads.push(parsed.params);
+    complete.push(parsed.complete);
     initRegex.lastIndex = parenClose;
   }
-  return overloads;
+  return { overloads, complete };
 }
 
 // ---------------------------------------------------------------------------
@@ -480,12 +529,14 @@ export function parseSwiftFile(filePath: string, sdkPath: string): ParsedSwiftFi
     }
 
     const surface = topLevelText(body);
+    const inits = parseInits(surface, false);
     types.push({
       kind,
       name,
       properties: parseProperties(surface, false),
       methods: parseMethods(surface, false),
-      initOverloads: parseInits(surface, false),
+      initOverloads: inits.overloads,
+      initOverloadsComplete: inits.complete,
       sourceFile: relPath,
     });
   }
@@ -498,12 +549,14 @@ export function parseSwiftFile(filePath: string, sdkPath: string): ParsedSwiftFi
     const body = cleaned.slice(braceIdx + 1, bodyEnd - 1);
     const surface = topLevelText(body);
 
+    const inits = parseInits(surface, isPublicExtension);
     const decl: SwiftTypeDecl = {
       kind: 'extension',
       name,
       properties: parseProperties(surface, isPublicExtension),
       methods: parseMethods(surface, isPublicExtension),
-      initOverloads: parseInits(surface, isPublicExtension),
+      initOverloads: inits.overloads,
+      initOverloadsComplete: inits.complete,
       sourceFile: relPath,
     };
     if (decl.properties.length > 0 || decl.methods.length > 0 || decl.initOverloads.length > 0) {

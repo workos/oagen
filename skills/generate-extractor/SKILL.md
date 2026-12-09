@@ -112,6 +112,7 @@ export const {language}Extractor: Extractor = {
 4. **Handle missing infrastructure gracefully** — Throw a descriptive error if required files are missing.
 5. **Populate all ApiSurface fields** — `classes`, `interfaces`, `typeAliases`, `enums`, `exports`. Map as closely as possible even if the language doesn't have a direct equivalent for every category.
 6. **Provide `hints`** — Every extractor must include a `hints: LanguageHints` field. Use `resolveHints({...})` to start from Node defaults and override only the language-specific methods. Test that your hints produce correct results for the target language's type strings.
+7. **State the constructor of a model whole, or not at all** — If callers can build a model with positional arguments (a Kotlin data class, a Python dataclass, a PHP class with promoted properties), write `ApiInterface.constructorParams`: the parameters in declaration order, not sorted, with the name a caller writes and `optional: true` only for a parameter with a default that lets a caller leave the argument out. Read a marker (`ClassVar`, `field`) by the declaration that it stands for, not by its spelling. Leave the key out when the extractor cannot read each parameter, or cannot follow a name that decides: an emitter puts a parameter that the list does not have after the others, so a list with a gap moves a shipped parameter. See rule 5 of `docs/architecture/extractor-contract.md`.
 
 ## Step 3: Register the Extractor
 
@@ -155,6 +156,7 @@ Create `test/compat/extractors/{language}.test.ts` **in the emitter project** co
 5. Extracts type aliases and barrel exports
 6. Produces deterministic output (extract twice, compare)
 7. Sets metadata correctly
+8. Records `constructorParams` in declaration order for a model whose constructor it reads, and leaves the key out for one it cannot read whole
 
 Use `toMatchObject` for partial assertions and `toMatchInlineSnapshot()` for at least one representative snapshot per category.
 

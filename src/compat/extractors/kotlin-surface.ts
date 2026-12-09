@@ -13,7 +13,7 @@ import type {
   ApiEnum,
 } from '../types.js';
 import type { KotlinDataClass, KotlinClass, KotlinEnum, KotlinTypeAlias } from './kotlin-parser.js';
-import { sortRecord, ExportCollector, overloadsOf } from './shared.js';
+import { sortRecord, ExportCollector, overloadsOf, ConstructorParamsByName } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // Surface builder
@@ -39,6 +39,7 @@ export function buildSurface(
   const collector = new ExportCollector();
 
   // Process data classes as interfaces (they represent data models)
+  const statedConstructors = new ConstructorParamsByName();
   for (const dc of allDataClasses) {
     const fields: Record<string, ApiField> = {};
     for (const field of dc.fields) {
@@ -55,8 +56,21 @@ export function buildSurface(
       fields: sortRecord(fields),
       extends: [],
     };
+    // The primary constructor, in declaration order, under the names a
+    // caller writes. `fields` has sorted keys, under the wire names, so it
+    // cannot say which slot a positional argument binds to.
+    statedConstructors.add(
+      dc.name,
+      dc.constructorParams?.map((param) => ({
+        name: param.name,
+        type: param.type,
+        optional: param.hasDefault,
+        passingStyle: 'named' as const,
+      })),
+    );
     collector.add(dc.sourceFile, dc.name);
   }
+  statedConstructors.writeTo(interfaces);
 
   // Process classes (service classes with methods)
   for (const cls of allClasses) {
