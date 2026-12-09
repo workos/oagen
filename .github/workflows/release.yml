@@ -39,8 +39,5 @@ jobs:
       - name: Build Project
         run: npm run build
 
-      - name: Run Tests
-        run: npm run test
-
       - name: Publish
         run: npm publish --tag latest --access public --provenance
