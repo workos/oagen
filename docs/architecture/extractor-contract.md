@@ -182,7 +182,7 @@ When the AST co-locates methods inside classes (like Ruby), but the classificati
 
 | Language | Files                                                  | Why                                                                                                                                                               |
 | -------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node     | `node.ts`                                              | TS compiler API resolves everything in one pass                                                                                                                   |
+| Node     | `node.ts` + `node-program.ts`                          | TS compiler API resolves everything in one pass — `node-program.ts` gives each program the parsed library files of an earlier program                             |
 | Ruby     | `ruby.ts` + `ruby-parser.ts`                           | AST co-locates methods in classes/modules — classification handled inline by separate extract functions                                                           |
 | Go       | `go.ts` + `go-parser.ts` + `go-surface.ts`             | Structs and methods are separate declarations — surface builder joins by receiver type and qualifies duplicate names across packages                              |
 | Rust     | `rust.ts` + `rust-parser.ts` + `rust-surface.ts`       | Structs and impl blocks are separate items — surface builder joins by impl target type                                                                            |
@@ -201,7 +201,8 @@ All tree-sitter parsers use `safeParse()` from `src/utils/tree-sitter.ts` to han
 - Reads `tsconfig.json` to discover source files
 - Resolves the entry point from `package.json` `main`/`types` fields
 - Extracts classes, interfaces, type aliases, and enums from exported declarations
-- File: `src/compat/extractors/node.ts`
+- Keeps the parsed TypeScript library files (`lib.*.d.ts`) for the next extract of the same process. A small, fixed number of option sets keep their files (`SHARED_LIBRARY_KEY_LIMIT`). It reads each file of the SDK from disk for each extract.
+- Files: `src/compat/extractors/node.ts`, `node-program.ts`
 
 ### Ruby
 
@@ -261,7 +262,7 @@ Use `/generate-extractor <language>` for a guided workflow.
 
 | Language | Files                                                |
 | -------- | ---------------------------------------------------- |
-| Node     | `node.ts`                                            |
+| Node     | `node.ts`, `node-program.ts`                         |
 | Ruby     | `ruby.ts`, `ruby-parser.ts`                          |
 | Go       | `go.ts`, `go-parser.ts`, `go-surface.ts`             |
 | Rust     | `rust.ts`, `rust-parser.ts`, `rust-surface.ts`       |
