@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -8,7 +9,9 @@ import {
   escapePointerFragment,
   BaseResolver,
   Oas3_1Types,
+  type Config,
 } from '@redocly/openapi-core';
+import * as redocly from '@redocly/openapi-core';
 import { SpecParseError } from '../errors.js';
 import { schemaRefTokens } from './schema-refs.js';
 
@@ -36,7 +39,7 @@ export async function loadAndBundleSpec(specPath: string): Promise<BundledSpec> 
   const mappingTargets = recordSchemaMappingTargets(document.parsed);
   const ownSchemaKeys = new Set(Object.keys(componentSchemasOf(document.parsed) ?? {}));
 
-  const config = await createConfig({});
+  const config = await bundlerConfig();
   const resolver = new WrittenOutResolver(copies);
 
   const result = await bundleDocument({
@@ -62,6 +65,96 @@ export async function loadAndBundleSpec(specPath: string): Promise<BundledSpec> 
   restoreSchemaMappingTargets(parsed, mappingTargets, ownSchemaKeys);
   restoreAliases(parsed, copies);
   return { parsed, specPath: absolutePath };
+}
+
+/**
+ * The files that Redocly loads as the plugin of a project, relative to the
+ * working directory (`@theme/plugin.js` and two more). Redocly exports the
+ * list and does not document it. So the loader reads it from the namespace
+ * of the package. A version with no such list, or with a value of a
+ * different type, then gives `undefined`, not an error at import. The loader
+ * then cannot tell what a config depends on, and each parse gets a config of
+ * its own.
+ */
+const exportedPluginPaths: unknown = (redocly as { DEFAULT_PROJECT_PLUGIN_PATHS?: unknown })
+  .DEFAULT_PROJECT_PLUGIN_PATHS;
+const projectPluginPaths: readonly string[] | undefined =
+  Array.isArray(exportedPluginPaths) && exportedPluginPaths.every((file) => typeof file === 'string')
+    ? exportedPluginPaths
+    : undefined;
+
+/**
+ * The config of the bundler, with the working directory that the loader
+ * read before the build. A build from `{}` gives an equal config each time.
+ * Redocly walks its tree of config types two times for each build. That is
+ * about one third of the time of a small parse in a warm process. So the
+ * loader builds the config one time, and each parse gets that one.
+ *
+ * Two things that can change in one process go into a config. No
+ * environment variable does.
+ *
+ * - The working directory, where Redocly looks for the plugin file of a
+ *   project. The loader builds a new config after the directory changes.
+ *   This key is a second guard: a config with no plugin of a project is
+ *   equal for each directory. The key keeps the result exact if a later
+ *   version of Redocly reads another file of the directory.
+ * - The plugin file of that directory, at one of `projectPluginPaths`. The
+ *   loader looks for it before each parse, as Redocly does for each config.
+ *   When the file is there, the parse gets a config of its own, and the
+ *   loader does not keep it. Thus Redocly loads the plugin by its own
+ *   rules, as before.
+ *
+ * Redocly reads the working directory again during the build. In a worker
+ * thread, a `process.chdir` of the main thread can come between the read of
+ * the loader and that read. So the loader keeps a config only when Redocly
+ * built it with no plugin of a project (`hasProjectPlugin`). Such a config
+ * is equal for each directory.
+ *
+ * A bundle writes to two sets of its config (`_usedRules` and
+ * `_usedVersions`). It adds the ids of the rules that it asks for and the
+ * version of the document. Only `Config.getUnusedRules` reads the sets, and
+ * no bundle calls it. So a parse cannot tell which parses came before it.
+ *
+ * The value is the promise of the build. Parses that start during a build
+ * wait for that build. The loader does not keep a build that fails. An
+ * empty slot is always correct: the next parse builds a config.
+ *
+ * A parse gets the config of another parse only when that config has no
+ * plugin of a project. When a build found a plugin or failed, the parse
+ * that started it gets the result of that build. Each parse that waited
+ * for it builds a config of its own, as each parse did before.
+ */
+let sharedConfig: { cwd: string; config: Promise<Config> } | undefined;
+
+/**
+ * True when Redocly built `config` with a plugin of a project. Redocly puts
+ * the plugins of the project before its one built-in plugin. So a config
+ * with no plugin of a project holds the built-in plugin alone. A config
+ * with no list of plugins is not one that the loader can share.
+ */
+function hasProjectPlugin(config: Config): boolean {
+  return (config as Partial<Config> | undefined)?.plugins?.length !== 1;
+}
+
+/** The config for a bundle in the working directory of the process (see `sharedConfig`). */
+function bundlerConfig(): Promise<Config> {
+  const cwd = process.cwd();
+  if (projectPluginPaths === undefined || projectPluginPaths.some((file) => existsSync(resolve(cwd, file)))) {
+    return createConfig({});
+  }
+  if (sharedConfig?.cwd !== cwd) {
+    const config = createConfig({});
+    sharedConfig = { cwd, config };
+    const drop = (): void => {
+      sharedConfig = undefined;
+    };
+    config.then((built) => {
+      if (hasProjectPlugin(built)) drop();
+    }, drop);
+    return config;
+  }
+  const own = (): Promise<Config> => createConfig({});
+  return sharedConfig.config.then((config) => (hasProjectPlugin(config) ? own() : config), own);
 }
 
 /**
