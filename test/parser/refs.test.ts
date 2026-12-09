@@ -2,6 +2,7 @@ import { describe, it, expect, afterAll, vi, beforeEach, afterEach, type MockIns
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { AliasForms, loadAndBundleSpec, MAX_ALIAS_COPY_SIZE } from '../../src/parser/refs.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { SpecParseError } from '../../src/errors.js';
@@ -1196,5 +1197,229 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       expect(noteOf(doc).example.example).toBe(noteOf(doc).example);
       expect(doc.components.schemas.Other).toBe(noteOf(doc));
     });
+  });
+});
+
+/**
+ * The loader builds the config of the bundler one time, and each parse gets
+ * that config. A config is for one working directory, and the loader keeps
+ * it only when it has no plugin of a project. A project with a plugin file
+ * gets a config for each parse, as each parse did before.
+ */
+describe('loadAndBundleSpec: the config of the bundler', () => {
+  type Core = typeof import('@redocly/openapi-core');
+
+  const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../fixtures');
+  const SPECS = ['minimal.yml', 'petstore.yml', 'servers-default-root.json'].map((name) => path.join(FIXTURES, name));
+  const SPEC = SPECS[0]!;
+  /** A directory with the file `@theme/plugin.js`, which Redocly loads as the plugin `project`. */
+  const PROJECT = path.join(FIXTURES, 'redocly-project');
+
+  /**
+   * The loader as a new process has it: it holds no config. Its calls into
+   * `@redocly/openapi-core` go through spies, and the functions of the
+   * package do the work. `replaced` holds the exports of the package that
+   * a test replaces.
+   */
+  async function newLoader(replaced: Partial<Record<keyof Core, unknown>> = {}) {
+    const core = await vi.importActual<Core>('@redocly/openapi-core');
+    const spies = {
+      makeDocumentFromString: vi.fn(core.makeDocumentFromString),
+      createConfig: vi.fn(core.createConfig),
+      bundleDocument: vi.fn(core.bundleDocument),
+    };
+    vi.resetModules();
+    vi.doMock('@redocly/openapi-core', () => ({ ...core, ...spies, ...replaced }));
+    const { loadAndBundleSpec: load } = await import('../../src/parser/refs.js');
+    /** The config that each bundle got, in the order of the bundles. */
+    const configs = () => spies.bundleDocument.mock.calls.map(([options]) => options.config);
+    /** The ids of the plugins of each of the `configs`. The built-in plugin of Redocly has the id `''`. */
+    const plugins = () => configs().map((config) => config.plugins.map((plugin) => plugin.id));
+    return { core, load, configs, plugins, ...spies };
+  }
+
+  /**
+   * Puts the process in `directory`, as the loader and Redocly see it: the
+   * two read `process.cwd()`. A test in a worker thread cannot call
+   * `process.chdir`.
+   */
+  function workIn(directory: string): void {
+    cwd ??= vi.spyOn(process, 'cwd');
+    cwd.mockReturnValue(directory);
+  }
+  /** The spy of `workIn`, while a test has one. */
+  let cwd: MockInstance<typeof process.cwd> | undefined;
+
+  afterEach(() => {
+    cwd?.mockRestore();
+    cwd = undefined;
+    vi.doUnmock('@redocly/openapi-core');
+    vi.resetModules();
+  });
+
+  /** How a test waits for the parses to read their files. A file read can be slow when the machine is busy. */
+  const WAIT = { interval: 1, timeout: 10_000 };
+
+  /** A build of the config that waits for `end`, and then does `then`. */
+  function heldBuild<Result>(then: () => Promise<Result>): { build: () => Promise<Result>; end: () => void } {
+    let end!: () => void;
+    const ended = new Promise<void>((resolve) => (end = resolve));
+    return { build: () => ended.then(then), end };
+  }
+
+  it('builds one config for many parses', async () => {
+    const { load, configs, createConfig } = await newLoader();
+    const first = await Promise.all(SPECS.map((spec) => load(spec)));
+    for (let round = 0; round < 6; round++) {
+      for (const [index, spec] of SPECS.entries()) expect(await load(spec)).toEqual(first[index]);
+    }
+    expect(createConfig).toHaveBeenCalledTimes(1);
+    expect(configs()).toHaveLength(7 * SPECS.length);
+    expect(new Set(configs()).size).toBe(1);
+  });
+
+  it('builds one config for the parses that start during the build', async () => {
+    const { core, load, makeDocumentFromString, createConfig } = await newLoader();
+    const held = heldBuild(() => core.createConfig({}));
+    createConfig.mockImplementationOnce(held.build);
+    const parses = Array.from({ length: 8 }, () => load(SPEC));
+    // A parse makes its document and then asks for the config, with no wait between the two.
+    await vi.waitFor(() => expect(makeDocumentFromString).toHaveBeenCalledTimes(8), WAIT);
+    expect(createConfig).toHaveBeenCalledTimes(1);
+    held.end();
+    const results = await Promise.all(parses);
+    for (const result of results) expect(result).toEqual(results[0]);
+    expect(createConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not keep a build that failed', async () => {
+    const { load, configs, makeDocumentFromString, createConfig } = await newLoader();
+    const held = heldBuild(() => Promise.reject(new Error('no config')));
+    createConfig.mockImplementationOnce(held.build);
+    // One parse starts the build, and one waits for it.
+    const parses = [load(SPEC), load(SPEC)].map((parse) => parse.catch((error: unknown) => error));
+    await vi.waitFor(() => expect(makeDocumentFromString).toHaveBeenCalledTimes(2), WAIT);
+    expect(createConfig).toHaveBeenCalledTimes(1);
+    held.end();
+    // The parse that started the build fails with it. The other parse builds a config of its own, as before.
+    const results = await Promise.all(parses);
+    expect(results.filter((result) => result instanceof Error)).toEqual([new Error('no config')]);
+    expect(results.filter((result) => !(result instanceof Error))).toEqual([
+      expect.objectContaining({ specPath: SPEC }),
+    ]);
+    expect(createConfig).toHaveBeenCalledTimes(2);
+    // The next parse builds the config again, and the parse after it gets that config.
+    expect((await load(SPEC)).specPath).toBe(SPEC);
+    expect((await load(SPEC)).specPath).toBe(SPEC);
+    expect(createConfig).toHaveBeenCalledTimes(3);
+    expect(new Set(configs()).size).toBe(2);
+  });
+
+  it('parses in a new working directory as a new process does', async () => {
+    const { load, plugins, createConfig } = await newLoader();
+    const start = process.cwd();
+    const parsed = await load(SPEC);
+    /** Two parses in `directory`, with the number of configs that the loader builds for them. */
+    const parseTwiceIn = async (directory: string): Promise<number> => {
+      const before = createConfig.mock.calls.length;
+      workIn(directory);
+      expect(await load(SPEC)).toEqual(parsed);
+      expect(await load(SPEC)).toEqual(parsed);
+      return createConfig.mock.calls.length - before;
+    };
+    // The first parse built the config for the directory of the start.
+    expect(await parseTwiceIn(start)).toBe(0);
+    // Redocly loads the plugin of a project for each config, so each parse there gets a config of its own.
+    expect(await parseTwiceIn(PROJECT)).toBe(2);
+    // A directory with no plugin file gets one config, and so does the first directory after it.
+    expect(await parseTwiceIn(FIXTURES)).toBe(1);
+    expect(await parseTwiceIn(start)).toBe(1);
+    expect(plugins()).toEqual([[''], [''], [''], ['project', ''], ['project', ''], [''], [''], [''], ['']]);
+  });
+
+  it('looks for each plugin file before each parse in one working directory', async () => {
+    const { core, load, plugins, createConfig } = await newLoader();
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oagen-refs-plugin-'));
+    try {
+      await fs.mkdir(path.join(directory, '@theme'));
+      workIn(directory);
+      // The loader keeps a config for the directory.
+      await load(SPEC);
+      for (const file of core.DEFAULT_PROJECT_PLUGIN_PATHS) {
+        // The file comes into the directory of the kept config. Each parse gets a config with the plugin.
+        const plugin = `() => ({ id: '${path.basename(file)}' })`;
+        const source = file.endsWith('.mjs') ? `export default ${plugin};\n` : `module.exports = ${plugin};\n`;
+        await fs.writeFile(path.join(directory, file), source);
+        await load(SPEC);
+        await load(SPEC);
+        // The file goes. The parse gets the kept config again.
+        await fs.rm(path.join(directory, file));
+        await load(SPEC);
+      }
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+    /** What three parses get: two with the plugin file `id` in the directory, and one after the file went. */
+    const around = (id: string) => [[id, ''], [id, ''], ['']];
+    expect(plugins()).toEqual([[''], ...around('plugin.js'), ...around('plugin.cjs'), ...around('plugin.mjs')]);
+    expect(createConfig).toHaveBeenCalledTimes(7);
+  });
+
+  it('does not keep a config that has the plugin of another working directory', async () => {
+    const { core, load, configs, plugins, makeDocumentFromString, createConfig } = await newLoader();
+    const held = heldBuild(() => core.createConfig({}));
+    createConfig.mockImplementationOnce(held.build);
+    // Two parses start in a directory with no plugin file. One starts the build, and one waits for it.
+    workIn(FIXTURES);
+    const parses = [load(SPEC), load(SPEC)];
+    await vi.waitFor(() => expect(makeDocumentFromString).toHaveBeenCalledTimes(2), WAIT);
+    expect(createConfig).toHaveBeenCalledTimes(1);
+    // The directory changes before Redocly reads it in the build, as a `process.chdir` of the main thread
+    // does for a parse in a worker thread. Redocly finds the plugin of the project.
+    workIn(PROJECT);
+    held.end();
+    await Promise.all(parses);
+    // The parse that started the build has the config of that build. The other parse built a config of its own,
+    // as each parse did before.
+    expect(createConfig).toHaveBeenCalledTimes(2);
+    // The process is in the first directory again and stays there. The parses there get no plugin.
+    workIn(FIXTURES);
+    await load(SPEC);
+    await load(SPEC);
+    expect(createConfig).toHaveBeenCalledTimes(3);
+    expect(plugins()).toEqual([['project', ''], ['project', ''], [''], ['']]);
+    expect(new Set(configs()).size).toBe(3);
+  });
+
+  it.each([
+    ['no list of plugin files', undefined],
+    ['a set in place of the list of plugin files', new Set(['@theme/plugin.js'])],
+    ['a list that holds a value that is not a string', ['@theme/plugin.js', 1]],
+  ])('builds a config for each parse when Redocly gives %s', async (_name, exported) => {
+    const { load, configs, createConfig } = await newLoader({ DEFAULT_PROJECT_PLUGIN_PATHS: exported });
+    await load(SPEC);
+    await load(SPEC);
+    expect(createConfig).toHaveBeenCalledTimes(2);
+    expect(new Set(configs()).size).toBe(2);
+  });
+
+  it('builds a config for each parse when a config has no list of plugins', async () => {
+    const { core, load, configs, createConfig, bundleDocument } = await newLoader();
+    type Config = Awaited<ReturnType<Core['createConfig']>>;
+    // A stand-in for the config of a Redocly version with no `plugins` field. The bundle gets the true config.
+    const trueConfigOf = new Map<unknown, Config>();
+    createConfig.mockImplementation(async () => {
+      const standIn = {} as Config;
+      trueConfigOf.set(standIn, await core.createConfig({}));
+      return standIn;
+    });
+    bundleDocument.mockImplementation((options) =>
+      core.bundleDocument({ ...options, config: trueConfigOf.get(options.config)! }),
+    );
+    await load(SPEC);
+    await load(SPEC);
+    await load(SPEC);
+    expect(createConfig).toHaveBeenCalledTimes(3);
+    expect(new Set(configs()).size).toBe(3);
   });
 });
