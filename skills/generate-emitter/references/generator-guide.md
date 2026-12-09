@@ -190,7 +190,8 @@ Use the shared utilities from `@workos/oagen` (`toPascalCase`, `toSnakeCase`, `t
   - Query parameters for list methods
   - A per-request options parameter on every method (last parameter, using the language's idiomatic calling convention)
   - Documentation for parameters and return types using the target language's standard docstring format
-  - Delete methods signal "no response body" using the language's null/void type and return nil/null/unit
+  - A delete method returns the response body that its operation declares, as each other method does. `planOperation(op).isModelResponse` is `true` for such an operation, and `responseModelName` is the model of the body. Test `isModelResponse` before you write a delete method that returns nothing
+  - A delete method with `isModelResponse` `false` signals "no response body" using the language's null/void type and returns nil/null/unit
 
 **For Scenario A:** The method signatures, parameter ordering, and return types must match the existing SDK's patterns exactly. If the SDK takes an options object as the first parameter and an ID separately, replicate that. If it uses keyword arguments, replicate that. Read the resource pattern section of the design doc carefully.
 
@@ -270,7 +271,7 @@ Configuration class/module with: `api_key`, `base_url`, `max_retries`, `timeout`
 
 ## Type Signatures
 
-Language-specific. May be 0, 1, or 2 files depending on the language's type system. Examples: `.pyi` stubs for Python, `.d.ts` for JavaScript, nothing for Go/Rust (types are inline). Must include request options and idempotency key parameters on resource method signatures, enum type signatures using the target language's idiomatic enum representation, and delete operations returning the language's void/null type.
+Language-specific. May be 0, 1, or 2 files depending on the language's type system. Examples: `.pyi` stubs for Python, `.d.ts` for JavaScript, nothing for Go/Rust (types are inline). Must include request options and idempotency key parameters on resource method signatures, enum type signatures using the target language's idiomatic enum representation, and delete operations returning the language's void/null type only when `planOperation(op).isModelResponse` is `false`. A delete operation that declares a response body has the type of that body.
 
 ---
 
