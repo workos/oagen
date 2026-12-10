@@ -1,3 +1,13 @@
+# git gives one line on stdin for each ref of the push. The line of a delete
+# starts with "(delete)" and a commit id of zeros. A push that only deletes
+# refs has no commit to check.
+if [ ! -t 0 ]; then
+  refs=$(cat)
+  if [ -n "$refs" ] && ! printf '%s\n' "$refs" | grep -qvE '^\(delete\) 0+ '; then
+    exit 0
+  fi
+fi
+
 npm run typecheck
 npm run lint
 npm run format
