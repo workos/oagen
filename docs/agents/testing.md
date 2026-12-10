@@ -23,6 +23,7 @@ See [Workflows](../architecture/workflows.md) for the full workflow diagram (set
 
 - `test/` mirrors `src/`
 - Prefer `toMatchInlineSnapshot()` for representative output assertions
+- Write a test for one OpenAPI version, `3.1.0`. Write it for `3.0.3` also only when the version changes the document or the result. The parser reads the version in one place: `siblingDocsMode` in `src/parser/reference-objects.ts`, for a keyword beside a `$ref`.
 
 ## Compat Verification
 
