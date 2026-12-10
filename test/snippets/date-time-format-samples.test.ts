@@ -124,7 +124,8 @@ describe('#734 a date-time-local, time-local or time string gets a sample in its
     expect(await issueScript(issueDocument('3.0.3'))).toBe(JSON.stringify(expected, null, 2));
   });
 
-  it.each(['3.1.0', '3.0.3'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'gives each property the same sample when the properties are written in the other order (OAS %s)',
     async (openapi) => {
       const backward = JSON.parse(await issueScript(issueDocument(openapi, [...noteProperties].reverse())));

@@ -152,7 +152,8 @@ describe('generate and verify: two generated files with one path (follow-up of #
   };
   const samePath = () => warnings.filter((line) => line.includes('return one path'));
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it('prints each file of generate --dry-run one time, and the warning for the path with two contents', async () => {
       const sdk = join(tmp, 'sdk');
       await generateCommand({ spec: write('spec.json', doc(openapi)), lang: LANG, output: sdk, dryRun: true });

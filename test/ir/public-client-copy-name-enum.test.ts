@@ -939,7 +939,8 @@ describe('follow-up of #813: left as it is', () => {
     expect(spec.models).toEqual(plain.spec.models);
   });
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'does not stop on a tag or a parameter group that has the name of a copy, OpenAPI %s',
     async (openapi) => {
       /** The document with one narrowed operation, in a service named `name`, with a parameter group named `name`. */

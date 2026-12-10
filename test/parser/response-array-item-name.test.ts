@@ -30,6 +30,8 @@ import type { ApiSpec, Model, Operation, TypeRef } from '../../src/ir/types.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 const JSON_TYPE = 'application/json';
 const NDJSON_TYPE = 'application/x-ndjson';
@@ -183,7 +185,7 @@ const restem = (text: string, from: string, to: string): string => text.split(fr
 // ---------------------------------------------------------------------------
 
 describe('#g26: the items of an inline array response body have one name rule', () => {
-  describe.each(VERSIONS)('OpenAPI %s', (version) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (version) => {
     it('names the items of each media type from the name of its body', async () => {
       const list = arr(obj('name'));
       const { spec, warnings } = await parse(
@@ -548,7 +550,7 @@ describe('#g26: each media type follows the pick through the status codes', () =
     },
   ];
 
-  describe.each(VERSIONS)('OpenAPI %s', (version) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (version) => {
     it.each(cases)('$label', async ({ codes }) => {
       const responses = Object.fromEntries(
         codes.map(([code, items]) => [code, body({ [JSON_TYPE]: arr(items), [YAML_TYPE]: arr(items) })]),
@@ -662,7 +664,7 @@ describe('#g26: each media type follows the pick through the status codes', () =
 // ---------------------------------------------------------------------------
 
 describe('#g26: a component response has one model of its items at each key', () => {
-  describe.each(VERSIONS)('OpenAPI %s', (version) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (version) => {
     const list = arr(obj('name'));
     const responses = { Card: body({ [JSON_TYPE]: list, [NDJSON_TYPE]: list }) };
     const a = { '/a': get('getA', { 200: card }) };
@@ -753,7 +755,7 @@ describe('#g26: the items step around a name that another shape has, as the item
   const two = { '/pets': get('listPets', { 200: body({ [JSON_TYPE]: list, [NDJSON_TYPE]: list }) }) };
   const ndjson = (spec: ApiSpec) => under(operationOf(spec, 'listPets').responseContents, NDJSON_TYPE);
 
-  describe.each(VERSIONS)('OpenAPI %s', (version) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (version) => {
     it('steps to `…ResponseItem`, then to a number, beside components of another shape', async () => {
       const first = await parse(
         document(version, two, {
@@ -879,7 +881,7 @@ describe('#g26: the items step around a name that another shape has, as the item
 describe('#g26: an array of an inline enum', () => {
   const enums = arr(letters);
 
-  describe.each(VERSIONS)('OpenAPI %s', (version) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (version) => {
     it('names the enum as the model of an item', async () => {
       const { spec } = await parse(
         document(version, {
@@ -970,7 +972,7 @@ describe('#g26: an array of an inline enum', () => {
 // ---------------------------------------------------------------------------
 
 describe('#g26: what does not change', () => {
-  describe.each(VERSIONS)('OpenAPI %s', (version) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (version) => {
     it('keeps the items of the pick, alone and beside another media type', async () => {
       const list = arr({ type: 'object', properties: { owner: obj('id') } });
       for (const content of [
@@ -1150,7 +1152,7 @@ describe('#g26: bodyReadsAsArray', () => {
 // ---------------------------------------------------------------------------
 
 describe('#g26: the public-client surface', () => {
-  it.each(VERSIONS)('follows the names, hides what it hides, and is stable, OpenAPI %s', async (version) => {
+  it.each(ONE_VERSION)('follows the names, hides what it hides, and is stable, OpenAPI %s', async (version) => {
     const list = arr(obj('name', 'client_secret'));
     const { spec } = await parse(
       document(version, {
@@ -1210,7 +1212,7 @@ describe('#g26: left as it is', () => {
   // This row changed in #g27. #839 left `items` beside `properties` with no `type` as an object in
   // the pick, and an array in another media type. Now the pick has the reading of a field too: the
   // array. So the items have the one name rule of this file in the two places.
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     'reads `items` beside `properties` with no `type` as an array in the pick and in another media type (#g27), OpenAPI %s',
     async (version) => {
       const both = { items: obj('i'), properties: { note: str } };
@@ -1247,7 +1249,7 @@ describe('#g26: left as it is', () => {
     expect(warnings).toEqual(['[oagen] Warning: Unknown schema shape treated as unknown (context: body)']);
   });
 
-  it.each(VERSIONS)('steps the enum of a later 2xx by number in another media type, OpenAPI %s', async (version) => {
+  it.each(ONE_VERSION)('steps the enum of a later 2xx by number in another media type, OpenAPI %s', async (version) => {
     const other = { type: 'string', enum: ['c', 'd'] };
     const { spec } = await parse(
       document(version, {

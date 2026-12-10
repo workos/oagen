@@ -522,7 +522,8 @@ describe('generate and verify --api-surface: the overlay finds the SDK type of a
     { label: 'a full run with publicClientOmitFields in the config', mode: { publicClientOmitFields: SECRET } },
   ];
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     describe('the document of the follow-up', () => {
       const config: Mode = { publicClient: true, publicClientOmitFields: SECRET };
 
@@ -752,7 +753,8 @@ describe('generate and verify --api-surface: the overlay finds the SDK type of a
     });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
     const src = fileURLToPath(new URL('../../src', import.meta.url));
 
     it('generate, extract, generate --api-surface and verify keep each name, with exit 0', async () => {

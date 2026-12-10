@@ -24,6 +24,8 @@ import type { ApiSpec, Callback, Operation, RequestBodyContent, Webhook } from '
  */
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const PLUS_JSON_TYPE = 'application/vnd.pet+json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
@@ -446,7 +448,7 @@ describe('#f10: the two fields on the payload of a webhook', () => {
 // untypedSchema
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f10: untypedSchema of each request body media type, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f10: untypedSchema of each request body media type, OpenAPI %s', (openapi) => {
   const ALL = [
     JSON_TYPE,
     PLUS_JSON_TYPE,

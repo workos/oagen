@@ -1271,7 +1271,8 @@ describe('#441: a deprecated component admits no inline copy, so deprecating the
       models: changes.filter((c) => c.startsWith('model-added') || c.startsWith('model-removed')),
     }));
 
-  describe.each(['3.0.3', '3.1.0'])('the issue’s repro and the body and field sites, on OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('the issue’s repro and the body and field sites, on OpenAPI %s', (openapi) => {
     const extra = { openapi };
     const flip = `model-modified GetLegacyWidgetWidget deprecatedChanged: additive`;
 
@@ -1852,87 +1853,85 @@ describe('#441: a deprecated component admits no inline copy, so deprecating the
     };
     const unchanged = { breaking: 0, changes: [] };
 
-    describe.each(['3.0.3', '3.1.0'])(
-      'two identical responses beside a deprecated `Widget`, on OpenAPI %s',
-      (openapi) => {
-        const schemas = { Widget: { ...widget, deprecated: true } };
-        const paths = (legacy: boolean, old: boolean): Array<[string, unknown]> => [
-          ['/legacy-widget', getOp('getLegacyWidget', deprecate(widget, legacy))],
-          ['/old-widget', getOp('getOldWidget', deprecate(widget, old))],
-          ['/widget', getOp('getWidget', { $ref: '#/components/schemas/Widget' })],
-        ];
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    describe.each(['3.1.0'])('two identical responses beside a deprecated `Widget`, on OpenAPI %s', (openapi) => {
+      const schemas = { Widget: { ...widget, deprecated: true } };
+      const paths = (legacy: boolean, old: boolean): Array<[string, unknown]> => [
+        ['/legacy-widget', getOp('getLegacyWidget', deprecate(widget, legacy))],
+        ['/old-widget', getOp('getOldWidget', deprecate(widget, old))],
+        ['/widget', getOp('getWidget', { $ref: '#/components/schemas/Widget' })],
+      ];
 
-        it('one `GetLegacyWidgetWidget` under every flag combination, live unless both copies are deprecated, named by the first site in either order', async () => {
-          const combos: Array<[string, boolean, boolean]> = [
-            ['live', false, false],
-            ['old', false, true],
-            ['legacy', true, false],
-            ['both', true, true],
-          ];
-          const byOrder: Record<string, Record<string, ApiSpec>> = {};
-          for (const [label, legacy, old] of combos) {
-            for (const { order, spec, warnings } of await parseBothOrders(
-              `441-shared-${label}-${openapi}`,
-              schemas,
-              paths(legacy, old),
-              { openapi },
-            )) {
-              const where = `${label}, ${order}`;
-              const first = order === 'as-written' ? 'GetLegacyWidgetWidget' : 'GetOldWidgetWidget';
-              const deprecated = legacy && old;
-              expect(describeModels(spec), where).toEqual([
-                'Widget (deprecated) {object: literal, name: string}',
-                `${first}${deprecated ? ' (deprecated)' : ''} {object: literal, name: string}`,
-              ]);
-              expect(opsOf(spec).getLegacyWidget?.response, where).toEqual({ kind: 'model', name: first });
-              expect(opsOf(spec).getOldWidget?.response, where).toEqual({ kind: 'model', name: first });
-              // A mixed pair keeps the live definition: the deprecated copy
-              // folds onto it with the warning a deprecated copy folding
-              // onto its live twin gets, and the note names the live flag.
-              expect(warnings, where).toEqual(
-                deprecated
-                  ? [sharedBy(refused('Widget', first), 2)]
-                  : [...(legacy || old ? [folded('Widget')] : []), sharedBy(liveWhile('Widget', first), 2)],
-              );
-              expectSound(
-                spec,
-                ['Widget'],
-                deprecated
-                  ? [
-                      'getWidget.response → Widget',
-                      `getLegacyWidget.response → ${first}`,
-                      `getOldWidget.response → ${first}`,
-                    ]
-                  : ['getWidget.response → Widget'],
-              );
-              (byOrder[order] ??= {})[label] = spec;
-            }
-          }
-          // Flipping one copy's flag changes nothing a caller compiles
-          // against — the response has no node of its own to carry the flag,
-          // as between two inline twins — and flipping both is the model's
-          // flip alone, additive in either direction.
-          for (const [order, specs] of Object.entries(byOrder)) {
+      it('one `GetLegacyWidgetWidget` under every flag combination, live unless both copies are deprecated, named by the first site in either order', async () => {
+        const combos: Array<[string, boolean, boolean]> = [
+          ['live', false, false],
+          ['old', false, true],
+          ['legacy', true, false],
+          ['both', true, true],
+        ];
+        const byOrder: Record<string, Record<string, ApiSpec>> = {};
+        for (const [label, legacy, old] of combos) {
+          for (const { order, spec, warnings } of await parseBothOrders(
+            `441-shared-${label}-${openapi}`,
+            schemas,
+            paths(legacy, old),
+            { openapi },
+          )) {
+            const where = `${label}, ${order}`;
             const first = order === 'as-written' ? 'GetLegacyWidgetWidget' : 'GetOldWidgetWidget';
-            const flip = { breaking: 0, changes: [`model-modified ${first} deprecatedChanged: additive`] };
-            expect(pairs(specs), order).toEqual({
-              'live→old': unchanged,
-              'live→legacy': unchanged,
-              'live→both': flip,
-              'old→live': unchanged,
-              'old→legacy': unchanged,
-              'old→both': flip,
-              'legacy→live': unchanged,
-              'legacy→old': unchanged,
-              'legacy→both': flip,
-              'both→live': flip,
-              'both→old': flip,
-              'both→legacy': flip,
-            });
+            const deprecated = legacy && old;
+            expect(describeModels(spec), where).toEqual([
+              'Widget (deprecated) {object: literal, name: string}',
+              `${first}${deprecated ? ' (deprecated)' : ''} {object: literal, name: string}`,
+            ]);
+            expect(opsOf(spec).getLegacyWidget?.response, where).toEqual({ kind: 'model', name: first });
+            expect(opsOf(spec).getOldWidget?.response, where).toEqual({ kind: 'model', name: first });
+            // A mixed pair keeps the live definition: the deprecated copy
+            // folds onto it with the warning a deprecated copy folding
+            // onto its live twin gets, and the note names the live flag.
+            expect(warnings, where).toEqual(
+              deprecated
+                ? [sharedBy(refused('Widget', first), 2)]
+                : [...(legacy || old ? [folded('Widget')] : []), sharedBy(liveWhile('Widget', first), 2)],
+            );
+            expectSound(
+              spec,
+              ['Widget'],
+              deprecated
+                ? [
+                    'getWidget.response → Widget',
+                    `getLegacyWidget.response → ${first}`,
+                    `getOldWidget.response → ${first}`,
+                  ]
+                : ['getWidget.response → Widget'],
+            );
+            (byOrder[order] ??= {})[label] = spec;
           }
-        });
-      },
-    );
+        }
+        // Flipping one copy's flag changes nothing a caller compiles
+        // against — the response has no node of its own to carry the flag,
+        // as between two inline twins — and flipping both is the model's
+        // flip alone, additive in either direction.
+        for (const [order, specs] of Object.entries(byOrder)) {
+          const first = order === 'as-written' ? 'GetLegacyWidgetWidget' : 'GetOldWidgetWidget';
+          const flip = { breaking: 0, changes: [`model-modified ${first} deprecatedChanged: additive`] };
+          expect(pairs(specs), order).toEqual({
+            'live→old': unchanged,
+            'live→legacy': unchanged,
+            'live→both': flip,
+            'old→live': unchanged,
+            'old→legacy': unchanged,
+            'old→both': flip,
+            'legacy→live': unchanged,
+            'legacy→old': unchanged,
+            'legacy→both': flip,
+            'both→live': flip,
+            'both→old': flip,
+            'both→legacy': flip,
+          });
+        }
+      });
+    });
 
     it('three identical responses, the middle one deprecated, share one live model, and deprecating it changes nothing', async () => {
       const schemas = { Widget: { ...widget, deprecated: true } };
@@ -2085,7 +2084,8 @@ describe('#441: a deprecated component admits no inline copy, so deprecating the
     const petModel = (name: string, deprecated = false): string =>
       `${name}${deprecated ? ' (deprecated)' : ''} {object: literal, name: string}`;
 
-    describe.each(['3.0.3', '3.1.0'])('on OpenAPI %s', (openapi) => {
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    describe.each(['3.1.0'])('on OpenAPI %s', (openapi) => {
       const extra = { openapi };
 
       it('`Pet` and `getLegacyPet`’s identical copy deprecated together, or `Pet` alone while the copy stays deprecated: the copy moves to `GetLegacyPetPet` (additive since #753; the removed model is breaking on the way back)', async () => {

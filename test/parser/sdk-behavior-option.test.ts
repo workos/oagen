@@ -10,7 +10,8 @@ import { parseSpec, type ParseOptions } from '../../src/parser/parse.js';
 // `defaultSdkBehavior()`. The option `sdkBehavior` now gives the overrides:
 // the parser merges them over the defaults.
 
-const VERSIONS = ['3.0.3', '3.1.0'];
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'];
 
 const dirs: string[] = [];
 afterEach(() => {

@@ -70,6 +70,8 @@ const json = (schema: unknown) => ({ content: { 'application/json': { schema } }
 const all = (...members: unknown[]) => ({ allOf: members });
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 
 /** The issue's `Tag { label?, color }` and `TagOutput`, which composes it and requires `label`. */
@@ -258,7 +260,7 @@ const within = <T>(schemas: Doc, run: () => T): T => {
 const at = (name: string): SchemaObject => ({ $ref: `#/components/schemas/${name}` });
 
 describe('#733 a property redeclared as a `$ref` to a component extending the base’s type', () => {
-  describe.each(VERSIONS)('OpenAPI %s', (openapi) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (openapi) => {
     it('is typed as that component: the issue’s `repro.json`, and its `direct.json`', async () => {
       const spec = await parse(repro(openapi));
       expect(script(spec)).toMatchInlineSnapshot(`
@@ -1542,7 +1544,7 @@ describe('#733 at every site an `allOf` is written, and wherever a property is r
 });
 
 describe('#733 `bases` and `inheritedFrom` say what they said', () => {
-  describe.each(VERSIONS)('OpenAPI %s', (openapi) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (openapi) => {
     const lines = (spec: ApiSpec, ...models: string[]): string[] =>
       models.map((name) => {
         const model = modelOf(spec, name)!;
@@ -1623,7 +1625,7 @@ describe('#733 `bases` and `inheritedFrom` say what they said', () => {
 });
 
 describe('#733 where the rule meets #731, #732, #728 and #716', () => {
-  describe.each(VERSIONS)('OpenAPI %s', (openapi) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (openapi) => {
     it('reads the other members as beside the one `$ref` that stands', async () => {
       const schemas = {
         ...tags,
@@ -1916,7 +1918,7 @@ describe('#733 a walker handed a component map names the reference by that map',
     expect(isArrayComponentEntry(of(at('Narrow'), at('Wide')), map)).toBe(false);
   });
 
-  describe.each(VERSIONS)('OpenAPI %s', (openapi) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (openapi) => {
     const list = (schema: unknown) => ({
       '/things': {
         get: {

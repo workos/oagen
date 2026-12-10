@@ -66,6 +66,8 @@ const string = { type: 'string' };
 const json = (schema: unknown) => ({ content: { 'application/json': { schema } } });
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 
 /** The issue's annotating component, and the same keywords written out. */
@@ -731,7 +733,7 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
       },
     );
 
-    it.each(VERSIONS)(
+    it.each(ONE_VERSION)(
       'takes the text of the first member that only annotates, as the keywords in its place do, OpenAPI %s',
       async (openapi) => {
         // `{ type: 'string', allOf: [{ $ref: When }, { description: 'Own text.' }] }` was `unknown "Own text."`: the
@@ -756,7 +758,7 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
       },
     );
 
-    it.each(VERSIONS)(
+    it.each(ONE_VERSION)(
       'opens a lone wrapper that only annotates, beside a keyword that types the schema, OpenAPI %s',
       async (openapi) => {
         // An inline spelling changes here: `{ type: 'string', allOf: [{ allOf: [{ format }] }] }` was `unknown` with

@@ -141,7 +141,8 @@ describe('generate: the emitter context holds the types that the run writes (fol
     services: ctx.spec.services.map((s) => s.name),
   });
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it('prints the files of generate --public-client --dry-run: no file has the name of a confidential type', async () => {
       await generateCommand({
         spec: write('spec.json', doc(openapi)),

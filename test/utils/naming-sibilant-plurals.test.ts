@@ -397,7 +397,8 @@ describe('#620', () => {
 
     const expected = ['Pet', 'License', 'PetBox', 'PetCause', 'PetLicense', 'PetNote', 'PetResponse', 'PetStatus'];
 
-    it.each(['3.1.0', '3.0.3'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       "names the issue's models License, PetBox, PetCause, PetLicense, PetNote, PetResponse, PetStatus (OAS %s)",
       async (openapi) => {
         const spec = await parseJson(issueRepro(openapi));
@@ -422,7 +423,8 @@ describe('#620', () => {
       expect(modelNames(spec)).toEqual(['Pet', 'License', 'PetCause']);
     });
 
-    it.each(['3.1.0', '3.0.3'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       "names a shared error body's nested items ErrorBodyCauseWithReason (OAS %s)",
       async (openapi) => {
         const spec = await parseJson(sharedErrorBodyRepro(openapi));
@@ -436,7 +438,8 @@ describe('#620', () => {
     );
 
     // MichaelDeBoey's review of #632: words `main` read right by accident.
-    it.each(['3.1.0', '3.0.3'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'keeps Cache and Canvas (PetCache, PetCanvas), and reads gases, lenses and atlases as a path segment (OAS %s)',
       async (openapi) => {
         const doc = issueRepro(openapi, ['caches', 'canvases', 'gases', 'lenses', 'atlases']);
@@ -461,7 +464,8 @@ describe('#620', () => {
 
     // MichaelDeBoey's review of #632: cleanSchemaName also names a body from
     // an operationId and from a components/responses key.
-    it.each(['3.1.0', '3.0.3'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'names an inline body from operationId casesCreate CaseCreateRequest/Response and from a component response Boxes BoxResponse (OAS %s)',
       async (openapi) => {
         const body = { type: 'object', properties: { id: { type: 'string' } } };

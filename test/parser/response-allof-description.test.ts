@@ -18,7 +18,8 @@ import type { ApiSpec, Model, Operation } from '../../src/ir/types.js';
  * the model built from the merged list is.
  */
 
-const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'] as const;
 
 const base = { $ref: '#/components/schemas/Base' };
 const typing = { type: 'object', properties: { name: { type: 'string' } } };

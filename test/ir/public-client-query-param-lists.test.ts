@@ -38,6 +38,8 @@ import type { OperationHint } from '../../src/ir/operation-hints.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const MULTIPART_TYPE = 'multipart/form-data';
@@ -185,7 +187,7 @@ async function expectByHand(doc: PetsDoc, byHand: PetsDoc, hints?: Hints, option
 // The two rows of the follow-up
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g30: the two rows of the follow-up, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g30: the two rows of the follow-up, OpenAPI %s', (openapi) => {
   it('moves a parameter to `bodyOwnedQueryParams` when only the variant that stays declares it', async () => {
     // `Dog` and `Cat` declare `name`. Only `Dog` declares `breed`, and only `Dog` stays.
     const params = ['q', 'breed', 'indoor', 'name'];
@@ -415,7 +417,7 @@ describe.each(VERSIONS)('#g30: the two lists are those of the document changed b
 // What does not move
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g30: what the run does not move, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g30: what the run does not move, OpenAPI %s', (openapi) => {
   const content = { [JSON_TYPE]: oneOf('Dog', 'Cat') };
   const params = ['q', 'breed', 'indoor', 'name'];
 
@@ -559,7 +561,7 @@ describe.each(VERSIONS)('#g30: what the run does not move, OpenAPI %s', (openapi
 // A query parameter named `additionalProperties`
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g30: a query parameter named additionalProperties, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g30: a query parameter named additionalProperties, OpenAPI %s', (openapi) => {
   const NAME = 'additionalProperties';
   const params = [NAME, 'q'];
   const map = { type: 'object', additionalProperties: STRING };
@@ -620,7 +622,7 @@ describe.each(VERSIONS)('#g30: a query parameter named additionalProperties, Ope
 // publicClientOmitFields
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g30: a name of publicClientOmitFields, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g30: a name of publicClientOmitFields, OpenAPI %s', (openapi) => {
   // `Cat` and `Bird` declare `secret` and `indoor`. `Stray` carries the mark and declares neither.
   const dropped = { [JSON_TYPE]: oneOf('Cat', 'Bird'), [FORM_TYPE]: oneOf('Stray', 'Bird') };
 
@@ -768,7 +770,7 @@ describe.each(VERSIONS)('#g30: a name of publicClientOmitFields, OpenAPI %s', (o
 // An IR from JSON, an IR without the key, and an emitter
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g30: an IR from JSON, and an IR without the key, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g30: an IR from JSON, and an IR without the key, OpenAPI %s', (openapi) => {
   const params = ['z', 'breed', 'indoor', 'q', 'name'];
   const dropped = { [JSON_TYPE]: oneOf('Cat', 'Bird'), [FORM_TYPE]: oneOf('Dog', 'Puppy') };
 

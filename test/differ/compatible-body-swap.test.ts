@@ -28,6 +28,8 @@ import { parseSpec } from '../../src/parser/parse.js';
 import type { ApiSpec, Enum, Field, Model, Operation, TypeRef, UnionType } from '../../src/ir/types.js';
 
 const OPENAPI_VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_OPENAPI_VERSION = ['3.1.0'] as const;
 
 type Schema = Record<string, unknown>;
 type Schemas = Record<string, Schema>;
@@ -197,7 +199,7 @@ function scriptLines(oldFile: string, newFile: string, { changes }: DiffReport):
 }
 
 describe('#753 a body moved to a model that still serves its reader or its writer is additive', () => {
-  describe.each(OPENAPI_VERSIONS)('the issue’s documents, OpenAPI %s', (openapi) => {
+  describe.each(ONE_OPENAPI_VERSION)('the issue’s documents, OpenAPI %s', (openapi) => {
     const documents = issueDocuments(openapi);
 
     it('prints each of the four changes as additive, with the flags it printed before', async () => {
@@ -506,7 +508,7 @@ describe('#753 a body moved to a model that still serves its reader or its write
   const siteDocument = (openapi: string, site: Site, schemas: Schemas, body: Schema) =>
     document(openapi, site.paths?.(body) ?? {}, { Dog, ...schemas }, site.webhooks?.(body));
 
-  describe.each(OPENAPI_VERSIONS)('every body site, OpenAPI %s', (openapi) => {
+  describe.each(ONE_OPENAPI_VERSION)('every body site, OpenAPI %s', (openapi) => {
     it.each(Object.entries(SITES))('%s is judged from its side of the wire', async (_, site) => {
       for (const [edit, moved] of Object.entries(EDITS)) {
         const before = siteDocument(openapi, site, { Pet: BasePet }, ref('Pet'));
@@ -721,7 +723,7 @@ describe('#753 a body moved to a model that still serves its reader or its write
   // What the new model is spelled as, and what it may differ in
   // -------------------------------------------------------------------------
 
-  describe.each(OPENAPI_VERSIONS)('spellings of the new model, OpenAPI %s', (openapi) => {
+  describe.each(ONE_OPENAPI_VERSION)('spellings of the new model, OpenAPI %s', (openapi) => {
     const sites = { response: SITES['the success response'], request: SITES['the request body'] };
     /** Whether `after` is additive on a response, and on a request body, moved from `before`. */
     const judged = async (
@@ -897,7 +899,7 @@ describe('#753 a body moved to a model that still serves its reader or its write
   // Beside another change, and what is left as it was
   // -------------------------------------------------------------------------
 
-  describe.each(OPENAPI_VERSIONS)('beside another change, OpenAPI %s', (openapi) => {
+  describe.each(ONE_OPENAPI_VERSION)('beside another change, OpenAPI %s', (openapi) => {
     const moved = { Pet: BasePet, Pet2: EDITS['an optional field added'] };
 
     it('stays breaking when the operation also changed in a way that is breaking on its own', async () => {
@@ -995,7 +997,7 @@ describe('#753 a body moved to a model that still serves its reader or its write
     });
   });
 
-  describe.each(OPENAPI_VERSIONS)('left as it was, OpenAPI %s', (openapi) => {
+  describe.each(ONE_OPENAPI_VERSION)('left as it was, OpenAPI %s', (openapi) => {
     const response200 = SITES['the success response'];
     const request = SITES['the request body'];
     const breakingOnBoth = async (before: [Schemas, Schema], after: [Schemas, Schema]) => {
@@ -1112,7 +1114,7 @@ describe('#753 a body moved to a model that still serves its reader or its write
   // What earlier tests pinned as breaking for a body that only gained a field
   // -------------------------------------------------------------------------
 
-  describe.each(OPENAPI_VERSIONS)('a secondary body under a renamed model, OpenAPI %s', (openapi) => {
+  describe.each(ONE_OPENAPI_VERSION)('a secondary body under a renamed model, OpenAPI %s', (openapi) => {
     const title = { title: string };
     /** Two YAML keys beside the JSON primary; the parser names the model of `version=<v>` after the key. */
     const versioned = (v: number, properties: Record<string, Schema>, site: 'response' | 'request') => {

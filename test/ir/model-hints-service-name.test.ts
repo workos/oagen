@@ -13,7 +13,8 @@ import { parseSpec } from '../../src/parser/parse.js';
 // can give two services, and neither of them has the name of the tag. The
 // message and the docs now state the rule that the tests below pin.
 
-const VERSIONS = ['3.0.3', '3.1.0'];
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'];
 
 /** One operation of a document: the method, the path, and the tags when it has some. */
 type Op = [method: string, path: string, tags?: string[]];

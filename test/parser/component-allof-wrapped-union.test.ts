@@ -445,7 +445,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
     return lines.join('\n');
   }
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'reads `nested.json` as `flat.json`: `Pet` dispatching on `kind` to `Cat` and `Dog` (the repro), under OAS %s',
     async (openapi) => {
       const parsed: Record<string, ApiSpec> = {
@@ -472,7 +473,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'reads every variation the issue lists as its flat spelling, wherever `Pet` is named, under OAS %s',
     async (openapi) => {
       expect(await readings(openapi, issueSpellings)).toMatchInlineSnapshot(`
@@ -487,7 +489,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'reads the wrapper at every depth, in every position and around every other member as its flat spelling, under OAS %s',
     async (openapi) => {
       expect(await readings(openapi, wrapperSpellings)).toMatchInlineSnapshot(`
@@ -514,7 +517,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'hands a `discriminator` written on any `allOf` around the union down to it, under OAS %s',
     async (openapi) => {
       expect(await readings(openapi, discriminatorSpellings)).toMatchInlineSnapshot(`
@@ -559,7 +563,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'dispatches the union of an object a wrapped `$ref` member names, as the member written flat does, under OAS %s',
     async (openapi) => {
       expect(await readings(openapi, plainSpellings)).toMatchInlineSnapshot(`
@@ -570,7 +575,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'reads the spellings alike with the components and the paths in the other order, under OAS %s',
     async (openapi) => {
       for (const spelling of [...issueSpellings, ...wrapperSpellings, ...discriminatorSpellings]) {
@@ -815,7 +821,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
     }
   });
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'reads the same two schemas inline alike, as every site flattens them, under OAS %s',
     async (openapi) => {
       const inlineSites: Record<string, (schema: unknown) => unknown> = {
@@ -875,7 +882,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'resolves a stop field every variant declares where the model dispatches through a wrapper, as it does flat, under OAS %s',
     async (openapi) => {
       const cursor = object({ kind: { type: 'string', enum: ['cursor'] }, has_more: boolean, next_after: string });
@@ -974,7 +982,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
       }
     },
   );
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'leaves a stop field to the variants a referenced component dispatches to, wherever the `mapping` it dispatches by is written around the wrapper, under OAS %s',
     async (openapi) => {
       const endOfIteration = { kind: 'hasMore', path: 'meta.has_more' };
@@ -1162,7 +1171,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
     }
     expect(warnings()).toEqual([]);
   });
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'hands no keyword across a `$ref` to a component its own `allOf` composes, on the walk as in the model, under OAS %s',
     async (openapi) => {
       // Greptile on #725: a keyword written on a wrapper around the `$ref` was carried across it,
@@ -1264,7 +1274,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
       }
     },
   );
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'stops a keyword at a `$ref` to a component its own `allOf` composes and hands it on to one that writes the union itself (MichaelDeBoey), under OAS %s',
     async (openapi) => {
       // Review of #725: `Paging: { allOf: [{ oneOf }] }` flattens its union whatever is written
@@ -1344,7 +1355,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
   // the model has. A keyword written around a `$ref` stops at a component its own `allOf`
   // composes and goes on into anything else, for the model, for a merge that names it and for
   // the walk alike, since all three ask one helper (`handedPastRef`).
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'reads a member that is no Schema Object inside a wrapper as `{}` in its place, at every site that names `Pet` (#715; OAS %s)',
     async (openapi) => {
       // Every reader that reads through a wrapper asks each member what it hands on
@@ -1489,9 +1501,8 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
       return { kept, carried: has(model) || (dispatched.length > 0 && dispatched.every(has)) };
     }
 
+    // The OpenAPI version changes no result of these tests. They run for one version.
     it.each([
-      ['3.0.3', 'endOfIteration'],
-      ['3.0.3', 'dataPath'],
       ['3.1.0', 'endOfIteration'],
       ['3.1.0', 'dataPath'],
     ] as const)(

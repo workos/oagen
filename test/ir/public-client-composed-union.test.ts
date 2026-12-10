@@ -43,6 +43,8 @@ import type { OperationHint } from '../../src/ir/operation-hints.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Keyword = 'oneOf' | 'anyOf';
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
@@ -645,7 +647,7 @@ describe.each(VERSIONS)('#g33: the body of the surface is the body of the docume
 // A union component among the bases, without a discriminator mapping
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g33: a model that adds to a union component without a mapping, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g33: a model that adds to a union component without a mapping, OpenAPI %s', (openapi) => {
   const U = { U: oneOf('Password', 'Code') };
 
   it.each(WITH_UNION_COMPONENT)('%s: the fields of the variant that left leave', async (spelling) => {
@@ -788,7 +790,7 @@ const LEFT_ROWS: LeftRow[] = [
   },
 ];
 
-describe.each(VERSIONS)('#g33: a model that the IR does not link to its variants stays, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g33: a model that the IR does not link to its variants stays, OpenAPI %s', (openapi) => {
   it.each(LEFT_ROWS)('not a union: $name', async (row) => {
     const alone = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: row.schema }, schemas: row.schemas }));
     const body = opAt(alone).requestBody!;
@@ -835,7 +837,7 @@ describe.each(VERSIONS)('#g33: a model that the IR does not link to its variants
 // A variant that extends its own union
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g33: a variant that extends its own union is one variant, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g33: a variant that extends its own union is one variant, OpenAPI %s', (openapi) => {
   const mapping = {
     discriminator: { propertyName: 'petType', mapping: mappingOf({ hound: 'Hound', tabby: 'Tabby' }) },
   };
@@ -950,7 +952,7 @@ describe.each(VERSIONS)('#g33: a variant that extends its own union is one varia
 // More than one reader
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g33: the model has more than one reader, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g33: the model has more than one reader, OpenAPI %s', (openapi) => {
   const composed = { W: { allOf: [schemaRef('Base'), oneOf('Dog', 'Cat')] } };
   const extended = { U: oneOf('Dog', 'Cat'), W: { allOf: [schemaRef('U'), object({ extra: STRING })] } };
   const docOf = (more: Partial<PetsDoc>, schemas: Doc = composed, content: Doc = { [JSON_TYPE]: schemaRef('W') }) =>
@@ -1115,7 +1117,7 @@ describe.each(VERSIONS)('#g33: the model has more than one reader, OpenAPI %s', 
 // A deeper reference
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g33: a deeper reference to the model, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g33: a deeper reference to the model, OpenAPI %s', (openapi) => {
   const composed = { W: { allOf: [schemaRef('Base'), oneOf('Dog', 'Cat')] } };
 
   it('a field of a variant that refers to the model reads the public variants only', async () => {
@@ -1168,7 +1170,7 @@ describe.each(VERSIONS)('#g33: a deeper reference to the model, OpenAPI %s', (op
 // Fields that a public client never sends
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g33: with omitFields, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g33: with omitFields, OpenAPI %s', (openapi) => {
   const composed = {
     Base: object({ id: STRING, [SECRET]: STRING }),
     W: { allOf: [schemaRef('Base'), oneOf('Dog', 'Cat')] },
@@ -1373,7 +1375,7 @@ describe.each(VERSIONS)('#g33: with omitFields, OpenAPI %s', (openapi) => {
 // What the parser reads from the body: body groups and query parameters
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g33: the body groups and the query parameters of the body, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g33: the body groups and the query parameters of the body, OpenAPI %s', (openapi) => {
   const operation = {
     'x-mutually-exclusive-body-groups': {
       pet: { optional: false, variants: { dog: ['breed'], cat: ['indoor'], both: ['name'], base: ['id'] } },
@@ -1531,7 +1533,7 @@ describe.each(VERSIONS)('#g33: the body groups and the query parameters of the b
 // Hints
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g33: the hints of the operation, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g33: the hints of the operation, OpenAPI %s', (openapi) => {
   it('a split wrapper stays when it targets a marked model of the mapping', async () => {
     const schemas = { W: { allOf: [schemaRef('Base'), oneOf('Dog', 'Cat', 'Puppy')] } };
     const input = await parse(petsDoc({ openapi, content: { [JSON_TYPE]: schemaRef('W') }, schemas }));

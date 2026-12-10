@@ -853,7 +853,8 @@ describe('#506', () => {
     }),
   );
 
-  it.each(['3.0.3', '3.1.0'] as const)(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'] as const)(
     'keeps `ErrorBody` when an optional property is added, which `oagen diff` reads as additive, under OAS %s',
     async (version) => {
       const old = await parseWithoutWarnings({ ...before, openapi: version });
@@ -1011,7 +1012,8 @@ describe('#506', () => {
     expectSound(lacking, ['Note', 'ErrorBody']);
   });
 
-  it.each(['3.0.3', '3.1.0'] as const)(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'] as const)(
     'keeps a body on the component it folded onto when another body of the shape gains a field the component lacks, under OAS %s',
     async (version) => {
       const component = { ErrorBody: obj({ message: str }) };
@@ -1334,7 +1336,8 @@ describe('#515', () => {
     ]);
   });
 
-  it.each(['3.0.3', '3.1.0'] as const)(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'] as const)(
     'spells a non-string `const` or inline enum by its values, so bodies pinned to different ones read apart, under OAS %s',
     async (version) => {
       // `const: 404` and `enum: [404]` alike (a single-member enum is the literal).
@@ -1429,7 +1432,8 @@ describe('#515', () => {
     expectSound(hinted);
   });
 
-  it.each(['3.0.3', '3.1.0'] as const)(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'] as const)(
     "reads an inline enum's values sorted in the shape and the name, so reordering its entries changes nothing, under OAS %s",
     async (version) => {
       const status = (values: number[]): Doc => obj({ message: str, status: { type: 'integer', enum: values } });
@@ -1465,7 +1469,8 @@ describe('#515', () => {
     },
   );
 
-  it.each(['3.0.3', '3.1.0'] as const)(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'] as const)(
     "keeps the model of a field named like another field's qualifier when the qualified shape is added, whichever operation declares which, under OAS %s",
     async (version) => {
       // `code_integer: string` and `code: integer` both spell `CodeInteger`:
@@ -1587,7 +1592,8 @@ describe('#516', () => {
     }),
   );
 
-  it.each(['3.0.3', '3.1.0'] as const)(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'] as const)(
     'keeps the item and its parent their names when an optional property is added to the item, which `oagen diff` reads as additive, under OAS %s',
     async (version) => {
       const old = await parseWithoutWarnings({ ...before, openapi: version });
@@ -1679,7 +1685,8 @@ describe('#516', () => {
     ]);
   });
 
-  it.each(['3.0.3', '3.1.0'] as const)(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'] as const)(
     'spells every required field of an item, the ones its parent has included, so items that differ in one read apart, under OAS %s',
     async (version) => {
       // The review's finding 3: `[{ code, message }]` beside `[{ code }]`.

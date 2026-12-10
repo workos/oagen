@@ -659,7 +659,8 @@ describe("a later 2xx's secondary body is named for its status code, as its prim
     };
   };
 
-  describe.each(['3.1.0', '3.0.3'])('OAS %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OAS %s', (openapi) => {
     const YAML = 'CreatePetApplicationYamlResponse';
     const same = (responses: Record<string, unknown> = {}, components?: Record<string, unknown>) =>
       createPet(

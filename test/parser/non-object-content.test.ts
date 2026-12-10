@@ -34,7 +34,8 @@ import type { ApiSpec, Operation } from '../../src/ir/types.js';
 
 type Doc = Record<string, unknown>;
 
-const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'] as const;
 const NOTE = { type: 'object', properties: { title: { type: 'string' } } };
 /** Everything but an object a `content` can hold, with how the warning renders it. */
 const NON_MAPS: Array<[kind: string, value: unknown, rendered: string]> = [

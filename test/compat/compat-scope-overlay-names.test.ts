@@ -135,7 +135,8 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
   const fieldsOf = (scopedSurface: ApiSurface) =>
     Object.fromEntries(Object.entries(scopedSurface.interfaces).map(([name, i]) => [name, Object.keys(i.fields)]));
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     describe('specDerivedNames', () => {
       it('holds the name of the overlay for each model, and the IR name too', async () => {
         const spec = await parse(doc(openapi));

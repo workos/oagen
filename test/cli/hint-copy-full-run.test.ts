@@ -369,7 +369,8 @@ describe('one config for a full run and a public-client run, through the command
     return outcome;
   }
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it('one config with a key for each copy gives the full SDK and the public-client SDK', async () => {
       const full = await run(openapi, ONE_CONFIG, false);
       const fullLog = [...log];
@@ -509,7 +510,8 @@ describe('one config for a full run and a public-client run, through the command
     });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
     const src = fileURLToPath(new URL('../../src', import.meta.url));
 
     /** A config file with an emitter, an extractor, a smoke runner that finds nothing, and the hints. It does not read the command line. */

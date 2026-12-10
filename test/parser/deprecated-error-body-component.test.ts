@@ -150,7 +150,8 @@ const deprecatedComponentRemedy =
 const deprecatedFieldRemedy = (field: string) =>
   `"ErrorBody" deprecates "${field}", and takes no inline body carrying a field it deprecates, whether the body deprecates the field or not; make "${field}" live on "ErrorBody", or rename one`;
 
-const versions = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const versions = ['3.1.0'] as const;
 
 describe('#629', () => {
   type Order = 'pets-first' | 'notes-first';

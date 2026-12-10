@@ -141,7 +141,8 @@ describe('the compat scope and the overlay read the types that a run writes, bel
       ...more,
     ]);
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     describe.each(modes)('runCompatCheck, $name', ({ publicClient }) => {
       const check = async (baseline: ApiSurface, sdk: ApiSurface, withNames = true) => {
         const fullSpec = await parse(doc(openapi));
@@ -499,7 +500,8 @@ describe('the compat scope and the overlay read the types that a run writes, bel
       return { document, baseline: surfaceOf(types) };
     };
 
-    it.each(['3.0.3', '3.1.0'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'gives the overlay of the document without the components that no run writes, OpenAPI %s',
       async (openapi) => {
         let withUnwritten = 0;

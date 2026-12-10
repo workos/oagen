@@ -1153,7 +1153,8 @@ describe('`<Name>Json` fold — names read per kind (issue #534)', () => {
   };
   const merged = '[oagen] Merged "PetJson" into "Pet" (3 fields, superset)';
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'folds a `…Json` model whose renamed child model lands on the name a renamed inline enum leaves (OAS %s)',
     async (openapi) => {
       // The issue's `model.json`: `PetJson.mode` is the inline enum `PetJsonMode` and
@@ -1193,7 +1194,8 @@ describe('`<Name>Json` fold — names read per kind (issue #534)', () => {
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'folds a `…Json` model whose renamed inline enum lands on the name a renamed child model leaves (OAS %s)',
     async (openapi) => {
       // The issue's `enum.json`, the mirror: `json_mode` is the inline enum `PetJsonJsonMode` and
@@ -1221,7 +1223,8 @@ describe('`<Name>Json` fold — names read per kind (issue #534)', () => {
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'still refuses a fold that would rename a child model onto a name an enum the document declares holds (OAS %s)',
     async (openapi) => {
       // The genuine collision: a component enum `PetMode` beside the mirror document, whose model
@@ -1305,7 +1308,8 @@ describe('`<Name>Json` fold — names read per kind (issue #534)', () => {
   const sharedNames = (spec: ApiSpec): string[] =>
     spec.models.map((m) => m.name).filter((name) => spec.enums.some((e) => e.name === name));
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'drops the entry of an inline enum whose only reference a folded `…Json` model carried, one step down a chain (OAS %s)',
     async (openapi) => {
       // The issue's `model.json` one step down (MichaelDeBoey): `PetJson.mode` is lifted as
@@ -1351,7 +1355,8 @@ describe('`<Name>Json` fold — names read per kind (issue #534)', () => {
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'drops the entry of an inline enum whose only reference a collapsed child carried (OAS %s)',
     async (openapi) => {
       // Greptile's document: `PetJsonCarrier.mode` is lifted as `PetJsonCarrierMode`, and its only

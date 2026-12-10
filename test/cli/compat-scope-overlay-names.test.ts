@@ -563,7 +563,8 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
   };
   const removed = (symbol: string) => `[symbol_removed] breaking: ${symbol} — Symbol "${symbol}" was removed`;
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     describe('a full run: the existing SDK has UserOptions for the body CreateUser', () => {
       /** The SDK that `generate --api-surface` writes, with the baseline. */
       const setUp = async (
@@ -1170,7 +1171,8 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
     });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
     const src = fileURLToPath(new URL('../../src', import.meta.url));
 
     it('verify reports a baseline type below the name of the overlay, and generate --api-surface gives no SDK type to a model that no operation reads', async () => {

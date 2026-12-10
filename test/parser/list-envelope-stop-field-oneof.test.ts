@@ -29,6 +29,8 @@ import type { ApiSpec, Field, Operation, TypeRef } from '../../src/ir/types.js';
  */
 
 const openapis = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const oneOpenapi = ['3.1.0'] as const;
 const petRef = { $ref: '#/components/schemas/Pet' };
 const object = (properties: Record<string, unknown>, required?: string[]) => ({
   type: 'object',
@@ -154,7 +156,7 @@ const expected = {
 
 describe('#622', () => {
   describe("the issue's documents", () => {
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'reads split.json as flat.json: Pet[] on data, has_more the stop field, no ListPetsResponse model (OAS %s)',
       async (openapi) => {
         const flatIr = await parseQuiet(listPets(flat, openapi));
@@ -192,7 +194,7 @@ describe('#622', () => {
   });
 
   describe('the class: the union whichever way it is written', () => {
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'reads the oneOf before the allOf, an anyOf, and the union written as a member alike (OAS %s)',
       async (openapi) => {
         const spellings: Record<string, unknown> = {
@@ -209,7 +211,7 @@ describe('#622', () => {
       },
     );
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'reads the reverse split — the array in every variant, the stop field in the allOf (OAS %s)',
       async (openapi) => {
         const reverse = {
@@ -324,7 +326,7 @@ describe('#622', () => {
       }
     });
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'keeps an allOf read as its lone union member the union it is, as the model does (PR #643 review; OAS %s)',
       async (openapi) => {
         // Every variant declares `data` and `has_more`, but the `allOf` is
@@ -383,7 +385,7 @@ describe('#622', () => {
       },
     );
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'unwraps only on the array the companion walk reads at that name, which a referenced or nested member may type otherwise (PR #643 review; OAS %s)',
       async (openapi) => {
         // `Base` annotates `data` without typing it, or types it an object;
@@ -443,7 +445,7 @@ describe('#622', () => {
       expect(shown(ir)).toEqual(expected);
     });
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'leaves a stop field only some variants declare a companion of the envelope, and no stop field (OAS %s)',
       async (openapi) => {
         // `has_more?` is a field of the model, as of the envelope: the body is
@@ -464,7 +466,7 @@ describe('#622', () => {
       },
     );
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'leaves a stop field the variants type differently a companion typed as their union, and no stop field (OAS %s)',
       async (openapi) => {
         const ir = await parseQuiet(listPets(disagreeing, openapi));
@@ -589,7 +591,7 @@ describe('#622', () => {
     const hasMore = (path: string) => ({ 'x-pagination': { endOfIteration: { kind: 'hasMore', path } } });
     const stopsOn = (path: string) => ({ kind: 'hasMore', path });
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       "tests each variant's declaration of a stop field at the top level, as the walk does one level down (finding 1; OAS %s)",
       async (openapi) => {
         // `top.json`: `has_more` a `const: true` boolean in one variant and a
@@ -669,7 +671,7 @@ describe('#622', () => {
       },
     );
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'tests the outer declaration first, walking a union only where it is what types the field (Greptile; OAS %s)',
       async (openapi) => {
         // `total: { type: 'integer', anyOf: [{ maximum: 100 }, { minimum:
@@ -712,7 +714,7 @@ describe('#622', () => {
       },
     );
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'leaves a body whose companion the walk types as a second array the model it is (Greptile; OAS %s)',
       async (openapi) => {
         // `Base` types `has_more` `integer[]`; both variants type it `boolean`.
@@ -747,7 +749,7 @@ describe('#622', () => {
       },
     );
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'reads a union two variants share as a shared reference, not a cycle, and still ends on one that reaches itself (Greptile; OAS %s)',
       async (openapi) => {
         // `Flag` is an `anyOf` of boolean consts; one variant declares

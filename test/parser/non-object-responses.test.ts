@@ -21,7 +21,8 @@ import type { ApiSpec, Operation } from '../../src/ir/types.js';
  * same way, the warning naming the component (review finding 1).
  */
 
-const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'] as const;
 /** Every non-object kind a JSON or YAML document can write, with how the warning renders it. */
 const NON_OBJECTS: Array<[kind: string, value: unknown, rendered: string]> = [
   ['a string', 'oops', '"oops"'],

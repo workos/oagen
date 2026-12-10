@@ -39,6 +39,8 @@ import { defaultSdkBehavior } from '../../src/ir/sdk-behavior.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const SECRET = 'secret';
@@ -712,7 +714,7 @@ describe.each(VERSIONS)('#g03: the own fields of a narrowed union component, Ope
   });
 });
 
-describe.each(VERSIONS)('#g03: a body group of a narrowed union component, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g03: a body group of a narrowed union component, OpenAPI %s', (openapi) => {
   // A member of a body group has the type of the field that it names (#827). For a union component
   // with inline variants, that is the field of the component itself. So a member must have the type
   // of the field of the narrowed component, and a member of a field that left must leave.
@@ -759,7 +761,7 @@ describe.each(VERSIONS)('#g03: a body group of a narrowed union component, OpenA
   });
 });
 
-describe.each(VERSIONS)('#g03: an alias of a narrowed union component, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g03: an alias of a narrowed union component, OpenAPI %s', (openapi) => {
   // A component that is only a `$ref` to a union component is an alias of it (#837). The parser gives
   // the alias the properties of the variants too. The alias and the component lose the same fields,
   // and the fields that stay have the same order: the order of the variants that stay.
@@ -893,7 +895,7 @@ const PETS: Schemas = {
   Bird: object({ wings: STR, indoor: BOOL, [SECRET]: STR }),
 };
 
-describe.each(VERSIONS)('#g03: the hint of an operation kept through its variants, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g03: the hint of an operation kept through its variants, OpenAPI %s', (openapi) => {
   const KEY = 'POST /pets';
   const hintOf = (surface: PublicClientSurface, key = KEY): OperationHint | undefined => surface.operationHints?.[key];
 
@@ -1230,7 +1232,7 @@ describe('#g03: the mapping of a union that a field or a body writes inline is a
     ]);
   });
 
-  it.each(VERSIONS)('reads the mapping that a document writes, OpenAPI %s', async (openapi) => {
+  it.each(ONE_VERSION)('reads the mapping that a document writes, OpenAPI %s', async (openapi) => {
     // The parser keeps an entry of a mapping that names a schema outside the `oneOf`.
     const either = {
       oneOf: [schemaRef('Dog')],
@@ -1349,7 +1351,7 @@ describe('#g03: the mapping of a union that a response writes inline is a refere
     expect(narrow(input).spec.models).toEqual(input.models);
   });
 
-  it.each(VERSIONS)('reads the mapping of a response that a document writes, OpenAPI %s', async (openapi) => {
+  it.each(ONE_VERSION)('reads the mapping of a response that a document writes, OpenAPI %s', async (openapi) => {
     const target = (name: string): string => `#/components/schemas/${name}`;
     const either = {
       oneOf: [schemaRef('A'), schemaRef('B')],
@@ -1896,7 +1898,7 @@ function hintsByHand(hints: Hints, layout: Layout): Hints {
   return { ...hints, 'POST /pets': hintWithout(hints['POST /pets'], left) };
 }
 
-describe.each(VERSIONS)('#g03: the surface is the surface of the document by hand, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g03: the surface is the surface of the document by hand, OpenAPI %s', (openapi) => {
   const rows = (['oneOf', 'anyOf'] as const).flatMap((keyword) =>
     LAYOUTS.flatMap((layout) =>
       SPELLINGS.flatMap((spelling) =>

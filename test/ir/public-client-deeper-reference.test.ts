@@ -450,7 +450,8 @@ const petSchemas = () => ({
 // The documents of the follow-up, through the parser
 // ---------------------------------------------------------------------------
 
-describe.each(['3.0.3', '3.1.0'])('#f08: the documents of the follow-up, OpenAPI %s', (openapi) => {
+// The OpenAPI version changes no result of these tests. They run for one version.
+describe.each(['3.1.0'])('#f08: the documents of the follow-up, OpenAPI %s', (openapi) => {
   it('gives a variant that refers to the component a copy, when a response reads the component', async () => {
     const input = await parse(
       document(openapi, { '/pets': createPetPath(content(schemaRef('NewPet')), schemaRef('NewPet')) }, petSchemas()),

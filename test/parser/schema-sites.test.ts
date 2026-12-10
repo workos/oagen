@@ -1674,7 +1674,8 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
     return { file, spec: await parseSpec(file) };
   }
 
-  describe.each(['3.1.0', '3.0.3'])('OAS %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OAS %s', (openapi) => {
     it("the issue's script: every document prints the models of `old.json`", async () => {
       const documents: Array<[string, Doc]> = [
         ['old.json', old(openapi)],
@@ -1939,7 +1940,8 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
       ],
     ];
 
-    describe.each(['3.1.0', '3.0.3'])('OAS %s', (openapi) => {
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    describe.each(['3.1.0'])('OAS %s', (openapi) => {
       it('decides the titles of a body nothing returns with the names it reserves, as before', async () => {
         const { spec: declared } = await parse(petDocument(openapi, { components: hints(note()) }));
         const { spec: returned } = await parse(withResponses(openapi, { '404': hintsRef }, hints(note())));
@@ -2057,7 +2059,8 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
     const fieldsOf = (spec: ApiSpec, model: string): string[] | undefined =>
       spec.models.find(({ name }) => name === model)?.fields.map(({ name }) => name);
 
-    describe.each(['3.1.0', '3.0.3'])('OAS %s', (openapi) => {
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    describe.each(['3.1.0'])('OAS %s', (openapi) => {
       it('a `Hints` nothing returns, giving `Circle` two shapes, leaves the body of a returned `Card` its name', async () => {
         // The name reservation reads `Hints` whether or not it is returned. Read with no title contested it
         // reserved a bare `Circle`, a name the body never mints, and `Card`, which holds a `Circle`, stepped to

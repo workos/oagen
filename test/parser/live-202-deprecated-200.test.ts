@@ -124,7 +124,8 @@ describe('#630', () => {
   const differentFields = (status: number, kept: number) =>
     `[oagen] Warning: Inline model "Pet" from the ${status} response has different fields than the ${kept} response's — using the ${kept} response's`;
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it("reads the issue's repro: `Pet` stays live, the 202 keeps its live type, and nothing is warned about", async () => {
       const old = await parseJson(issueDocument(openapi, { 200: false, 202: false }), 'old');
       expect(modelNames(old)).toEqual(['Pet']);

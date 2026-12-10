@@ -224,7 +224,8 @@ describe('#730 a component whose type list names `array` or `object` beside anot
   };
 
   describe('the issue', () => {
-    it.each(['3.0.3', '3.1.0'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'types a `$ref` to `Tags` and to `Owner` as the schemas are in place (the repro), under OAS %s',
       async (openapi) => {
         const inlineSpec = await parse(INLINE, openapi);

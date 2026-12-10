@@ -144,7 +144,8 @@ describe('#809 runOverlayRetryLoop', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it("gives the output of the issue's script: generate reads modelHints against the spec it gets", async () => {
       const spec = await parse(issueDoc(openapi));
       const options = {

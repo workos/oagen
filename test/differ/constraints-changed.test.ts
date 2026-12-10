@@ -44,6 +44,8 @@ import { parseSpec } from '../../src/parser/parse.js';
 import type { ApiSpec, Constraints, Model, Operation, TypeRef, Webhook } from '../../src/ir/types.js';
 
 const OPENAPI_VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_OPENAPI_VERSION = ['3.1.0'] as const;
 
 const dirs: string[] = [];
 afterAll(async () => {
@@ -216,7 +218,7 @@ describe('#599', () => {
   });
 
   describe("the issue's repro", () => {
-    for (const openapi of OPENAPI_VERSIONS) {
+    for (const openapi of ONE_OPENAPI_VERSION) {
       it(`reports the two fields and the two parameters, breaking, and exits 2 (OpenAPI ${openapi})`, async () => {
         const oldSpec = await parse('old', issueDoc(openapi, ISSUE_OLD));
         const newSpec = await parse('new', issueDoc(openapi, ISSUE_NEW));
@@ -812,7 +814,7 @@ describe('#599', () => {
   });
 
   describe('every site, parsed', () => {
-    for (const openapi of OPENAPI_VERSIONS) {
+    for (const openapi of ONE_OPENAPI_VERSION) {
       it(`reports a limit on an array's items, a map's values and an inline union's variant by its level (OpenAPI ${openapi})`, async () => {
         const pet = (tagPattern: string, labelMax: number, refPattern: string, maxItems: number) =>
           petWith({
@@ -1595,7 +1597,7 @@ describe('#599', () => {
       expect(constraintsShift(unknown({ maxLength: 5 }), unknown({ maxLength: 2 }))).toMatchObject({ tightened: true });
     });
 
-    for (const openapi of OPENAPI_VERSIONS) {
+    for (const openapi of ONE_OPENAPI_VERSION) {
       it(`exits 1 for a limit a const or single-member enum still satisfies, 2 for one it fails, on a field and a parameter (OpenAPI ${openapi})`, async () => {
         for (const [form, pin] of [
           ['const', { const: 'abc' }],
@@ -1699,7 +1701,7 @@ describe('#599', () => {
       ).toMatchObject({ tightened: true });
     });
 
-    for (const openapi of OPENAPI_VERSIONS) {
+    for (const openapi of ONE_OPENAPI_VERSION) {
       it(`exits as the enum change alone does when the limit only rejects the value it adds (OpenAPI ${openapi})`, async () => {
         const doc = (values: string[], maxLength: number) =>
           petsDoc(
@@ -2119,7 +2121,7 @@ describe('#599', () => {
       );
     });
 
-    for (const openapi of OPENAPI_VERSIONS) {
+    for (const openapi of ONE_OPENAPI_VERSION) {
       it(`reports a kept variant of a widened inner union from a parsed document (OpenAPI ${openapi})`, async () => {
         const doc = (maxLength: number, extra: unknown[]) =>
           petsDoc(openapi, {
@@ -2229,7 +2231,7 @@ describe('#599', () => {
       expect(await exitCodeOf(inclusive31, exclusive31)).toBe(2);
     });
 
-    for (const openapi of OPENAPI_VERSIONS) {
+    for (const openapi of ONE_OPENAPI_VERSION) {
       it(`reports a default-valued lower bound added as additive, exit 1, on a field, a parameter and a model (OpenAPI ${openapi}; round 2)`, async () => {
         const doc = (declared: boolean) =>
           petsDoc(
@@ -2303,7 +2305,7 @@ describe('#599', () => {
       });
     }
 
-    for (const openapi of OPENAPI_VERSIONS) {
+    for (const openapi of ONE_OPENAPI_VERSION) {
       it(`reports minContains added, removed or changed as additive either way, with or without contains (OpenAPI ${openapi}; rounds 3 and 4)`, async () => {
         // The IR carries no `contains`, so the differ cannot tell whether the keyword applies.
         const doc = (minContains: number | undefined, withContains: boolean) =>

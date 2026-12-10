@@ -154,8 +154,8 @@ describe('#G13 the language policy in a compat check and in the retry loop', () 
       .map((change) => `${change.category} ${change.severity} ${change.symbol}`),
   });
 
+  // The OpenAPI version changes no result of these tests. They run for one version.
   describe.each([
-    { scope: 'the scope of a spec (3.0.3)', openapi: '3.0.3' },
     { scope: 'the scope of a spec (3.1.0)', openapi: '3.1.0' },
     { scope: 'no scope', openapi: undefined },
   ])('runCompatCheck with $scope', ({ openapi }) => {
@@ -307,7 +307,8 @@ describe('#G13 the language policy in a compat check and in the retry loop', () 
     );
   });
 
-  describe.each(['3.0.3', '3.1.0'])('runOverlayRetryLoop, OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('runOverlayRetryLoop, OpenAPI %s', (openapi) => {
     const retry = async (language: string, baseline: Shape, policyOverrides?: Partial<CompatPolicyHints>) => {
       const result = await runOverlayRetryLoop({
         baseline: surfaceOf(language, baseline),

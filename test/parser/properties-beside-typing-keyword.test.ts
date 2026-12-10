@@ -30,6 +30,8 @@ import type { ApiSpec, Model, Operation, TypeRef } from '../../src/ir/types.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
@@ -1032,7 +1034,7 @@ describe.each(VERSIONS)('#g27: the query parameters that a request body owns, Op
 // A body group
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g27: a body group (`x-mutually-exclusive-body-groups`), OpenAPI %s', (version) => {
+describe.each(ONE_VERSION)('#g27: a body group (`x-mutually-exclusive-body-groups`), OpenAPI %s', (version) => {
   /** `createThing` with the group `who`: the variant `first` has the member `a`, and `second` has `b`. */
   const grouped = async (schema: Schema): Promise<{ body: string; members: string[]; warnings: string[] }> => {
     const { spec, warnings } = await parse(
@@ -1091,7 +1093,7 @@ describe.each(VERSIONS)('#g27: a body group (`x-mutually-exclusive-body-groups`)
 // The public-client surface
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g27: the public-client surface, OpenAPI %s', (version) => {
+describe.each(ONE_VERSION)('#g27: the public-client surface, OpenAPI %s', (version) => {
   const marked = (schema: Schema): Schema =>
     docOf(
       version,

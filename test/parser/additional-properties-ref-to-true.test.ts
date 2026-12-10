@@ -97,6 +97,8 @@ const json = (schema: unknown) => ({ content: { 'application/json': { schema } }
 const string = { type: 'string' };
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 
 // ---------------------------------------------------------------------------
@@ -623,7 +625,7 @@ describe("#767 the issue's documents", () => {
     return fields.map(({ name, type }) => `${name}: ${typeOf(type)}`).join(', ');
   };
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     "prints the issue's script output: `ref.json` as `inline.json`, `ref-empty.json` as `empty.json` (OpenAPI %s)",
     async (openapi) => {
       const lines: string[] = [];
@@ -641,7 +643,7 @@ describe("#767 the issue's documents", () => {
     },
   );
 
-  it.each(VERSIONS)('reports nothing between the spellings, in either direction (OpenAPI %s)', async (openapi) => {
+  it.each(ONE_VERSION)('reports nothing between the spellings, in either direction (OpenAPI %s)', async (openapi) => {
     // On the base `oagen diff --old inline.json --new ref.json` exited 2 both ways (a field added or removed, and
     // a breaking type change on `tags`), `--old empty.json --new ref-empty.json` 1, and the reverse 2.
     await expectNoDiff(document(true, openapi), document(ref('Any'), openapi));

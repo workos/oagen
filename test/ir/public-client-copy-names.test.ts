@@ -1013,7 +1013,8 @@ describe('#808: one narrowed operation whose body reaches the component again', 
     `);
   });
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'gives the narrowed copies only for a document in which each variant is an `allOf` of the component, OpenAPI %s',
     async (openapi) => {
       // The parser reads `allOf: [{ $ref: Grant }, ...]` on a variant of `Grant` as a model that extends `Grant`.

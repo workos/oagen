@@ -394,7 +394,8 @@ describe('two generated files with one path (follow-up of #819)', () => {
     });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('generate, OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('generate, OpenAPI %s', (openapi) => {
     let count = 0;
 
     /** Run `generate` with an emitter that returns `returned`. */

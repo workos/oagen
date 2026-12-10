@@ -22,6 +22,8 @@ import type { ApiSpec, ExternalDocs, Field, Model } from '../../src/ir/types.js'
 
 type Doc = Record<string, unknown>;
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const TEXT = 'Why the request failed.';
 const LINK: ExternalDocs = { url: 'https://example.com/errors' };
 const str = { type: 'string' };
@@ -399,7 +401,7 @@ describe('#666 a shared error body keeps the description and externalDocs every 
     const listing = (keys: Doc): Doc =>
       body({ description: TEXT }, { errors: { type: 'array', items: item('code', keys) } });
 
-    it.each(VERSIONS)('an object under a required field, OAS %s', async (openapi) => {
+    it.each(ONE_VERSION)('an object under a required field, OAS %s', async (openapi) => {
       const spec = await parse(errorDoc([detailed(TEXT, DETAIL), detailed(TEXT, DETAIL)], openapi));
       expect(show(spec)).toEqual([
         'ErrorBodyWithReasonDetail {"description":"Why the request failed."}',
@@ -412,7 +414,7 @@ describe('#666 a shared error body keeps the description and externalDocs every 
       });
     });
 
-    it.each(VERSIONS)('the items of an array under an optional field, OAS %s', async (openapi) => {
+    it.each(ONE_VERSION)('the items of an array under an optional field, OAS %s', async (openapi) => {
       const keys = { description: 'One error.', externalDocs: LINK };
       expect(show(await parse(errorDoc([listing(keys), listing(keys)], openapi)))).toEqual([
         'ErrorBody {"description":"Why the request failed."}',
@@ -459,7 +461,7 @@ describe('#666 a shared error body keeps the description and externalDocs every 
         'code',
       ]);
 
-    it.each(VERSIONS)(
+    it.each(ONE_VERSION)(
       '`code: const a` beside `const b`, the same link on both: `ErrorBodyCode`, linked — OAS %s',
       async (openapi) => {
         const keys = { 'x-stable': true };

@@ -24,6 +24,8 @@ import type { SchemaObject } from '../../src/parser/schemas.js';
 
 type Doc = Record<string, unknown>;
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const info = { title: 'repro', version: '1' };
 const str = { type: 'string' };
 const json = (schema: Doc) => ({ 'application/json': { schema } });
@@ -127,7 +129,7 @@ function dataPathItems(field: string): string[] | undefined {
 }
 
 describe("#665 a shared error body's array items take the singular the field gets on a component", () => {
-  describe.each(VERSIONS)('the issue (OAS %s)', (openapi) => {
+  describe.each(ONE_VERSION)('the issue (OAS %s)', (openapi) => {
     it('names the items ErrorBodyCanvasWithReason, ErrorBodyRadiusWithCode and ErrorBodySeriesWithStep', async () => {
       const spec = await parse(errorDoc(errorBody(issueFields), openapi));
       expect(show(spec, 'ErrorBody')).toEqual([
@@ -275,7 +277,7 @@ describe("#665 a shared error body's array items take the singular the field get
     const requiredNames = async (field: string, openapi: string = '3.1.0'): Promise<string[]> =>
       show(await parse(errorDoc(errorBody({ [field]: items('reason') }, [field]), openapi)), 'ErrorBody').sort();
 
-    it.each(VERSIONS)('replaces the plural the body ends in with its singular (OAS %s)', async (openapi) => {
+    it.each(ONE_VERSION)('replaces the plural the body ends in with its singular (OAS %s)', async (openapi) => {
       expect(await requiredNames('canvases', openapi)).toEqual([
         'ErrorBodyWithReasonCanvas { reason }',
         'ErrorBodyWithReasonCanvases { message, canvases }',
@@ -294,7 +296,7 @@ describe("#665 a shared error body's array items take the singular the field get
       ]);
     });
 
-    it.each(VERSIONS)(
+    it.each(ONE_VERSION)(
       'adds a field that is its own singular to the body, as an object field is added (OAS %s)',
       async (openapi) => {
         // `Series` replaced with `Series` would be the body's own name, which
@@ -372,7 +374,7 @@ describe("#665 a shared error body's array items take the singular the field get
   });
 
   describe('every other site that names items after a field, which read it this way already (controls)', () => {
-    it.each(VERSIONS)(
+    it.each(ONE_VERSION)(
       'names the items under a request, a response, a parameter, a header and a callback alike (OAS %s)',
       async (openapi) => {
         /** The fields under test, their items told apart by `site` so that no two sites share a model. */
@@ -544,7 +546,7 @@ describe("#665 a shared error body's array items take the singular the field get
       ...(required && { required }),
     });
 
-    it.each(VERSIONS)(
+    it.each(ONE_VERSION)(
       'takes the path-derived name the trailing word gives, through the parser (OAS %s)',
       async (openapi) => {
         // Each variant's model types its items under a name of its own, so

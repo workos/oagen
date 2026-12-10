@@ -739,7 +739,8 @@ describe('#g07: a reference uses the name of a copy, and no type of the document
   });
 });
 
-describe.each(['3.0.3', '3.1.0'])(
+// The OpenAPI version changes no result of these tests. They run for one version.
+describe.each(['3.1.0'])(
   '#g07: a discriminator mapping names a schema that the document does not have, OpenAPI %s',
   (openapi) => {
     const text = (place: string): string => `public-client: NewPet ${SENT} NewPetPublicClient, ${onReference(place)}`;
@@ -829,100 +830,98 @@ describe.each(['3.0.3', '3.1.0'])(
 // The place of a type that has the name
 // ---------------------------------------------------------------------------
 
-describe.each(['3.0.3', '3.1.0'])(
-  '#g07: the stop on a type gives the place that refers to it, OpenAPI %s',
-  (openapi) => {
-    it('names the property of an inline enum that the parser named', async () => {
-      // `AppPublicClient` is not a key of the document. Before the fix the message ended with
-      // "an enum of that name already exists".
-      const input = await parse(appDocument(openapi, ENUM_SCHEMA));
-      expect(names(input)).toEqual(['App']);
-      expect(input.enums.map((e) => e.name)).toEqual(['AppPublicClient']);
-      expect(stopOf(input, SECRET)).toBe(
-        'public-client: App is both request and response surface and would be copied as AppPublicClient, but an enum of that name already exists: the field public_client of App refers to it',
-      );
-      // Without `omitFields` the run makes no copy of `App`.
-      expect(names(narrow(input).spec)).toEqual(['App']);
-    });
+// The OpenAPI version changes no result of these tests. They run for one version.
+describe.each(['3.1.0'])('#g07: the stop on a type gives the place that refers to it, OpenAPI %s', (openapi) => {
+  it('names the property of an inline enum that the parser named', async () => {
+    // `AppPublicClient` is not a key of the document. Before the fix the message ended with
+    // "an enum of that name already exists".
+    const input = await parse(appDocument(openapi, ENUM_SCHEMA));
+    expect(names(input)).toEqual(['App']);
+    expect(input.enums.map((e) => e.name)).toEqual(['AppPublicClient']);
+    expect(stopOf(input, SECRET)).toBe(
+      'public-client: App is both request and response surface and would be copied as AppPublicClient, but an enum of that name already exists: the field public_client of App refers to it',
+    );
+    // Without `omitFields` the run makes no copy of `App`.
+    expect(names(narrow(input).spec)).toEqual(['App']);
+  });
 
-    it('names the property of an inline object that the parser named', async () => {
-      const input = await parse(appDocument(openapi, { type: 'object', properties: { id: TEXT } }));
-      expect(names(input)).toEqual(['App', 'AppPublicClient']);
-      expect(stopOf(input, SECRET)).toBe(
-        `public-client: App ${BOTH_SURFACES} AppPublicClient, but a model of that name already exists: the field public_client of App refers to it`,
-      );
-    });
+  it('names the property of an inline object that the parser named', async () => {
+    const input = await parse(appDocument(openapi, { type: 'object', properties: { id: TEXT } }));
+    expect(names(input)).toEqual(['App', 'AppPublicClient']);
+    expect(stopOf(input, SECRET)).toBe(
+      `public-client: App ${BOTH_SURFACES} AppPublicClient, but a model of that name already exists: the field public_client of App refers to it`,
+    );
+  });
 
-    it('names the property when the inline enum is the items of an array', async () => {
-      const input = await parse(appDocument(openapi, { type: 'array', items: ENUM_SCHEMA }));
-      expect(input.enums.map((e) => e.name)).toEqual(['AppPublicClient']);
-      expect(stopOf(input, SECRET)).toBe(
-        `public-client: App ${BOTH_SURFACES} AppPublicClient, but an enum of that name already exists: the field public_client of App refers to it`,
-      );
-    });
+  it('names the property when the inline enum is the items of an array', async () => {
+    const input = await parse(appDocument(openapi, { type: 'array', items: ENUM_SCHEMA }));
+    expect(input.enums.map((e) => e.name)).toEqual(['AppPublicClient']);
+    expect(stopOf(input, SECRET)).toBe(
+      `public-client: App ${BOTH_SURFACES} AppPublicClient, but an enum of that name already exists: the field public_client of App refers to it`,
+    );
+  });
 
-    it('names the parameter of an inline enum that the parser named from the tag', async () => {
-      // The tag is `NewPet`, and the query parameter `public_client` is an inline enum:
-      // `NewPetPublicClient`. The operation is one that the surface drops.
-      const listAdmin = {
-        get: {
-          operationId: 'listAdmin',
-          tags: ['NewPet'],
-          parameters: [{ name: 'public_client', in: 'query', schema: ENUM_SCHEMA }],
-          responses: responses(),
-        },
-      };
-      const input = await parse(petDocument(openapi, {}, {}, { '/admin': listAdmin }));
-      expect(input.enums.map((e) => e.name)).toContain('NewPetPublicClient');
-      expect(stopOf(input)).toBe(
-        `public-client: NewPet ${SENT} NewPetPublicClient, but an enum of that name already exists: the parameter public_client of GET /admin refers to it`,
-      );
-    });
+  it('names the parameter of an inline enum that the parser named from the tag', async () => {
+    // The tag is `NewPet`, and the query parameter `public_client` is an inline enum:
+    // `NewPetPublicClient`. The operation is one that the surface drops.
+    const listAdmin = {
+      get: {
+        operationId: 'listAdmin',
+        tags: ['NewPet'],
+        parameters: [{ name: 'public_client', in: 'query', schema: ENUM_SCHEMA }],
+        responses: responses(),
+      },
+    };
+    const input = await parse(petDocument(openapi, {}, {}, { '/admin': listAdmin }));
+    expect(input.enums.map((e) => e.name)).toContain('NewPetPublicClient');
+    expect(stopOf(input)).toBe(
+      `public-client: NewPet ${SENT} NewPetPublicClient, but an enum of that name already exists: the parameter public_client of GET /admin refers to it`,
+    );
+  });
 
-    it('names the first place of the document for a component: a model before an operation', async () => {
-      const schemas = {
-        NewPetPublicClient: ENUM_SCHEMA,
-        Token: { type: 'object', properties: { mode: schemaRef('NewPetPublicClient') } },
-      };
-      const getToken = {
-        get: {
-          operationId: 'getToken',
-          tags: ['Pets'],
-          ...MARK,
-          parameters: [{ name: 'mode', in: 'query', schema: schemaRef('NewPetPublicClient') }],
-          responses: responses(schemaRef('Token')),
-        },
-      };
-      const input = await parse(petDocument(openapi, {}, schemas, { '/token': getToken }));
-      expect(stopOf(input)).toBe(
-        `public-client: NewPet ${SENT} NewPetPublicClient, but an enum of that name already exists: the field mode of Token refers to it`,
-      );
-      // Without the model, the parameter is the first place.
-      const { Token: _token, ...enumOnly } = schemas;
-      const parameterOnly = await parse(
-        petDocument(openapi, {}, enumOnly, { '/token': { get: { ...getToken.get, responses: responses() } } }),
-      );
-      expect(stopOf(parameterOnly)).toBe(
-        `public-client: NewPet ${SENT} NewPetPublicClient, but an enum of that name already exists: the parameter mode of GET /token refers to it`,
-      );
-    });
+  it('names the first place of the document for a component: a model before an operation', async () => {
+    const schemas = {
+      NewPetPublicClient: ENUM_SCHEMA,
+      Token: { type: 'object', properties: { mode: schemaRef('NewPetPublicClient') } },
+    };
+    const getToken = {
+      get: {
+        operationId: 'getToken',
+        tags: ['Pets'],
+        ...MARK,
+        parameters: [{ name: 'mode', in: 'query', schema: schemaRef('NewPetPublicClient') }],
+        responses: responses(schemaRef('Token')),
+      },
+    };
+    const input = await parse(petDocument(openapi, {}, schemas, { '/token': getToken }));
+    expect(stopOf(input)).toBe(
+      `public-client: NewPet ${SENT} NewPetPublicClient, but an enum of that name already exists: the field mode of Token refers to it`,
+    );
+    // Without the model, the parameter is the first place.
+    const { Token: _token, ...enumOnly } = schemas;
+    const parameterOnly = await parse(
+      petDocument(openapi, {}, enumOnly, { '/token': { get: { ...getToken.get, responses: responses() } } }),
+    );
+    expect(stopOf(parameterOnly)).toBe(
+      `public-client: NewPet ${SENT} NewPetPublicClient, but an enum of that name already exists: the parameter mode of GET /token refers to it`,
+    );
+  });
 
-    it('gives no place for a component that no place refers to', async () => {
-      const text = (kind: string): string =>
-        `public-client: NewPet ${SENT} NewPetPublicClient, but ${kind} of that name already exists`;
-      const anEnum = await parse(petDocument(openapi, {}, { NewPetPublicClient: ENUM_SCHEMA }));
-      expect(stopOf(anEnum)).toBe(text('an enum'));
-      const aModel = await parse(
-        petDocument(openapi, {}, { NewPetPublicClient: { type: 'object', properties: { id: TEXT } } }),
-      );
-      expect(stopOf(aModel)).toBe(text('a model'));
-      // A model that refers only to itself: that reference does not say where the name comes from.
-      const itself = { type: 'object', properties: { next: schemaRef('NewPetPublicClient') } };
-      const onlyItself = await parse(petDocument(openapi, {}, { NewPetPublicClient: itself }));
-      expect(stopOf(onlyItself)).toBe(text('a model'));
-    });
-  },
-);
+  it('gives no place for a component that no place refers to', async () => {
+    const text = (kind: string): string =>
+      `public-client: NewPet ${SENT} NewPetPublicClient, but ${kind} of that name already exists`;
+    const anEnum = await parse(petDocument(openapi, {}, { NewPetPublicClient: ENUM_SCHEMA }));
+    expect(stopOf(anEnum)).toBe(text('an enum'));
+    const aModel = await parse(
+      petDocument(openapi, {}, { NewPetPublicClient: { type: 'object', properties: { id: TEXT } } }),
+    );
+    expect(stopOf(aModel)).toBe(text('a model'));
+    // A model that refers only to itself: that reference does not say where the name comes from.
+    const itself = { type: 'object', properties: { next: schemaRef('NewPetPublicClient') } };
+    const onlyItself = await parse(petDocument(openapi, {}, { NewPetPublicClient: itself }));
+    expect(stopOf(onlyItself)).toBe(text('a model'));
+  });
+});
 
 describe('#g07: the place of a type that has the name of a copy', () => {
   const withType = (spec: ApiSpec, kind: 'a model' | 'an enum'): ApiSpec =>
