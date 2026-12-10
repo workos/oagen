@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.44.1](https://github.com/workos/oagen/compare/v0.44.0...v0.44.1) (2026-12-10)
+
+
+### Performance Improvements
+
+* **compat:** keep the parsed TypeScript library files between extracts of one process ([#900](https://github.com/workos/oagen/issues/900)) ([8dd0797](https://github.com/workos/oagen/commit/8dd07972b9d8a46da5b927d559930b15d70789fd))
+* **parser:** build the Redocly config one time for each process ([#899](https://github.com/workos/oagen/issues/899)) ([db5f625](https://github.com/workos/oagen/commit/db5f62599e4e557d92e43ff8ec9b7ea45262a7c9))
+
 ## [0.44.0](https://github.com/workos/oagen/compare/v0.43.0...v0.44.0) (2026-12-09)
 
 
