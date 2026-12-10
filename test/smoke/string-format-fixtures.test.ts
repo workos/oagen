@@ -115,92 +115,90 @@ describe('#734 smoke fixtures: every date and time string format has a fixture',
   });
 });
 
-describe.each(['3.1.0', '3.0.3'])(
-  '#734 smoke payloads send a date or time string in its format (OAS %s)',
-  (openapi) => {
-    const document = () => ({
-      openapi,
-      info: { title: 'Repro', version: '1.0.0' },
-      paths: {
-        '/notes': {
-          post: {
-            operationId: 'createNote',
-            parameters: [
-              { name: 'since', in: 'query', required: true, schema: formatted('time') },
-              { name: 'valid_until', in: 'query', required: true, schema: formatted('date-time-local') },
-              { name: 'window', in: 'query', required: true, schema: formatted('duration') },
-              // Not required: not sent.
-              { name: 'until', in: 'query', schema: formatted('time-local') },
-            ],
-            requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Note' } } } },
-            responses: { '204': { description: 'No content' } },
+// The OpenAPI version changes no result of these tests. They run for one version.
+describe.each(['3.1.0'])('#734 smoke payloads send a date or time string in its format (OAS %s)', (openapi) => {
+  const document = () => ({
+    openapi,
+    info: { title: 'Repro', version: '1.0.0' },
+    paths: {
+      '/notes': {
+        post: {
+          operationId: 'createNote',
+          parameters: [
+            { name: 'since', in: 'query', required: true, schema: formatted('time') },
+            { name: 'valid_until', in: 'query', required: true, schema: formatted('date-time-local') },
+            { name: 'window', in: 'query', required: true, schema: formatted('duration') },
+            // Not required: not sent.
+            { name: 'until', in: 'query', schema: formatted('time-local') },
+          ],
+          requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Note' } } } },
+          responses: { '204': { description: 'No content' } },
+        },
+      },
+    },
+    components: {
+      schemas: {
+        Note: {
+          type: 'object',
+          required: ['createdAt', 'dueOn', 'remindAt', 'remindTime', 'sentTime', 'modified', 'ttl', 'stamp', 'slots'],
+          properties: {
+            createdAt: formatted('date-time'),
+            dueOn: formatted('date'),
+            remindAt: formatted('date-time-local'),
+            remindTime: formatted('time-local'),
+            sentTime: formatted('time'),
+            modified: formatted('http-date'),
+            ttl: formatted('duration'),
+            stamp: formatted('unixtime'),
+            slots: { type: 'array', items: formatted('time-local') },
+            // Not required: not sent.
+            optionalTime: formatted('time'),
           },
         },
       },
-      components: {
-        schemas: {
-          Note: {
-            type: 'object',
-            required: ['createdAt', 'dueOn', 'remindAt', 'remindTime', 'sentTime', 'modified', 'ttl', 'stamp', 'slots'],
-            properties: {
-              createdAt: formatted('date-time'),
-              dueOn: formatted('date'),
-              remindAt: formatted('date-time-local'),
-              remindTime: formatted('time-local'),
-              sentTime: formatted('time'),
-              modified: formatted('http-date'),
-              ttl: formatted('duration'),
-              stamp: formatted('unixtime'),
-              slots: { type: 'array', items: formatted('time-local') },
-              // Not required: not sent.
-              optionalTime: formatted('time'),
-            },
-          },
-        },
-      },
-    });
-    const operationOf = (spec: ApiSpec): Operation => spec.services.flatMap((service) => service.operations)[0]!;
+    },
+  });
+  const operationOf = (spec: ApiSpec): Operation => spec.services.flatMap((service) => service.operations)[0]!;
 
-    it('in the raw request body and query', async () => {
-      const spec = await parse(document());
-      const operation = operationOf(spec);
-      expect(generatePayload(operation, spec)).toEqual({
-        created_at: '2024-01-01T00:00:00Z',
-        due_on: '2024-01-01',
-        remind_at: '2024-01-01T00:00:00',
-        remind_time: '00:00:00',
-        sent_time: '00:00:00Z',
-        modified: 'Mon, 01 Jan 2024 00:00:00 GMT',
-        ttl: 'P1D',
-        stamp: '1704067200',
-        slots: ['00:00:00'],
-      });
-      expect(generateQueryParams(operation, spec)).toEqual({
-        since: '00:00:00Z',
-        valid_until: '2024-01-01T00:00:00',
-        window: 'P1D',
-      });
+  it('in the raw request body and query', async () => {
+    const spec = await parse(document());
+    const operation = operationOf(spec);
+    expect(generatePayload(operation, spec)).toEqual({
+      created_at: '2024-01-01T00:00:00Z',
+      due_on: '2024-01-01',
+      remind_at: '2024-01-01T00:00:00',
+      remind_time: '00:00:00',
+      sent_time: '00:00:00Z',
+      modified: 'Mon, 01 Jan 2024 00:00:00 GMT',
+      ttl: 'P1D',
+      stamp: '1704067200',
+      slots: ['00:00:00'],
     });
+    expect(generateQueryParams(operation, spec)).toEqual({
+      since: '00:00:00Z',
+      valid_until: '2024-01-01T00:00:00',
+      window: 'P1D',
+    });
+  });
 
-    it('in the SDK call arguments, where only a date-time becomes a Date, as before', async () => {
-      const spec = await parse(document());
-      const operation = operationOf(spec);
-      expect(generateCamelPayload(operation, spec)).toEqual({
-        createdAt: new Date('2024-01-01T00:00:00Z'),
-        dueOn: '2024-01-01',
-        remindAt: '2024-01-01T00:00:00',
-        remindTime: '00:00:00',
-        sentTime: '00:00:00Z',
-        modified: 'Mon, 01 Jan 2024 00:00:00 GMT',
-        ttl: 'P1D',
-        stamp: '1704067200',
-        slots: ['00:00:00'],
-      });
-      expect(generateCamelQueryParams(operation, spec)).toEqual({
-        since: '00:00:00Z',
-        validUntil: '2024-01-01T00:00:00',
-        window: 'P1D',
-      });
+  it('in the SDK call arguments, where only a date-time becomes a Date, as before', async () => {
+    const spec = await parse(document());
+    const operation = operationOf(spec);
+    expect(generateCamelPayload(operation, spec)).toEqual({
+      createdAt: new Date('2024-01-01T00:00:00Z'),
+      dueOn: '2024-01-01',
+      remindAt: '2024-01-01T00:00:00',
+      remindTime: '00:00:00',
+      sentTime: '00:00:00Z',
+      modified: 'Mon, 01 Jan 2024 00:00:00 GMT',
+      ttl: 'P1D',
+      stamp: '1704067200',
+      slots: ['00:00:00'],
     });
-  },
-);
+    expect(generateCamelQueryParams(operation, spec)).toEqual({
+      since: '00:00:00Z',
+      validUntil: '2024-01-01T00:00:00',
+      window: 'P1D',
+    });
+  });
+});

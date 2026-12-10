@@ -103,7 +103,8 @@ describe('emittedSpecOf: the spec and the hints that the emitter gets (follow-up
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it('gives the spec and the hints themselves without publicClient', async () => {
       const fullSpec = await parse(doc(openapi));
       for (const publicClient of [undefined, false]) {

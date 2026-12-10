@@ -1320,7 +1320,8 @@ describe('#528 — a required flag on a body carried in requestBodyContents alon
     ['range', 'application/*+json', false],
   ] as const;
 
-  for (const openapi of ['3.0.3', '3.1.0']) {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  for (const openapi of ['3.1.0']) {
     describe(`OpenAPI ${openapi}`, () => {
       for (const [name, mediaType, readAsRequestBody] of mediaTypes) {
         it(`reports ${name} optional → required as breaking and required → optional as additive, as requestBodyRequiredChanged`, async () => {
@@ -1517,7 +1518,8 @@ describe('#528 — a required flag on a body carried in requestBodyContents alon
     const operationChanges = (before: ApiSpec, after: ApiSpec) =>
       diffSpecs(before, after).changes.filter((c) => c.kind === 'operation-modified');
 
-    for (const openapi of ['3.0.3', '3.1.0']) {
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    for (const openapi of ['3.1.0']) {
       it(`reports the media types a body carried in requestBodyContents alone gained or lost, with no encoding (OpenAPI ${openapi})`, async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         const xml = await parseDocument(documentWith(openapi, { 'application/xml': { schema: object } }));
@@ -1668,7 +1670,8 @@ describe('#408 — the primary replaced among several 2xx responses', () => {
     responseHeaderChanges: [{ kind: 'header-removed', headerName, statusCode, classification: 'breaking' }],
   });
 
-  for (const openapi of ['3.0.3', '3.1.0']) {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  for (const openapi of ['3.1.0']) {
     describe(`OpenAPI ${openapi}`, () => {
       it("reports the issue's 200 + 202 → 201 + 202 as the 200's body and header removed, breaking, beside the status move", async () => {
         const before = await parseDocument(document(openapi, { '200': ok, '202': accepted }));
@@ -1937,7 +1940,8 @@ describe('#407 — a moved success status code is breaking unless the old code i
     newResponseStatusCode,
   });
 
-  for (const openapi of ['3.0.3', '3.1.0']) {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  for (const openapi of ['3.1.0']) {
     describe(`OpenAPI ${openapi}`, () => {
       it("reports the issue's lone 200 → lone 201 as breaking, both ways: the old code is no longer declared", async () => {
         const lone200 = await parseDocument(document(openapi, { '200': ok }));

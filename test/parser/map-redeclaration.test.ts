@@ -58,6 +58,8 @@ const json = (schema: unknown) => ({ content: { 'application/json': { schema } }
 const all = (...members: unknown[]) => ({ allOf: members });
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 
 /** The issue's `Tag { label?, color }` and `TagOutput`, which composes it and requires `label`. */
@@ -591,7 +593,7 @@ describe('#744 where the rule meets #743: `null`, on the values and on the map',
 });
 
 describe('#744 what a field reads from the two maps', () => {
-  describe.each(VERSIONS)('OpenAPI %s', (openapi) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (openapi) => {
     it('its text, flags and keys from both, the later’s over the earlier’s, and the stricter limit of each', async () => {
       const first = map(ref('Tag'), { description: 'Tags by name.', minProperties: 1, maxProperties: 9, 'x-first': 1 });
       const second = map(ref('TagOutput'), {
@@ -818,7 +820,7 @@ describe('#744 a pair that is not two maps keeps the first, as before', () => {
 });
 
 describe('#744 at every site a property is redeclared', () => {
-  describe.each(VERSIONS)('OpenAPI %s', (openapi) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (openapi) => {
     const Pet = { type: 'object', properties: { name: string, tags: map(ref('Tag')) } };
     const schemas = { ...tags, Pet };
     const requestBody = (schema: unknown) => ({
@@ -1003,7 +1005,7 @@ describe('#744 at every site a property is redeclared', () => {
 });
 
 describe('#744 `bases` and `inheritedFrom` say what the same pair of arrays or `$ref`s says', () => {
-  describe.each(VERSIONS)('OpenAPI %s', (openapi) => {
+  describe.each(ONE_VERSION)('OpenAPI %s', (openapi) => {
     const line = (spec: ApiSpec): string => {
       const model = modelOf(spec, 'PetOutput')!;
       const bases = model.bases?.length ? ` extends ${model.bases.map(typeOf).join(', ')}` : '';

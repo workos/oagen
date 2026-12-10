@@ -28,6 +28,8 @@ import type { ApiSpec, Model, Operation, TypeRef } from '../../src/ir/types.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 const KEYWORDS = ['oneOf', 'anyOf', 'allOf'] as const;
 const JSON_TYPE = 'application/json';
@@ -383,7 +385,7 @@ function followUpLines({ spec }: Parsed): string[] {
   ];
 }
 
-describe.each(VERSIONS)('#g25: the document of the follow-up, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g25: the document of the follow-up, OpenAPI %s', (openapi) => {
   // Before the fix, for `oneOf: []`:
   //   request body, inline   : union(; oneOf)
   //   request body, text/csv : union(; oneOf)

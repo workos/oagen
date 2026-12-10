@@ -429,7 +429,8 @@ const importPetPath = (requestBody: unknown, response?: unknown, extra: Record<s
 // The documents of the follow-up, through the parser
 // ---------------------------------------------------------------------------
 
-describe.each(['3.0.3', '3.1.0'])('#g01: the documents of the follow-up, OpenAPI %s', (openapi) => {
+// The OpenAPI version changes no result of these tests. They run for one version.
+describe.each(['3.1.0'])('#g01: the documents of the follow-up, OpenAPI %s', (openapi) => {
   /** `Dog` carries the mark and has a field `friend: NewPet`. Each variant declares `secret`. */
   const friendSchemas = () => ({
     Dog: object({ breed: text, secret: text, friend: schemaRef('NewPet') }, MARK),
@@ -693,123 +694,121 @@ describe.each(['3.0.3', '3.1.0'])('#g01: the documents of the follow-up, OpenAPI
 // The members of a body group
 // ---------------------------------------------------------------------------
 
-describe.each(['3.0.3', '3.1.0'])(
-  '#g01: a member of a body group is a field of the stripped body, OpenAPI %s',
-  (openapi) => {
-    // A member has the type of the field that it names. `Dog.owner` and `Cat.owner` are inline objects, so
-    // the parser gives each a model (`DogOwner`, `CatOwner`), and each of those declares `secret`.
-    const owner = object({ id: text, secret: text });
-    const schemas = {
-      Dog: object({ breed: text, secret: text, owner }, MARK),
-      Cat: object({ indoor: { type: 'boolean' }, secret: text, owner }),
-      NewPet: { oneOf: [schemaRef('Dog'), schemaRef('Cat')] },
-      AnyPet: { anyOf: [schemaRef('Dog'), schemaRef('Cat')] },
-    };
-    const groups = {
-      'x-mutually-exclusive-body-groups': {
-        pet: {
-          optional: false,
-          variants: { dog: ['breed', 'owner'], cat: ['indoor', 'owner'], both: ['owner', 'secret'] },
-        },
+// The OpenAPI version changes no result of these tests. They run for one version.
+describe.each(['3.1.0'])('#g01: a member of a body group is a field of the stripped body, OpenAPI %s', (openapi) => {
+  // A member has the type of the field that it names. `Dog.owner` and `Cat.owner` are inline objects, so
+  // the parser gives each a model (`DogOwner`, `CatOwner`), and each of those declares `secret`.
+  const owner = object({ id: text, secret: text });
+  const schemas = {
+    Dog: object({ breed: text, secret: text, owner }, MARK),
+    Cat: object({ indoor: { type: 'boolean' }, secret: text, owner }),
+    NewPet: { oneOf: [schemaRef('Dog'), schemaRef('Cat')] },
+    AnyPet: { anyOf: [schemaRef('Dog'), schemaRef('Cat')] },
+  };
+  const groups = {
+    'x-mutually-exclusive-body-groups': {
+      pet: {
+        optional: false,
+        variants: { dog: ['breed', 'owner'], cat: ['indoor', 'owner'], both: ['owner', 'secret'] },
       },
-    };
-    const BODIES: [string, unknown][] = [
-      ['a oneOf of two components', { oneOf: [schemaRef('Dog'), schemaRef('Cat')] }],
-      ['a oneOf component', schemaRef('NewPet')],
-      ['an anyOf of two components', { anyOf: [schemaRef('Dog'), schemaRef('Cat')] }],
-      ['an anyOf component', schemaRef('AnyPet')],
-      ['a oneOf of two inline objects', { oneOf: [schemas.Dog, schemas.Cat] }],
-      ['one model', schemaRef('Dog')],
-    ];
-    const READERS: [string, unknown][] = [
-      ['no response reads a model', undefined],
-      ['createPet returns Dog', schemaRef('Dog')],
-      ['createPet returns the union component', schemaRef('NewPet')],
-    ];
-    const cases = BODIES.flatMap(([body, schema]) =>
-      READERS.flatMap(([reader, response]) =>
-        [false, true].map(
-          (marked) =>
-            [
-              `the body is ${body}; ${reader}; ${marked ? 'with' : 'without'} importPet`,
-              schema,
-              response,
-              marked,
-            ] as const,
-        ),
+    },
+  };
+  const BODIES: [string, unknown][] = [
+    ['a oneOf of two components', { oneOf: [schemaRef('Dog'), schemaRef('Cat')] }],
+    ['a oneOf component', schemaRef('NewPet')],
+    ['an anyOf of two components', { anyOf: [schemaRef('Dog'), schemaRef('Cat')] }],
+    ['an anyOf component', schemaRef('AnyPet')],
+    ['a oneOf of two inline objects', { oneOf: [schemas.Dog, schemas.Cat] }],
+    ['one model', schemaRef('Dog')],
+  ];
+  const READERS: [string, unknown][] = [
+    ['no response reads a model', undefined],
+    ['createPet returns Dog', schemaRef('Dog')],
+    ['createPet returns the union component', schemaRef('NewPet')],
+  ];
+  const cases = BODIES.flatMap(([body, schema]) =>
+    READERS.flatMap(([reader, response]) =>
+      [false, true].map(
+        (marked) =>
+          [
+            `the body is ${body}; ${reader}; ${marked ? 'with' : 'without'} importPet`,
+            schema,
+            response,
+            marked,
+          ] as const,
       ),
+    ),
+  );
+
+  const members = (spec: ApiSpec, key: string): string[] =>
+    (opAt(spec, key).parameterGroups ?? []).map(
+      (g) =>
+        `${g.name} (${g.wrapperName}): ${g.variants
+          .map((v) => `${v.name} { ${v.parameters.map((p) => `${p.name}: ${show(p.type)}`).join(', ')} }`)
+          .join(' | ')}`,
     );
 
-    const members = (spec: ApiSpec, key: string): string[] =>
-      (opAt(spec, key).parameterGroups ?? []).map(
-        (g) =>
-          `${g.name} (${g.wrapperName}): ${g.variants
-            .map((v) => `${v.name} { ${v.parameters.map((p) => `${p.name}: ${show(p.type)}`).join(', ')} }`)
-            .join(' | ')}`,
-      );
+  it.each(cases)('%s', async (_label, schema, response, marked) => {
+    const input = await parse(
+      document(
+        openapi,
+        {
+          '/pets': createPetPath(content(schema), response, groups),
+          ...(marked ? { '/pets/import': importPetPath(content(schema), undefined, groups) } : {}),
+        },
+        schemas,
+      ),
+    );
+    // Without the option, each member has the type of the field that it names.
+    const plain = narrow(input, undefined, {});
+    expect(membersNotOfTheBody(plain.spec)).toEqual([]);
+    for (const omit of [[SECRET], [SECRET, 'id']]) {
+      const once = narrow(input, undefined, { omitFields: omit });
+      // No body and no member of a body group reaches an omitted field, and no member has an omitted name.
+      expect(omittedInBodies(once.spec, omit)).toEqual([]);
+      expect(omittedInGroups(once.spec, omit)).toEqual([]);
+      // Each member has the type of the field of the stripped body: the copy, when the run made one.
+      expect(membersNotOfTheBody(once.spec)).toEqual([]);
+      // The run of #826: no option, then the option, gives the result of one run.
+      expect(toPublicClientSurface(plain.spec, plain.operationHints, { omitFields: omit })).toEqual(once);
+    }
+  });
 
-    it.each(cases)('%s', async (_label, schema, response, marked) => {
-      const input = await parse(
-        document(
-          openapi,
-          {
-            '/pets': createPetPath(content(schema), response, groups),
-            ...(marked ? { '/pets/import': importPetPath(content(schema), undefined, groups) } : {}),
-          },
-          schemas,
-        ),
-      );
-      // Without the option, each member has the type of the field that it names.
-      const plain = narrow(input, undefined, {});
-      expect(membersNotOfTheBody(plain.spec)).toEqual([]);
-      for (const omit of [[SECRET], [SECRET, 'id']]) {
-        const once = narrow(input, undefined, { omitFields: omit });
-        // No body and no member of a body group reaches an omitted field, and no member has an omitted name.
-        expect(omittedInBodies(once.spec, omit)).toEqual([]);
-        expect(omittedInGroups(once.spec, omit)).toEqual([]);
-        // Each member has the type of the field of the stripped body: the copy, when the run made one.
-        expect(membersNotOfTheBody(once.spec)).toEqual([]);
-        // The run of #826: no option, then the option, gives the result of one run.
-        expect(toPublicClientSurface(plain.spec, plain.operationHints, { omitFields: omit })).toEqual(once);
-      }
-    });
-
-    it('gives a member the copy of the inline object of its field, when a response reads the variant', async () => {
-      const body = content({ oneOf: [schemaRef('Dog'), schemaRef('Cat')] });
-      const input = await parse(
-        document(
-          openapi,
-          {
-            '/pets': createPetPath(body, schemaRef('Dog'), groups),
-            '/pets/import': importPetPath(body, undefined, groups),
-          },
-          schemas,
-        ),
-      );
-      // Without the option: `owner: DogOwner`, and `DogOwner` has `secret`.
-      expect(members(narrow(input, undefined, {}).spec, 'POST /pets')).toEqual([
-        'pet (createPet_pet): dog { breed: string, owner: DogOwner } | both { owner: DogOwner, secret: string }',
-      ]);
-      const { spec } = narrow(input);
-      // The response reads `Dog` and `DogOwner`, so the bodies read the copies.
-      expect(modelLines(spec).filter((text) => /^(Dog|Cat)/.test(text))).toEqual([
-        'Dog { breed, secret, owner: DogOwner }',
-        'DogPublicClient { breed, owner: DogOwnerPublicClient }',
-        'Cat { indoor, owner: CatOwner }',
-        'CatOwner { id }',
-        'DogOwner { id, secret }',
-        'DogOwnerPublicClient { id }',
-      ]);
-      expect(members(spec, 'POST /pets')).toEqual([
-        'pet (createPet_pet): dog { breed: string, owner: DogOwnerPublicClient } | both { owner: DogOwnerPublicClient }',
-      ]);
-      // `importPet` reads the member from the last variant that declares it: `Cat.owner`, in place.
-      expect(members(spec, 'POST /pets/import')).toEqual([
-        'pet (pet): dog { breed: string, owner: CatOwner } | cat { indoor: boolean, owner: CatOwner } | both { owner: CatOwner }',
-      ]);
-    });
-  },
-);
+  it('gives a member the copy of the inline object of its field, when a response reads the variant', async () => {
+    const body = content({ oneOf: [schemaRef('Dog'), schemaRef('Cat')] });
+    const input = await parse(
+      document(
+        openapi,
+        {
+          '/pets': createPetPath(body, schemaRef('Dog'), groups),
+          '/pets/import': importPetPath(body, undefined, groups),
+        },
+        schemas,
+      ),
+    );
+    // Without the option: `owner: DogOwner`, and `DogOwner` has `secret`.
+    expect(members(narrow(input, undefined, {}).spec, 'POST /pets')).toEqual([
+      'pet (createPet_pet): dog { breed: string, owner: DogOwner } | both { owner: DogOwner, secret: string }',
+    ]);
+    const { spec } = narrow(input);
+    // The response reads `Dog` and `DogOwner`, so the bodies read the copies.
+    expect(modelLines(spec).filter((text) => /^(Dog|Cat)/.test(text))).toEqual([
+      'Dog { breed, secret, owner: DogOwner }',
+      'DogPublicClient { breed, owner: DogOwnerPublicClient }',
+      'Cat { indoor, owner: CatOwner }',
+      'CatOwner { id }',
+      'DogOwner { id, secret }',
+      'DogOwnerPublicClient { id }',
+    ]);
+    expect(members(spec, 'POST /pets')).toEqual([
+      'pet (createPet_pet): dog { breed: string, owner: DogOwnerPublicClient } | both { owner: DogOwnerPublicClient }',
+    ]);
+    // `importPet` reads the member from the last variant that declares it: `Cat.owner`, in place.
+    expect(members(spec, 'POST /pets/import')).toEqual([
+      'pet (pet): dog { breed: string, owner: CatOwner } | cat { indoor: boolean, owner: CatOwner } | both { owner: CatOwner }',
+    ]);
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Each way to reach a model

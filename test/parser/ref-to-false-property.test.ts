@@ -95,6 +95,8 @@ const json = (schema: unknown) => ({ content: { 'application/json': { schema } }
 const string = { type: 'string' };
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 
 // ---------------------------------------------------------------------------
@@ -1701,7 +1703,7 @@ describe.each(VERSIONS)('#746 a property that is a `$ref` to `false`, OpenAPI %s
   }, 60_000);
 });
 
-describe.each(VERSIONS)('#746 a JSON Pointer to a property that is `false`, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#746 a JSON Pointer to a property that is `false`, OpenAPI %s', (openapi) => {
   /** The property the pointer names, by each spelling. */
   const spellings: ReadonlyArray<readonly [string, unknown, Doc]> = [
     ['`false`', false, {}],

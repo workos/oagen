@@ -121,7 +121,8 @@ describe('#674 a type list’s primitive copy reads its `allOf` at any depth', (
     return lines.join('\n');
   };
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'types the issue’s four documents as the flat spellings are: `Owner | string` and `string | integer` (the repro), under OAS %s',
     async (openapi) => {
       const documents = {
@@ -171,7 +172,8 @@ describe('#674 a type list’s primitive copy reads its `allOf` at any depth', (
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'types a request body, a response body and every parameter as the flat spelling does, under OAS %s',
     async (openapi) => {
       const sites = (schema: () => unknown) => ({

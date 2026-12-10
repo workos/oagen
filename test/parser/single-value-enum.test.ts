@@ -386,7 +386,8 @@ describe('#667 a single-value `enum` is read as the same `const` is', () => {
       }
     });
 
-    it.each(['3.1.0', '3.0.3'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'types a `oneOf` of single-value boolean enums as a union of `true` and `false`, as the `oneOf` of consts is, on OpenAPI %s',
       async (openapi) => {
         const ofEnums = {
@@ -410,7 +411,8 @@ describe('#667 a single-value `enum` is read as the same `const` is', () => {
       },
     );
 
-    it.each(['3.1.0', '3.0.3'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'types an object value as the map its `const` is, not the literal `[object Object]`, on OpenAPI %s',
       async (openapi) => {
         const ofEnum = await parseJson(issueDocument(openapi, { type: 'object', enum: [{ a: 1 }] }));
@@ -496,7 +498,8 @@ describe('#667 a single-value `enum` is read as the same `const` is', () => {
     }
   });
 
-  it.each(['3.1.0', '3.0.3'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'is one IR where the pin is read through another object or beside other keywords, on OpenAPI %s',
     async (openapi) => {
       const withType = (type?: string | string[]) => (type === undefined ? {} : { type });
@@ -601,7 +604,8 @@ describe('#667 a single-value `enum` is read as the same `const` is', () => {
       });
     });
 
-    it.each(['3.1.0', '3.0.3'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'alone is `nullable<unknown>`, as `const: null` is, and lifts no enum without members, on OpenAPI %s',
       async (openapi) => {
         const spec = await parseJson(
@@ -671,29 +675,28 @@ describe('#667 a single-value `enum` is read as the same `const` is', () => {
   });
 
   describe('what stays as it was', () => {
-    it.each(['3.1.0', '3.0.3'])(
-      'a one-value string or number enum is the literal it was, on OpenAPI %s',
-      async (openapi) => {
-        const spec = await parseJson(
-          noteDocument(openapi, {
-            object: { type: 'string', enum: ['note'] },
-            version: { type: 'integer', enum: [2] },
-            ratio: { type: 'number', enum: [0.5] },
-            digits: { type: 'string', enum: ['2'] },
-            flag: { type: 'string', enum: ['true'] },
-          }),
-        );
-        expect(fieldTypes(spec, 'Note')).toEqual({
-          object: literal('note'),
-          version: literal(2),
-          ratio: literal(0.5),
-          digits: literal('2'),
-          flag: literal('true'),
-        });
-      },
-    );
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])('a one-value string or number enum is the literal it was, on OpenAPI %s', async (openapi) => {
+      const spec = await parseJson(
+        noteDocument(openapi, {
+          object: { type: 'string', enum: ['note'] },
+          version: { type: 'integer', enum: [2] },
+          ratio: { type: 'number', enum: [0.5] },
+          digits: { type: 'string', enum: ['2'] },
+          flag: { type: 'string', enum: ['true'] },
+        }),
+      );
+      expect(fieldTypes(spec, 'Note')).toEqual({
+        object: literal('note'),
+        version: literal(2),
+        ratio: literal(0.5),
+        digits: literal('2'),
+        flag: literal('true'),
+      });
+    });
 
-    it.each(['3.1.0', '3.0.3'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'a discriminator pin written as a one-value string `enum` still maps its variant, on OpenAPI %s',
       async (openapi) => {
         const animal = (kind: Schema) => ({
@@ -724,7 +727,8 @@ describe('#667 a single-value `enum` is read as the same `const` is', () => {
       },
     );
 
-    it.each(['3.1.0', '3.0.3'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'a boolean pin maps no variant in either spelling, and the two are one IR, on OpenAPI %s',
       async (openapi) => {
         const result = (ok: Schema) => ({

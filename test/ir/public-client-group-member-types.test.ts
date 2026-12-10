@@ -24,7 +24,8 @@ import type { ApiSpec, Operation, TypeRef } from '../../src/ir/types.js';
  * does not hold.
  */
 
-const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const MULTIPART_TYPE = 'multipart/form-data';

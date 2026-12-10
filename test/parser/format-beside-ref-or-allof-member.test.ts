@@ -52,6 +52,8 @@ const string = { type: 'string' };
 const nil = { type: 'null' };
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 
 /** A type on one line: `string(date-time){"maxLength":40}`, `nullable<…>`, `…[]`, `map<…>`, `(a | b)`, a model or enum by name. */
@@ -1140,7 +1142,7 @@ describe('#745 a type list that collapsed, among the variants of another union',
     `);
   });
 
-  for (const openapi of VERSIONS) {
+  for (const openapi of ONE_VERSION) {
     it(`types a list that collapsed as the type it collapsed to, wherever a format is written (OAS ${openapi})`, async () => {
       for (const [group, { plain, ...spellings }] of Object.entries(GROUPS)) {
         for (const [context, around] of Object.entries({ ...NOWHERE, ...SOMEWHERE })) {

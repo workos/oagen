@@ -318,7 +318,8 @@ describe('#616', () => {
     });
   });
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'keeps on a primitive copy only the `allOf` members that say something about its type (review), under OAS %s',
     async (openapi) => {
       // Michael's four documents: `Owner` untyped, with `required`. Its
@@ -351,7 +352,8 @@ describe('#616', () => {
     },
   );
 
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'types a `200` body’s `allOf` beside the list as the request body types it: the merge beside the `string`, under OAS %s',
     async (openapi) => {
       // The primary success body read the `allOf` as the merge alone

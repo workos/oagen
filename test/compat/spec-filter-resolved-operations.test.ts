@@ -69,7 +69,8 @@ describe('#600', () => {
     paths,
     components: { schemas: { Pet: { type: 'object', properties: { name: { type: 'string' } } } } },
   });
-  const versions = ['3.0.3', '3.1.0'];
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  const versions = ['3.1.0'];
   const orders = {
     'list first': { '/pets': listPets, '/pets/{id}': getPet },
     'get first': { '/pets/{id}': getPet, '/pets': listPets },

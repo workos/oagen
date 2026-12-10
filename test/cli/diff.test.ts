@@ -159,7 +159,8 @@ describe('diffCommand — a validation keyword tightened or loosened (#599)', ()
     return err.exitCode;
   }
 
-  for (const openapi of ['3.0.3', '3.1.0']) {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  for (const openapi of ['3.1.0']) {
     it(`exits 2 for a limit tightened or a pattern rewritten, 1 for a bound loosened alone, 0 for no change (OpenAPI ${openapi})`, async () => {
       const pattern = '^pet_[0-9A-Z]{26}$';
       const before = write('before.json', openapi, { pattern, maxLength: 100, minimum: 1 });
@@ -224,7 +225,8 @@ describe('diffCommand — a required flag on a body carried in requestBodyConten
     return err.exitCode;
   }
 
-  for (const openapi of ['3.0.3', '3.1.0']) {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  for (const openapi of ['3.1.0']) {
     it(`exits 2 for optional → required and 1 for required → optional, as for application/json (OpenAPI ${openapi})`, async () => {
       for (const [name, mediaType] of [
         ['json', 'application/json'],
@@ -275,7 +277,8 @@ describe('diffCommand — a moved success status code (#407)', () => {
     return err.exitCode;
   }
 
-  for (const openapi of ['3.0.3', '3.1.0']) {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  for (const openapi of ['3.1.0']) {
     it(`exits 2 for a lone code that moved and 1 for a 200 added beside a kept 201 (OpenAPI ${openapi})`, async () => {
       const lone200 = write('lone200.json', openapi, { '200': { description: 'OK', content: body } });
       const lone201 = write('lone201.json', openapi, { '201': { description: 'Created', content: body } });

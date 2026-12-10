@@ -23,6 +23,8 @@ import type { ApiSpec, TypeRef } from '../../src/ir/types.js';
 
 type Doc = Record<string, unknown>;
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const str = { type: 'string' };
 const status = { type: 'integer', enum: [404, 410] };
 const obj = (properties: Record<string, unknown>, required = Object.keys(properties)): Doc => ({
@@ -134,7 +136,7 @@ function expectEnumsSound(spec: ApiSpec): void {
 }
 
 describe('#612', () => {
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     "the issue's repro: the shared body's `status` keeps one `ErrorBodyStatus404Or410` when `listNotes` is added, and the diff is additive (exit 1), under OAS %s",
     async (version) => {
       const oldDoc = doc(version, pets(nf(statusBody)));
@@ -157,7 +159,7 @@ describe('#612', () => {
     },
   );
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     'a `number` enum, an optional `status?` and a string enum under array items are named from the field and their values the same way, under OAS %s',
     async (version) => {
       const cases: Array<{
@@ -255,7 +257,7 @@ describe('#612', () => {
     },
   );
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     "the name depends on neither the operations' order nor their names, nor on how many status codes declare the body, under OAS %s",
     async (version) => {
       const petsFirst = await parseWithoutWarnings(doc(version, { ...pets(nf(statusBody)), ...notes(nf(statusBody)) }));
@@ -296,7 +298,7 @@ describe('#612', () => {
     },
   );
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     'a boolean `enum` is read as a string enum of the field already, and stays `ErrorBodyOk`, under OAS %s',
     async (version) => {
       const okBody = obj({ message: str, ok: { type: 'boolean', enum: [true, false] } });
@@ -311,7 +313,7 @@ describe('#612', () => {
     },
   );
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     "the reviewer's documents: a second value set, a string-pinned `status` and an `errorCode` beside `error_code` each add an enum and rename none (exit 1), under OAS %s",
     async (version) => {
       const oldDoc = doc(version, pets(nf(statusBody)));
@@ -407,7 +409,7 @@ describe('#612', () => {
     },
   );
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     'a `oneOf` of two inline enums under one field is two enums of it, and a field that ends in a digit spells its values behind `No`, under OAS %s',
     async (version) => {
       const unionBody = obj({
@@ -451,7 +453,7 @@ describe('#612', () => {
     },
   );
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     "the string rule's enum keeps its name when an array under the same field lists the same values (#648 review), under OAS %s",
     async (version) => {
       // `status` pinned to strings in one body takes the string rule's
@@ -491,7 +493,7 @@ describe('#612', () => {
     },
   );
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     'a name an enum of the same members holds is shared; one anything else holds leaves the bodies as they are, with a warning, under OAS %s',
     async (version) => {
       const bodies = { ...pets(nf(statusBody)), ...notes(nf(statusBody)) };

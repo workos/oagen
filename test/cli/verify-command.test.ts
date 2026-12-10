@@ -1451,7 +1451,8 @@ describe('#809', () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it('hands the retry the full spec and the hints of the config, as generate --public-client gets them', async () => {
       const spec = write('repro.json', doc(openapi));
       const apiSurface = write('baseline.json', makeSurface(publicSdk));

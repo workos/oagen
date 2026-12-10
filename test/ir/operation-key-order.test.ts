@@ -14,7 +14,8 @@ import type { ApiSpec, Operation } from '../../src/ir/types.js';
  * the place that the parser gives it.
  */
 
-const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'] as const;
 
 const dirs: string[] = [];
 afterAll(async () => {

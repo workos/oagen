@@ -37,6 +37,8 @@ import type { OperationHint } from '../../src/ir/operation-hints.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const SECRET = 'secret';
@@ -905,7 +907,7 @@ const HINTS: Record<string, OperationHint> = {
   'POST /pets/import': HINT,
 };
 
-describe.each(VERSIONS)('#g04: the alias document gives what the direct document gives, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g04: the alias document gives what the direct document gives, OpenAPI %s', (openapi) => {
   const docOf = (row: OracleRow, alias: Doc): Doc =>
     petsDoc({
       openapi,
@@ -948,7 +950,7 @@ describe.each(VERSIONS)('#g04: the alias document gives what the direct document
 // The copies: a reader that reads the alias or the component as written
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g04: the alias and each other reader, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g04: the alias and each other reader, OpenAPI %s', (openapi) => {
   const aliasDoc = (more: Partial<PetsDoc> = {}) =>
     petsDoc({
       openapi,

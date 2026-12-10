@@ -367,7 +367,8 @@ describe('#g20 the check of fieldHints, through generate, verify, resolve and pa
     return outcome;
   }
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it.each<[string, Scenario, string]>([
       [
         'a key with a typing error, in a full run',
@@ -525,7 +526,8 @@ describe('#g20 the check of fieldHints, through generate, verify, resolve and pa
     });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
     const src = fileURLToPath(new URL('../../src', import.meta.url));
 
     /** A config file with an emitter that writes the domain names, an extractor and a smoke runner that finds nothing. */

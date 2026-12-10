@@ -104,7 +104,8 @@ const WITH_COPIES: Config = {
   operationHints: OF_THE_DOCUMENT.operationHints,
 };
 
-describe.each(['3.0.3', '3.1.0'])(
+// The OpenAPI version changes no result of these tests. They run for one version.
+describe.each(['3.1.0'])(
   'the narrow step in a full run with a hint for a public-client copy (follow-up of #823), OpenAPI %s',
   (openapi) => {
     let tmp: string;

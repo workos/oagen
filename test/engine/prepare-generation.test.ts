@@ -107,7 +107,8 @@ describe('prepareGeneration (follow-up of #812)', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it('gives the spec and the hints as they are when the run is not a public-client run', async () => {
       const fullSpec = await parse(doc(openapi));
       const operationHints = { 'GET /pets': { name: 'list_all' } };

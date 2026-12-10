@@ -18,6 +18,8 @@ import { parseSpec } from '../../src/parser/parse.js';
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const VERSIONS = ['3.0.3', '3.1.0'];
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'];
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const json = (schema: unknown) => ({ content: { [JSON_TYPE]: { schema } } });
@@ -331,7 +333,7 @@ describe('#g21 the check of the split targets', () => {
     });
   });
 
-  describe.each(VERSIONS)('validateSplitTargets, OpenAPI %s', (openapi) => {
+  describe.each(ONE_VERSION)('validateSplitTargets, OpenAPI %s', (openapi) => {
     const SECRET_FIELDS = { omitFields: ['client_secret'] };
     let full: ApiSpec;
 

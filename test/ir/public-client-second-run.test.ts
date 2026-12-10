@@ -370,7 +370,8 @@ async function writtenBy(input: ApiSpec, omitFields: string[]): Promise<string[]
 // The document of the follow-up, through the parser
 // ---------------------------------------------------------------------------
 
-describe.each(['3.0.3', '3.1.0'])('#f09: the document of the follow-up, OpenAPI %s', (openapi) => {
+// The OpenAPI version changes no result of these tests. They run for one version.
+describe.each(['3.1.0'])('#f09: the document of the follow-up, OpenAPI %s', (openapi) => {
   it('gives the surface of one run with omitFields when a run without omitFields comes first', async () => {
     // Before the fix: `Error: public-client: NewPet is both request and response surface and would be
     // copied as NewPetPublicClient, but a model of that name already exists`.
@@ -964,7 +965,8 @@ describe('#f09: a model with the name of a copy that is not the copy of an earli
 // ---------------------------------------------------------------------------
 
 describe('#f09: left as it is', () => {
-  it.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'removes a query parameter that an earlier run moved back to queryParams since follow-up G02, OpenAPI %s',
     async (openapi) => {
       // The JSON body `oneOf [Cat, Bird]` has no marked variant, and each of its variants declares

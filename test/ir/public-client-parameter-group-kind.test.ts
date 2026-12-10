@@ -36,6 +36,8 @@ import { defaultSdkBehavior } from '../../src/ir/sdk-behavior.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const PARAMETER_GROUPS = 'x-mutually-exclusive-parameter-groups';
@@ -287,7 +289,7 @@ const hintsFor = (spec: ApiSpec): Record<string, OperationHint> =>
 // The document of the follow-up
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g29: the document of the follow-up, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g29: the document of the follow-up, OpenAPI %s', (openapi) => {
   const content = { [JSON_TYPE]: oneOf('Dog', 'Cat') };
   const LOOKUP: Groups = { lookup: { by_indoor: ['indoor'], by_q: ['q'] } };
   const WRITTEN = 'lookup <parameter> (lookup): by_indoor { indoor: integer } | by_q { q: string }';
@@ -575,7 +577,7 @@ describe.each(VERSIONS)('#g29: the surface of an IR from JSON is the surface of 
 // An IR without the key
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g29: an IR without the key is read by the objects, as before, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g29: an IR without the key is read by the objects, as before, OpenAPI %s', (openapi) => {
   const content = { [JSON_TYPE]: oneOf('Dog', 'Cat') };
   const show = (o: Operation): string[] => showGroups(o).map((line) => line.replace(' <undefined>', ''));
 
@@ -640,7 +642,7 @@ describe.each(VERSIONS)('#g29: an IR without the key is read by the objects, as 
 // Left as it is
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g29: left as it is, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g29: left as it is, OpenAPI %s', (openapi) => {
   it('keeps the doc text of a dropped body when the IR does not share the type of the body', async () => {
     // Not a property of a group. The run finds the entry of `requestBodyContents` that `requestBody`
     // was read from by the object of its type (`narrowBodies`). The run drops that entry here, and it

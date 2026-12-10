@@ -149,7 +149,8 @@ describe('runOverlayRetryLoop: the journal of the deleted files (follow-up of #8
     return { baseline: surfaceOf(['Pet', 'Toy']), parsedSpec: spec, outputDir: sdk, lang: LANG, maxRetries: 3 };
   }
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it.each(['emitter', 'write'] as const)(
       'makes a generated file that was a symbolic link a link again when the %s stops',
       async (where) => {

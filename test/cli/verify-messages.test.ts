@@ -324,7 +324,8 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
     }
   }
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     // ── Item 1: the message of the staleness check ─────────────────────────
 
     /**

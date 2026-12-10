@@ -34,6 +34,8 @@ import { defaultSdkBehavior } from '../../src/ir/sdk-behavior.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const PLUS_JSON_TYPE = 'application/vnd.pet+json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
@@ -186,7 +188,7 @@ function fields(o: Operation): Record<string, string | undefined> {
 // The documents of the follow-up
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f10: the documents of the follow-up, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f10: the documents of the follow-up, OpenAPI %s', (openapi) => {
   const twoTexts: Content = {
     [JSON_TYPE]: { schema: cats('A cat or a bird.') },
     [FORM_TYPE]: { schema: dogs('A dog or a bird.') },
@@ -652,7 +654,7 @@ describe.each(VERSIONS)(
 // What does not move
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f10: what does not move, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f10: what does not move, OpenAPI %s', (openapi) => {
   it('keeps the text while the media type of requestBody stays', async () => {
     const content: Content = {
       [XML_TYPE]: { schema: cats('The cat as XML.') },

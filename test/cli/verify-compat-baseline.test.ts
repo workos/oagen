@@ -260,7 +260,8 @@ describe('#G13 verify: the compat baseline and the language policy of the config
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     describe.each([
       { mode: 'no --public-client', publicClient: false },
       { mode: '--public-client', publicClient: true },

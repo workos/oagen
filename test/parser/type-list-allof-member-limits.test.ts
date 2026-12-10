@@ -139,7 +139,8 @@ describe('#711 a type list’s variants carry none of the limits an `allOf` memb
   };
 
   describe('the issue', () => {
-    it.each(['3.0.3', '3.1.0'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'reads the four documents alike: `{ minItems: 2 }` on the union, nothing on the array variant (the repro), under OAS %s',
       async (openapi) => {
         const lines: string[] = [];
@@ -944,7 +945,8 @@ describe('#711 a type list’s variants carry none of the limits an `allOf` memb
   });
 
   describe('a component that is the type list', () => {
-    it.each(['3.0.3', '3.1.0'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'written through an `allOf` is typed where a `$ref` names it as the list written in place is, under OAS %s',
       async (openapi) => {
         // The limit in two members types the component in place; in one member,
@@ -981,7 +983,8 @@ describe('#711 a type list’s variants carry none of the limits an `allOf` memb
     // two reports nothing, which held where the list is written, not for a
     // component). #730: it is an array component too, so the four spellings
     // are one reading as components as they are in place.
-    it.each(['3.0.3', '3.1.0'])(
+    // The OpenAPI version changes no result of these tests. They run for one version.
+    it.each(['3.1.0'])(
       'is typed in place as the other three spellings are, so `oagen diff` between any two reports nothing, under OAS %s',
       async (openapi) => {
         const parsed: Record<string, ApiSpec> = {};

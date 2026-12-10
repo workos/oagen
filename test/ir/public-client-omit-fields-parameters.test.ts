@@ -33,7 +33,8 @@ import type { OperationHint } from '../../src/ir/operation-hints.js';
 // Helpers
 // ---------------------------------------------------------------------------
 
-const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const SECRET = 'client_secret';

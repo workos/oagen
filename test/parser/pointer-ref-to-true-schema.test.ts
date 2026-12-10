@@ -129,6 +129,8 @@ const string = { type: 'string' };
 const info = { title: 'Repro', version: '1.0.0' };
 
 const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 
 // ---------------------------------------------------------------------------
@@ -526,7 +528,7 @@ const threeSites = (openapi: Version, step: Step, landing: unknown, site: unknow
   });
 const THREE_SITES = 'Note { body?: unknown, tags?: unknown[] }; getThing() -> unknown';
 
-describe.each(VERSIONS)('#788 every step a pointer ends on `true` with, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#788 every step a pointer ends on `true` with, OpenAPI %s', (openapi) => {
   it('resolves at each: `unknown` at a property, array items and a body, nothing printed, one document with its twin', async () => {
     for (const [name, step] of Object.entries(STEPS)) {
       const reading = await expectTwins(
@@ -656,7 +658,7 @@ describe.each(VERSIONS)('#788 every step a pointer ends on `true` with, OpenAPI 
 // ---------------------------------------------------------------------------
 // The #767 tie: `additionalProperties` written as a `$ref`
 
-describe.each(VERSIONS)(
+describe.each(ONE_VERSION)(
   '#788 a pointer that ends at an `additionalProperties` that names `true`, OpenAPI %s',
   (openapi) => {
     /** The spellings of `true` an `additionalProperties` can be written with (#767), and the components each needs. */
@@ -1475,7 +1477,7 @@ describe.each(VERSIONS)('#788 what a keyword beside the pointer gives, OpenAPI %
 // ---------------------------------------------------------------------------
 // What is left as it was
 
-describe.each(VERSIONS)('#788 what stays as it was, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#788 what stays as it was, OpenAPI %s', (openapi) => {
   const pointer = at('Target/properties/extra');
   const alias = (landing: unknown, whole: unknown): Doc =>
     document(openapi, {

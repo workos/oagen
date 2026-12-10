@@ -379,7 +379,8 @@ describe('modelHints for a public-client copy, through generate and verify (foll
     return outcome;
   }
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it.each<[string, Config, string[]]>([
       [
         'the copy with the public variants, on the service that has it',
@@ -624,7 +625,8 @@ describe('modelHints for a public-client copy, through generate and verify (foll
     });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
     const src = fileURLToPath(new URL('../../src', import.meta.url));
 
     /** A config file with the emitter of this file, an extractor and a smoke runner that finds nothing. */

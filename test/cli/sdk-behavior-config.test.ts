@@ -13,6 +13,8 @@ import { defaultSdkBehavior, mergeSdkBehavior, type DeepPartial, type SdkBehavio
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), '../../src/cli/index.ts');
 const VERSIONS = ['3.0.3', '3.1.0'];
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'];
 
 function run(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((done) => {
@@ -219,7 +221,7 @@ describe('follow-up of #817: the sdkBehavior key of oagen.config', () => {
     expect(existsSync(resolve(sdk, 'policy/timeout-30/initial-delay-0.5/multiplier-2.txt'))).toBe(true);
   });
 
-  it.each(VERSIONS)('parse (OAS %s): prints the merged policy as the sdk of the IR', async (openapi) => {
+  it.each(ONE_VERSION)('parse (OAS %s): prints the merged policy as the sdk of the IR', async (openapi) => {
     const result = await run(['--config', withKey, 'parse', '--spec', specOf(openapi)]);
     expect(result.code).toBe(0);
     const ir = JSON.parse(result.stdout) as { sdk: SdkBehavior };

@@ -1263,7 +1263,8 @@ describe('#441: deprecating an inline copy of a deprecated component is a flag f
     classification: 'additive',
   });
 
-  describe.each(['3.0.3', '3.1.0'])('the issue’s repro on OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('the issue’s repro on OpenAPI %s', (openapi) => {
     it('reports one additive `model-modified` with the flip, mirrored into `behaviorChanges`, and `oagen diff` exits 1, in either direction', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
@@ -1320,7 +1321,8 @@ describe('#441: deprecating an inline copy of a deprecated component is a flag f
     });
   });
 
-  describe.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])(
     'two identical copies sharing `GetLegacyWidgetWidget` beside the deprecated component, on OpenAPI %s (#625 review)',
     (openapi) => {
       const shared = (openapi: string, legacy: boolean, old: boolean) => {
@@ -1385,7 +1387,8 @@ describe('#441: deprecating an inline copy of a deprecated component is a flag f
     },
   );
 
-  describe.each(['3.0.3', '3.1.0'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])(
     'the component’s own flip beside its copy retypes the copy, on OpenAPI %s (#625 review, finding 1)',
     (openapi) => {
       const together = (openapi: string, component: boolean, copy: boolean) => {

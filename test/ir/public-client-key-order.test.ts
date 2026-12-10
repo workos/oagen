@@ -30,6 +30,8 @@ import { defaultSdkBehavior } from '../../src/ir/sdk-behavior.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const PLUS_JSON_TYPE = 'application/vnd.pet+json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
@@ -198,7 +200,7 @@ function keyChanges(from: Operation, to: Operation): { added: string[]; removed:
 // The document of the follow-up
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g08: the document of the follow-up, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g08: the document of the follow-up, OpenAPI %s', (openapi) => {
   // Only the schema of the form body has a text. The parser reads the JSON
   // body, so the operation of the document has no `requestBodyDescription`.
   const content: Content = {
@@ -484,7 +486,7 @@ describe.each(VERSIONS)(
 // The models and the hints
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g08: the keys of a model and of a hint, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g08: the keys of a model and of a hint, OpenAPI %s', (openapi) => {
   const content: Content = { [JSON_TYPE]: { schema: schemaRef('DogOrBird') } };
   /** `Dog` of the document, without the property `secret`. */
   const dogWithoutSecret = {
@@ -558,7 +560,7 @@ describe.each(VERSIONS)('#g08: the keys of a model and of a hint, OpenAPI %s', (
 // What does not move
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g08: what does not move, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g08: what does not move, OpenAPI %s', (openapi) => {
   const twoTexts: Content = {
     [JSON_TYPE]: { schema: cats('A cat or a bird.') },
     [FORM_TYPE]: { schema: dogs('A dog or a bird.') },

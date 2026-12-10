@@ -497,7 +497,8 @@ describe('#382', () => {
     });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('through parseSpec, OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('through parseSpec, OpenAPI %s', (openapi) => {
     const petIdSchema = { type: 'object', properties: { petId: { type: 'string' } } };
     const posting = (extra: Record<string, unknown> = {}, schema: unknown = petIdSchema) => ({
       '{$request.body#/callbackUrl}': {

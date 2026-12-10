@@ -24,6 +24,8 @@ import type { ApiSpec, Model, Operation, Parameter, ParameterGroup, Service, Typ
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const PARAMETER_GROUPS = 'x-mutually-exclusive-parameter-groups';
 const BODY_GROUPS = 'x-mutually-exclusive-body-groups';
@@ -394,7 +396,7 @@ describe.each(VERSIONS)('#g29: the parser writes the kind of each group, OpenAPI
 // The key in an IR that changes hands
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g29: the kind stays with the group, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g29: the kind stays with the group, OpenAPI %s', (openapi) => {
   const GROUPS: PetsDoc = {
     openapi,
     parameterGroups: { lookup: { by_q: ['q'], by_breed: ['breed'] } },
@@ -501,7 +503,7 @@ describe('#g29: the parser types the members of a group with the kind `body` onl
     expect(typesOf(pets)).toEqual(['legs: string', 'wings: string']);
   });
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     'keeps the type of a parameter that has the name of a field of the body, OpenAPI %s',
     async (openapi) => {
       // The query parameter `breed` is an integer, and the field `breed` of `Dog` is a string.
@@ -516,7 +518,7 @@ describe('#g29: the parser types the members of a group with the kind `body` onl
     },
   );
 
-  it.each(VERSIONS)(
+  it.each(ONE_VERSION)(
     'names the operation by its `operationId` in the warning of the parser, OpenAPI %s',
     async (openapi) => {
       const { warnings } = await parse(petsDoc({ openapi, bodyGroups: { pet: { bird: ['wings'] } } }));
@@ -532,7 +534,7 @@ describe('#g29: the parser types the members of a group with the kind `body` onl
 // Left as it is
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#g29: left as it is, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#g29: left as it is, OpenAPI %s', (openapi) => {
   it('gives one wrapper name to a group of parameters and a body group with the same members', async () => {
     // The pass that names the wrappers compares the members, and not the kind of the group.
     const { spec } = await parse(

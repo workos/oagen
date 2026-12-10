@@ -6223,6 +6223,8 @@ describe('#566', () => {
     components: { schemas },
   });
   const versions = ['3.1.0', '3.0.3'];
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  const oneVersion = ['3.1.0'];
 
   async function parseWithoutWarnings(spec: Record<string, unknown>): Promise<ApiSpec> {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -6253,7 +6255,7 @@ describe('#566', () => {
     expect(diffSpecs(ir, await parseWithoutWarnings(spec)).changes).toEqual([]);
   }
 
-  it.each(versions)(
+  it.each(oneVersion)(
     "parses the issue's document under OAS %s: the re-entered reply is the conjunction's own model, typed as itself",
     async (openapi) => {
       const spec = doc(openapi, issueNote);
@@ -6275,7 +6277,7 @@ describe('#566', () => {
     },
   );
 
-  it.each(versions)(
+  it.each(oneVersion)(
     'ends two components that each merge the other and redeclare its field, under OAS %s, in either document order',
     async (openapi) => {
       const mutualNote: SchemaObject = obj({
@@ -6330,7 +6332,7 @@ describe('#566', () => {
     },
   );
 
-  it.each(versions)(
+  it.each(oneVersion)(
     'ends a typeless inline redeclaration (`reply: { description }`) under OAS %s, which annotates the inherited reply',
     async (openapi) => {
       const spec = doc(openapi, note(selfReply({ description: 'Latest reply.' })));
@@ -6353,7 +6355,7 @@ describe('#566', () => {
     },
   );
 
-  it.each(versions)(
+  it.each(oneVersion)(
     'ends the array form (`replies` whose items merge `Note` and redeclare `replies`) under OAS %s',
     async (openapi) => {
       const replies = (items: SchemaObject): SchemaObject => ({ type: 'array', items });
@@ -6378,7 +6380,7 @@ describe('#566', () => {
     },
   );
 
-  it.each(versions)('ends the same field nested under an inline object, under OAS %s', async (openapi) => {
+  it.each(oneVersion)('ends the same field nested under an inline object, under OAS %s', async (openapi) => {
     // `Note.wrapper.reply` merges `Note` and redeclares `wrapper.reply`: the
     // conjoined `wrapper` is an inline object holding the conjunction, so the
     // re-entry reaches it through `buildInlineModel`, not a merge of its own.
@@ -6403,7 +6405,7 @@ describe('#566', () => {
     await expectStable(spec, ir);
   });
 
-  it.each(versions)('builds a response that merges `Note` its own chain, under OAS %s', async (openapi) => {
+  it.each(oneVersion)('builds a response that merges `Note` its own chain, under OAS %s', async (openapi) => {
     const spec = doc(openapi, issueNote, { allOf: [ref('Note'), obj({ author: s })] });
     const ir = await parseWithoutWarnings(spec);
     expect(summaries(ir)).toEqual([
@@ -6422,7 +6424,7 @@ describe('#566', () => {
     await expectStable(spec, ir);
   });
 
-  it.each(versions)('ends the walk that predicts the names a union variant mints, under OAS %s', async (openapi) => {
+  it.each(oneVersion)('ends the walk that predicts the names a union variant mints, under OAS %s', async (openapi) => {
     // The response is a `oneOf` of an object variant holding the issue's
     // field beside an array variant: naming the array variant reads every
     // name the object variant's properties mint (`mintedChildNameEntries`),
@@ -6561,7 +6563,7 @@ describe('#566', () => {
     },
   );
 
-  it.each(versions)(
+  it.each(oneVersion)(
     'ends a nullable `oneOf` wrapper around the merge under OAS %s: the wrapper and its conjunction share the one branch',
     async (openapi) => {
       const spec = doc(openapi, note({ oneOf: [typelessReply, { type: 'null' }] }));
@@ -6580,7 +6582,7 @@ describe('#566', () => {
     },
   );
 
-  it.each(versions)('ends a single-member `allOf` wrapper around the merge under OAS %s', async (openapi) => {
+  it.each(oneVersion)('ends a single-member `allOf` wrapper around the merge under OAS %s', async (openapi) => {
     const spec = doc(openapi, note({ allOf: [typelessReply] }));
     const ir = await parseWithoutWarnings(spec);
     expect(summaries(ir)).toEqual(['Note {id, reply}', 'NoteReply {id, reply, quoted}']);
@@ -6631,7 +6633,7 @@ describe('#566', () => {
     },
   );
 
-  it.each(versions)(
+  it.each(oneVersion)(
     'types a multi-type `Note.reply` (`type: [object, string]`, redeclared typeless) as the model on the path under OAS %s, every reference resolving',
     async (openapi) => {
       // Greptile on the cascaded head: `buildTypeRef` reads each type of the

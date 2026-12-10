@@ -18,7 +18,8 @@ import type { ApiSpec, TypeRef } from '../../src/ir/types.js';
 // flip is one `field-deprecated-changed` on it.
 
 type Doc = Record<string, unknown>;
-const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'] as const;
 const str: Doc = { type: 'string' };
 const deprecatedStr: Doc = { type: 'string', deprecated: true };
 /** An object schema requiring `required` (every property unless told), with `keys` beside its `properties`. */

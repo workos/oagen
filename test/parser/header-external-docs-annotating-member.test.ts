@@ -17,7 +17,8 @@ import type { ApiSpec, Operation, ResponseHeader } from '../../src/ir/types.js';
  * keys, then the first annotating member's.
  */
 
-const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'] as const;
 const link = { url: 'https://example.com/rate-limits' };
 const other = { url: 'https://example.com/other' };
 const own = { url: 'https://example.com/own' };

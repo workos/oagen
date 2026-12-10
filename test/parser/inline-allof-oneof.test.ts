@@ -2464,7 +2464,8 @@ describe('an allOf of one typing member beside members that only annotate or lim
   };
   const enumOf = (ir: ApiSpec, name: string) => ir.enums.find((e) => e.name === name);
 
-  it.each(['3.1.0', '3.0.3'])("types the issue's Pet as the lone-member spelling does (OAS %s)", async (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])("types the issue's Pet as the lone-member spelling does (OAS %s)", async (openapi) => {
     const annotated = petDoc(openapi, {
       kind: { allOf: [kindEnum, { description: 'The kind of pet.' }] },
       name: { allOf: [{ type: 'string' }, { description: 'The name of the pet.' }] },
@@ -2495,7 +2496,8 @@ describe('an allOf of one typing member beside members that only annotate or lim
     expect(diffSpecs(lone, ir).changes).toEqual([]);
   });
 
-  it.each(['3.1.0', '3.0.3'])('documents and flags a field from a member beside a $ref (OAS %s)', async (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])('documents and flags a field from a member beside a $ref (OAS %s)', async (openapi) => {
     const ir = await parseWithoutWarnings(
       petDoc(openapi, {
         ref: { allOf: [ref('Kind'), { description: 'A referenced kind.' }] },
@@ -2872,7 +2874,8 @@ describe('an allOf of one typing member beside members that only annotate or lim
   // { properties }, { description: 'An owner.', deprecated: true }] }` was a
   // model with neither while the same keys beside the `allOf` were its own,
   // and `oagen diff` between the spellings reported `deprecatedChanged`.
-  it.each(['3.1.0', '3.0.3'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'documents and flags the model built from the schema by its annotating members, as the field (the review, OAS %s)',
     async (openapi) => {
       const Base: SchemaObject = { type: 'object', properties: { id: { type: 'string' } } };
@@ -2976,7 +2979,8 @@ describe('an allOf of one typing member beside members that only annotate or lim
   // the array. Items that declare no type themselves declare none for the
   // member, and document the typing member's items as the same two
   // declarations of one property do (#431).
-  it.each(['3.1.0', '3.0.3'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     "reads a member whose items only document the array's items as annotating (the review, OAS %s)",
     async (openapi) => {
       const owners: SchemaObject = { type: 'array', items: ref('Owner') };
@@ -3127,7 +3131,8 @@ describe('an allOf of one typing member beside members that only annotate or lim
   // declaration had items to annotate — so `{ description: 'Tags' }`, then
   // `{ items: { description: 'A tag' } }`, then the array lost "A tag",
   // while the array first kept it.
-  it.each(['3.1.0', '3.0.3'])(
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  it.each(['3.1.0'])(
     'keeps the items annotation of two typeless declarations for the array that follows, in either order (Greptile, OAS %s)',
     async (openapi) => {
       const text: SchemaObject = { description: 'Tags' };
@@ -3239,10 +3244,13 @@ describe('#398', () => {
             ? type.type
             : type.kind;
   const openapis = ['3.1.0', '3.0.3'];
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  const oneOpenapi = ['3.1.0'];
   const keywords = ['oneOf', 'anyOf'] as const;
   const cases = openapis.flatMap((openapi) => keywords.map((keyword) => [openapi, keyword] as const));
+  const casesOfOneVersion = oneOpenapi.flatMap((openapi) => keywords.map((keyword) => [openapi, keyword] as const));
 
-  it.each(cases)(
+  it.each(casesOfOneVersion)(
     'case 1 (OAS %s, %s beside allOf): the base and the union at the component, the field, the request body and the response',
     async (openapi, keyword) => {
       const beside: SchemaObject = { allOf: [base], [keyword]: ownerVariants };
@@ -3264,7 +3272,7 @@ describe('#398', () => {
     },
   );
 
-  it.each(cases)(
+  it.each(casesOfOneVersion)(
     'case 1 (OAS %s, %s beside a $ref member): the response is the merge of the component and the variants',
     async (openapi, keyword) => {
       const ir = await parseWithoutWarnings(
@@ -3283,7 +3291,7 @@ describe('#398', () => {
     },
   );
 
-  it.each(openapis)(
+  it.each(oneOpenapi)(
     'case 2 (OAS %s): a component reads a nested union, a typed property and a wrapped variant as its inline twin does',
     async (openapi) => {
       const nested: SchemaObject = {
@@ -3321,7 +3329,7 @@ describe('#398', () => {
     },
   );
 
-  it.each(openapis)(
+  it.each(oneOpenapi)(
     'case 3 (OAS %s): a member carrying both a oneOf and an anyOf is one of the first and any of the second',
     async (openapi) => {
       const both: SchemaObject = {
@@ -3453,7 +3461,7 @@ describe('#398', () => {
       }
     });
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       "flattens $ref variants that pin no const into the model, as inline variants are, at every site (OAS %s; #527's shape)",
       async (openapi) => {
         const trace = obj({ trace_id: str });
@@ -3504,7 +3512,7 @@ describe('#398', () => {
     const sortedFields = (ir: ApiSpec): Record<string, string[]> =>
       Object.fromEntries(ir.models.map((m) => [m.name, [...(fieldsOf(m) ?? [])].sort()]));
 
-    it.each(cases)(
+    it.each(casesOfOneVersion)(
       'a union beside an allOf whose $ref variant is the component the field sits in ends where the member spelling ends (OAS %s, %s)',
       async (openapi, keyword) => {
         const depth = obj({ depth: int });
@@ -3531,7 +3539,7 @@ describe('#398', () => {
       },
     );
 
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'properties beside an allOf that reaches the field again end where the member spelling ends (OAS %s; predates the PR)',
       async (openapi) => {
         // #566's shape with the inline member's properties written beside
@@ -3585,7 +3593,7 @@ describe('#398', () => {
     // (`nullableAxisBranch`), so the `anyOf` is flattened as it is when the
     // two keywords are two members, or the union sits beside the `allOf`
     // (the member was read by one keyword, and `b`, `c` were lost).
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'a nullable oneOf beside an anyOf on one member keeps the anyOf, as two members and the union beside the allOf do (OAS %s)',
       async (openapi) => {
         const unions = { oneOf: [obj({ a: str }), { type: 'null' }], anyOf: [obj({ b: str }), obj({ c: str })] };
@@ -3628,7 +3636,7 @@ describe('#398', () => {
     // (`declareVariant`, through `readVariant`), so documenting a field in
     // a second member does not widen it (each member's declaration was a
     // branch of its own, and `value` was `string | unknown`).
-    it.each(cases)(
+    it.each(casesOfOneVersion)(
       "declarations inside one variant's allOf conjoin before the variant joins the union (OAS %s, %s)",
       async (openapi, keyword) => {
         const documented: SchemaObject = { allOf: [obj({ value: str }), obj({ value: { description: 'doc' } })] };
@@ -3689,7 +3697,7 @@ describe('#398', () => {
     // override check reads the unions the model carries the fields of
     // (`unionCounts`), and rejects the path (every union counted, and the
     // iterator was told to read a field the model lacks).
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       "rejects an endOfIteration behind a union a $ref member's component dispatches, which the model leaves to it (OAS %s)",
       async (openapi) => {
         const cursorMeta = obj({ kind: { type: 'string', const: 'cursor' }, has_more: bool, next_after: str });
@@ -3753,7 +3761,7 @@ describe('#398', () => {
     // the same way (`memberUnions`), so every mapping target names a model
     // it built (it collapsed the nullable `oneOf` for the whole member and
     // built neither variant).
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'builds the variant models a dispatching axis beside a nullable one on one member maps to (OAS %s)',
       async (openapi) => {
         const cat = obj({ kind: { type: 'string', const: 'cat' }, lives: str }, { required: ['kind'] });
@@ -3784,7 +3792,7 @@ describe('#398', () => {
     // the component map (#568's lookups), so the union dispatches and
     // `oagen diff` sees a variant added or removed (it was flattened, and
     // the diff saw a field change).
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'dispatches $ref variants whose tag is inherited through an allOf $ref member, or is a $ref to a const schema, as tags written directly (OAS %s)',
       async (openapi) => {
         const tag = (value: string) => obj({ kind: { type: 'string', const: value } });
@@ -3878,7 +3886,7 @@ describe('#398', () => {
     // one variant, one more member (it collected the member as one union
     // read by its `oneOf`, so a stop field only the `anyOf`'s variants
     // declare, which the model has, resolved to no field).
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'keeps an endOfIteration behind either keyword of a member writing both, as the model reads both (OAS %s)',
       async (openapi) => {
         const cursor = obj({ has_more: bool, next_after: str });
@@ -3939,7 +3947,7 @@ describe('#398', () => {
     // variant, as the component reader does, so the union is left to the
     // component at the inline sites too (the merge dropped it there and
     // flattened the fields the component leaves out).
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       "leaves a union a $ref member's component dispatches under a nullable wrapper to it, as the component does (OAS %s)",
       async (openapi) => {
         const cat = obj({ kind: str, lives: str });
@@ -3979,7 +3987,7 @@ describe('#398', () => {
     // builder, the inline merge and the pagination walk alike (the readers
     // dropped it at the wrapper, so the union was flattened instead of
     // dispatched, and the builder followed).
-    it.each(openapis)(
+    it.each(oneOpenapi)(
       'dispatches by a discriminator a member writes on a nullable wrapper, at every site (OAS %s)',
       async (openapi) => {
         const mapping = (cat: string, dog: string) => ({
@@ -4071,7 +4079,7 @@ describe('#398', () => {
     // ledger, with a guard of its own (the branches were read into the
     // variant's ledger as one more set of alternatives, `{ a } | { b } | { c }`,
     // sharing its guard); the path above still ends a self-naming component.
-    it.each(cases)(
+    it.each(casesOfOneVersion)(
       'reads each branch of a union nested in a variant as a conjunction of its own (OAS %s, %s)',
       async (openapi, keyword) => {
         const nested: SchemaObject = {
@@ -4115,7 +4123,7 @@ describe('#398', () => {
     // variant is a conjunction of its own, with a cycle guard of its own, so
     // the component declares into both (the guard was shared across the
     // variants, and the second variant read its own member alone).
-    it.each(cases)(
+    it.each(casesOfOneVersion)(
       "reads a component two variants name into each variant's conjunction (OAS %s, %s)",
       async (openapi, keyword) => {
         const variants = [

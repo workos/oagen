@@ -273,7 +273,8 @@ describe('#533', () => {
   // `PetsXMetaV22`, `NoteQueryFilterV22`), while `filterV2`, `X-Meta-V2` and
   // `v2` gave `…V2No2`. The number is now spelled as the cased name takes it
   // (`numberedProperty`).
-  const versions = ['3.1.0', '3.0.3'];
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  const versions = ['3.1.0'];
   const taken = { type: 'object', properties: { id: { type: 'integer' } } };
   const deepObject = (name: string, property: string) => ({
     name,

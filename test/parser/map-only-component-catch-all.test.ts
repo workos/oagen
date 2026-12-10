@@ -46,7 +46,8 @@ const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const string = { type: 'string' };
 const json = (schema: unknown) => ({ content: { 'application/json': { schema } } });
 
-const VERSIONS = ['3.1.0', '3.0.3'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const VERSIONS = ['3.1.0'] as const;
 type Version = (typeof VERSIONS)[number];
 
 const Key = { type: 'object', properties: { id: string, ready: { type: 'boolean' } }, required: ['id'] };

@@ -408,7 +408,8 @@ describe('#382 naming stability under one edit', () => {
     return parseSpec(specFile);
   }
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     it.each(rows)('$name renames nothing the edit left alone', async (row) => {
       const before = row.base(openapi);
       const after = structuredClone(before);

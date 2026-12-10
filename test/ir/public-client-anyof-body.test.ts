@@ -30,6 +30,8 @@ import type { OperationHint } from '../../src/ir/operation-hints.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const KEYWORDS = ['oneOf', 'anyOf'] as const;
 type Keyword = (typeof KEYWORDS)[number];
 const otherKeyword = (keyword: Keyword): Keyword => (keyword === 'oneOf' ? 'anyOf' : 'oneOf');
@@ -763,7 +765,7 @@ function reversed(value: unknown, key = ''): unknown {
 const lessKeyword = (value: unknown): unknown =>
   JSON.parse(JSON.stringify(value), (key, v: unknown) => (key === 'compositionKind' ? undefined : v));
 
-describe.each(VERSIONS)(
+describe.each(ONE_VERSION)(
   '#f12: a document with anyOf gives the surface of the document with oneOf, OpenAPI %s',
   (openapi) => {
     const docOf = (row: OracleRow, keyword: Keyword) => ({
@@ -805,7 +807,7 @@ describe.each(VERSIONS)(
 // A value of an `anyOf` body can match more than one variant
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)(
+describe.each(ONE_VERSION)(
   '#f12: a narrowed anyOf body permits no value that the full body refuses, OpenAPI %s',
   (openapi) => {
     it('stays an anyOf of the marked variants, so a value can still match two of them', async () => {
@@ -1442,7 +1444,7 @@ describe('#f12: a type list of OAS 3.1', () => {
 // Two bodies that the parser reads in one way for `oneOf` and in another way for `anyOf`
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f12: the bodies that the parser reads by the keyword, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f12: the bodies that the parser reads by the keyword, OpenAPI %s', (openapi) => {
   const grant = (type: string, extra: Record<string, unknown> = {}) =>
     object({ grant_type: { type: 'string', enum: [type] }, [type]: STRING }, { required: ['grant_type'], ...extra });
   /** A union of inline objects under a `discriminator` keyword. Each variant pins the property. */

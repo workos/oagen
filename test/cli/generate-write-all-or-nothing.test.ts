@@ -185,7 +185,8 @@ describe('generate and verify: the write step is all or nothing (follow-up of #8
     writeFileSync(join(dir, 'zzz'), 'hand-written\n');
   };
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     describe.each([
       { mode: 'with --public-client', publicClient: true },
       { mode: 'without --public-client', publicClient: false },

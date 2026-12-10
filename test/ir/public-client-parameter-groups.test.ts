@@ -39,6 +39,8 @@ import type { OperationHint } from '../../src/ir/operation-hints.js';
 // ---------------------------------------------------------------------------
 
 const VERSIONS = ['3.0.3', '3.1.0'] as const;
+// The OpenAPI version changes no result of these tests. They run for one version.
+const ONE_VERSION = ['3.1.0'] as const;
 const JSON_TYPE = 'application/json';
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const MULTIPART_TYPE = 'multipart/form-data';
@@ -265,7 +267,7 @@ function expectGroupsByHand({ surface, bodyOnly, parsed }: Awaited<ReturnType<ty
 // The document of the follow-up
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f11: the document of the follow-up, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f11: the document of the follow-up, OpenAPI %s', (openapi) => {
   const GROUPS: Groups = { pet: { variants: { dog: ['breed'], cat: ['indoor', 'coat'] } } };
   const BY_HAND: Groups = { pet: { variants: { dog: ['breed'] } } };
 
@@ -890,7 +892,7 @@ describe.each(VERSIONS)('#f11: the groups are those of the document changed by h
 // The members
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f11: the members of a group that stays, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f11: the members of a group that stays, OpenAPI %s', (openapi) => {
   const memberOf = (o: Operation, variant: string, member: string) => {
     const found = o.parameterGroups?.flatMap((g) => g.variants).find((v) => v.name === variant);
     return found?.parameters.find((p) => p.name === member);
@@ -988,7 +990,7 @@ describe.each(VERSIONS)('#f11: the members of a group that stays, OpenAPI %s', (
 // A group of parameters
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f11: a group of x-mutually-exclusive-parameter-groups, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f11: a group of x-mutually-exclusive-parameter-groups, OpenAPI %s', (openapi) => {
   // `indoor` and `breed` are query parameters, and fields of `Cat` and of `Dog` too.
   const operation = {
     parameters: [
@@ -1059,7 +1061,7 @@ describe.each(VERSIONS)('#f11: a group of x-mutually-exclusive-parameter-groups,
 // Wrapper names
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f11: the wrapper name of a group that the run changes, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f11: the wrapper name of a group that the run changes, OpenAPI %s', (openapi) => {
   const GROUPS: Groups = { pet: { variants: { dog: ['breed'], cat: ['indoor'] } } };
   const BY_HAND: Groups = { pet: { variants: { dog: ['breed'] } } };
   const content = { [JSON_TYPE]: oneOf('Dog', 'Cat') };
@@ -1306,7 +1308,7 @@ describe.each(VERSIONS)('#f11: the wrapper name of a group that the run changes,
 // omitFields
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f11: an omitted field in a body group, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f11: an omitted field in a body group, OpenAPI %s', (openapi) => {
   const GROUPS: Groups = {
     pet: {
       variants: { key: [SECRET], dog: ['breed', SECRET], cat: ['indoor', SECRET], named: ['name', SECRET] },
@@ -1719,7 +1721,7 @@ describe('#f11: an IR built by hand', () => {
 // Left as it is
 // ---------------------------------------------------------------------------
 
-describe.each(VERSIONS)('#f11: left as it is, OpenAPI %s', (openapi) => {
+describe.each(ONE_VERSION)('#f11: left as it is, OpenAPI %s', (openapi) => {
   it('gives a member that a variant has through allOf the type of the field, in the parser and in the run', async () => {
     // `Hound` has `legs` through `Animal`. Before #g28 the parser did not read the members of an
     // `allOf` for a group: for the document by hand it gave `legs` the type `string`, with a

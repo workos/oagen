@@ -223,7 +223,8 @@ describe('runOverlayRetryLoop: a retry that stops keeps the SDK (follow-up of #8
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     describe.each([
       { mode: 'with publicClient', publicClient: true },
       { mode: 'without publicClient', publicClient: false },

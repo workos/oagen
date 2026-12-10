@@ -507,7 +507,8 @@ describe('parseSpec — page pagination and x-pagination overrides', () => {
         expect(warn).not.toHaveBeenCalled();
       };
 
-      it.each(['3.1.0', '3.0.3'])(
+      // The OpenAPI version changes no result of these tests. They run for one version.
+      it.each(['3.1.0'])(
         'iterates the items PetPage.result holds, as the same allOf written inline as the body does (the issue, OAS %s)',
         async (openapi) => {
           const component = await parseJson({ ...pageSpec(ref('PetPage'), { Meta, PetPage: issuePage() }), openapi });

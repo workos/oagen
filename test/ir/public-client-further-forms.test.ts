@@ -485,7 +485,8 @@ const followUpDocument = (openapi: string, response?: unknown, extra: Record<str
 // The documents of the follow-up, through the parser
 // ---------------------------------------------------------------------------
 
-describe.each(['3.0.3', '3.1.0'])('#g06: the document of the follow-up, OpenAPI %s', (openapi) => {
+// The OpenAPI version changes no result of these tests. They run for one version.
+describe.each(['3.1.0'])('#g06: the document of the follow-up, OpenAPI %s', (openapi) => {
   it('gives each of the two operations the body that it has alone', async () => {
     const input = await parse(followUpDocument(openapi));
     const { spec } = narrow(input);

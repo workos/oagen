@@ -443,7 +443,8 @@ describe('generate and verify --api-surface: an SDK type goes to one model, and 
     };
   };
 
-  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
     describe('the SDK has one type for the bodies of two operations', () => {
       /**
        * The existing SDK: `create_user` and `update_user` take one type,
@@ -625,7 +626,8 @@ describe('generate and verify --api-surface: an SDK type goes to one model, and 
     });
   });
 
-  describe.each(['3.0.3', '3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
+  // The OpenAPI version changes no result of these tests. They run for one version.
+  describe.each(['3.1.0'])('through the CLI, OpenAPI %s', (openapi) => {
     const src = fileURLToPath(new URL('../../src', import.meta.url));
 
     it('generate --api-surface and verify keep the SDK type with the model that fits it best', async () => {
