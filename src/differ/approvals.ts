@@ -572,6 +572,23 @@ function fragment(steps: ReadonlyArray<PartStep | NamedStep>, sizes: readonly nu
 }
 
 /**
+ * What to write in the place of a `model-removed` or `enum-removed` entry
+ * that matches nothing, when the report has a rename of that name (#868):
+ * the differ reported such a rename as a removal before, and the entry
+ * was written for that report. The text is empty in each other case. The
+ * entry still approves nothing.
+ */
+function renameInstead(identity: PartIdentity, changes: readonly Change[]): string {
+  const kind =
+    identity.kind === 'model-removed' ? 'model-renamed' : identity.kind === 'enum-removed' ? 'enum-renamed' : undefined;
+  if (!kind) return '';
+  const rename = changes.find((change) => change.kind === kind && change.oldName === identity.name);
+  if (rename?.kind !== kind) return '';
+  const { oldName, newName } = rename;
+  return ` The report has a \`${kind}\` change for this name. Write ${JSON.stringify({ kind, oldName, newName })} in the place of this entry.`;
+}
+
+/**
  * `report` with the approvals of `config` applied: `report` itself when
  * `config` gives no `allow` list, so a diff without approvals is the same
  * object as before. See the rules at the top of this file.
@@ -650,7 +667,7 @@ export function applyDiffApprovals(report: DiffReport, config: unknown): DiffRep
     }
     const root = roots.get(entry.key);
     if (!root) {
-      miss('The report has no such change.');
+      miss(`The report has no such change.${renameInstead(entry.identity, report.changes)}`);
       continue;
     }
     const breaking = root.group.members.size;
