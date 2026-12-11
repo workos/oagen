@@ -516,13 +516,20 @@ function asDocument(servers: ServerEntry[]): Pick<ApiSpec, 'baseUrl' | 'servers'
  * each is, so the media-type diff and the header diff compare the same
  * pairs.
  */
-interface ContentEntry {
+export interface ContentEntry {
   key: string;
   statusCode?: number;
   /** The fallback response this is, when it is one: `default` or a range. */
   fallback?: 'default' | StatusRange;
   /** The primary success response: the one `response` is the body of. */
   isPrimary: boolean;
+  /**
+   * The type that the IR selects for the entry: `response` for the primary,
+   * the `type` of each other entry. Absent for an entry without a body.
+   * `detectRenames` reads it for an entry that has no list of media types
+   * (#868).
+   */
+  type?: TypeRef;
   /** The entry's media types, one per `contentTypes` entry, in document order. */
   bodies: MediaTypeBody[];
   /** The headers the entry declares, in document order; `[]` when it declares none. */
@@ -557,7 +564,7 @@ const JSON_MEDIA_TYPE = 'application/json';
  * lone 2xx — is keyed `primary` (see `pairContentEntries` for what it pairs
  * with).
  */
-function contentEntries(op: Operation): ContentEntry[] {
+export function contentEntries(op: Operation): ContentEntry[] {
   const entries: ContentEntry[] = [];
   const successes = [...(op.successResponses ?? [])].sort((a, b) => a.statusCode - b.statusCode);
   // The entry `response` was read from: the one of `responseStatusCode`
@@ -578,6 +585,7 @@ function contentEntries(op: Operation): ContentEntry[] {
     key: primaryStatus !== undefined ? `success:${primaryStatus}` : 'primary',
     ...(primaryStatus !== undefined ? { statusCode: primaryStatus } : {}),
     isPrimary: true,
+    type: op.response,
     bodies: mediaTypeBodies(op.responseContentTypes ?? [], op.responseContents ?? [], op.response),
     headers: op.responseHeaders ?? primaryEntry?.headers ?? [],
     ownCoveredElsewhere: true,
@@ -588,6 +596,7 @@ function contentEntries(op: Operation): ContentEntry[] {
       key: `success:${entry.statusCode}`,
       statusCode: entry.statusCode,
       isPrimary: false,
+      type: entry.type,
       bodies: mediaTypeBodies(entry.contentTypes ?? [], entry.contents ?? [], entry.type),
       headers: entry.headers ?? [],
       ownCoveredElsewhere: false,
@@ -599,6 +608,7 @@ function contentEntries(op: Operation): ContentEntry[] {
       key: `error:${error.statusCode}`,
       statusCode: error.statusCode,
       isPrimary: false,
+      ...(error.type ? { type: error.type } : {}),
       bodies: mediaTypeBodies(
         error.contentTypes ?? implicitJson.map((c) => c.contentType),
         error.contents ?? implicitJson,
@@ -623,6 +633,7 @@ function contentEntries(op: Operation): ContentEntry[] {
       key: `fallback:${fallback}`,
       fallback,
       isPrimary: false,
+      ...(entry.type ? { type: entry.type } : {}),
       bodies: mediaTypeBodies(entry.contentTypes ?? [], entry.contents ?? [], entry.type),
       headers: entry.headers ?? [],
       ownCoveredElsewhere: true,
@@ -632,7 +643,7 @@ function contentEntries(op: Operation): ContentEntry[] {
 }
 
 /** `pairByName` over an entry's headers: spelled as written, folded as HTTP compares header names. */
-function pairResponseHeaders(
+export function pairResponseHeaders(
   oldHeaders: ResponseHeader[],
   newHeaders: ResponseHeader[],
 ): { pairs: Array<[ResponseHeader, ResponseHeader]>; added: ResponseHeader[]; removed: ResponseHeader[] } {
@@ -861,7 +872,10 @@ function diffResponseContentTypes(
  * types, else the new primary — having all its headers and media types
  * reported added. A new entry nothing pairs with is left out of the map.
  */
-function pairContentEntries(oldEntries: ContentEntry[], newEntries: ContentEntry[]): Map<ContentEntry, ContentEntry> {
+export function pairContentEntries(
+  oldEntries: ContentEntry[],
+  newEntries: ContentEntry[],
+): Map<ContentEntry, ContentEntry> {
   const before = new Map(oldEntries.map((entry) => [entry.key, entry]));
   const pairs = new Map<ContentEntry, ContentEntry>();
   for (const entry of newEntries) {

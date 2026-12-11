@@ -645,7 +645,7 @@ describe('a name an enum owns is not a parameter model’s', () => {
       }
     });
 
-    it('adding an operation whose `filter` enum takes the name renames the object: a breaking `model-removed`, so `oagen diff` exits 2', async () => {
+    it('adding an operation whose `filter` enum takes the name renames the object: a breaking `model-renamed`, so `oagen diff` exits 2', async () => {
       const { spec: before } = await parse('one', specDoc(one));
       expect(paramTypes(opsOf(before).listPets)).toEqual({ 'query:filter': 'PetsFilter' });
       for (const [label, paths, added] of [
@@ -657,13 +657,21 @@ describe('a name an enum owns is not a parameter model’s', () => {
         expect(
           changes
             .filter(({ kind }) => kind !== 'operation-modified')
-            .map(
-              (c) =>
-                `${c.kind} ${'name' in c ? c.name : 'operationName' in c ? c.operationName : ''} (${c.classification})`,
-            ),
+            .map((c) => {
+              // A rename has two names: one `model-renamed` since #868, in the
+              // place of a `model-removed` and a `model-added`.
+              const name =
+                'oldName' in c
+                  ? `${c.oldName} → ${c.newName}`
+                  : 'name' in c
+                    ? c.name
+                    : 'operationName' in c
+                      ? c.operationName
+                      : '';
+              return `${c.kind} ${name} (${c.classification})`;
+            }),
         ).toEqual([
-          'model-added PetsListPetsFilter (additive)',
-          'model-removed PetsFilter (breaking)',
+          'model-renamed PetsFilter → PetsListPetsFilter (breaking)',
           'enum-added PetsFilter (additive)',
           `operation-added ${added} (additive)`,
         ]);

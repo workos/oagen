@@ -332,10 +332,12 @@ describe('parseSpec to diffSpecs — the issue #278 body under application/json;
 
   it('reports the renamed model and the reparameterized key, not a retype, when a parameter edit on a sibling-distinguished key leaves the schema as it was (Greptile round 3)', async () => {
     const { changes } = await diffDocuments(versioned(1, row), versioned(3, row));
-    expect(changes.map((c) => c.kind).sort()).toEqual(['model-added', 'model-removed', 'operation-modified']);
+    // One `model-renamed` since #868, in the place of a `model-removed` and a `model-added`.
+    expect(changes.map((c) => c.kind).sort()).toEqual(['model-renamed', 'operation-modified']);
     expect(changes).toContainEqual({
-      kind: 'model-removed',
-      name: 'CreatePetTextCsvVersion1Request',
+      kind: 'model-renamed',
+      oldName: 'CreatePetTextCsvVersion1Request',
+      newName: 'CreatePetTextCsvVersion3Request',
       classification: 'breaking',
     });
     expect(changes.find((c) => c.kind === 'operation-modified')).toMatchObject({
@@ -446,7 +448,10 @@ describe('diffSpecs — a webhook payload model that was only renamed is no medi
 
   it('reports the rename through the models diff only', () => {
     const { changes } = diffSpecs(spec('OldNote', note('OldNote')), spec('NewNote', note('NewNote')));
-    expect(changes.map((c) => c.kind).sort()).toEqual(['model-added', 'model-removed']);
+    // One `model-renamed` since #868, in the place of a `model-removed` and a `model-added`.
+    expect(changes).toEqual([
+      { kind: 'model-renamed', oldName: 'OldNote', newName: 'NewNote', classification: 'breaking' },
+    ]);
   });
 
   it('reports a payload whose media type only changed a parameter other than charset as reparameterized, additive', () => {
@@ -540,12 +545,12 @@ describe('#545 review — a limit edited on a body is no retype', () => {
       enums: [],
       sdk: defaultSdkBehavior(),
     });
-    // A rename alone surfaces through the models diff only.
+    // A rename alone surfaces through the models diff only (one `model-renamed` since #868).
     expect(
       diffSpecs(spec('OldNote', tagged), spec('NewNote', tagged))
         .changes.map((c) => c.kind)
         .sort(),
-    ).toEqual(['model-added', 'model-removed']);
+    ).toEqual(['model-renamed']);
     // The renamed model's `tags` items lost their pattern: not one shape, so the body is retyped.
     expect(
       diffSpecs(spec('OldNote', tagged), spec('NewNote', string)).changes.find((c) => c.kind === 'operation-modified'),

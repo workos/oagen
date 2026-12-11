@@ -93,7 +93,7 @@ const MODEL_LENIENT_KEYS: ReadonlySet<string> = new Set([...MODEL_IDENTITY_KEYS,
  * comparing equal across a rename: a parameter edit on a key declared beside
  * another spelling of its essence (`application/yaml; version=1` →
  * `; version=3`) renames the model minted for it, and that rename is the
- * models diff's to report (`model-removed` + `model-added`), not a retype. A
+ * models diff's to report (one `model-renamed` change, #868), not a retype. A
  * rename may also hand the old name to another body: a form body that is
  * `CreatePetRequest` alone is `CreatePetApplicationXWwwFormUrlencodedRequest`
  * once a JSON body takes `CreatePetRequest`, which is still a rename, since
@@ -119,10 +119,10 @@ type Reading = 'renamed' | 'vouched' | 'across';
 /**
  * `sameShape`'s rule for two names: both documents declare both, so
  * neither was renamed, and a body moved between them is typed by another
- * model with no `model-removed` or `model-added` to stand in for the move
- * (#390). The one guard `sameShape` and `compatibleShape` share: a pair
- * of names it holds for is one shape to neither and compatible to
- * neither, however the two compare.
+ * model with no `model-removed`, `model-added` or `model-renamed` to stand
+ * in for the move (#390). The one guard `sameShape` and `compatibleShape`
+ * share: a pair of names it holds for is one shape to neither and
+ * compatible to neither, however the two compare.
  */
 function bothDeclared(
   inOld: ReadonlyMap<string, unknown>,
@@ -165,7 +165,8 @@ export function oneShape(a: TypeRef, b: TypeRef, shapes?: DocumentShapes): boole
  * Thus a field keeps its type when its model or enum only has a new name.
  * Examples are a component with a new name, an inline object moved to a
  * component, and a component moved inline. The models diff or the enums
- * diff reports the rename one time, as for a body (`sameShape`). These
+ * diff reports the rename one time, as for a body (`sameShape`): one
+ * `model-renamed` or `enum-renamed` change (`detectRenames`, #868). These
  * cases are a different type: a model that also changed, an identical
  * model that both documents declare, and a wrapper that changed.
  *
