@@ -15,7 +15,9 @@
  *  1. Two records of one interface member in one snapshot are one member: the
  *     old name, and `[Symbol.<name>]` or `[<name>]` with the same type and
  *     the same optionality. The record with the old name takes the name in
- *     brackets, and the second record goes.
+ *     brackets, and the second record goes. The rule does not apply when the
+ *     type also records the name in brackets in quotes (`'[tag]'`): the name
+ *     in brackets is then a string key, and the two records are two members.
  *  2. An old name in one snapshot and one old name with the same key on the
  *     same type in the other snapshot are one member. The candidate takes
  *     the name of the baseline.
@@ -35,6 +37,13 @@
  * The extractor still records the name of the type checker for a symbol-keyed
  * member that has the same name in brackets as another member of its type.
  * Rule 2 reads the two names of such a member in two snapshots as one member.
+ *
+ * A limit: a name does not say whether a symbol or a string keys the member.
+ * The string key `'[Symbol.iterator]'` has the name `[Symbol.iterator]` too.
+ * One type that has the two keys records them apart. But a symbol key in one
+ * snapshot and a string key with that text in the other snapshot are one
+ * member to the differ. Rule 1 has the same limit for a string key that has
+ * no record in quotes: a method signature, or a member from a supertype.
  */
 
 import type { CompatSnapshot, CompatSymbol } from './ir.js';
@@ -96,16 +105,31 @@ function renamed(snapshot: CompatSnapshot, rule: Rule): CompatSnapshot {
   return { ...snapshot, symbols };
 }
 
-/** Rule 1: the second record of an interface member in the same snapshot. */
+/**
+ * The names that an interface also records for a string key with this text,
+ * as a source writes the key: `'[tag]'`, `"[tag]"`, `['[tag]']`, `["[tag]"]`.
+ */
+const quotedNames = (name: string): string[] => [`'${name}'`, `"${name}"`, `['${name}']`, `["${name}"]`];
+
+/**
+ * Rule 1: the second record of an interface member in the same snapshot.
+ *
+ * A record with the name in brackets is not a second record when the type
+ * also records that name in quotes. It is then a string key of its own
+ * (`'[tag]': string` beside `[tag]: string`), and the old name is a member of
+ * its own too.
+ */
 const writtenTwice: Rule = (key, name, own) => {
   const [written, ...more] = bracketNames(key).filter((bracketName) => own.has(bracketName));
-  const [old, second] = [own.get(name), written === undefined ? undefined : own.get(written)];
+  if (written === undefined || more.length > 0) return undefined;
+  if (quotedNames(written).some((quoted) => own.has(quoted))) return undefined;
+  const [old, second] = [own.get(name), own.get(written)];
   const oneMember =
     old?.kind === 'field' &&
     second?.kind === 'field' &&
     old.typeRef?.name === second.typeRef?.name &&
     old.optional === second.optional;
-  return more.length === 0 && oneMember ? written : undefined;
+  return oneMember ? written : undefined;
 };
 
 /** Rules 2 and 3: the one member of the same type in the other snapshot. */

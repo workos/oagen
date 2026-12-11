@@ -117,9 +117,11 @@ The `nodeExtractor` records members for an alias whose declared type is one obje
 
 Two members of one type can come to the same name: two symbols with the name `tag` from two modules, or a symbol and the string key `'[tag]'`. Each symbol-keyed member of them then takes the text of its declaration (`[a.tag]` and `[b.tag]`). If the texts are equal too, each of these members keeps the name of the type checker, `__@tag@12`. The number in that name is not stable: a later extract can give a different number. The differ reads the two names as one member when the type has one such member for that key (see the next paragraph). With two such members for one key, it reports each as removed and as added.
 
+A name does not say whether a symbol or a string keys the member: the string key `'[Symbol.iterator]'` has the name `[Symbol.iterator]` too. One type that has the two keys records them apart, as the paragraph above says. In two snapshots, the differ takes a symbol key and a string key with that text for one member, and it reports no change when an SDK replaces one with the other.
+
 **Snapshots with the older names.** Before, the `nodeExtractor` recorded each such member with the name of the type checker (`PetPage.__@asyncIterator@12`). For a property signature of an interface it also recorded a second symbol with the text of the source (`PetStream.[Symbol.toStringTag]`). A baseline with these names is still a correct baseline. `diffSnapshots` reads an old name as the name in brackets (`src/compat/symbol-key-names.ts`):
 
-- The two symbols of one interface member in one snapshot are one member, when they have the same type and the same optionality.
+- The two symbols of one interface member in one snapshot are one member, when they have the same type and the same optionality. They are two members when the interface also records the name in brackets in quotes (`'[tag]'`): the name in brackets is then a string key.
 - An old name in each snapshot with the same key on the same type is one member.
 - An old name in one snapshot is the member `[Symbol.<name>]` or `[<name>]` of the same type in the other snapshot, when that snapshot has one of the two.
 
