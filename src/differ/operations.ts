@@ -523,6 +523,13 @@ export interface ContentEntry {
   fallback?: 'default' | StatusRange;
   /** The primary success response: the one `response` is the body of. */
   isPrimary: boolean;
+  /**
+   * The type that the IR selects for the entry: `response` for the primary,
+   * the `type` of each other entry. Absent for an entry without a body.
+   * `detectRenames` reads it for an entry that has no list of media types
+   * (#868).
+   */
+  type?: TypeRef;
   /** The entry's media types, one per `contentTypes` entry, in document order. */
   bodies: MediaTypeBody[];
   /** The headers the entry declares, in document order; `[]` when it declares none. */
@@ -578,6 +585,7 @@ export function contentEntries(op: Operation): ContentEntry[] {
     key: primaryStatus !== undefined ? `success:${primaryStatus}` : 'primary',
     ...(primaryStatus !== undefined ? { statusCode: primaryStatus } : {}),
     isPrimary: true,
+    type: op.response,
     bodies: mediaTypeBodies(op.responseContentTypes ?? [], op.responseContents ?? [], op.response),
     headers: op.responseHeaders ?? primaryEntry?.headers ?? [],
     ownCoveredElsewhere: true,
@@ -588,6 +596,7 @@ export function contentEntries(op: Operation): ContentEntry[] {
       key: `success:${entry.statusCode}`,
       statusCode: entry.statusCode,
       isPrimary: false,
+      type: entry.type,
       bodies: mediaTypeBodies(entry.contentTypes ?? [], entry.contents ?? [], entry.type),
       headers: entry.headers ?? [],
       ownCoveredElsewhere: false,
@@ -599,6 +608,7 @@ export function contentEntries(op: Operation): ContentEntry[] {
       key: `error:${error.statusCode}`,
       statusCode: error.statusCode,
       isPrimary: false,
+      ...(error.type ? { type: error.type } : {}),
       bodies: mediaTypeBodies(
         error.contentTypes ?? implicitJson.map((c) => c.contentType),
         error.contents ?? implicitJson,
@@ -623,6 +633,7 @@ export function contentEntries(op: Operation): ContentEntry[] {
       key: `fallback:${fallback}`,
       fallback,
       isPrimary: false,
+      ...(entry.type ? { type: entry.type } : {}),
       bodies: mediaTypeBodies(entry.contentTypes ?? [], entry.contents ?? [], entry.type),
       headers: entry.headers ?? [],
       ownCoveredElsewhere: true,

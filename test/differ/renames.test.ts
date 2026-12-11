@@ -407,6 +407,132 @@ describe('#868 which pairs are a rename', () => {
   });
 });
 
+/**
+ * The body that the IR selects for an operation (`response`, `requestBody`)
+ * can be the body of another status code, or of another media type, in the
+ * other document. The place of a body is its response entry and its media
+ * type, as the differ pairs them (`pairContentEntries`,
+ * `pairMediaTypeBodies`). The two selected bodies are one place only when
+ * the pairs do not give another place for one of them (Greptile, #912
+ * review round 1).
+ */
+describe('#868 a body is read at its response entry and at its media type', () => {
+  const form = 'application/x-www-form-urlencoded';
+  const answer = (schema: Schema) => ({ description: 'OK', ...json(schema) });
+  const content = (bodies: Record<string, Schema>) => ({
+    content: Object.fromEntries(Object.entries(bodies).map(([mediaType, schema]) => [mediaType, { schema }])),
+  });
+  /** `createPet` with the given responses, and with the request body when one is given. */
+  const createPet = (responses: Schema, requestBody?: Schema): Schema => ({
+    '/pets': { post: { operationId: 'createPet', ...(requestBody ? { requestBody } : {}), responses } },
+  });
+  const noContent = { '204': { description: 'No Content' } };
+  const thing = object({ id: string });
+  /** The model changes of a diff and of the reverse diff. */
+  const models = async (before: unknown, after: unknown): Promise<{ forward: string[]; backward: string[] }> => {
+    const named = (report: DiffReport): string[] =>
+      lines(report).filter((line) => /^model-(renamed|removed|added) /.test(line));
+    return { forward: named(await diffDocuments(before, after)), backward: named(await diffDocuments(after, before)) };
+  };
+  const renamed = {
+    forward: ['model-renamed Owner → Keeper (breaking)'],
+    backward: ['model-renamed Keeper → Owner (breaking)'],
+  };
+  const pair = {
+    forward: ['model-added Keeper (additive)', 'model-removed Owner (breaking)'],
+    backward: ['model-added Owner (additive)', 'model-removed Keeper (breaking)'],
+  };
+
+  it('finds the rename when the new document adds a response that the IR selects in its place', async () => {
+    // The IR selects the `200` of the new document. The `201` still holds the model.
+    expect(
+      await models(
+        document({ Owner: owner }, createPet({ '201': answer(ref('Owner')) })),
+        document({ Keeper: owner }, createPet({ '200': answer(string), '201': answer(ref('Keeper')) })),
+      ),
+    ).toEqual(renamed);
+  });
+
+  it('finds the rename when the new document adds a request media type that the IR selects in its place', async () => {
+    // The IR selects the JSON body of the new document. The form body still holds the model.
+    expect(
+      await models(
+        document({ Owner: owner, Thing: thing }, createPet(noContent, content({ [form]: ref('Owner') }))),
+        document(
+          { Keeper: owner, Thing: thing },
+          createPet(noContent, content({ 'application/json': ref('Thing'), [form]: ref('Keeper') })),
+        ),
+      ),
+    ).toEqual(renamed);
+  });
+
+  it('finds the rename for the payload of a webhook in the same way', async () => {
+    const hook = (bodies: Record<string, Schema>) => ({
+      petAdopted: { post: { requestBody: content(bodies), responses: { '200': { description: 'OK' } } } },
+    });
+    expect(
+      await models(
+        { ...document({ Owner: owner, Thing: thing }, {}), webhooks: hook({ [form]: ref('Owner') }) },
+        {
+          ...document({ Keeper: owner, Thing: thing }, {}),
+          webhooks: hook({ 'application/json': ref('Thing'), [form]: ref('Keeper') }),
+        },
+      ),
+    ).toEqual(renamed);
+  });
+
+  it('reads a lone response that moved to another status code, and a body that moved to another media type, as one place', async () => {
+    expect(
+      await models(
+        document({ Owner: owner }, createPet({ '201': answer(ref('Owner')) })),
+        document({ Keeper: owner }, createPet({ '200': answer(ref('Keeper')) })),
+      ),
+    ).toEqual(renamed);
+    expect(
+      await models(
+        document({ Owner: owner }, createPet(noContent, content({ [form]: ref('Owner') }))),
+        document({ Keeper: owner }, createPet(noContent, content({ 'application/json': ref('Keeper') }))),
+      ),
+    ).toEqual(renamed);
+  });
+
+  it('keeps the pair when another type is in the place of the old model, and the new model is in a new place', async () => {
+    // The `201` holds a string now.
+    expect(
+      await models(
+        document({ Owner: owner }, createPet({ '201': answer(ref('Owner')) })),
+        document({ Keeper: owner }, createPet({ '200': answer(ref('Keeper')), '201': answer(string) })),
+      ),
+    ).toEqual(pair);
+    // The form body holds `Thing` now.
+    expect(
+      await models(
+        document({ Owner: owner, Thing: thing }, createPet(noContent, content({ [form]: ref('Owner') }))),
+        document(
+          { Keeper: owner, Thing: thing },
+          createPet(noContent, content({ 'application/json': ref('Keeper'), [form]: ref('Thing') })),
+        ),
+      ),
+    ).toEqual(pair);
+  });
+
+  it('keeps the pair when the response of the old model is gone beside a response that stays', async () => {
+    // `200` + `202` → `201` + `202`: the differ does not pair the `200` with the `201` (#408).
+    expect(
+      await models(
+        document(
+          { Owner: owner, Thing: thing },
+          createPet({ '200': answer(ref('Owner')), '202': answer(ref('Thing')) }),
+        ),
+        document(
+          { Keeper: owner, Thing: thing },
+          createPet({ '201': answer(ref('Keeper')), '202': answer(ref('Thing')) }),
+        ),
+      ),
+    ).toEqual(pair);
+  });
+});
+
 // --- Hand-built IR: each place that holds a type -----------------------------
 
 const text: TypeRef = { kind: 'primitive', type: 'string' };

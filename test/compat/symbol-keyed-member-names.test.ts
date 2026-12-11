@@ -803,6 +803,135 @@ describe('#904 diffSnapshots: a snapshot with the member names of the older extr
       ]);
     });
 
+    it('is not taken for a string key of an interface with the same type, which the interface also records in quotes', async () => {
+      // `'[tag]': string` beside `[tag]: string`. The interface records the string key two times, as
+      // `[tag]` and as `'[tag]'`, and the symbol key with the name of the type checker.
+      const source = (members: string) =>
+        `export declare const tag: unique symbol;\nexport interface BothMembers { ${members} other: string }\n`;
+      const extracted = async (members: string) =>
+        apiSurfaceToSnapshot(await nodeExtractor.extract(writeSdk(source(members))));
+      const next = await extracted("'[tag]': string; [tag]: string;");
+      const stringKeyOnly = await extracted("'[tag]': string;");
+      const symbolKey = next.symbols.map((symbol) => symbol.fqName).find((name) => name.includes('__@')) as string;
+      expect(
+        next.symbols.filter((symbol) => symbol.ownerFqName === 'BothMembers').map((symbol) => symbol.fqName),
+      ).toEqual(["BothMembers.'[tag]'", 'BothMembers.[tag]', symbolKey, 'BothMembers.other']);
+      // The same snapshot with the id of another process. The older extractor wrote the same three records.
+      const withId = (id: number): CompatSnapshot => ({
+        ...next,
+        symbols: next.symbols.map((symbol) =>
+          symbol.fqName === symbolKey
+            ? { ...symbol, id: `field:BothMembers.__@tag@${id}`, fqName: `BothMembers.__@tag@${id}` }
+            : symbol,
+        ),
+      });
+      for (const baseline of [withId(12), next]) {
+        const removed = baseline === next ? symbolKey : 'BothMembers.__@tag@12';
+        expect(changesOf(baseline, stringKeyOnly)).toEqual([`symbol_removed ${removed}`]);
+        expect(changesOf(baseline, withId(32))).toEqual([]);
+        expect(changesOf(baseline, next)).toEqual([]);
+      }
+    });
+
+    it.each(["'[tag]'", '"[tag]"', "['[tag]']", '["[tag]"]', "[ '[tag]' ]", '[ "[tag]"  ]', '[`[tag]`]'])(
+      'is not taken for a string key that the interface also records as %s',
+      (quoted) => {
+        const members = (...fields: CompatSymbol[]) => snapshot({ ...type('Events'), kind: 'alias' }, ...fields);
+        const stringKey = [field('Events', '[tag]'), field('Events', quoted)];
+        expect(changesOf(members(...stringKey, field('Events', '__@tag@12')), members(...stringKey))).toEqual([
+          'symbol_removed Events.__@tag@12',
+        ]);
+        // Without the record in quotes, the two records are the two records of one member.
+        expect(
+          changesOf(members(field('Events', '[tag]'), field('Events', '__@tag@12')), members(field('Events', '[tag]'))),
+        ).toEqual([]);
+      },
+    );
+
+    it.each([
+      ['a computed string key with spaces', "[ '[tag]' ]: string; [tag]: string;", "[ '[tag]' ]: string;"],
+      ['a computed string key in a template literal', '[`[tag]`]: string; [tag]: string;', '[`[tag]`]: string;'],
+      ['a method with a string key', "'[tag]'(): string; [tag](): string;", "'[tag]'(): string;"],
+    ])('reports a symbol key that an interface removes beside %s', async (_label, both, stringKeyOnly) => {
+      const source = (members: string) =>
+        `export declare const tag: unique symbol;\nexport interface Events { ${members} other: string }\n`;
+      const extracted = async (members: string) =>
+        apiSurfaceToSnapshot(await nodeExtractor.extract(writeSdk(source(members))));
+      const [next, candidate] = [await extracted(both), await extracted(stringKeyOnly)];
+      // The symbol key has the same type as the string key, and the name of the type checker.
+      const symbolKey = next.symbols.map((symbol) => symbol.fqName).find((name) => name.includes('__@')) as string;
+      expect(symbolKey).toMatch(/^Events\.__@tag@\d+$/);
+      expect(changesOf(next, candidate)).toEqual([`symbol_removed ${symbolKey}`]);
+      expect(changesOf(next, next)).toEqual([]);
+    });
+
+    it('is not taken for a string key that a supertype declares', async () => {
+      const source = (members: string) => `export declare const tag: unique symbol;
+export interface Base { '[tag]': string }
+export interface Events extends Base { ${members} other: string }
+`;
+      const extracted = async (members: string) =>
+        apiSurfaceToSnapshot(await nodeExtractor.extract(writeSdk(source(members))));
+      const [next, candidate] = [await extracted('[tag]: string;'), await extracted('')];
+      // `Events` has the string key of `Base` as `[tag]`, with no record in quotes. `Base` has that record.
+      const ofEvents = next.symbols.filter((symbol) => symbol.ownerFqName === 'Events').map((symbol) => symbol.fqName);
+      const symbolKey = ofEvents.find((name) => name.includes('__@')) as string;
+      expect(ofEvents).toEqual(['Events.[tag]', symbolKey, 'Events.other']);
+      expect(changesOf(next, candidate)).toEqual([`symbol_removed ${symbolKey}`]);
+    });
+
+    it('is not taken for a member with a function type, which can be a method with a string key', () => {
+      const members = (...fields: CompatSymbol[]) => snapshot({ ...type('Events'), kind: 'alias' }, ...fields);
+      const old = members(field('Events', '[tag]', '() => string'), field('Events', '__@tag@12', '() => string'));
+      expect(changesOf(old, members(field('Events', '[tag]', '() => string')))).toEqual([
+        'symbol_removed Events.__@tag@12',
+      ]);
+    });
+
+    it('reports a property signature with a function type one time for a baseline of the older extractor', async () => {
+      // The older extractor recorded this property signature two times. The two records have a function
+      // type, so they are not read as one member: `[Symbol.iterator]` could be a method with a string key.
+      const next = apiSurfaceToSnapshot(
+        await nodeExtractor.extract(
+          writeSdk(`${PET}export interface PetSource { [Symbol.iterator]: () => Iterator<Pet>; name: string }\n`),
+        ),
+      );
+      const names = { ids: { 'PetSource.[Symbol.iterator]': 12 }, writtenTwice: ['PetSource.[Symbol.iterator]'] };
+      const old = inOldFormat(next, names);
+      expect(changesOf(old, next)).toEqual(['symbol_removed PetSource.__@iterator@12']);
+      // Two snapshots of one extractor are paired by their own names.
+      expect(changesOf(old, inOldFormat(next, { ...names, ids: { 'PetSource.[Symbol.iterator]': 32 } }))).toEqual([]);
+      expect(changesOf(next, next)).toEqual([]);
+    });
+
+    it('does not pair an old name with a string key that the other snapshot writes as a string literal', () => {
+      const members = (...fields: CompatSymbol[]) => snapshot({ ...type('Events'), kind: 'alias' }, ...fields);
+      const old = members(field('Events', '__@tag@12'));
+      // The candidate has no symbol key: `[tag]` and `'[tag]'` are the two records of the string key `'[tag]'`.
+      const stringKey = members(field('Events', '[tag]'), field('Events', "'[tag]'"));
+      expect(changesOf(old, stringKey)).toEqual([
+        'symbol_removed Events.__@tag@12',
+        'symbol_added Events.[tag]',
+        "symbol_added Events.'[tag]'",
+      ]);
+      // Without that record, the old name is the member `[tag]`.
+      expect(changesOf(old, members(field('Events', '[tag]')))).toEqual([]);
+    });
+
+    it('takes a string key with the text of the name in brackets for the symbol key: a limit of the name', async () => {
+      // A name does not say what kind of key it is. `'[Symbol.iterator]'` as a string key is recorded
+      // as `[Symbol.iterator]`, the name of the symbol key. On one type, the two are recorded apart
+      // (see "two members of one type with one name in brackets"). In two snapshots, they are one member.
+      const numbers = async (member: string) =>
+        apiSurfaceToSnapshot(
+          await nodeExtractor.extract(writeSdk(`export declare class Numbers { ${member}(): Iterator<number> }\n`)),
+        );
+      const [symbolKey, stringKey] = [await numbers('[Symbol.iterator]'), await numbers("'[Symbol.iterator]'")];
+      expect(changesOf(symbolKey, stringKey)).toEqual([]);
+      const old = inOldFormat(symbolKey, { ids: { 'Numbers.[Symbol.iterator]': 12 } });
+      expect(changesOf(old, stringKey)).toEqual([]);
+    });
+
     it('does not change a snapshot without an old name', () => {
       const next = snapshot(type('Quoted'), method('Quoted', '[Symbol.iterator]'), method('Quoted', '__proto__'));
       const result = withOneNameForEachSymbolKey(next, next, { unscopedBaseline: next });
