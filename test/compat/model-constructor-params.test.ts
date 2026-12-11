@@ -793,6 +793,107 @@ describe('#897 one change of a member is one report', () => {
     expect(reported).toEqual(['breaking parameter_type_narrowed Pet.constructor']);
   });
 
+  it('Swift: an `init` parameter of another type than its property is reported by the constructor', async () => {
+    // The `init` takes a text and makes the `Owner` from it. The release
+    // retypes the property to a new type with one more optional field, which
+    // is soft-risk for the code that reads `pet.owner`, and it retypes the
+    // parameter to `Int`: `Pet(id: "1", owner: "Rex")` no longer compiles.
+    const swift = (ownerType: string, parameterType: string, models: string): Files => ({
+      'Sources/Acme/Models/Models.swift': `import Foundation
+
+public struct Owner: Codable, Sendable {
+    public let name: String
+}
+${models}
+public struct Pet: Codable, Sendable {
+    public let id: String
+    public let owner: ${ownerType}
+
+    public init(id: String, owner: ${parameterType}) {
+        self.id = id
+        self.owner = ${ownerType}(name: String(owner))
+    }
+}
+`,
+      'Sources/Acme/Resources/Pets.swift': `import Foundation
+
+public struct Pets: Sendable {
+    let transport: Transport
+
+    public func get(id: String) async throws -> Pet {
+        fatalError()
+    }
+}
+`,
+    });
+    const withCode = `
+public struct OwnerWithCode: Codable, Sendable {
+    public let name: String
+    public let code: String?
+}
+`;
+    const { lines: reported, exitCode: exit } = await compatDiff(
+      'ios',
+      swift('Owner', 'String', ''),
+      swift('OwnerWithCode', 'Int', withCode),
+    );
+    expect(reported).toEqual([
+      'soft-risk field_type_changed Pet.owner',
+      'breaking parameter_type_narrowed Pet.constructor',
+      'additive symbol_added OwnerWithCode',
+      'additive symbol_added OwnerWithCode.code',
+      'additive symbol_added OwnerWithCode.name',
+    ]);
+    expect(exit).toBe(1);
+
+    // With the parameter of the type of the property, the retype is one fact.
+    const together = await compatDiff(
+      'ios',
+      swift('Owner', 'Owner', ''),
+      swift('OwnerWithCode', 'OwnerWithCode', withCode),
+    );
+    expect(together.lines.filter((line) => line.includes(' Pet.'))).toEqual(['soft-risk field_type_changed Pet.owner']);
+    expect(together.exitCode).toBe(0);
+  });
+
+  it('Python: an annotation on more than one line is the type of its parameter', async () => {
+    // The field keeps the line breaks of the annotation, and the parameter
+    // has the type on one line. The two texts are one type.
+    const python = (body: string, models: string): Files => ({
+      'src/acme/__init__.py': 'from .models import *\nfrom .client import *\n',
+      'src/acme/models.py': `from dataclasses import dataclass
+
+
+@dataclass
+class ErrorBody:
+    message: str
+
+${models}
+@dataclass
+class Pet:
+    id: str
+    last_failure: (
+        ${body} | None
+    ) = None
+`,
+      'src/acme/client.py':
+        'from .models import Pet\n\n\nclass PetsClient:\n    def get(self, id: str) -> Pet:\n        raise NotImplementedError\n',
+    });
+    const withCode = '\n@dataclass\nclass ErrorBodyWithCode:\n    message: str\n    code: str = ""\n\n';
+    const old = await surfaceOf('python', python('ErrorBody', ''));
+    expect(old.interfaces.Pet.fields.last_failure.type).toContain('\n');
+    expect(old.interfaces.Pet.constructorParams![1].type).toBe('(ErrorBody | None)');
+    const { lines: reported, exitCode: exit } = await compatDiff(
+      'python',
+      python('ErrorBody', ''),
+      python('ErrorBodyWithCode', withCode),
+    );
+    expect(reported.filter((line) => line.includes(' Pet.'))).toEqual([
+      'soft-risk field_type_changed Pet.last_failure',
+    ]);
+    expect(exit).toBe(0);
+  });
+
   it('keeps the row of the constructor when the field has no row for the same fact', () => {
     // A struct whose `init` takes another type than the property has: the
     // parameter is retyped, and the field is not.
@@ -839,6 +940,15 @@ describe('#897 one change of a member is one report', () => {
     expect(only(snapshot('[String]', '[String]'), snapshot('Set<String>', 'Set<String>'))).toEqual([
       'breaking field_type_changed Pet.tags',
     ]);
+    // The two retyped, each to another type: two facts. The name of the
+    // parameter does not make the retype of the field its own.
+    expect(only(snapshot('[String]', '[String]'), snapshot('Set<String>', '[Int]'))).toEqual([
+      'breaking field_type_changed Pet.tags',
+      'breaking parameter_type_narrowed Pet.constructor',
+    ]);
+    // The same when only one of the two texts is the text of the field.
+    expect(only(snapshot('[String]', '[String]'), snapshot('[Int]', 'Set<String>'))).toHaveLength(2);
+    expect(only(snapshot('[String]', 'Set<String>'), snapshot('[Int]', '[Int]'))).toHaveLength(2);
     // A `wireName` that is no text is not a name: the parameter's own is read.
     const odd = snapshot('Set<String>', 'Set<String>');
     for (const wireName of [null, 1, true, [], {}]) {
