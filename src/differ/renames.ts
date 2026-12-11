@@ -1,6 +1,11 @@
 import type { ApiSpec, Model, Operation, TypeRef, Webhook } from '../ir/types.js';
 import { assertNever } from '../ir/types.js';
-import { pairMediaTypeBodies, requestBodyBodies, type RequestBodyMediaTypes } from './media-types.js';
+import {
+  pairMediaTypeBodies,
+  requestBodyBodies,
+  type MediaTypeBody,
+  type RequestBodyMediaTypes,
+} from './media-types.js';
 import { typeRefsEqual } from './models.js';
 import { contentEntries, pairContentEntries, pairResponseHeaders } from './operations.js';
 import { locatedParams, paramKey, type ParamCarrier } from './params.js';
@@ -70,12 +75,17 @@ interface Names {
  *   `inheritedFrom`), the variants, the discriminator mapping by key, and
  *   the `bases`.
  * - An operation by its service and its name: each parameter
- *   (`paramKey`), the request body and its media types
- *   (`pairMediaTypeBodies`), the response, each response entry
- *   (`pairContentEntries`) with its media types and its headers, the
- *   pagination item type and each list envelope field.
+ *   (`paramKey`), each media type of the request body
+ *   (`pairMediaTypeBodies`), each response entry (`pairContentEntries`)
+ *   with its media types and its headers, the pagination item type and
+ *   each list envelope field.
  * - A webhook (`webhookKey`) and a callback (`callbackKey`): each
- *   parameter, the payload and its media types.
+ *   parameter, and each media type of the payload.
+ *
+ * The place of a body is its response entry and its media type, not the
+ * body that the IR selects (`response`, `requestBody`): the IR can select
+ * the body of another status code or of another media type in the other
+ * document (`meetBodies`).
  *
  * In one place the walk reads the two types in step: the items of two
  * arrays, the values of two maps, the inner types of two `nullable`
@@ -211,13 +221,34 @@ export function detectRenames(oldSpec: ApiSpec, newSpec: ApiSpec, shapes: Docume
     for (const [before, after] of paired(locatedParams(a), locatedParams(b), key)) meet(before.p.type, after.p.type);
   };
 
-  /** The request body of an operation, or the payload of a webhook or a callback, with its media types. */
-  const meetRequestBodies = (a: RequestBodyMediaTypes, b: RequestBodyMediaTypes): void => {
-    meet(a.requestBody, b.requestBody);
-    for (const [before, after] of pairMediaTypeBodies(requestBodyBodies(a), requestBodyBodies(b), shapes).pairs) {
-      meet(before.type, after.type);
-    }
+  /**
+   * Reads the bodies of two paired entries: a request body, a payload, or
+   * one response entry. Each body is read at its media type
+   * (`pairMediaTypeBodies`).
+   *
+   * `oldSelected` and `newSelected` are the types that the IR selects for
+   * the two entries (`requestBody`, or the `type` of a response entry).
+   * Each is the body of one media type. When that media type has a pair,
+   * the pair is the place of the body: the IR can select another media
+   * type in the other document (a JSON body added beside a form body), and
+   * the two selected types are then two places. When neither has a pair,
+   * the two selected types are one place: the body moved to another media
+   * type, or the IR has no list of media types for the entry.
+   */
+  const meetBodies = (
+    oldBodies: MediaTypeBody[],
+    newBodies: MediaTypeBody[],
+    oldSelected: TypeRef | undefined,
+    newSelected: TypeRef | undefined,
+  ): void => {
+    const { pairs } = pairMediaTypeBodies(oldBodies, newBodies, shapes);
+    for (const [before, after] of pairs) meet(before.type, after.type);
+    if (!pairs.some(([before, after]) => before.own || after.own)) meet(oldSelected, newSelected);
   };
+
+  /** The request body of an operation, or the payload of a webhook or a callback. */
+  const meetRequestBodies = (a: RequestBodyMediaTypes, b: RequestBodyMediaTypes): void =>
+    meetBodies(requestBodyBodies(a), requestBodyBodies(b), a.requestBody, b.requestBody);
 
   /** A webhook or a callback, then each callback below it. */
   const meetReceived = (a: Webhook, b: Webhook): void => {
@@ -233,26 +264,20 @@ export function detectRenames(oldSpec: ApiSpec, newSpec: ApiSpec, shapes: Docume
       meet(before.type, after.type);
     }
     meetRequestBodies(a, b);
-    meet(a.response, b.response);
+    // Each response entry that the two operations have: the primary
+    // response, each other success response, each error, the `default`
+    // response and each range response. `response` is the body of the
+    // primary entry, which can be another status code in the other
+    // document, so the entries are paired and not the two `response` types.
     const newEntries = contentEntries(b);
     const entries = pairContentEntries(contentEntries(a), newEntries);
     for (const entry of newEntries) {
       const old = entries.get(entry);
       if (!old) continue;
-      for (const [before, after] of pairMediaTypeBodies(old.bodies, entry.bodies, shapes).pairs) {
-        meet(before.type, after.type);
-      }
+      meetBodies(old.bodies, entry.bodies, old.type, entry.type);
       for (const [before, after] of pairResponseHeaders(old.headers, entry.headers).pairs) {
         meet(before.type, after.type);
       }
-    }
-    // The type of an entry, for an entry that has no list of media types.
-    const code = (entry: { statusCode: number }): string => String(entry.statusCode);
-    for (const [before, after] of paired(a.successResponses, b.successResponses, code)) meet(before.type, after.type);
-    for (const [before, after] of paired(a.errors, b.errors, code)) meet(before.type, after.type);
-    meet(a.defaultResponse?.type, b.defaultResponse?.type);
-    for (const [before, after] of paired(a.rangeResponses, b.rangeResponses, (entry) => entry.range)) {
-      meet(before.type, after.type);
     }
     meet(a.pagination?.itemType, b.pagination?.itemType);
     const envelope = paired(a.pagination?.envelopeFields, b.pagination?.envelopeFields, (field) => field.name);
