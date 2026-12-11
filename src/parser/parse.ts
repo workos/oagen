@@ -25,7 +25,12 @@ import {
   type OperationExtractionResult,
 } from './operations.js';
 import type { OwnBodyNames } from './contested-body-names.js';
-import { refSiblingsAsAllOf, sentOnlyComponentNames, type FieldInlineModelGroup } from './inline-models.js';
+import {
+  arraysWithItems,
+  refSiblingsAsAllOf,
+  sentOnlyComponentNames,
+  type FieldInlineModelGroup,
+} from './inline-models.js';
 import { collectExistingEnumNames, collectExistingNames, extractWebhooks, type SharedMinting } from './webhooks.js';
 import { extractCallbacks } from './callbacks.js';
 import { followReference, siblingDocsMode, type ReferenceObject, type SiblingDocs } from './reference-objects.js';
@@ -206,7 +211,12 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   // document a `transformSpec` hook returns may be the caller's own: it is
   // never written to, and what is read from here on is that document, or a
   // copy of it where such a `$ref` stands.
-  const transformed = refSiblingsAsAllOf(overlaid, siblingDocsMode(version));
+  //
+  // Then each array schema that declares no `items` gets `items: {}`, which
+  // says the same thing: an array of any value. Thus no reader below meets
+  // an array without `items` (`arraysWithItems`; #866). This step does not
+  // write to the document of the caller either.
+  const transformed = arraysWithItems(refSiblingsAsAllOf(overlaid, siblingDocsMode(version)));
 
   const spec = transformed as {
     openapi?: string;

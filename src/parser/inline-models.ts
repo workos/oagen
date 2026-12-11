@@ -4921,6 +4921,64 @@ export function refSiblingsAsAllOf<T>(document: T, siblings: SiblingDocs): T {
 }
 
 /**
+ * The document with `items: {}` in each array schema that declares no
+ * `items` (workos/oagen#866). JSON Schema reads an array without `items` as
+ * an array of any value, and `items: {}` says the same thing. The readers
+ * read `items: {}` as `unknown[]`. Thus each reader reads the two spellings
+ * as one, and no reader asks whether an array declares `items`.
+ *
+ * Before, about forty places read `schema.items`, and each gave its own
+ * answer for an array without them. `{ type: 'array' }` was `unknown` with
+ * a warning where it was written. As a component it was a model without
+ * fields, and each `$ref` to it was that model.
+ *
+ * Which schema gets the `items` is one test (`isArrayWithoutItems`). The
+ * `items: {}` does not hide the items that a composition brings: the
+ * readers read an `allOf`, `oneOf` or `anyOf` that types the schema before
+ * the `items` of the schema (`classifyInlineSchema`). Thus `{ type:
+ * 'array', allOf: [{ $ref: Tags }] }` is still the array that `Tags` is.
+ *
+ * Run after `refSiblingsAsAllOf`. Thus `{ $ref: Labels, type: 'array' }`
+ * of an OAS 3.1 document is first the `allOf` that the readers read it as,
+ * and then it gets the `items`.
+ *
+ * The walk and the copy are the ones of that pass (`schemasReadIn`,
+ * `copyOfDocument`). Thus the pass writes only where a schema stands. A
+ * `default`, an `example`, a `const`, an `enum` member and an `x-*` value
+ * are data, and they stay as written. The document handed in is never
+ * written to. The pass returns the document itself where each array
+ * declares `items`. Else the answer is a copy, and each `items` it writes
+ * is an object of its own.
+ */
+export function arraysWithItems<T>(document: T): T {
+  if (!isRecord(document)) return document;
+  const written = schemasReadIn(document);
+  const bare = new Set<unknown>(written.schemas.filter(isArrayWithoutItems));
+  if (bare.size === 0) return document;
+  const { copy, sources } = copyOfDocument(document, written.components, written.holders);
+  for (const twin of schemasReadIn(copy).schemas) {
+    if (bare.has(sources.get(twin))) twin.items = {};
+  }
+  return copy;
+}
+
+/**
+ * Whether `schema` is an array schema that declares no `items`: its `type`
+ * names `array` (`'array'`, or a list that holds `'array'`), and it holds
+ * no `items`. A schema that writes a `$ref` is none: the readers read it
+ * as the reference (`classifyInlineSchema`, by the same test), and nothing
+ * but annotations beside it. An `items` that the document writes as
+ * `false` or `null` stays as it is. A schema with no `type` is no array
+ * schema, so `{ prefixItems: [...] }` and `{ maxItems: 3 }` stay as
+ * written.
+ */
+function isArrayWithoutItems(schema: SchemaObject): boolean {
+  if (schema.$ref || schema.items !== undefined) return false;
+  const type: unknown = schema.type;
+  return type === 'array' || (Array.isArray(type) && type.includes('array'));
+}
+
+/**
  * What a schema holds under `keyword`: one schema (`'schema'`), a map or a
  * list of schemas (`'schemas'`), or data (`'data'`). The keywords that hold
  * schemas are the steps a JSON Pointer takes (`SCHEMA_KEYWORDS`,

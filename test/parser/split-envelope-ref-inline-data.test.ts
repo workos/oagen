@@ -1046,14 +1046,24 @@ describe('#669 declarations of one property the parser types identically are one
       });
 
       it('compares a declaration the type builder reports as written, so it is reported in either order', async () => {
-        // `type: 'array'` without `items` is typed `unknown`, with a warning; `{}` is `unknown` on purpose.
+        // A `type` no rule knows is typed `unknown`, with a warning; `{}` is `unknown` on purpose.
         for (const pair of [
-          [{ type: 'array' }, {}],
-          [{}, { type: 'array' }],
+          [{ type: 'weird' }, {}],
+          [{}, { type: 'weird' }],
         ]) {
           warn.mockClear();
           expect(await xOf(openapi, pair)).toEqual({ type: '(unknown | unknown)' });
           expect(warnings()).toEqual(['[oagen] Warning: Unknown schema shape treated as unknown (context: x)']);
+        }
+        // Before workos/oagen#866 the two pairs above held `type: 'array'` without `items`, which was
+        // `unknown` with that warning. It is `unknown[]` now, as `items: {}` gives, and is not reported.
+        for (const [pair, type] of [
+          [[{ type: 'array' }, {}], '(unknown[] | unknown)'],
+          [[{}, { type: 'array' }], '(unknown | unknown[])'],
+        ] as const) {
+          warn.mockClear();
+          expect(await xOf(openapi, [...pair])).toEqual({ type });
+          expect(warnings()).toEqual([]);
         }
         // `properties` a `oneOf` of `$ref`s cannot carry: alone it is the union, and reported.
         const carried = { properties: { p: string }, oneOf: [Pet, ref('Meta')] };

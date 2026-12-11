@@ -142,10 +142,12 @@ function valueKind(value: string | number): number {
  * by its `type`: a `string` every string, an `integer` every integer, a
  * `number` every number, an `unknown` all three and a `boolean` none.
  * `unknown` is how the IR types every schema that declares no type it
- * reads: `{}` and `true`, and also `false`, an array without `items`, an
- * `additionalProperties` without `type: 'object'` and a `not` (see Boolean
- * schemas in `docs/architecture/ir-types.md`), so the enum beside any of
- * them is open. A `format` or a limit on the primitive (`pattern`,
+ * reads: `{}` and `true`, and also `false`, an `additionalProperties`
+ * without `type: 'object'` and a `not` (see Boolean schemas in
+ * `docs/architecture/ir-types.md`), so the enum beside any of them is
+ * open. An array without `items` is not one of them since
+ * workos/oagen#866: it is `unknown[]`, and an array admits no value of an
+ * enum. A `format` or a limit on the primitive (`pattern`,
  * `maxLength`, `minimum`) does not narrow this: the type an SDK reads the
  * value as is the primitive's, and the differ calls a format or a limit
  * moved on a body the SDK reads additive for the same reason
