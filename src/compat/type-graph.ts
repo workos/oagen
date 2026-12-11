@@ -19,6 +19,8 @@
  *    handed, with nothing taken on trust?
  *  - `isObjectAlias`, `isRecordedByNameOnly`: does the snapshot record a type
  *    alias's members, or its name alone?
+ *  - `isModelConstructor`: is a symbol the constructor of a model, with its
+ *    parameters?
  *  - `recordedMembers`: which members does a value of a type have, each
  *    required or not, when the snapshot records them all?
  *  - `listedMembers`: which members does a caller that builds a type give,
@@ -166,8 +168,8 @@ export interface InputTypes extends ReadonlyMap<string, string> {
 
 /**
  * The types callers build: every declared type reachable from the type of a
- * parameter of a callable or a constructor, with the members of it they
- * supply.
+ * parameter of a callable or of the constructor of a class, with the members
+ * of it they supply.
  *
  * A snapshot records no direction, so this is how one is told: a type a
  * callable takes is one a caller has to produce, and so is every type that
@@ -195,11 +197,13 @@ export interface InputTypes extends ReadonlyMap<string, string> {
  * many parts as the texts spell keys, so a type that refers to itself ends
  * the walk. A type that is both taken and returned counts as taken.
  *
- * Every constructor is a root, a service class's included, though the differ
- * does not compare those: `new Client(options)` is how `options` is built.
+ * Every constructor of a class is a root, a service class's included, though
+ * the differ does not compare those: `new Client(options)` is how `options`
+ * is built. The constructor of a model is not a root (`parametersOf`): its
+ * own changes say what a caller that builds the model must change.
  */
 export function inputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = declaredTypes(snapshot)): InputTypes {
-  return reachedFrom(types, parameterTypes(snapshot));
+  return reachedFrom(types, parameterTypes(snapshot, types));
 }
 
 /**
@@ -291,7 +295,7 @@ export function outputTypes(snapshot: CompatSnapshot, types: DeclaredTypes = dec
     else if (sym.kind === 'property') handed.push({ name: sym.fqName, texts: [sym.typeRef?.name] });
   }
   // What the walk from the parameters meets that may take a value back out.
-  const taken = reachedFrom(types, parameterTypes(snapshot), {
+  const taken = reachedFrom(types, parameterTypes(snapshot, types), {
     onText: (text, origin) => {
       if (mayTakeWhatItNames(text, declares)) handed.push({ name: origin, texts: [text] });
     },
@@ -331,8 +335,9 @@ function unlistedMemberTexts(type: DeclaredType | undefined): unknown[] {
  *
  *  - It starts from what a callable returns and from the type of a class's
  *    property, as `outputTypes` does, and from the parameters of every
- *    callable and constructor, which callers build. A type nothing takes or
- *    hands out is not read: the snapshot shows no reader of it.
+ *    callable and of every constructor of a class, which callers build. A
+ *    type nothing takes or hands out is not read: the snapshot shows no
+ *    reader of it.
  *  - Each text is read for the names it places (`typesPlacedIn`), and not for
  *    every name it mentions. What a value holds stands on the value's own
  *    side: handed to callers when they are handed the value, built by them
@@ -441,7 +446,7 @@ export function certainOutputTypes(
   // declares for itself, which are in scope nowhere else.
   const ofClass = new Map<string, unknown[]>();
   for (const sym of snapshot.symbols) {
-    const lists = parametersOf(sym)?.local;
+    const lists = parametersOf(sym, types)?.local;
     if (lists === undefined || typeof sym.ownerFqName !== 'string') continue;
     const shared = ofClass.get(sym.ownerFqName) ?? [];
     shared.push(...lists.map(withoutOwnTypeParameters));
@@ -453,7 +458,7 @@ export function certainOutputTypes(
   const inScope = (sym: CompatSymbol): unknown[] => [
     mergedLocalNames(
       typeof sym.ownerFqName === 'string' ? (ofClass.get(sym.ownerFqName) ?? []) : [],
-      parametersOf(sym)?.local ?? [],
+      parametersOf(sym, types)?.local ?? [],
     ),
   ];
   const origins: Origin[] = [];
@@ -461,7 +466,7 @@ export function certainOutputTypes(
     if (sym.kind === 'callable') origins.push({ name: sym.fqName, texts: [sym.returns?.name], local: inScope(sym) });
     else if (sym.kind === 'property')
       origins.push({ name: sym.fqName, texts: [sym.typeRef?.name], local: inScope(sym) });
-    const parameters = parametersOf(sym);
+    const parameters = parametersOf(sym, types);
     if (parameters !== undefined) origins.push({ ...parameters, across: true });
   }
   return reachedFrom(types, origins, {
@@ -507,15 +512,56 @@ interface Origin {
   across?: boolean;
 }
 
-/** The parameters of every callable and constructor: where `inputTypes` starts. */
-function parameterTypes(snapshot: CompatSnapshot): Origin[] {
-  return snapshot.symbols.flatMap((sym) => parametersOf(sym) ?? []);
+/**
+ * Whether a symbol is the constructor of a model: a `constructor` with a
+ * list of parameters, below a type that records its members as fields (an
+ * `alias` symbol: an interface, a data class, a dataclass, a struct). The
+ * bridge writes one from `ApiInterface.constructorParams`.
+ *
+ * It is not the constructor of a class (below a `service_accessor`), which
+ * the differ does not compare. It is not the `constructor` symbol without
+ * parameters that says only that a model has a constructor of its own
+ * (`ApiInterface.hasCustomConstructor`).
+ *
+ * Each reader that treats the constructor of a model in its own way asks
+ * this one question:
+ *
+ *  - The walks from the parameters (`inputTypes`, `outputTypes`,
+ *    `certainOutputTypes`) do not start from it. See `parametersOf`.
+ *  - `diffSnapshots` compares it only when the two snapshots record it, and
+ *    it reports one change of a parameter one time (`fieldOfParameter`).
+ */
+export function isModelConstructor(sym: CompatSymbol, types: TypeLookup): boolean {
+  return (
+    sym.kind === 'constructor' &&
+    Array.isArray(sym.parameters) &&
+    typeof sym.ownerFqName === 'string' &&
+    types.get(sym.ownerFqName)?.symbol?.kind === 'alias'
+  );
 }
 
-/** The parameter type texts of a callable or a constructor. */
-function parametersOf(sym: CompatSymbol): Origin | undefined {
+/** The parameters of every callable and of every constructor of a class: where `inputTypes` starts. */
+function parameterTypes(snapshot: CompatSnapshot, types: TypeLookup): Origin[] {
+  return snapshot.symbols.flatMap((sym) => parametersOf(sym, types) ?? []);
+}
+
+/**
+ * The parameter type texts of a callable or a constructor.
+ *
+ * The constructor of a model has none here (`isModelConstructor`). Each
+ * model with a recorded constructor would be a root, and each type that the
+ * fields of a model name would be a type callers build. The differ would
+ * then report a required field of such a type two times: with the
+ * constructor's own `parameter_requiredness_increased`, and with a
+ * `field_requiredness_increased` for the model that takes it. It would also
+ * weigh each retyped field of a model as a field callers supply. A snapshot
+ * that records constructors would give other answers than a snapshot of the
+ * same SDK written before. The constructor's own changes say what a caller
+ * that builds the model must change.
+ */
+function parametersOf(sym: CompatSymbol, types: TypeLookup): Origin | undefined {
   if (sym.kind !== 'callable' && sym.kind !== 'constructor') return undefined;
-  if (!Array.isArray(sym.parameters)) return undefined;
+  if (!Array.isArray(sym.parameters) || isModelConstructor(sym, types)) return undefined;
   return {
     name: sym.fqName,
     texts: sym.parameters.map((param) => param?.type?.name),
@@ -1443,16 +1489,19 @@ function indexedBy(types: DeclaredTypes, ownNames: ReadonlySet<string> | true = 
   // Whether a member's name is the name of a string key for sure.
   //
   // The snapshot records a member by the name the type checker gives it: the
-  // string, the number as JavaScript prints it (`1000` for `1e3`, `-1` for
-  // `[-1]`), or `__@name@id` for a symbol. That name does not say whether
-  // the source wrote `'404'` or `404`, so a name that is a number is left
-  // out. For an interface the extractor also records a name as the source
-  // writes it, where that is another text: a string literal in its quotes
-  // (`'2fa.created'`), a number in another form (`1e3`), a computed name
-  // (`[tag]`). A quoted name is a string key. A name in brackets and a name
-  // that reads as a numeric literal can be a number or a symbol, and are
-  // left out. An alias that extends no type records the checker's names only
-  // (`checkerNames`).
+  // string, or the number as JavaScript prints it (`1000` for `1e3`, `-1` for
+  // `[-1]`). For a symbol it records the key in brackets (`[Symbol.iterator]`,
+  // `[tag]`). A snapshot of an older extractor has `__@name@id` there, and so
+  // have two members of one type with the same name in brackets. The name of
+  // a number does not say whether the source wrote `'404'` or `404`, so a
+  // name that is a number is left out. For an interface the extractor also
+  // records a name as the source writes it, where that is another text: a
+  // string literal in its quotes (`'2fa.created'`), a number in another form
+  // (`1e3`), a computed name that no symbol keys (`[-1]`). A quoted name is a
+  // string key. A name in brackets and a name that reads as a numeric literal
+  // can be a number or a symbol, and are left out. An alias that extends no
+  // type records the checker's names only (`checkerNames`), and no member
+  // that a symbol keys.
   const isStringKey = (name: string, checkerNames: boolean): boolean => {
     const quote = name[0];
     if (name.length > 1 && (quote === '"' || quote === "'") && name.endsWith(quote)) return true;
