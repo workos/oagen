@@ -117,13 +117,19 @@ The `nodeExtractor` records members for an alias whose declared type is one obje
 
 Two members of one type can come to the same name: two symbols with the name `tag` from two modules, or a symbol and the string key `'[tag]'`. Each symbol-keyed member of them then takes the text of its declaration (`[a.tag]` and `[b.tag]`). If the texts are equal too, each of these members keeps the name of the type checker, `__@tag@12`. The number in that name is not stable: a later extract can give a different number. The differ reads the two names as one member when the type has one such member for that key (see the next paragraph). With two such members for one key, it reports each as removed and as added.
 
+A name does not say whether a symbol or a string keys the member: the string key `'[Symbol.iterator]'` has the name `[Symbol.iterator]` too. One type that has the two keys records them apart, as the paragraph above says. In two snapshots, the differ takes a symbol key and a string key with that text for one member, and it reports no change when an SDK replaces one with the other. An interface records a string key of a property signature a second time as the source writes it (`'[Symbol.iterator]'`), and that record is then reported as added.
+
 **Snapshots with the older names.** Before, the `nodeExtractor` recorded each such member with the name of the type checker (`PetPage.__@asyncIterator@12`). For a property signature of an interface it also recorded a second symbol with the text of the source (`PetStream.[Symbol.toStringTag]`). A baseline with these names is still a correct baseline. `diffSnapshots` reads an old name as the name in brackets (`src/compat/symbol-key-names.ts`):
 
 - The two symbols of one interface member in one snapshot are one member, when they have the same type and the same optionality.
 - An old name in each snapshot with the same key on the same type is one member.
 - An old name in one snapshot is the member `[Symbol.<name>]` or `[<name>]` of the same type in the other snapshot, when that snapshot has one of the two.
 
-An old name does not tell a well-known symbol from a symbol of the SDK with the same name. When no member fits, or two members fit, the differ changes nothing and reports the old name as removed. An interface member whose text in the source is not the name in brackets (`[each]` for a constant that holds the key) has a second symbol in an old baseline that fits no member. The differ reports that symbol as removed one time. To get a baseline with the new names, run `oagen compat-extract` again.
+An old name does not tell a well-known symbol from a symbol of the SDK with the same name. When no member fits, or two members fit, the differ changes nothing and reports the old name as removed.
+
+A name in brackets can also be a string key, so the first rule and the third rule do not apply where a snapshot shows one. A record that writes the name as a string literal shows one (`'[tag]'`, `"[tag]"`, `[ '[tag]' ]`): an interface has such a record for each string key that a property signature declares. The first rule also does not apply to two symbols with a function type: a method signature has no second symbol, so `[tag]` beside the old name can be a method with a string key.
+
+Three shapes of an old baseline thus give a `symbol_removed` one time, for a member that the SDK still has. The first is an interface member whose text in the source is not the name in brackets (`[each]` for a constant that holds the key): its second symbol fits no member. The second is a property signature of an interface with a function type (`[Symbol.iterator]: () => Iterator<Pet>`). The third is a type with two symbol-keyed members of one key name. To get a baseline with the new names, run `oagen compat-extract` again.
 
 **Optionality.** `optional` is what the extractor's surface states (`ApiField.optional`), and each extractor reads it from what its language writes:
 
