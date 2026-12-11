@@ -202,7 +202,9 @@ describe('classifyAndExtractResponse — array response without type', () => {
 
   it('leaves a prefixItems-only tuple as unknown, referencing no model', () => {
     // No tuple support yet: without `items` the schema is not an array to
-    // schemaToTypeRef, which types it `unknown` — unchanged by #238.
+    // schemaToTypeRef, which types it `unknown` — unchanged by #238. A
+    // document gives the same (workos/oagen#866 reads the `type`, and this
+    // schema has none): see 'reads a tuple by its `type`' below.
     const result = classifyAndExtractResponse(
       { prefixItems: [{ type: 'string' }, { type: 'integer' }] },
       'GetPairResponse',
@@ -416,6 +418,34 @@ describe('parseSpec — arrays without type', () => {
 
   const jsonResponse = (schema: unknown) => ({
     '200': { description: 'ok', content: { 'application/json': { schema } } },
+  });
+
+  it('reads a tuple by its `type`: `unknown` with no `type`, `unknown[]` with `type: array` (#866)', async () => {
+    // The document-level twin of 'leaves a prefixItems-only tuple as unknown'
+    // above. A schema with no `type` and no `items` is no array schema, so
+    // `parseSpec` writes no `items` into it and it stays `unknown`. With
+    // `type: 'array'` it is an array that declares no `items`: `unknown[]`.
+    const prefixItems = [{ type: 'string' }, { type: 'integer' }];
+    const body = async (schema: unknown): Promise<TypeRef> => {
+      const ir = await parseJson({
+        openapi: '3.1.0',
+        info: { title: 'tuple', version: '1' },
+        paths: { '/pair': { get: { operationId: 'getPair', responses: jsonResponse(schema) } } },
+        components: {},
+      });
+      expect(ir.models).toEqual([]);
+      return operation(ir, 'getPair').response;
+    };
+    expect(await body({ prefixItems })).toEqual({ kind: 'primitive', type: 'unknown' });
+    expect(await body({ type: 'array', prefixItems })).toEqual({
+      kind: 'array',
+      items: { kind: 'primitive', type: 'unknown' },
+    });
+    expect(await body({ type: 'array', prefixItems, items: {} })).toEqual({
+      kind: 'array',
+      items: { kind: 'primitive', type: 'unknown' },
+    });
+    expect(warnings()).toEqual([]);
   });
 
   it('creates the item model the response references (#238 repro)', async () => {

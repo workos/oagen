@@ -1959,9 +1959,10 @@ export function arraySchemaOf(schema: SchemaObject): SchemaObject | undefined {
  * (`allOfReadAsMember`), so `{ anyOf: [{ $ref: Tags }, { type: 'null' }]
  * }` and `{ allOf: [{ $ref: Tags }] }` name what `{ $ref: Tags }` names.
  * The array is one that declares `items`, as an array component is
- * (`isArrayComponentSchema`): a component written `{ type: 'array' }` is
- * the fieldless model it always was, and a `$ref` to it a reference to
- * that model. `undefined` for an array written in place, which
+ * (`isArrayComponentSchema`): a component handed in as `{ type: 'array' }`
+ * is none. A document gives no such component since workos/oagen#866:
+ * `parseSpec` writes `items: {}` into it first (`arraysWithItems`), and it
+ * is an array component. `undefined` for an array written in place, which
  * `arraySchemaOf` answers for, and for a `$ref` that leads to no such
  * array: one to a component whose type list names another type beside
  * `array`, which is a union (#730), to any other component, to nothing,
@@ -5176,7 +5177,13 @@ export type InlineSchemaKind = 'ref' | 'allOf' | 'union' | 'const' | 'enum' | 'a
  * `type: 'array'` or no `type`); then `properties` as an object (with
  * `type: 'object'`, no `type`, or a type list naming `object`); then a
  * property-less `type: 'object'` as a map. Anything else — a primitive, a
- * type list without `object`, an empty schema — is `other`. A typing
+ * type list without `object`, an empty schema — is `other`. A `type:
+ * 'array'` that declares no `items` is `other` too, to a caller that hands
+ * it in. `parseSpec` hands in none since workos/oagen#866: it writes
+ * `items: {}` into each array schema that declares no `items` before a
+ * reader runs (`arraysWithItems`). Thus a document reads that array as
+ * the array of any value that `items: {}` is, at each site. Before, each
+ * reader gave its own answer for it. A typing
  * `oneOf` written beside a typing `anyOf` that compose
  * (`besideUnionsCompose`) are the `allOf` of the two, so such a schema is
  * `allOf` here, as written and once `foldSiblingProperties` has folded the
@@ -7934,9 +7941,14 @@ function mintingSchema(variant: SchemaObject): SchemaObject {
  * `oneOf`/`anyOf` of other variants beside the array is read first by
  * `classifyInlineSchema`, so such a schema is an enum or a named union here
  * as it is everywhere else. A `type: 'array'` with no `items` is not an
- * array component: `schemaToTypeRef` types it as unknown, with a warning, so
- * it keeps the fieldless model it always became rather than warning at
- * every reference.
+ * array component to this function: `schemaToTypeRef` types it as unknown,
+ * with a warning. `parseSpec` hands in no such schema since
+ * workos/oagen#866: it writes `items: {}` into each array schema that
+ * declares no `items` before a reader runs (`arraysWithItems`). Thus a
+ * component that a document writes as `{ type: 'array' }` is the array
+ * component that `{ type: 'array', items: {} }` is, and a `$ref` to it is
+ * `unknown[]`. Before, that component was a model without fields, and each
+ * `$ref` to it was that model.
  *
  * So is a schema its type list types as an array beside other types, none
  * of them `object` (`typeListComponentCopies`; #730): `Tags: { type:
@@ -7987,7 +7999,10 @@ function typesOf(copies: readonly SchemaObject[]): ReadonlySet<unknown> {
  *     the list or in the member its `allOf` is read as (`arraySchemaOf`,
  *     as an array component must declare them): `schemaToTypeRef` types
  *     that copy as unknown, with a warning, so the component stays the
- *     model it was rather than warning at every reference;
+ *     model it was rather than warning at every reference. A document
+ *     gives no such list since workos/oagen#866: `parseSpec` writes
+ *     `items: {}` into it first (`arraysWithItems`), so `['array',
+ *     'string']` is `unknown[] | string`;
  *   - a list whose copies the readers cannot read whole (`unreadTypeLists`,
  *     decided once per document by `markUnreadTypeLists`): a keyword of
  *     the wrong kind under the array copy's `items`, say, which no reader
@@ -8216,6 +8231,9 @@ function listedCopies({ list, narrowings }: ListedSchema): SchemaObject[] | unde
  * either spelling, `type: 'array'` without `items`, and an `allOf` of
  * several typing members (`allOfTypesSchema` reads it as none of them) are
  * none of these either: each keeps the fieldless model it always became.
+ * A document gives no `type: 'array'` without `items` since
+ * workos/oagen#866: `parseSpec` writes `items: {}` into it first
+ * (`arraysWithItems`), and it is an array component.
  */
 function isPrimitiveComponentSchema(schema: SchemaObject): boolean {
   const bare = unwrapNullableComponent(schema);
@@ -13658,7 +13676,11 @@ function buildTypeRef(
   // `typesAsUnknown`, the one answer a reader that must know before typing
   // asks (`bodyTypesAsUnknown`, for the primary response) — with a warning for a
   // shape the parser does not read; an empty `{}` describes nothing on
-  // purpose and is not reported.
+  // purpose and is not reported. A `type: 'array'` that declares no `items`
+  // is such a shape to a caller that hands it in. `parseSpec` hands in none
+  // since workos/oagen#866: it writes `items: {}` into each one before a
+  // reader runs (`arraysWithItems`), so a document's array without `items`
+  // comes to the array branch below and is `unknown[]`, with no warning.
   if (typesAsUnknown(schema)) {
     if (contextName && !describesNothing(schema)) {
       console.warn(`[oagen] Warning: Unknown schema shape treated as unknown (context: ${contextName})`);
@@ -14096,6 +14118,13 @@ function describesNothing(schema: SchemaObject): boolean {
  * read as the schema itself (`readInlineAllOf`: `'unwrapped'` — a lone
  * member, or the one typing member beside annotating ones:
  * `allOfTypingMember`) that is such a schema. Warns about nothing.
+ *
+ * The answer for `type: 'array'` without `items` is for a caller that hands
+ * that schema in. `parseSpec` hands in none since workos/oagen#866: it
+ * writes `items: {}` into each array schema that declares no `items` before
+ * a reader runs (`arraysWithItems`), because the two spellings say the same
+ * thing. Thus a document's array without `items` is `unknown[]`, and no
+ * reader asks this function about it.
  */
 export function typesAsUnknown(schema: SchemaObject): boolean {
   if (schema.$ref) return false;
