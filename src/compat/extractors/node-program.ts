@@ -102,9 +102,12 @@ function libraryFilesFor(key: string): Map<string, LibraryFile> {
  * Only the checks for an unused name read the `isReferenced` mark, and the
  * extractor does not run them. A library symbol keeps its id while the store
  * has its file. The compiler puts that id in the name of a member that a
- * symbol keys, such as `__@iterator@11`, and the extractor records that name.
- * The id comes from a counter of the process. Thus the name changes with the
- * programs that the process made before, with shared files and without them.
+ * symbol keys, such as `__@iterator@11`. The id comes from a counter of the
+ * process. Thus that name changes with the programs that the process made
+ * before, with shared files and without them. The extractor does not record
+ * that name. It records the key in brackets, such as `[Symbol.iterator]` (see
+ * `memberNames` in `node.ts`). It keeps the name of the compiler only for two
+ * members of one type that have the same name in brackets.
  *
  * The host shares only a `lib.*` file in the library directory of the
  * compiler. It never shares a file of the SDK: that file can change between
