@@ -1272,7 +1272,6 @@ describe('#768 a property redeclared as a `$ref` to an array component', () => {
   it('follows no `$ref` to what is no array component, and conjoins no array with what is none', async () => {
     const notArrays: Record<string, unknown> = {
       'a type list naming `array` and `string`': { type: ['array', 'string'], items: ref('TagOutput') },
-      'an array that declares no `items`': { type: 'array' },
       'a map': { type: 'object', additionalProperties: ref('TagOutput') },
       'an enum': { type: 'string', enum: ['a'] },
       'an object': { type: 'object', properties: { id: string } },
@@ -1284,6 +1283,18 @@ describe('#768 a property redeclared as a `$ref` to an array component', () => {
       const back = await parse(redeclared('3.1.0', ref('L'), arr(ref('Tag')), { schemas }));
       for (const spec of [forth, back]) expect(fieldOf(spec, 'PetOutput', 'tag')?.inheritedFrom, label).toBeDefined();
       lines.push(`${label}: ${tagLine(forth)} / ${tagLine(back)}`);
+    }
+    // workos/oagen#866: 'an array that declares no `items`' was a row of the list above, `Tag[] / L`, with `L`
+    // a fieldless model. It is an array component now, as `{ type: 'array', items: {} }` is, so the `$ref` to
+    // it is followed and the pair is conjoined as two arrays are.
+    for (const [label, L] of Object.entries({
+      'an array that declares no `items`': { type: 'array' },
+      'an array that declares `items: {}`': { type: 'array', items: {} },
+    })) {
+      const bare = { ...tags, L };
+      const forth = await parse(redeclared('3.1.0', arr(ref('Tag')), ref('L'), { schemas: bare }));
+      const back = await parse(redeclared('3.1.0', ref('L'), arr(ref('Tag')), { schemas: bare }));
+      lines.push(`${label}: ${originsLine(forth)} / ${originsLine(back)}`);
     }
     // A `$ref` to an array component beside what is no array keeps the first too.
     const schemas = { ...tags, L: arr(ref('TagOutput')) };
@@ -1298,10 +1309,11 @@ describe('#768 a property redeclared as a `$ref` to an array component', () => {
     }
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "a type list naming \`array\` and \`string\`: Tag[] / (TagOutput[] | string)
-      an array that declares no \`items\`: Tag[] / L
       a map: Tag[] / L
       an enum: Tag[] / L
       an object: Tag[] / L
+      an array that declares no \`items\`: Tag[], PetOutput bases [Pet] / Tag[], PetOutput bases []
+      an array that declares \`items: {}\`: Tag[], PetOutput bases [Pet] / Tag[], PetOutput bases []
       an array component beside \`$ref\` Tag: Tag / TagOutput[]
       an array component beside a string: string / TagOutput[]
       an array component beside a map: Record<string, string> / TagOutput[]"

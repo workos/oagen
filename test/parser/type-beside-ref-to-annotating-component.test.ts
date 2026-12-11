@@ -1908,9 +1908,9 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
           lines.push(`  written in the member, on 3.0.3: ${line(await parse(inline('3.0.3', { ...When, type })))}`);
         }
         expect(lines.join('\n')).toMatchInlineSnapshot(`
-          "{ $ref: When, type: array } beside a nullable array: model NoteP; Owner { name }; Pet { id }; Note { p }; Typed {  }; NoteP {  }
+          "{ $ref: When, type: array } beside a nullable array: model NoteP; Owner { name }; Pet { id }; Note { p }; NoteP {  }
             on 3.0.3: string[] | null "When to remind."; Owner { name }; Pet { id }; Note { p }
-            on 3.0.3, the twin: model NoteP; Owner { name }; Pet { id }; Note { p }; Typed {  }; NoteP {  }
+            on 3.0.3, the twin: model NoteP; Owner { name }; Pet { id }; Note { p }; NoteP {  }
             written in the member: string[]; Owner { name }; Pet { id }; Note { p }
             the bare \`type\` in the member: string[]; Owner { name }; Pet { id }; Note { p }
             written in the member, on 3.0.3: string[] | null "When to remind."; Owner { name }; Pet { id }; Note { p }

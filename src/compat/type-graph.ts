@@ -1489,16 +1489,19 @@ function indexedBy(types: DeclaredTypes, ownNames: ReadonlySet<string> | true = 
   // Whether a member's name is the name of a string key for sure.
   //
   // The snapshot records a member by the name the type checker gives it: the
-  // string, the number as JavaScript prints it (`1000` for `1e3`, `-1` for
-  // `[-1]`), or `__@name@id` for a symbol. That name does not say whether
-  // the source wrote `'404'` or `404`, so a name that is a number is left
-  // out. For an interface the extractor also records a name as the source
-  // writes it, where that is another text: a string literal in its quotes
-  // (`'2fa.created'`), a number in another form (`1e3`), a computed name
-  // (`[tag]`). A quoted name is a string key. A name in brackets and a name
-  // that reads as a numeric literal can be a number or a symbol, and are
-  // left out. An alias that extends no type records the checker's names only
-  // (`checkerNames`).
+  // string, or the number as JavaScript prints it (`1000` for `1e3`, `-1` for
+  // `[-1]`). For a symbol it records the key in brackets (`[Symbol.iterator]`,
+  // `[tag]`). A snapshot of an older extractor has `__@name@id` there, and so
+  // have two members of one type with the same name in brackets. The name of
+  // a number does not say whether the source wrote `'404'` or `404`, so a
+  // name that is a number is left out. For an interface the extractor also
+  // records a name as the source writes it, where that is another text: a
+  // string literal in its quotes (`'2fa.created'`), a number in another form
+  // (`1e3`), a computed name that no symbol keys (`[-1]`). A quoted name is a
+  // string key. A name in brackets and a name that reads as a numeric literal
+  // can be a number or a symbol, and are left out. An alias that extends no
+  // type records the checker's names only (`checkerNames`), and no member
+  // that a symbol keys.
   const isStringKey = (name: string, checkerNames: boolean): boolean => {
     const quote = name[0];
     if (name.length > 1 && (quote === '"' || quote === "'") && name.endsWith(quote)) return true;

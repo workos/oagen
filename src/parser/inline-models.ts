@@ -16,6 +16,7 @@ import {
   buildFieldFromSchema,
   buildsComponentModel,
   classifyInlineSchema,
+  componentCatchAll,
   componentPropertyLedger,
   admits,
   componentSchemaOf,
@@ -337,18 +338,24 @@ export function mintedChildNameEntries(
  * is decided before any union is named (`markContestedTitles`): such a
  * variant never keeps its title, so by the time its union is named the
  * title is not among the context-free names on either side.
+ *
+ * `catchAll` is the schema of the values of a component's catch-all field,
+ * when `fieldName` is that field (`componentCatchAll`). The catch-all is no
+ * property. So the titles of the field are read from `catchAll`, and a
+ * property that has the name of the field is a sibling as each other is.
  */
 export function reservedInlineNames(
   fieldName: string,
   siblings: ReadonlyMap<string, SchemaObject> | undefined,
   parentModelName: string | undefined,
+  catchAll?: SchemaObject,
 ): ReadonlySet<string> {
   const reserved = new Set<string>();
   if (!siblings) return reserved;
 
   // The shape this field gives each title it would keep, in isolation.
   const ownShapes = new Map<string, string[]>();
-  const fieldSchema = siblings.get(fieldName);
+  const fieldSchema = catchAll ?? siblings.get(fieldName);
   if (fieldSchema) {
     for (const own of mintedInlineNameEntries(fieldName, fieldSchema, parentModelName)) {
       if (!own.contextFree || !own.schema) continue;
@@ -357,7 +364,7 @@ export function reservedInlineNames(
   }
 
   for (const [siblingName, siblingSchema] of siblings) {
-    if (siblingName === fieldName) continue;
+    if (siblingName === fieldName && !catchAll) continue;
     for (const minted of mintedInlineNameEntries(siblingName, siblingSchema, parentModelName)) {
       if (!minted.contextFree) {
         reserved.add(minted.name);
@@ -1562,6 +1569,10 @@ function mergedAllOfProperties(
  * plays no part. `schemaToTypeRef` and every extractor call this with the
  * same sibling set (`collectProperties`); otherwise the reference and the
  * model disagree.
+ *
+ * `catchAll` is set for the values of a component's catch-all field
+ * (`componentCatchAll`). That field is no property, so a property that has
+ * its name (`additionalProperties`) is a sibling as each other is.
  */
 export function elementContextName(
   fieldName: string,
@@ -1569,8 +1580,9 @@ export function elementContextName(
   siblings: ReadonlyMap<string, SchemaObject> | undefined,
   parentModelName: string | undefined,
   elementSchema: SchemaObject,
+  catchAll = false,
 ): string {
-  return elementContextDecision(fieldName, kind, siblings, parentModelName, elementSchema).context;
+  return elementContextDecision(fieldName, kind, siblings, parentModelName, elementSchema, catchAll).context;
 }
 
 /** Why `elementContextDecision` settled on a context. */
@@ -1600,6 +1612,7 @@ export function elementContextDecision(
   siblings: ReadonlyMap<string, SchemaObject> | undefined,
   parentModelName: string | undefined,
   elementSchema: SchemaObject,
+  catchAll = false,
 ): { context: string; reason: ElementContextReason } {
   if (!siblings) return { context: fieldName, reason: 'no-siblings' };
   // The names the elements would mint under a context — the context-dependent
@@ -1614,7 +1627,7 @@ export function elementContextDecision(
   // Every inline name the other siblings mint, with the schemas minting it.
   const claimed = new Map<string, SchemaObject[]>();
   for (const [siblingName, siblingSchema] of siblings) {
-    if (siblingName === fieldName) continue;
+    if (siblingName === fieldName && !catchAll) continue;
     for (const minted of mintedInlineNames(siblingName, siblingSchema, parentModelName)) {
       claimed.set(minted, [...(claimed.get(minted) ?? []), siblingSchema]);
     }
@@ -1783,6 +1796,21 @@ export function extractInlineModelsFromSchemas(
  * field that references it. Every call sees the same siblings, reserved
  * names and results list, so the names are exactly those one call over
  * the whole schema would mint.
+ *
+ * The catch-all field of the model is the last field, and its values are
+ * read last (#863). `componentCatchAll` gives their schema, their context
+ * name and their reserved names, as it gives them to the model reader
+ * (`catchAllFieldOf`). The values are read as the values of a map property
+ * are, with the same re-entry. Each shape that mints a name thus gets its
+ * models: an inline object, array items, the variants of a union, a nested
+ * map, a nullable object, an `allOf` merge.
+ *
+ * Before, no pass read these values. `Palette: { type: object,
+ * additionalProperties: { type: object, properties: { color } } }` named
+ * a `PaletteAdditionalProperty` that no model had. Only a component that
+ * builds a model has the field (`buildsComponentModel`). The group of the
+ * catch-all has the mark `catchAll`, because a property can have the name
+ * of that field.
  */
 export function extractComponentFieldModels(
   key: string,
@@ -1806,6 +1834,25 @@ export function extractComponentFieldModels(
     );
     groups?.push({ parentName, fieldName: entry.name, models: results.slice(before) });
   }
+  const catchAll =
+    isSchemaObject(schema) && buildsComponentModel(schema, schemas)
+      ? componentCatchAll(parentName, schema, schemas, siblings)
+      : undefined;
+  if (!catchAll) return;
+  const before = results.length;
+  // The re-entry of a map property's values: no sibling set of their own, and the reserved names handed down.
+  // Values that this pass cannot read as written stay unread, as before (`ComponentCatchAll.builds`).
+  if (catchAll.builds) {
+    extractInlineModelsFromProperties(
+      { properties: { [catchAll.context]: catchAll.values } },
+      results,
+      parentName,
+      schemas,
+      undefined,
+      catchAll.reserved,
+    );
+  }
+  groups?.push({ parentName, fieldName: 'additionalProperties', catchAll: true, models: results.slice(before) });
 }
 
 /**
@@ -1850,6 +1897,13 @@ export interface InlineModelBundle {
    */
   sent?: boolean;
   /**
+   * Set for the site of the values of a catch-all field
+   * (`FieldInlineModelGroup.catchAll`). When a model of this site and a
+   * model of another site have one name and no owner, the model of the
+   * other site keeps the name (`keepLargestByName`; #863).
+   */
+  catchAll?: true;
+  /**
    * The sites of the copies that folded onto one of `models` (`foldOnto` in
    * the merge passes), each keyed to the model it folded onto (`owner`): the
    * copy's references name the owner from then on, so when the owner is
@@ -1880,6 +1934,13 @@ export interface FieldInlineModelGroup {
   parentName: string;
   fieldName: string;
   models: Model[];
+  /**
+   * Set for the group of the catch-all field of the model
+   * (`isCatchAllField`), which is no property. A property of the component
+   * can have the name `additionalProperties` too, so a reader finds the
+   * field of this group by this mark, and not by `fieldName`.
+   */
+  catchAll?: true;
 }
 
 /**
@@ -4918,6 +4979,64 @@ export function refSiblingsAsAllOf<T>(document: T, siblings: SiblingDocs): T {
     twin.allOf = [...(Array.isArray(allOf) ? allOf : []), { $ref }];
   }
   return copy;
+}
+
+/**
+ * The document with `items: {}` in each array schema that declares no
+ * `items` (workos/oagen#866). JSON Schema reads an array without `items` as
+ * an array of any value, and `items: {}` says the same thing. The readers
+ * read `items: {}` as `unknown[]`. Thus each reader reads the two spellings
+ * as one, and no reader asks whether an array declares `items`.
+ *
+ * Before, about forty places read `schema.items`, and each gave its own
+ * answer for an array without them. `{ type: 'array' }` was `unknown` with
+ * a warning where it was written. As a component it was a model without
+ * fields, and each `$ref` to it was that model.
+ *
+ * Which schema gets the `items` is one test (`isArrayWithoutItems`). The
+ * `items: {}` does not hide the items that a composition brings: the
+ * readers read an `allOf`, `oneOf` or `anyOf` that types the schema before
+ * the `items` of the schema (`classifyInlineSchema`). Thus `{ type:
+ * 'array', allOf: [{ $ref: Tags }] }` is still the array that `Tags` is.
+ *
+ * Run after `refSiblingsAsAllOf`. Thus `{ $ref: Labels, type: 'array' }`
+ * of an OAS 3.1 document is first the `allOf` that the readers read it as,
+ * and then it gets the `items`.
+ *
+ * The walk and the copy are the ones of that pass (`schemasReadIn`,
+ * `copyOfDocument`). Thus the pass writes only where a schema stands. A
+ * `default`, an `example`, a `const`, an `enum` member and an `x-*` value
+ * are data, and they stay as written. The document handed in is never
+ * written to. The pass returns the document itself where each array
+ * declares `items`. Else the answer is a copy, and each `items` it writes
+ * is an object of its own.
+ */
+export function arraysWithItems<T>(document: T): T {
+  if (!isRecord(document)) return document;
+  const written = schemasReadIn(document);
+  const bare = new Set<unknown>(written.schemas.filter(isArrayWithoutItems));
+  if (bare.size === 0) return document;
+  const { copy, sources } = copyOfDocument(document, written.components, written.holders);
+  for (const twin of schemasReadIn(copy).schemas) {
+    if (bare.has(sources.get(twin))) twin.items = {};
+  }
+  return copy;
+}
+
+/**
+ * Whether `schema` is an array schema that declares no `items`: its `type`
+ * names `array` (`'array'`, or a list that holds `'array'`), and it holds
+ * no `items`. A schema that writes a `$ref` is none: the readers read it
+ * as the reference (`classifyInlineSchema`, by the same test), and nothing
+ * but annotations beside it. An `items` that the document writes as
+ * `false` or `null` stays as it is. A schema with no `type` is no array
+ * schema, so `{ prefixItems: [...] }` and `{ maxItems: 3 }` stay as
+ * written.
+ */
+function isArrayWithoutItems(schema: SchemaObject): boolean {
+  if (schema.$ref || schema.items !== undefined) return false;
+  const type: unknown = schema.type;
+  return type === 'array' || (Array.isArray(type) && type.includes('array'));
 }
 
 /**
