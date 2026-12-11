@@ -4,8 +4,8 @@ import { assertNever } from '../ir/types.js';
 export interface OperationPlan {
   operation: Operation;
   /** True when the HTTP method is DELETE. It says nothing about the
-   *  response: most DELETE operations declare no response body, but one that
-   *  declares a body has that body's model in `responseModelName`, and
+   *  response: most DELETE operations declare no response body, but one
+   *  whose response is a model has that model in `responseModelName`, and
    *  `isModelResponse` is true. An emitter must test for a model response
    *  before it writes a method that returns nothing. */
   isDelete: boolean;
@@ -23,6 +23,13 @@ export interface OperationPlan {
    *  `nullable<model>`, #615, and deserializes to that model when present).
    *  Null for non-paginated. */
   paginatedItemModelName: string | null;
+  /** True when `responseModelName` is not null: the response is a model, an
+   *  array of a model, or a union with a model variant, each also under a
+   *  nullable wrapper. False for each other response. Thus false does not
+   *  mean "no response body": a string, an enum, a map (a map of a model
+   *  also) and an array of arrays of a model give false, as a response with
+   *  no body does. `op.responseContentTypes` is present when the primary
+   *  response declares a media type. */
   isModelResponse: boolean;
   /** True when the response is an unpaginated `type: array` of models —
    *  the items a model, or `nullable<model>` (#615). Emitters should use
@@ -70,8 +77,9 @@ export function planOperation(op: Operation): OperationPlan {
 /**
  * The model that the response of `op` deserializes to, or null when the
  * response names none. The HTTP method does not change the answer: a DELETE
- * operation that declares a response body (the date a key is scheduled for
- * deletion, say) has the model of that body, as a GET has.
+ * operation whose response is a model (the date a key is scheduled for
+ * deletion, say) has that model, as a GET has. A response body that is no
+ * model (a string, an enum, a map) gives null for each HTTP method.
  */
 export function resolveResponseModelName(op: Operation): string | null {
   return extractModelName(op.response);
