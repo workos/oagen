@@ -15,7 +15,7 @@ import { diffSpecs } from '../../src/differ/diff.js';
 import { diffApprovalsFail, explainDiffApprovals } from '../../src/differ/approvals.js';
 import { diffModels } from '../../src/differ/models.js';
 import { detectRenames } from '../../src/differ/renames.js';
-import { documentTypes } from '../../src/differ/shapes.js';
+import { documentTypes, oneShape } from '../../src/differ/shapes.js';
 import type { DiffConfig, DiffReport } from '../../src/differ/types.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import { parseSpec } from '../../src/parser/parse.js';
@@ -963,5 +963,121 @@ describe('#868 diffModels', () => {
       { kind: 'model-removed', name: 'Gone', classification: 'breaking' },
       { kind: 'model-renamed', oldName: 'Owner', newName: 'Keeper', classification: 'breaking' },
     ]);
+  });
+});
+
+/**
+ * `detectRenames` compares two names with `oneShape` only when they have
+ * the same field names, or the same value names (`candidateNames`). That
+ * shortcut is correct while two names that are one shape have the same
+ * member names.
+ *
+ * Each row is one edit of a model or of an enum under a new name, in one
+ * place. The result of `detectRenames` must be the answer of `oneShape`,
+ * in the two directions. Thus a test fails when `oneShape` accepts a pair
+ * that the shortcut does not compare: for example, if `oneShape` starts to
+ * accept a model that got an optional field. Each row also pins the answer
+ * of `oneShape`, so the rows are known to have the two classes.
+ */
+describe('#868 a rename is exactly a pair that oneShape accepts, with the shortcut on the member names', () => {
+  const integer: TypeRef = { kind: 'primitive', type: 'integer' };
+  const base: Model = {
+    name: 'Base',
+    fields: [
+      { name: 'id', type: text, required: true },
+      { name: 'tag', type: text, required: false },
+    ],
+  };
+  const withFields = (fields: Model['fields']): Model => ({ ...base, fields });
+  const [id, tag] = base.fields;
+  /** [the edit, the edited model, whether the two are one shape]. */
+  const MODELS: Array<[string, Model, boolean]> = [
+    ['no edit', base, true],
+    ['a description on the model', { ...base, description: 'A pet.' }, true],
+    ['a description on a field', withFields([{ ...id, description: 'The id.' }, tag]), true],
+    ['the fields in another order', withFields([tag, id]), true],
+    // `oneShape` reads the fields by name, so the second `tag` is the same field.
+    ['a field written two times', withFields([id, tag, { ...tag }]), true],
+    // The member names differ.
+    ['an optional field added', withFields([id, tag, { name: 'note', type: text, required: false }]), false],
+    ['a required field added', withFields([id, tag, { name: 'note', type: text, required: true }]), false],
+    ['a field removed', withFields([id]), false],
+    ['each field removed', withFields([]), false],
+    ['a field with another name', withFields([id, { ...tag, name: 'label' }]), false],
+    ['a field with the name of the other field', withFields([id, { ...tag, name: 'id' }]), false],
+    // The member names are the same.
+    ['a field with another type', withFields([id, { ...tag, type: integer }]), false],
+    ['a field made required', withFields([id, { ...tag, required: true }]), false],
+    ['a field made deprecated', withFields([id, { ...tag, deprecated: true }]), false],
+    ['a limit on a field', withFields([id, { ...tag, constraints: { maxLength: 5 } }]), false],
+    ['a field made read-only', withFields([id, { ...tag, readOnly: true }]), false],
+    ['the model made deprecated', { ...base, deprecated: true }, false],
+    ['a limit on the model', { ...base, constraints: { maxProperties: 3 } }, false],
+    ['variants on the model', { ...base, variants: [text, integer] }, false],
+  ];
+  const values = (...names: string[]): Enum['values'] => names.map((name) => ({ name, value: name }));
+  const status: Enum = { name: 'Base', values: values('active', 'gone') };
+  const ENUMS: Array<[string, Enum, boolean]> = [
+    ['no edit', status, true],
+    ['a description on the enum', { ...status, description: 'The state.' }, true],
+    [
+      'a description on a value',
+      { ...status, values: [{ ...status.values[0], description: 'In use.' }, status.values[1]] },
+      true,
+    ],
+    ['the values in another order', { ...status, values: values('gone', 'active') }, true],
+    // The member names differ.
+    ['a value added', { ...status, values: values('active', 'gone', 'lost') }, false],
+    ['a value removed', { ...status, values: values('active') }, false],
+    ['each value removed', { ...status, values: [] }, false],
+    ['a value with another name', { ...status, values: [status.values[0], { name: 'left', value: 'gone' }] }, false],
+    // The member names are the same.
+    ['a value with another value', { ...status, values: [status.values[0], { name: 'gone', value: 'left' }] }, false],
+    [
+      'a value made deprecated',
+      { ...status, values: [status.values[0], { ...status.values[1], deprecated: true }] },
+      false,
+    ],
+    ['a default', { ...status, default: 'active' }, false],
+    ['the enum made deprecated', { ...status, deprecated: true }, false],
+  ];
+  const holder = (type: TypeRef): Model => ({ name: 'Pet', fields: [{ name: 'thing', type, required: true }] });
+  const shapesOf = (before: ApiSpec, after: ApiSpec) => ({ old: documentTypes(before), new: documentTypes(after) });
+
+  it.each(MODELS)('a model with %s', (_label, edited, one) => {
+    const versions = [
+      spec({ models: [holder(model('Old')), { ...base, name: 'Old' }] }),
+      spec({ models: [holder(model('New')), { ...edited, name: 'New' }] }),
+    ];
+    for (const [before, after, oldName, newName] of [
+      [versions[0], versions[1], 'Old', 'New'],
+      [versions[1], versions[0], 'New', 'Old'],
+    ] as const) {
+      // The rename is the answer of `oneShape`, whatever that answer is.
+      const accepted = oneShape(model(oldName), model(newName), shapesOf(before, after));
+      expect(renamesOf(before, after), `${oldName} → ${newName}`).toEqual({
+        models: accepted ? { [oldName]: newName } : {},
+        enums: {},
+      });
+      expect(accepted, `${oldName} → ${newName}`).toBe(one);
+    }
+  });
+
+  it.each(ENUMS)('an enum with %s', (_label, edited, one) => {
+    const versions = [
+      spec({ models: [holder(enumOf('Old'))], enums: [{ ...status, name: 'Old' }] }),
+      spec({ models: [holder(enumOf('New'))], enums: [{ ...edited, name: 'New' }] }),
+    ];
+    for (const [before, after, oldName, newName] of [
+      [versions[0], versions[1], 'Old', 'New'],
+      [versions[1], versions[0], 'New', 'Old'],
+    ] as const) {
+      const accepted = oneShape(enumOf(oldName), enumOf(newName), shapesOf(before, after));
+      expect(renamesOf(before, after), `${oldName} → ${newName}`).toEqual({
+        models: {},
+        enums: accepted ? { [oldName]: newName } : {},
+      });
+      expect(accepted, `${oldName} → ${newName}`).toBe(one);
+    }
   });
 });

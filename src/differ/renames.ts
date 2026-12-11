@@ -292,9 +292,11 @@ export function detectRenames(oldSpec: ApiSpec, newSpec: ApiSpec, shapes: Docume
  * Two models that are one shape have the same field names, and two enums
  * that are one shape have the same value names (`sameModelShape` and
  * `sameEnumShape` in `shapes.ts`). `members` gives those names. Only two
- * names with the same members are compared, so the number of comparisons
- * stays small when each document declares many names that the other
- * document does not declare.
+ * names with the same set of members are compared, so the number of
+ * comparisons stays small when each document declares many names that the
+ * other document does not declare. `test/differ/renames.test.ts` has a
+ * test that fails when `oneShape` accepts a pair with other members ("a
+ * rename is exactly a pair that oneShape accepts").
  *
  * A name that is one shape with no name of the other document cannot be in
  * a rename, so the walk does not record what is opposite it. The walk
@@ -307,7 +309,9 @@ function candidateNames<T>(
   members: (declared: T) => string[],
   sameShape: (oldName: string, newName: string) => boolean,
 ): Names {
-  const key = (declared: T): string => members(declared).sort().join('\u0000');
+  // Each name one time: `oneShape` reads the fields of a model by name, so a
+  // field that a model has two times is one field to it.
+  const key = (declared: T): string => [...new Set(members(declared))].sort().join('\u0000');
   const comeByMembers = new Map<string, string[]>();
   for (const [name, declared] of inNew) {
     if (inOld.has(name)) continue;
