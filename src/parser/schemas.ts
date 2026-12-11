@@ -1199,10 +1199,21 @@ export function wrapperFormatEntry(inner: SchemaObject, wrapper: SchemaObject): 
  * `$ref` or composition written beside one stay variants, as
  * `{ enum: [null, 'x'] }` does. The one test of every site that sets a
  * union's null variant aside.
+ *
+ * A schema that writes a `$ref` is never the `null` variant, whatever
+ * stands beside the `$ref` (#873). Each reader reads such a schema as the
+ * reference, and no keyword beside a `$ref` adds a `null`. So `{ $ref:
+ * Kind, type: 'null' }` and `{ $ref: Kind, type: ['null'] }` are the
+ * variant `Kind`, as `{ $ref: Kind, const: null }` is. Before, the `type`
+ * was read first. Thus a union lost the variant and became nullable, and
+ * the same schema on a field was `Kind`. The test of the `$ref` is the
+ * first test of `classifyInlineSchema`: a `$ref` that is `false`, `null`,
+ * `0` or `''` is no `$ref` to the two functions.
  */
 export function isNullSchema(schema: SchemaObject): boolean {
   const { type } = schema;
-  if (type === 'null' || (Array.isArray(type) && type.length === 1 && type[0] === 'null')) return true;
+  if (schema.$ref) return false;
+  if (namesNullAlone(type)) return true;
   if (type !== undefined) return false;
   if (schema.const === null) return classifyInlineSchema(schema) === 'const';
   const values = schema.enum;
@@ -1212,6 +1223,11 @@ export function isNullSchema(schema: SchemaObject): boolean {
     values.every((value) => value === null) &&
     classifyInlineSchema(schema) === 'enum'
   );
+}
+
+/** Whether a `type` names `null` and no other type: `'null'`, or a list that holds `'null'` only. */
+function namesNullAlone(type: SchemaObject['type']): boolean {
+  return type === 'null' || (Array.isArray(type) && type.length === 1 && type[0] === 'null');
 }
 
 /**
@@ -1943,9 +1959,10 @@ export function arraySchemaOf(schema: SchemaObject): SchemaObject | undefined {
  * (`allOfReadAsMember`), so `{ anyOf: [{ $ref: Tags }, { type: 'null' }]
  * }` and `{ allOf: [{ $ref: Tags }] }` name what `{ $ref: Tags }` names.
  * The array is one that declares `items`, as an array component is
- * (`isArrayComponentSchema`): a component written `{ type: 'array' }` is
- * the fieldless model it always was, and a `$ref` to it a reference to
- * that model. `undefined` for an array written in place, which
+ * (`isArrayComponentSchema`): a component handed in as `{ type: 'array' }`
+ * is none. A document gives no such component since workos/oagen#866:
+ * `parseSpec` writes `items: {}` into it first (`arraysWithItems`), and it
+ * is an array component. `undefined` for an array written in place, which
  * `arraySchemaOf` answers for, and for a `$ref` that leads to no such
  * array: one to a component whose type list names another type beside
  * `array`, which is a union (#730), to any other component, to nothing,
@@ -5160,7 +5177,13 @@ export type InlineSchemaKind = 'ref' | 'allOf' | 'union' | 'const' | 'enum' | 'a
  * `type: 'array'` or no `type`); then `properties` as an object (with
  * `type: 'object'`, no `type`, or a type list naming `object`); then a
  * property-less `type: 'object'` as a map. Anything else — a primitive, a
- * type list without `object`, an empty schema — is `other`. A typing
+ * type list without `object`, an empty schema — is `other`. A `type:
+ * 'array'` that declares no `items` is `other` too, to a caller that hands
+ * it in. `parseSpec` hands in none since workos/oagen#866: it writes
+ * `items: {}` into each array schema that declares no `items` before a
+ * reader runs (`arraysWithItems`). Thus a document reads that array as
+ * the array of any value that `items: {}` is, at each site. Before, each
+ * reader gave its own answer for it. A typing
  * `oneOf` written beside a typing `anyOf` that compose
  * (`besideUnionsCompose`) are the `allOf` of the two, so such a schema is
  * `allOf` here, as written and once `foldSiblingProperties` has folded the
@@ -5863,9 +5886,13 @@ function narrowsDeclaration(variant: SchemaObject, own: SchemaObject): boolean {
  * type (`type`) that is not `null` and admits `null` by no spelling the
  * parser reads (`isNullableEnumSchema`). A typeless declaration, or a
  * `$ref`, constrains nothing here.
+ *
+ * The function asks the `type` itself (`namesNullAlone`), and not
+ * `isNullSchema`: a declaration is no variant of a union. So `{ $ref:
+ * Name, type: 'null' }` forbids no `null`, as before #873.
  */
 function forbidsNull(schema: SchemaObject): boolean {
-  return schema.type !== undefined && !isNullSchema(schema) && !isNullableEnumSchema(schema);
+  return schema.type !== undefined && !namesNullAlone(schema.type) && !isNullableEnumSchema(schema);
 }
 
 /**
@@ -7335,7 +7362,7 @@ function extractModel(name: string, schema: SchemaObject, schemas?: Record<strin
     ),
   );
 
-  const catchAll = catchAllFieldOf(schema, name, schemas);
+  const catchAll = catchAllFieldOf(name, schema, schemas, siblings);
   if (catchAll) fields.push(catchAll);
 
   // A named union keeps its variants and discriminator beside the merged
@@ -7914,9 +7941,14 @@ function mintingSchema(variant: SchemaObject): SchemaObject {
  * `oneOf`/`anyOf` of other variants beside the array is read first by
  * `classifyInlineSchema`, so such a schema is an enum or a named union here
  * as it is everywhere else. A `type: 'array'` with no `items` is not an
- * array component: `schemaToTypeRef` types it as unknown, with a warning, so
- * it keeps the fieldless model it always became rather than warning at
- * every reference.
+ * array component to this function: `schemaToTypeRef` types it as unknown,
+ * with a warning. `parseSpec` hands in no such schema since
+ * workos/oagen#866: it writes `items: {}` into each array schema that
+ * declares no `items` before a reader runs (`arraysWithItems`). Thus a
+ * component that a document writes as `{ type: 'array' }` is the array
+ * component that `{ type: 'array', items: {} }` is, and a `$ref` to it is
+ * `unknown[]`. Before, that component was a model without fields, and each
+ * `$ref` to it was that model.
  *
  * So is a schema its type list types as an array beside other types, none
  * of them `object` (`typeListComponentCopies`; #730): `Tags: { type:
@@ -7967,7 +7999,10 @@ function typesOf(copies: readonly SchemaObject[]): ReadonlySet<unknown> {
  *     the list or in the member its `allOf` is read as (`arraySchemaOf`,
  *     as an array component must declare them): `schemaToTypeRef` types
  *     that copy as unknown, with a warning, so the component stays the
- *     model it was rather than warning at every reference;
+ *     model it was rather than warning at every reference. A document
+ *     gives no such list since workos/oagen#866: `parseSpec` writes
+ *     `items: {}` into it first (`arraysWithItems`), so `['array',
+ *     'string']` is `unknown[] | string`;
  *   - a list whose copies the readers cannot read whole (`unreadTypeLists`,
  *     decided once per document by `markUnreadTypeLists`): a keyword of
  *     the wrong kind under the array copy's `items`, say, which no reader
@@ -8196,6 +8231,9 @@ function listedCopies({ list, narrowings }: ListedSchema): SchemaObject[] | unde
  * either spelling, `type: 'array'` without `items`, and an `allOf` of
  * several typing members (`allOfTypesSchema` reads it as none of them) are
  * none of these either: each keeps the fieldless model it always became.
+ * A document gives no `type: 'array'` without `items` since
+ * workos/oagen#866: `parseSpec` writes `items: {}` into it first
+ * (`arraysWithItems`), and it is an array component.
  */
 function isPrimitiveComponentSchema(schema: SchemaObject): boolean {
   const bare = unwrapNullableComponent(schema);
@@ -11139,15 +11177,10 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
   // one reading for every spelling of a map component beside an
   // annotating layer (#679). A `$ref` member's stays on the component it
   // names, as its fields do under a merge, and a merge of several typing
-  // members carries none, as before.
-  let catchAll = catchAllFieldOf(schema, name, schemas);
-  for (
-    let member = allOfReadAsMember(schema);
-    member && !member.$ref && !catchAll;
-    member = allOfReadAsMember(member)
-  ) {
-    catchAll = catchAllFieldOf(member, name, schemas);
-  }
+  // members carries none, as before. `componentCatchAll` finds that schema,
+  // for this reader and for the field pass that builds the models of its
+  // values (#863).
+  const catchAll = catchAllFieldOf(name, schema, schemas, siblings);
   if (catchAll) fields.push(catchAll);
 
   // The text, link, flag and extensions are the wrapper layer's: the
@@ -11196,21 +11229,111 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
  * any schema with a keyword the field, its values typed by the reference.
  * A keyword beside the `$ref` makes it such a schema where the document
  * reads it, in OAS 3.1 (`namedSchema`): the field stays.
+ *
+ * `componentCatchAll` finds the schema of the values and says how to type
+ * them. The field pass asks the same function, so each name that the type
+ * of the values has is the name of a model that the field pass builds
+ * (#863). `siblings` is the sibling set of the fields of the component.
  */
 function catchAllFieldOf(
-  schema: SchemaObject,
   name: string,
+  schema: SchemaObject,
   schemas: Record<string, SchemaObject> | undefined,
+  siblings: ReadonlyMap<string, SchemaObject>,
 ): Field | undefined {
-  const named = namedSchema(schema.additionalProperties, schemas);
-  if (!named || typeof named !== 'object' || Object.keys(named).length === 0) return undefined;
-  const valueType = schemaToTypeRef(schema.additionalProperties as SchemaObject, 'additionalProperties', name);
+  const catchAll = componentCatchAll(name, schema, schemas, siblings);
+  if (!catchAll) return undefined;
+  const valueType = schemaToTypeRef(catchAll.values, catchAll.context, name, undefined, catchAll.reserved);
   return {
     name: 'additionalProperties',
     type: { kind: 'map', valueType },
     required: false,
     // The one field with this doc text: a reader tells it from a property named `additionalProperties` by it (`isCatchAllField`).
     description: CATCH_ALL_FIELD_DESCRIPTION,
+  };
+}
+
+/** The values of the catch-all field of a component, as `componentCatchAll` reads them. */
+export interface ComponentCatchAll {
+  /** The schema of the values: the `additionalProperties` that the model of the component reads. */
+  values: SchemaObject;
+  /** The context name of the values: the name that the type builder and the field pass give them. */
+  context: string;
+  /** The inline names that a union in the values must not take: the names that the properties of the component mint. */
+  reserved: ReadonlySet<string>;
+  /** Whether the field pass builds the models of the values: `false` for values that it cannot read as written. */
+  builds: boolean;
+}
+
+/**
+ * The values of the catch-all field of the component `schema` (resolved to
+ * `name`), or `undefined` when the model of the component has no such
+ * field. The model reader (`catchAllFieldOf`) types the values from this
+ * answer, and the field pass (`extractComponentFieldModels`) builds their
+ * models from it. Thus the two agree on the schema and on each name.
+ *
+ * The schema is the `additionalProperties` of the component itself when it
+ * declares values (`namedSchema`: an object with a keyword). With none, it
+ * is that of the member that the `allOf` of a composed component is read
+ * as (`allOfReadAsMember`), through each wrapper that nests. A `$ref`
+ * member ends the search.
+ *
+ * The values are named as the values of a map property are. The context
+ * is the name of the field, `additionalProperties`: an inline object in
+ * `Palette` is `PaletteAdditionalProperty`. The catch-all is no property,
+ * so each property of the component is a sibling (`siblings`), also one
+ * that has the name `additionalProperties`.
+ *
+ * When a sibling mints a name that the values mint, for a different
+ * shape, the context steps as that of a map does (`elementContextName`).
+ * `Note: { properties: { additional_property: { … } },
+ * additionalProperties: { … } }` gives `NoteAdditionalPropertiesValue`. A
+ * sibling that is an inline object of the identical shape shares its
+ * model. A union in the values does not take a name that a sibling mints
+ * (`reservedInlineNames`). With no property, or with values that mint no
+ * name, there is nothing to decide.
+ *
+ * Before #863 no reader went below the values: the model reader gave an
+ * inline object its name and stopped. So some values keep the reading
+ * that they had. These are values that a reader cannot read as written
+ * (`isReadableSchema`: `enum: 'cat'` on a property of the object), and
+ * values that are no Schema Object (a list). The model reader types them
+ * under `additionalProperties` with no reserved name, and the field pass
+ * builds nothing for them (`builds`). A document that parsed thus keeps
+ * its parse, and the parser reports the name with no model as before.
+ */
+export function componentCatchAll(
+  name: string,
+  schema: SchemaObject,
+  schemas: Record<string, SchemaObject> | undefined,
+  siblings: ReadonlyMap<string, SchemaObject>,
+): ComponentCatchAll | undefined {
+  const declaresValues = (holder: SchemaObject): boolean => {
+    const named = namedSchema(holder.additionalProperties, schemas);
+    return !!named && typeof named === 'object' && Object.keys(named).length > 0;
+  };
+  let holder = declaresValues(schema) ? schema : undefined;
+  if (!holder && composesComponentModel(schema)) {
+    for (
+      let member = allOfReadAsMember(schema);
+      member && !member.$ref && !holder;
+      member = allOfReadAsMember(member)
+    ) {
+      if (declaresValues(member)) holder = member;
+    }
+  }
+  if (!holder) return undefined;
+  const values = holder.additionalProperties as SchemaObject;
+  const context = 'additionalProperties';
+  const builds = isSchemaObject(values) && isReadableSchema(values);
+  if (!builds || siblings.size === 0 || mintedInlineNameEntries(context, values, name).length === 0) {
+    return { values, context, reserved: NO_RESERVED, builds };
+  }
+  return {
+    values,
+    context: elementContextName(context, 'value', siblings, name, values, true),
+    reserved: reservedInlineNames(context, siblings, name, values),
+    builds,
   };
 }
 
@@ -13553,7 +13676,11 @@ function buildTypeRef(
   // `typesAsUnknown`, the one answer a reader that must know before typing
   // asks (`bodyTypesAsUnknown`, for the primary response) — with a warning for a
   // shape the parser does not read; an empty `{}` describes nothing on
-  // purpose and is not reported.
+  // purpose and is not reported. A `type: 'array'` that declares no `items`
+  // is such a shape to a caller that hands it in. `parseSpec` hands in none
+  // since workos/oagen#866: it writes `items: {}` into each one before a
+  // reader runs (`arraysWithItems`), so a document's array without `items`
+  // comes to the array branch below and is `unknown[]`, with no warning.
   if (typesAsUnknown(schema)) {
     if (contextName && !describesNothing(schema)) {
       console.warn(`[oagen] Warning: Unknown schema shape treated as unknown (context: ${contextName})`);
@@ -13991,6 +14118,13 @@ function describesNothing(schema: SchemaObject): boolean {
  * read as the schema itself (`readInlineAllOf`: `'unwrapped'` — a lone
  * member, or the one typing member beside annotating ones:
  * `allOfTypingMember`) that is such a schema. Warns about nothing.
+ *
+ * The answer for `type: 'array'` without `items` is for a caller that hands
+ * that schema in. `parseSpec` hands in none since workos/oagen#866: it
+ * writes `items: {}` into each array schema that declares no `items` before
+ * a reader runs (`arraysWithItems`), because the two spellings say the same
+ * thing. Thus a document's array without `items` is `unknown[]`, and no
+ * reader asks this function about it.
  */
 export function typesAsUnknown(schema: SchemaObject): boolean {
   if (schema.$ref) return false;

@@ -809,7 +809,7 @@ describe('a name the items would mint that a component already owns', () => {
           type: 'array',
           items: {
             type: 'object',
-            properties: { id: { type: 'string' }, tags: { type: 'array' } },
+            properties: { id: { type: 'string' }, tags: { type: 'array' }, kind: { type: 'kind' } },
             oneOf: [ref('Cat'), { type: 'object', properties: { name: { type: 'string' } } }],
           },
         },
@@ -818,10 +818,14 @@ describe('a name the items would mint that a component already owns', () => {
     );
     expect(unresolvedReferences(spec)).toEqual([]);
     // The fold warning (once per union) and the unknown-shape warning for
-    // the item-less `tags` array, each printed by the extraction that keeps
-    // the models and by nothing else.
+    // the `kind` of a type that no rule knows, each printed by the extraction
+    // that keeps the models and by nothing else. Before workos/oagen#866 the
+    // item-less `tags` array gave that warning. It is `unknown[]` now, with
+    // no warning, so `kind` is here to keep the count.
     expect(warnings().filter((w) => w.includes('`properties` beside `oneOf`'))).toHaveLength(1);
-    expect(warnings().filter((w) => w.includes('Unknown schema shape'))).toHaveLength(1);
+    expect(warnings().filter((w) => w.includes('Unknown schema shape'))).toEqual([
+      '[oagen] Warning: Unknown schema shape treated as unknown (context: kind)',
+    ]);
     expect(warnings()).toHaveLength(2);
   });
 
@@ -2023,12 +2027,19 @@ describe('with a schemaNameTransform', () => {
 });
 
 describe('what is not an array component', () => {
-  it('keeps the fieldless model of an array without `items`, with the warning the inline form gets', async () => {
-    const spec = await parse(
-      specDoc({ Pets: { type: 'array' }, Owner: { type: 'object', properties: { pets: ref('Pets') } } }),
-    );
-    expect(fieldType(spec, 'Owner', 'pets')).toEqual(model('Pets'));
-    expect(spec.models.map((m) => m.name).sort()).toEqual(['Owner', 'Pets']);
+  // workos/oagen#866: this test had the name 'keeps the fieldless model of an
+  // array without `items`, with the warning the inline form gets'. An array
+  // without `items` is an array of any value, as `items: {}` says, so the
+  // component is an array component and builds no model.
+  it('reads an array without `items` as `unknown[]`, with no model and no warning, as `items: {}` gives', async () => {
+    const owner = { type: 'object', properties: { pets: ref('Pets'), inline: { type: 'array' } } };
+    const spec = await parse(specDoc({ Pets: { type: 'array' }, Owner: owner }));
+    const unknown: TypeRef = { kind: 'primitive', type: 'unknown' };
+    expect(fieldType(spec, 'Owner', 'pets')).toEqual(array(unknown));
+    expect(fieldType(spec, 'Owner', 'inline')).toEqual(array(unknown));
+    expect(spec.models.map((m) => m.name).sort()).toEqual(['Owner']);
+    expect(warnings()).toEqual([]);
+    expect(await parse(specDoc({ Pets: { type: 'array', items: {} }, Owner: owner }))).toEqual(spec);
   });
 
   it('reads an `enum:` list beside `type: array` as an enum, and a oneOf beside `items` as a named union, as before', async () => {
@@ -2094,6 +2105,29 @@ describe('isArrayComponentSchema', () => {
     expect(isArrayComponentSchema({ items, allOf: [{ $ref: '#/components/schemas/List' }] })).toBe(false);
     expect(isArrayComponentSchema({ type: 'object', properties: { items } })).toBe(false);
     expect(isArrayComponentSchema({ $ref: '#/components/schemas/Pets' })).toBe(false);
+  });
+
+  it('gives those answers for a schema handed in: a document hands in no array without `items` (#866)', async () => {
+    // The three schemas that the two tests above reject for their missing
+    // `items`. `parseSpec` writes `items: {}` into each before a reader runs
+    // (`arraysWithItems`), so each is an array component in a document.
+    const bare: Record<string, Record<string, unknown>> = {
+      Listed: { type: ['array', 'string'] },
+      Bare: { type: 'array' },
+      Wrapped: { oneOf: [{ type: 'array' }, { type: 'null' }] },
+    };
+    for (const schema of Object.values(bare)) expect(isArrayComponentSchema(schema as never)).toBe(false);
+    const holder = {
+      type: 'object',
+      properties: { listed: ref('Listed'), bare: ref('Bare'), wrapped: ref('Wrapped') },
+    };
+    const spec = await parse(specDoc({ ...bare, Holder: holder }));
+    const unknown: TypeRef = { kind: 'primitive', type: 'unknown' };
+    expect(fieldType(spec, 'Holder', 'listed')).toEqual({ kind: 'union', variants: [array(unknown), string] });
+    expect(fieldType(spec, 'Holder', 'bare')).toEqual(array(unknown));
+    expect(fieldType(spec, 'Holder', 'wrapped')).toEqual(nullable(array(unknown)));
+    expect(spec.models.map((m) => m.name)).toEqual(['Holder']);
+    expect(warnings()).toEqual([]);
   });
 });
 

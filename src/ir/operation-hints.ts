@@ -551,8 +551,11 @@ export function resolveOperations(
 
 /**
  * Extract the response model name from an operation (for wrapper metadata).
- * The HTTP method does not change the answer: a DELETE operation that
- * declares a response body has the model of that body.
+ * The answer is the response when it is a model, also under a nullable
+ * wrapper. It is null for each other response. An array of a model and a
+ * union with a model variant give null here, where `planOperation` gives
+ * that model. The HTTP method does not change the answer: a DELETE operation
+ * whose response is a model has that model.
  */
 function resolveResponseModelName(op: Operation): string | null {
   const ref = op.response;

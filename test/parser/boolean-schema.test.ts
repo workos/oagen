@@ -858,7 +858,9 @@ describe.each(VERSIONS)('#728 a boolean where a schema goes, OpenAPI %s', (opena
     // `items`, a media type's or a parameter's `schema`), and as `{}` where it is asked for a type (a variant, a
     // member, a component and every `$ref` to it that is read for one). A property that is a `$ref` to it is
     // the `false` it names, no field, as the property written `false` is (#746: it was the field `any?:
-    // unknown`, read as `{}`).
+    // unknown`, read as `{}`). The `items` of a schema with `type: 'array'` is read as neither since
+    // workos/oagen#866: the reader still reads `false` as no `items`, so the schema is `unknown`, but a
+    // document that writes no `items` there is `unknown[]` now. A `prefixItems` entry sits in such an array.
     const lines: string[] = [];
     for (const row of table) {
       const [yes, no] = [await row.of(true), await row.of(false)];
@@ -904,25 +906,25 @@ describe.each(VERSIONS)('#728 a boolean where a schema goes, OpenAPI %s', (opena
         false: Pet { name?: string, value?: (PetValue | string) }; PetValue {  } (as not written)
       array \`items\`
         true:  Pet { name?: string, tags?: unknown[] }
-        false: Pet { name?: string, tags?: unknown } (as not written)
+        false: Pet { name?: string, tags?: unknown } (as neither)
       array \`items\` with no \`type\`
         true:  Pet { name?: string, tags?: unknown[] }
         false: Pet { name?: string, tags?: unknown } (as not written)
       the \`items\` of the \`items\`
         true:  Pet { name?: string, tags?: unknown[][] }
-        false: Pet { name?: string, tags?: unknown[] } (as not written)
+        false: Pet { name?: string, tags?: unknown[] } (as neither)
       array \`items\` (array component)
         true:  Pet { name?: string, tags?: unknown[] }
         false: Pet { name?: string, tags?: unknown } (as neither)
       array \`items\` (response body)
         true:  Pet { name?: string }; getPet(path petId: string) -> unknown[]
-        false: Pet { name?: string }; getPet(path petId: string) -> unknown (as not written)
+        false: Pet { name?: string }; getPet(path petId: string) -> unknown (as neither)
       array \`items\` (query parameter)
         true:  Pet { name?: string }; getPet(path petId: string, query filter: unknown[]) -> Pet
-        false: Pet { name?: string }; getPet(path petId: string, query filter: unknown) -> Pet (as not written)
+        false: Pet { name?: string }; getPet(path petId: string, query filter: unknown) -> Pet (as neither)
       a \`prefixItems\` entry
-        true:  Pet { name?: string, pair?: unknown }
-        false: Pet { name?: string, pair?: unknown } (as \`{}\` and as not written)
+        true:  Pet { name?: string, pair?: unknown[] }
+        false: Pet { name?: string, pair?: unknown[] } (as \`{}\` and as not written)
       \`additionalProperties\`
         true:  Pet { name?: string, extra?: map<unknown> }
         false: Pet { name?: string, extra?: map<unknown> } (as \`{}\` and as not written)
@@ -1177,7 +1179,7 @@ describe.each(VERSIONS)('#728 a boolean where a schema goes, OpenAPI %s', (opena
         false: Pet { name?: string }; listPets(query after: string) -> unknown paged cursor of unknown (as \`{}\` and as not written)
       the \`items\` of a list envelope's \`data\`
         true:  Pet { name?: string }; ListMetadata { after?: string }; listPets(query after: string) -> unknown[] paged cursor of unknown
-        false: Pet { name?: string }; ListMetadata { after?: string }; listPets(query after: string) -> string[] paged cursor of string (as not written)
+        false: Pet { name?: string }; ListMetadata { after?: string }; listPets(query after: string) -> string[] paged cursor of string (as neither)
       a property of a list envelope
         true:  Pet { name?: string }; ListMetadata { after?: string }; listPets(query after: string) -> Pet[] paged cursor of Pet
         false: Pet { name?: string }; ListMetadata { after?: string }; listPets(query after: string) -> Pet[] paged cursor of Pet (as not written)

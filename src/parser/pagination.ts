@@ -1339,7 +1339,9 @@ export function resolveSchemaPath(
  * unusable, and the reason says which variant lacks the field — the one of
  * its own, below a variant that is itself a union — or how the variants
  * type it. An array without `items` is no array an iterator can type, as
- * it never was.
+ * it never was. A document gives none since workos/oagen#866: `parseSpec`
+ * writes `items: {}` into it first (`arraysWithItems`), and the iterator
+ * types its items `unknown`.
  */
 export function resolveDataPathArray(
   schema: SchemaObject,

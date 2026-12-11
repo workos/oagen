@@ -591,7 +591,7 @@ describe('#770 two array declarations of one property admit `null` exactly when 
       \`items\` on the second only: Tag[] / Tag[] / Tag[] | null / Tag[]
       limits alone on the second: Tag[] / Tag[] / Tag[] | null / Tag[]
       \`items: {}\` on the first: Tag[] / Tag[] / Tag[] | null / Tag[]
-      no \`items\` on either: unknown / unknown / unknown | null / unknown"
+      no \`items\` on either: unknown[] / unknown[] / unknown[] | null / unknown[]"
     `);
   });
 
