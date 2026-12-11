@@ -924,15 +924,21 @@ describe('#g22: left as it is', () => {
     expect(renamed.body).toBe('union(union(CreatePetRequest2 | string) | Bird; oneOf)');
   });
 
-  it('gives no entry to a body with a `$ref` variant that writes `type: null` beside it', async () => {
-    // A body reads such a variant as the reference, and the body can be `null`. A field reads it
-    // as a `null` variant. The variants of the two differ, so the body derives no mapping.
-    const schema = { oneOf: [{ ...ref('Dog'), type: 'null' }, ref('Bird'), ref('Cat')] };
-    const { field, body } = await sites(schema);
-    expect(body).toBe('nullable<union(Dog | Bird | Cat; oneOf)>');
-    expect(field).toBe('nullable<union(Bird | Cat; oneOf; discriminator kind {"bird":"Bird","cat":"Cat"})>');
-    expect((await sites({ ...schema, ...KEYWORD })).body).toBe(
-      'nullable<union(Dog | Bird | Cat; oneOf; discriminator kind {})>',
-    );
+  // This row changed in #873. A body read such a variant as the reference, and the body could be
+  // `null`: `nullable<union(Dog | Bird | Cat; oneOf)>`, and `discriminator kind {}` under the
+  // keyword. A field read it as a `null` variant: `nullable<union(Bird | Cat; …)>`. Now a variant
+  // with a `$ref` is the reference at each site, so the body and the field are those of the plain
+  // `$ref`, and the body derives the mapping.
+  it('reads a `$ref` variant that writes `type: null` beside it as the reference, in a body and in a field (#873)', async () => {
+    const mapped = 'union(Dog | Bird | Cat; oneOf; discriminator kind {"dog":"Dog","bird":"Bird","cat":"Cat"})';
+    const plain = { oneOf: [ref('Dog'), ref('Bird'), ref('Cat')] };
+    for (const type of ['null', ['null']]) {
+      const schema = { oneOf: [{ ...ref('Dog'), type }, ref('Bird'), ref('Cat')] };
+      const { field, body } = await sites(schema);
+      expect(body).toBe(mapped);
+      expect(field).toBe(mapped);
+      expect((await sites({ ...schema, ...KEYWORD })).body).toBe(mapped);
+      expect({ field, body }).toEqual(await sites(plain).then(({ field, body }) => ({ field, body })));
+    }
   });
 });
