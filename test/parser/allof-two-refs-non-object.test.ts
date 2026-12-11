@@ -863,6 +863,58 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
       `);
     });
 
+    it('reads the limits of the second component where a union is written beside a union or beside the `allOf`', async () => {
+      // The schema of the second component stands in the folded `allOf` only, so the limit reader reads the
+      // fold for these spellings (`conjoinedSchema`). Each spelling is one IR with the two `$ref` members, at
+      // a field and as a component. The first `$ref` names a string component, and then an enum, whose
+      // reference carries no limit of a component chain.
+      const more = { ...schemas, Kind: { type: 'string', enum: ['cat', 'dog'] } };
+      const lines: string[] = [];
+      for (const first of ['Name', 'Kind']) {
+        const rows: Array<[string, Doc, Doc]> = [
+          [
+            'a `oneOf` of one beside an `anyOf` of one',
+            { ...one(first), ...one('Text', 'anyOf') },
+            { allOf: [ref(first), ref('Text')] },
+          ],
+          [
+            'an `anyOf` of one beside the `allOf`',
+            { allOf: [ref(first)], ...one('Text', 'anyOf') },
+            { allOf: [ref(first), ref('Text')] },
+          ],
+          [
+            'the two unions beside an `allOf` that only annotates',
+            { allOf: [{ deprecated: true }], ...one(first), ...one('Text', 'anyOf') },
+            { allOf: [{ deprecated: true }, ref(first), ref('Text')] },
+          ],
+        ];
+        for (const [label, union, plain] of rows) {
+          for (const site of ['field', 'component'] as const) {
+            const spec = await expectOneIr(
+              document(openapi, site, union, more),
+              document(openapi, site, plain, more),
+              `${first}: ${label}, ${site}`,
+            );
+            lines.push(`${first}: ${label}, ${site}: ${nameOf(spec)}`);
+          }
+        }
+      }
+      expect(lines.join('\n')).toMatchInlineSnapshot(`
+        "Name: a \`oneOf\` of one beside an \`anyOf\` of one, field: string {"maxLength":20,"minLength":2}
+        Name: a \`oneOf\` of one beside an \`anyOf\` of one, component: string {"maxLength":20,"minLength":2}
+        Name: an \`anyOf\` of one beside the \`allOf\`, field: string {"maxLength":20,"minLength":2}
+        Name: an \`anyOf\` of one beside the \`allOf\`, component: string {"maxLength":20,"minLength":2}
+        Name: the two unions beside an \`allOf\` that only annotates, field: string {"maxLength":20,"minLength":2}
+        Name: the two unions beside an \`allOf\` that only annotates, component: string {"maxLength":20,"minLength":2}
+        Kind: a \`oneOf\` of one beside an \`anyOf\` of one, field: enum Kind {"minLength":2}
+        Kind: a \`oneOf\` of one beside an \`anyOf\` of one, component: enum Kind {"minLength":2}
+        Kind: an \`anyOf\` of one beside the \`allOf\`, field: enum Kind {"minLength":2}
+        Kind: an \`anyOf\` of one beside the \`allOf\`, component: enum Kind {"minLength":2}
+        Kind: the two unions beside an \`allOf\` that only annotates, field: enum Kind {"minLength":2}
+        Kind: the two unions beside an \`allOf\` that only annotates, component: enum Kind {"minLength":2}"
+      `);
+    });
+
     it('leaves the one union of one `$ref` that types an `allOf` the union that it was', async () => {
       // Alone, or beside members that only annotate, the member is the schema (#445, #555): no merge.
       const rows: Array<[string, Doc]> = [
@@ -983,6 +1035,22 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
           the second member inline: PetName + PetName {  }
         two strings and an inline object with no property: PetName + PetName {  }"
       `);
+    });
+
+    it('reads an `allOf` beside a union that types the schema from the folded members, and not from the `allOf` as written', async () => {
+      // `{ allOf: [Name, Text], oneOf: [Name, Count] }` is an `allOf` of three members: the union is one of
+      // them (`foldSiblingUnions`). A union of two `$ref`s is a member that the step does not read, so the
+      // schema stays the model with no fields that it was. The `allOf` as written holds two `$ref`s only: the
+      // step does not run on it, and the field carries no limit of `Text`.
+      const schema = { allOf: [ref('Name'), ref('Text')], oneOf: [ref('Name'), ref('Count')] };
+      const lines = [`a field: ${await reading(schema)}`, `a component: ${await reading(schema, 'component')}`];
+      expect(lines.join('\n')).toMatchInlineSnapshot(`
+        "a field: PetName + PetName {  }
+        a component: Label + Label {  }"
+      `);
+      // A union of bare limits beside the `allOf` types nothing and is no member: the step runs.
+      const limited = { allOf: [ref('Name'), ref('Text')], anyOf: [{ maxLength: 3 }, { pattern: '^a' }] };
+      expect(await reading(limited)).toBe('string {"maxLength":20,"minLength":2}');
     });
 
     it('keeps the model of a component that writes a map beside its `allOf`, and the model that the component reader builds for the twin', async () => {
