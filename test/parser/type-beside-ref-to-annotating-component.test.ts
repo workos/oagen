@@ -1866,29 +1866,63 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
         `);
       });
 
-      it('is that schema where a member names it too: beside a `$ref` that says what an instance is, the two merge as with the twin', async () => {
+      it('is that schema where a member names it too: beside a `$ref` to an object the two merge, and beside a `$ref` to an array the member is read in its place (workos/oagen#864; follow-up: the text under the `allOf` of a typed member)', async () => {
         // `Note.p` is `allOf: [{ $ref: Maybe }, { $ref: Typed }]`, and `Maybe` admits `null`. `Typed` said nothing
         // of what an instance is, so the member was read in place: `p` was the `$ref` to `Maybe` (and, after
         // #785, without its `null`). `Typed` is the schema its twin is now. Two `$ref` members that each say
-        // what an instance is are merged into a model: that is the reading of the twin, and of `Typed: { type }`,
-        // before this change and on OAS 3.0 too. The `null` of `Maybe` is rejected in all three.
+        // what an instance is are merged into a model where the merge reads a property (the object row). The
+        // `null` of `Maybe` is rejected in each spelling.
+        //
+        // Where no member brings a property (the array row), the two are the first `$ref`, with `Typed` read
+        // in its place (workos/oagen#864; that row was the model `NoteP {  }`). So each spelling of `Typed`
+        // reads as the same schema written in the member reads. The `$ref` spelling and the `allOf` spelling
+        // of `Typed` are one IR, the pair that #790 asks for.
+        //
+        // Follow-up, pinned below as it is: a typed member beside a `$ref` gives the field the text that the
+        // member writes itself (`{ type, description }`), and not the text under the `allOf` of the member
+        // (`{ type, allOf: [{ $ref: When }] }`). So the spelling of `Typed` that writes the keywords of `When`
+        // itself documents `p`, and the two other spellings do not. The type and the models are equal.
         const merged = (openapi: Version, maybe: Doc, typed: Doc) =>
           noteDoc(openapi, { allOf: [ref('Maybe'), ref('Typed')] }, { Maybe: maybe, Typed: typed });
         const maybe = (openapi: Version, type: string, rest: Doc): Doc =>
           openapi === '3.1.0' ? { type: [type, 'null'], ...rest } : { type, nullable: true, ...rest };
-        const rows: ReadonlyArray<readonly [string, string, Doc]> = [
-          ['{ $ref: When, type: array } beside a nullable array', 'array', { items: string }],
-          ['{ $ref: When, type: object } beside a nullable object', 'object', { properties: { name: string } }],
+        const rows: ReadonlyArray<readonly [string, string, Doc, string | undefined]> = [
+          ['{ $ref: When, type: array } beside a nullable array', 'array', { items: string }, 'When to remind.'],
+          [
+            '{ $ref: When, type: object } beside a nullable object',
+            'object',
+            { properties: { name: string } },
+            undefined,
+          ],
         ];
+        /** The IR with no text on `Note.p`. */
+        const withoutText = (spec: ApiSpec): ApiSpec => ({
+          ...spec,
+          models: spec.models.map((model) =>
+            model.name === 'Note'
+              ? { ...model, fields: model.fields.map((field) => ({ ...field, description: undefined })) }
+              : model,
+          ),
+        });
         const lines: string[] = [];
-        for (const [label, type, rest] of rows) {
+        for (const [label, type, rest, ownText] of rows) {
           const line = (spec: ApiSpec) => `${fieldLine(fieldOf(spec, 'Note', 'p'))}; ${namesOf(spec)}`;
           const doc = (openapi: Version, typed: Doc) => merged(openapi, maybe(openapi, type, rest), typed);
           const spec = await expectOneIr(doc('3.1.0', { ...When, type }), doc('3.1.0', { type, allOf: [When] }), label);
-          await expectOneIr(doc('3.1.0', { ...When, type }), doc('3.1.0', { type, ...when }), label);
+          expect(fieldOf(spec, 'Note', 'p')?.description, label).toBeUndefined();
+          // `Typed` with the keywords of `When` written on it: the same type and the same models, and the
+          // text of `p` that the member written inline gives (none in a merge).
+          const own = await parse(doc('3.1.0', { type, ...when }));
+          expect(withoutText(own), label).toEqual(withoutText(spec));
+          expect(fieldOf(own, 'Note', 'p')?.description, label).toBe(ownText);
+          expect(show(fieldOf(own, 'Note', 'p')?.type), label).toBe(show(fieldOf(spec, 'Note', 'p')?.type));
+          if (ownText === undefined) {
+            await expectOneIr(doc('3.1.0', { ...When, type }), doc('3.1.0', { type, ...when }), label);
+          }
           // With no annotation at all, `Typed: { type }` gives the same field and the same models.
           expect(line(await parse(doc('3.1.0', { type }))), label).toBe(line(spec));
           lines.push(`${label}: ${line(spec)}`);
+          lines.push(`  \`Typed\` with the keywords of \`When\` written on it: ${line(own)}`);
           // On OAS 3.0 nothing beside a `$ref` applies: `Typed` is the alias of `When`, and the member is read
           // in place. The twin is the merge there too.
           lines.push(`  on 3.0.3: ${line(await parse(doc('3.0.3', { ...When, type })))}`);
@@ -1904,20 +1938,38 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
             label,
           );
           lines.push(`  written in the member: ${line(written)}`);
+          if (type === 'array') {
+            // Each spelling of `Typed` that the second `$ref` names is one IR with the same schema written in
+            // the member (the two documents hold the same components).
+            for (const typed of [{ type, allOf: [When] }, { type, ...when }, { type }]) {
+              const member = noteDoc(
+                '3.1.0',
+                { allOf: [ref('Maybe'), typed] },
+                { Maybe: maybe('3.1.0', type, rest), Typed: typed },
+              );
+              await expectOneIr(doc('3.1.0', typed), member, `${label}: ${JSON.stringify(typed)}`);
+            }
+          }
+          const ownInline = await parse(inline('3.1.0', { type, ...when }));
+          lines.push(`  the keywords of \`When\` written in the member: ${line(ownInline)}`);
           lines.push(`  the bare \`type\` in the member: ${line(await parse(inline('3.1.0', { type })))}`);
           lines.push(`  written in the member, on 3.0.3: ${line(await parse(inline('3.0.3', { ...When, type })))}`);
         }
         expect(lines.join('\n')).toMatchInlineSnapshot(`
-          "{ $ref: When, type: array } beside a nullable array: model NoteP; Owner { name }; Pet { id }; Note { p }; NoteP {  }
+          "{ $ref: When, type: array } beside a nullable array: string[]; Owner { name }; Pet { id }; Note { p }
+            \`Typed\` with the keywords of \`When\` written on it: string[] "When to remind."; Owner { name }; Pet { id }; Note { p }
             on 3.0.3: string[] | null "When to remind."; Owner { name }; Pet { id }; Note { p }
-            on 3.0.3, the twin: model NoteP; Owner { name }; Pet { id }; Note { p }; NoteP {  }
+            on 3.0.3, the twin: string[]; Owner { name }; Pet { id }; Note { p }
             written in the member: string[]; Owner { name }; Pet { id }; Note { p }
+            the keywords of \`When\` written in the member: string[] "When to remind."; Owner { name }; Pet { id }; Note { p }
             the bare \`type\` in the member: string[]; Owner { name }; Pet { id }; Note { p }
             written in the member, on 3.0.3: string[] | null "When to remind."; Owner { name }; Pet { id }; Note { p }
           { $ref: When, type: object } beside a nullable object: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; Typed {  }; NoteP { name }
+            \`Typed\` with the keywords of \`When\` written on it: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; Typed {  }; NoteP { name }
             on 3.0.3: model Maybe | null "When to remind."; Owner { name }; Pet { id }; Note { p }; Maybe { name }
             on 3.0.3, the twin: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; Typed {  }; NoteP { name }
             written in the member: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; NoteP { name }
+            the keywords of \`When\` written in the member: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; NoteP { name }
             the bare \`type\` in the member: model NoteP; Owner { name }; Pet { id }; Note { p }; Maybe { name }; NoteP { name }
             written in the member, on 3.0.3: model Maybe | null "When to remind."; Owner { name }; Pet { id }; Note { p }; Maybe { name }"
         `);

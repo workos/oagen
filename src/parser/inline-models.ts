@@ -2741,7 +2741,9 @@ export function unionReferencesOf(member: SchemaObject): SchemaObject[] {
  * around one. Such a member is one of the objects the `allOf` conjoins, as
  * a `$ref` member is and whatever the `$ref` names: beside another member
  * that types the schema the `allOf` is a merge (`readInlineAllOf`), never
- * the other member alone and never no reading (#717). Alone, or beside
+ * the other member alone and never no reading (#717). (A union of one
+ * `$ref` in a merge that reaches no property is read as that `$ref` before
+ * this question: `namedSchemasInPlace`; workos/oagen#864.) Alone, or beside
  * members that only annotate or limit it, it is still the member the
  * `allOf` is read as — the union of one variant or the nullable wrapper
  * the type builder types it as (#445, #555).
@@ -2884,7 +2886,9 @@ export type InlineAllOfReading = 'merged' | 'unwrapped' | 'reference';
  *     says what an instance is: one to a schema that says nothing of it
  *     only annotates the `allOf` (below; #731), and one to a component
  *     the first names too, or to one either extends, adds nothing to it
- *     (below; #733) — or a `required` list
+ *     (below; #733), and one in a merge that reaches no property is the
+ *     schema that it names, written in its place (below; #864) — or a
+ *     `required` list
  *     (`wrapper`'s own, or a member's) adds to it: the schema is then the
  *     merged model, which carries every component's properties and every
  *     `required` (workos/oagen#359 review: `allOf: [{ $ref: Pet },
@@ -2984,7 +2988,8 @@ export type InlineAllOfReading = 'merged' | 'unwrapped' | 'reference';
  * model with `Owner`'s fields, and `oagen diff` between the two spellings
  * exited 2) — whichever member comes first, however many such `$ref`s
  * there are, and wherever the `allOf` is written. Two `$ref`s that each
- * name a schema that says what an instance is are a merge still, with or
+ * name a schema that says what an instance is are a merge still where the
+ * merge reaches a property (below; #864), with or
  * without such a `$ref` beside them, and so is a `$ref` beside an inline
  * object member. The schema that says what an instance is may be written
  * inline as well (workos/oagen#769): with `When: { format: 'date-time',
@@ -3031,6 +3036,30 @@ export type InlineAllOfReading = 'merged' | 'unwrapped' | 'reference';
  * (`allOfVetoesNull`). The `allOf` a component is composed of is not read
  * so: `wrapper` standing for a component's own schema, every `$ref`
  * member counts, as it did.
+ *
+ * A merge that can read no property is no merge (`splicedAllOfMembers`,
+ * `namedSchemasInPlace`; workos/oagen#864). Two `$ref` members to
+ * components that are no object bring no property: two string components,
+ * two array components, an enum beside a string component, a string beside
+ * an integer component. Neither does a union of one `$ref` to such a
+ * component beside another member that types the schema. The members are
+ * then read with the first `$ref` as written and each later `$ref` as the
+ * schema that it names. With `Name: { type: 'string', maxLength: 20 }` and
+ * `Text: { type: 'string' }`, `allOf: [{ $ref: Name }, { $ref: Text }]` is
+ * `'reference'` and typed `string` with the `maxLength`, as `allOf: [{
+ * $ref: Name }, { type: 'string' }]` is. `allOf: [{ oneOf: [{ $ref: Name
+ * }] }, { anyOf: [{ $ref: Text }] }]` is the same `string`. (Each was
+ * `'merged'`: a model with no fields under the name of the place, at a
+ * field, an array item, a map value, a union variant, a parameter, a
+ * header, a request body, a response body and a webhook payload.) The
+ * first `$ref` stands whatever the later ones name, because the readers
+ * do not weigh an inline member that is no object beside a `$ref`:
+ * `allOf: [{ $ref: Name }, { type: 'integer' }]` is the same `string`. A
+ * merge that reaches a property stays a merge: two object components, an
+ * object component beside a string component, a union of models beside a
+ * string component. So do two `$ref`s to components that only annotate
+ * (#715), and two members written inline (#555), which hold no `$ref`
+ * that could stand.
  *
  * `allOfTypesSchema` admits no other shape as an `allOf`. `wrapper` is the
  * schema the `allOf` is written on, for its own `required`, for whether
@@ -3089,7 +3118,7 @@ export function readAllOfReference(
  * reference too (`readAllOfReference`) names the one this reading weighed.
  */
 function readSplicedAllOf(
-  spliced: ReturnType<typeof splicedAllOfMembers>,
+  spliced: SplicedMembers,
   refs: readonly SchemaObject[],
   wrapper: SchemaObject | undefined,
   componentSchemas: Record<string, SchemaObject> | undefined,
@@ -5608,16 +5637,326 @@ export function spliceNestedAllOf(schema: SchemaObject): SchemaObject {
  * `componentSchemas` resolves the `$ref`s; a reader handed none reads the
  * document's components. A reader handed the members alone passes no
  * `owner`, and they answer for themselves.
+ *
+ * Last, a merge that can read no property is no model
+ * (`namedSchemasInPlace`; workos/oagen#864). The members are a merge
+ * (`readSplicedAllOf`) because two `$ref` members type the `allOf`, or
+ * because a member names a component through a union of one `$ref`. No
+ * member reaches a property. Then the first `$ref` stands, and each later
+ * `$ref` is the schema that it names, written in its place: `allOf: [{
+ * $ref: Name }, { $ref: Text }]` over `Text: { type: 'string', minLength:
+ * 2 }` is `allOf: [{ $ref: Name }, { type: 'string', minLength: 2 }]`.
+ * Each reader reads those members as it reads the same members in a
+ * document. So the `allOf` is the reference to `Name`, and the limits of
+ * `Text` conjoin with the limits of `Name`. (Each such `allOf` was a model
+ * with no fields, and `oagen diff` to the inline spelling exited 2.) The
+ * splice runs again on the new members, because a schema put in place can
+ * be a bare `allOf`. The step repeats until no member changes. The new
+ * members are kept only when they are no merge: an `allOf` that stays a
+ * merge keeps the members that it had.
  */
 export function splicedAllOfMembers(
   members: readonly SchemaObject[],
   componentSchemas?: Record<string, SchemaObject>,
   owner?: SchemaObject,
-): {
+): SplicedMembers {
+  return withNamedSchemasInPlace(openedAllOfMembers(members, componentSchemas, owner), componentSchemas, owner);
+}
+
+/**
+ * The last step of `splicedAllOfMembers` (workos/oagen#864): `opened` with
+ * the members of a merge that reads no property read with the first `$ref`
+ * as written and each later `$ref` as the schema that it names
+ * (`namedSchemasInPlace`). The splice runs again on the members of each
+ * step, and the step repeats until no member changes. `opened` itself
+ * where the step does not apply, and where the members that it gives are
+ * a merge still.
+ */
+function withNamedSchemasInPlace(
+  opened: SplicedMembers,
+  componentSchemas: Record<string, SchemaObject> | undefined,
+  owner: SchemaObject | undefined,
+): SplicedMembers {
+  let read = opened;
+  const standing = new Set<SchemaObject>();
+  for (;;) {
+    const next = namedSchemasInPlace(read, componentSchemas, owner, standing);
+    if (next === undefined) break;
+    const again = openedAllOfMembers(next, componentSchemas, owner);
+    read = { members: again.members, required: [...new Set([...read.required, ...again.required])], spliced: true };
+  }
+  if (read === opened) return opened;
+  const refs = typingReferences(read.members, componentSchemas, owner);
+  return readSplicedAllOf(read, refs, owner, componentSchemas) === 'merged' ? opened : read;
+}
+
+/**
+ * Whether the last step of `splicedAllOfMembers` changes the members of the
+ * `allOf` that `schema` writes: they are a merge that reads no property,
+ * and are read with the first `$ref` as written and each later `$ref` as
+ * the schema that it names (`withNamedSchemasInPlace`; workos/oagen#864).
+ * Asked of a schema as written, before the splice. For a reader that must
+ * know where the schema of a later member stands: in the members that the
+ * splice gives, and not in the `allOf` of the document.
+ */
+export function readsNamedSchemasInPlace(
+  schema: SchemaObject,
+  componentSchemas?: Record<string, SchemaObject>,
+): boolean {
+  if (!isSchemaObject(schema) || !Array.isArray(schema.allOf)) return false;
+  const opened = openedAllOfMembers(schema.allOf, componentSchemas, schema);
+  return withNamedSchemasInPlace(opened, componentSchemas, schema) !== opened;
+}
+
+/** The members of an `allOf` as every reader reads them (`splicedAllOfMembers`), with the `required` that the opened members write, and whether a member changed. */
+interface SplicedMembers {
   members: readonly SchemaObject[];
   required: readonly string[];
   spliced: boolean;
-} {
+}
+
+/**
+ * One step of the last reading that `splicedAllOfMembers` makes
+ * (workos/oagen#864): `spliced.members` with the first `$ref` member as
+ * written and each later `$ref` member as the schema that it names
+ * (`namedSchemaParts`). `undefined` where the members stay as they are.
+ *
+ * The step applies where all of these hold:
+ *
+ *   - The members name two components or more, or one component through a
+ *     union of one `$ref` (`loneReferenceVariant`).
+ *   - No member is an inline object (`type: 'object'`). No member, and no
+ *     property of `owner`, reaches a property or itself
+ *     (`reachesPropertyOrItself`). A merge that reads a property stays a
+ *     merge: two object components, an object component beside a string
+ *     component, a union of models beside a string component.
+ *   - `owner` writes no `additionalProperties` and no `patternProperties`
+ *     beside its `allOf`. A component that writes a map there can be a
+ *     model with a catch-all field, which is a field too.
+ *   - `owner` writes no `oneOf` and no `anyOf` that types it beside its
+ *     `allOf`. Such a union is a member of the `allOf` that the fold makes
+ *     (`foldSiblingUnions`), and the step reads the folded members.
+ *   - Each `$ref` names a Schema Object that says what an instance is
+ *     (`saysWhatInstanceIs`). Two `$ref`s to components that only annotate
+ *     stay the model with no fields that they were (#715).
+ *   - The readers can read each member, `owner` and each schema put in
+ *     place as written (`isReadableSchema`). Before, no reader read a
+ *     keyword of a merged component but its `properties`. A component that
+ *     writes a keyword as another kind of value (`enum: 5`) stays unread,
+ *     and its document parses as it did.
+ *   - The members read as `'merged'` (`readSplicedAllOf`).
+ *
+ * A member that is a union of one `$ref` is read as that `$ref`, as a
+ * `$ref` member is (#717). The keywords that the member writes beside the
+ * union stay in its place, as one member that declares no type.
+ *
+ * `standing` holds each schema put in place for this `allOf`. A schema
+ * stands one time: JSON Schema applies `{ allOf: [X, X] }` as it applies
+ * `{ allOf: [X] }`.
+ */
+function namedSchemasInPlace(
+  spliced: SplicedMembers,
+  componentSchemas: Record<string, SchemaObject> | undefined,
+  owner: SchemaObject | undefined,
+  standing: Set<SchemaObject>,
+): SchemaObject[] | undefined {
+  const { members } = spliced;
+  if (!Array.isArray(members)) return undefined;
+  // Beside a `$ref` on the schema, nothing of its `allOf` is read (#618).
+  if (owner !== undefined && (!isSchemaObject(owner) || owner.$ref !== undefined)) return undefined;
+  // A schema that writes a map beside its `allOf` can be a model with a catch-all field.
+  if (owner?.additionalProperties !== undefined || owner?.patternProperties !== undefined) return undefined;
+  // Most lists end here: fewer than two `$ref` members, and no member that writes a union.
+  let references = 0;
+  let unions = 0;
+  for (const member of members) {
+    if (!isSchemaObject(member)) return undefined;
+    if (member.$ref !== undefined) references += 1;
+    else if (member.oneOf !== undefined || member.anyOf !== undefined) unions += 1;
+  }
+  if (references < 2 && unions === 0) return undefined;
+  const named = members.map((member) => (member.$ref !== undefined ? member : loneReferenceVariant(member)));
+  const count = named.filter((reference) => reference !== undefined).length;
+  const throughUnion = named.some((reference, index) => reference !== undefined && reference !== members[index]);
+  if (count === 0 || (count === 1 && !throughUnion)) return undefined;
+  if (members.some((member) => member.type === 'object')) return undefined;
+  if (!members.every(readsAsWritten) || (owner !== undefined && !readsAsWritten(owner))) return undefined;
+  // A union that types the schema beside its `allOf` is a member of the `allOf`
+  // that the fold makes (`foldSiblingUnions`). The members are read there.
+  const types = (variants: readonly SchemaObject[] | undefined): boolean =>
+    Array.isArray(variants) && unionTypesSchema(variants);
+  if (owner !== undefined && (types(owner.oneOf) || types(owner.anyOf))) return undefined;
+  if (reachesPropertyOrItself([owner && { properties: owner.properties }, ...members], componentSchemas)) {
+    return undefined;
+  }
+  for (const reference of named) {
+    if (reference === undefined) continue;
+    if (typeof reference.$ref !== 'string') return undefined;
+    const target: unknown = componentSchemaOf(reference.$ref, componentSchemas);
+    if (!isSchemaObject(target) || !readsAsWritten(target)) return undefined;
+    if (!saysWhatInstanceIs(reference, componentSchemas)) return undefined;
+  }
+  const refs = typingReferences(members, componentSchemas, owner);
+  if (readSplicedAllOf(spliced, refs, owner, componentSchemas) !== 'merged') return undefined;
+  const out: SchemaObject[] = [];
+  let stands = false;
+  for (const [index, member] of members.entries()) {
+    const reference = named[index];
+    if (reference === undefined) {
+      out.push(member);
+      continue;
+    }
+    if (reference !== member) {
+      const keywords = keywordsBesideUnion(member);
+      if (keywords !== undefined) out.push(keywords);
+    }
+    if (!stands) {
+      stands = true;
+      out.push(reference);
+      continue;
+    }
+    const parts = namedSchemaParts(reference, componentSchemas);
+    if (parts === undefined) return undefined;
+    for (const part of parts) {
+      if (standing.has(part)) continue;
+      standing.add(part);
+      out.push(part);
+    }
+  }
+  return out;
+}
+
+/**
+ * The `$ref` that `member` is a union of: the one variant of its `oneOf`
+ * or of its `anyOf`, where that variant is a `$ref` and the member writes
+ * nothing else but keywords that a field reads
+ * (`LIFTED_DECLARATION_KEYWORDS`), `x-*` keys and annotations that
+ * constrain nothing. JSON Schema applies `{ oneOf: [{ $ref: Name }] }` as
+ * it applies `{ $ref: Name }`, so such a member names its component as a
+ * `$ref` member does (workos/oagen#717). `undefined` for each other
+ * member: a `$ref`, a union of two variants or more, a nullable wrapper (a
+ * `null` variant, or OAS 3.0 `nullable: true`), and a member that writes
+ * the two union keywords, a `type` or a `discriminator`.
+ */
+function loneReferenceVariant(member: SchemaObject): SchemaObject | undefined {
+  if (member.$ref !== undefined) return undefined;
+  const axes = (['oneOf', 'anyOf'] as const).filter((key) => member[key] !== undefined);
+  const [axis] = axes;
+  if (axis === undefined || axes.length !== 1) return undefined;
+  const variants: unknown = member[axis];
+  if (!Array.isArray(variants) || variants.length !== 1) return undefined;
+  const variant: unknown = variants[0];
+  if (!isSchemaObject(variant) || variant.$ref === undefined) return undefined;
+  const annotates = Object.entries(member).every(
+    ([key, value]) =>
+      key === axis ||
+      value === undefined ||
+      LIFTED_DECLARATION_KEYWORD_SET.has(key) ||
+      UNCONSTRAINING_KEYWORDS.has(key) ||
+      key.startsWith('x-'),
+  );
+  return annotates ? variant : undefined;
+}
+
+/**
+ * The keywords that `member`, a union of one `$ref` (`loneReferenceVariant`),
+ * writes beside its union for the schema (`declarationKeywords`), as one
+ * member that declares no type. `undefined` when it writes none. One
+ * object for each member, so each reader gets the same object.
+ */
+function keywordsBesideUnion(member: SchemaObject): SchemaObject | undefined {
+  let keywords = unionKeywords.get(member);
+  if (keywords === undefined) {
+    const written = declarationKeywords(member);
+    keywords = Object.keys(written).length > 0 ? written : null;
+    unionKeywords.set(member, keywords);
+  }
+  return keywords ?? undefined;
+}
+
+/** The keywords that each union of one `$ref` read so far writes beside its union (`keywordsBesideUnion`): `null` for a member that writes none. Forgotten with the spliced schemas (`resetSplicedSchemas`). */
+let unionKeywords = new WeakMap<SchemaObject, SchemaObject | null>();
+
+/**
+ * The parts that stand in the place of `reference`, a `$ref` member that a
+ * merge with no property reads as the schema that it names
+ * (`namedSchemasInPlace`): the keywords that the member writes beside its
+ * `$ref`, as one member that declares no type, then the schema, an alias
+ * followed to the schema that it names (`partsInPlace`, the reading of
+ * #731). `undefined` where a part is no Schema Object or is a schema that
+ * the readers cannot read as written (`isReadableSchema`): that `$ref`
+ * stays the `$ref`. One list for each member of the document, so each
+ * reader gets the same objects.
+ */
+function namedSchemaParts(
+  reference: SchemaObject,
+  componentSchemas: Record<string, SchemaObject> | undefined,
+): readonly SchemaObject[] | undefined {
+  const kept = componentSchemas === undefined || componentSchemas === documentComponentSchemas();
+  const settled = kept ? partsOfNamedSchemas.get(reference) : undefined;
+  if (settled !== undefined) return settled ?? undefined;
+  const written = partsInPlace(reference, componentSchemas);
+  const parts = written?.every((part) => isSchemaObject(part) && readsAsWritten(part)) ? written : undefined;
+  if (kept) partsOfNamedSchemas.set(reference, parts ?? null);
+  return parts;
+}
+
+/** The parts of each `$ref` member read so far as the schema that it names (`namedSchemaParts`): `null` for a member that stays the `$ref`. The answer follows a `$ref` to the document's components, so it is forgotten with the spliced schemas (`resetSplicedSchemas`). */
+let partsOfNamedSchemas = new WeakMap<SchemaObject, readonly SchemaObject[] | null>();
+
+/**
+ * Whether a merge can read a property through one of `schemas`, or one of
+ * them reaches itself. A schema reaches a property when it, the schema
+ * that its `$ref` names, a member of its `allOf` or a variant of its
+ * `oneOf` or `anyOf` writes `properties` with one property or more, at any
+ * depth. A schema reaches itself when that walk comes back to a schema on
+ * its own path.
+ *
+ * The test is wider than the merge (`mergeAllOfMembers` reads no variant
+ * that a component dispatches, and no property that is `false`). Where it
+ * is true, the `allOf` stays the merge that it was (`namedSchemasInPlace`).
+ * Each schema is read one time, so the walk is as long as the schemas are
+ * many. A value that is no Schema Object reaches nothing.
+ */
+function reachesPropertyOrItself(
+  schemas: readonly unknown[],
+  componentSchemas: Record<string, SchemaObject> | undefined,
+): boolean {
+  const read = new Set<SchemaObject>();
+  const path = new Set<SchemaObject>();
+  const reaches = (schema: unknown): boolean => {
+    if (!isSchemaObject(schema)) return false;
+    if (path.has(schema)) return true;
+    if (read.has(schema)) return false;
+    read.add(schema);
+    path.add(schema);
+    let found: boolean;
+    if (schema.$ref !== undefined) {
+      found = typeof schema.$ref === 'string' && reaches(componentSchemaOf(schema.$ref, componentSchemas));
+    } else if (isSchemaObject(schema.properties) && Object.keys(schema.properties).length > 0) {
+      found = true;
+    } else {
+      const lists: unknown[] = [schema.allOf, schema.oneOf, schema.anyOf];
+      found = lists.some((list) => Array.isArray(list) && list.some(reaches));
+    }
+    path.delete(schema);
+    return found;
+  };
+  return schemas.some(reaches);
+}
+
+/**
+ * `splicedAllOfMembers` without its last step: each `$ref` to a schema
+ * that says nothing of what an instance is read in its place (#731), and
+ * each bare `allOf` spliced open (#675). The step for a merge that reads
+ * no property runs this reading again on the members that it makes
+ * (`namedSchemasInPlace`; workos/oagen#864).
+ */
+function openedAllOfMembers(
+  members: readonly SchemaObject[],
+  componentSchemas?: Record<string, SchemaObject>,
+  owner?: SchemaObject,
+): SplicedMembers {
   // First, where the `allOf` holds a schema that says what an instance
   // is — a member, however it is written (#769), or the schema that owns
   // it (#790) — each `$ref` to a schema that says nothing of it is the
@@ -5691,6 +6030,8 @@ export function resetSplicedSchemas(): void {
   instanceVerdicts = new WeakMap();
   readableSchemas = new WeakMap();
   referencesInPlace = new WeakMap();
+  unionKeywords = new WeakMap();
+  partsOfNamedSchemas = new WeakMap();
   componentChains = new WeakMap();
   typingReferenceLists = new WeakMap();
   admittedNames = new WeakMap();
@@ -5914,7 +6255,9 @@ function namesOneComponent(
  * to components that declare no properties (arrays, enums, primitives,
  * maps, schemas of nothing but annotations), and one to a component that
  * writes an `enum` or `type: 'string'` beside an `allOf` that names an
- * object, are read as they were.
+ * object, are not read here. (Two `$ref`s to components that bring no
+ * property to a merge are read as the first of them, by another rule:
+ * `namedSchemasInPlace`; workos/oagen#864.)
  *
  * Nothing is asked of `null` here. JSON Schema never admits a `null`
  * through an `allOf` that a member rejects, but the parser reads a
@@ -6110,7 +6453,9 @@ let componentChains = new WeakMap<SchemaObject, ComponentChain>();
  * both.
  *
  * The one reading of "the `$ref`s that type an `allOf`", for the reader
- * that counts them (`readInlineAllOf`: one is the reference, two a merge)
+ * that counts them (`readInlineAllOf`: one is the reference, two a merge;
+ * two that bring no property to a merge are one before they come here,
+ * `namedSchemasInPlace`, workos/oagen#864)
  * and the one that picks the reference (`allOfReferenceMember`), so an
  * `allOf` is read as a reference exactly where its reference is picked.
  * The members themselves stay as written: a `$ref` left out here is still

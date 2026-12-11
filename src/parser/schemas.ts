@@ -1070,7 +1070,7 @@ function conjoinedKeywords<T>(
   combine: (held: T, next: T) => T,
 ): T {
   let out = own(schema);
-  for (const member of spliceNestedAllOf(schema).allOf ?? []) {
+  for (const member of conjoinedSchema(schema).allOf ?? []) {
     out = combine(out, conjoinedKeywords(member, own, combine));
   }
   // A nullable wrapper — `oneOf`/`anyOf` with exactly one non-null branch —
@@ -1081,6 +1081,42 @@ function conjoinedKeywords<T>(
   const branch = singleNonNullBranch(schema);
   return branch ? combine(out, conjoinedKeywords(branch, own, combine)) : out;
 }
+
+/**
+ * `schema` with the members of its `allOf` that `conjoinedKeywords` reads:
+ * the members as every reader reads them (`spliceNestedAllOf`).
+ *
+ * A union that the schema writes beside its `allOf`, and a `oneOf` beside
+ * an `anyOf`, are members of the folded schema only (`foldSiblingUnions`).
+ * Where such a member is a union of one `$ref` in a merge that reads no
+ * property, the member is read as the schema that the `$ref` names
+ * (`readsNamedSchemasInPlace`; workos/oagen#864). That schema stands in the
+ * folded members and not in the document, so its limits and its `format`
+ * are read there: `{ oneOf: [{ $ref: Kind }], anyOf: [{ $ref: Text }] }`
+ * over `Text: { type: 'string', minLength: 2 }` carries the `minLength`,
+ * as `{ allOf: [{ $ref: Kind }, { $ref: Text }] }` does. Each other schema
+ * is read as written, as before.
+ */
+function conjoinedSchema(schema: SchemaObject): SchemaObject {
+  return unionReadInPlace(schema) ? foldSiblingProperties(schema) : spliceNestedAllOf(schema);
+}
+
+/** Whether a union that `schema` writes beside its `allOf`, or beside a second union, is a member that is read as the schema its one `$ref` names (`conjoinedSchema`). */
+function unionReadInPlace(schema: SchemaObject): boolean {
+  if (!isSchemaObject(schema) || schema.$ref !== undefined) return false;
+  const unions = (schema.oneOf === undefined ? 0 : 1) + (schema.anyOf === undefined ? 0 : 1);
+  if (unions === 0 || (unions === 1 && schema.allOf === undefined)) return false;
+  let settled = unionsReadInPlace.get(schema);
+  if (settled === undefined) {
+    const withUnions = foldSiblingUnions(schema);
+    settled = withUnions !== schema && readsNamedSchemasInPlace(withUnions);
+    unionsReadInPlace.set(schema, settled);
+  }
+  return settled;
+}
+
+/** Whether each schema asked so far writes a union that is read in place (`unionReadInPlace`), by the schema. The answer follows a `$ref` to the document's components, so it is forgotten with the folded schemas (`resetFoldedSchemas`). */
+let unionsReadInPlace = new WeakMap<SchemaObject, boolean>();
 
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
 function ownConstraints(schema: SchemaObject): Constraints | undefined {
@@ -5429,6 +5465,7 @@ let foldedSchemas = new WeakMap<SchemaObject, SchemaObject>();
 /** Forget every folded schema, and every spliced one (`resetSplicedSchemas`): a document's components are being set (`extractSchemas`) or released (`clearSchemaNameTransform`). */
 function resetFoldedSchemas(): void {
   foldedSchemas = new WeakMap();
+  unionsReadInPlace = new WeakMap();
   composedDiscriminators = new WeakMap();
   resetSplicedSchemas();
 }
@@ -14173,6 +14210,7 @@ import {
   materializingMergedAllOfName,
   readAllOfReference,
   readInlineAllOf,
+  readsNamedSchemasInPlace,
   unionOfDeclarations,
   unwrappedAllOfMember,
   writtenTypingMember,
