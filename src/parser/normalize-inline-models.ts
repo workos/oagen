@@ -11,6 +11,7 @@ import {
   renameModelRefs,
   renameTypeRefModels,
 } from '../ir/types.js';
+import { isCatchAllField } from '../ir/body-field.js';
 import { numberedName } from '../utils/naming.js';
 import { modelFingerprint } from './operations.js';
 import { isComponentModelRef } from './schemas.js';
@@ -129,8 +130,22 @@ export function fieldInlineModelBundles(
   sent: ReadonlySet<string> = new Set(),
 ): InlineModelBundle[] {
   const byName = new Map(models.map((m) => [m.name, m]));
-  return groups.map(({ parentName, fieldName, models: fieldModels }) => {
+  return groups.map(({ parentName, fieldName, models: fieldModels, catchAll }) => {
     const parent = byName.get(parentName);
+    if (catchAll) {
+      // The catch-all field is found by what it is (`isCatchAllField`): a
+      // property of the component can have its name. No `allOf` merge
+      // copies that field and the schema pass lifts no model from it, so
+      // the records keyed `Parent.field` hold nothing of it. Those of a
+      // property named `additionalProperties` are not its own.
+      const field = parent?.fields.find(isCatchAllField);
+      return {
+        qualifier: parentName,
+        roots: field ? [field.type] : (parent?.fields.map((f) => f.type) ?? []),
+        models: [...fieldModels],
+        ...(sent.has(parentName) ? { sent: true } : {}),
+      };
+    }
     const field = parent?.fields.find((f) => f.name === fieldName);
     const own = field ? [field.type] : (parent?.fields.map((f) => f.type) ?? []);
     return {
@@ -164,9 +179,14 @@ export function refreshFieldInlineModelBundles(
   kept: readonly Model[],
 ): InlineModelBundle[] {
   const survivors = new Set(kept);
-  groups.forEach(({ parentName, fieldName }, i) => {
+  groups.forEach(({ parentName, fieldName, catchAll }, i) => {
     const bundle = bundles[i];
     if (!bundle) return;
+    // The site of a catch-all field has no copied reference and no twin (`fieldInlineModelBundles`).
+    if (catchAll) {
+      bundle.models = bundle.models.filter((model) => survivors.has(model));
+      return;
+    }
     for (const ref of inheritedModelRefsOf(parentName, fieldName))
       if (!bundle.roots.includes(ref)) bundle.roots.push(ref);
     const twins = liftedFieldModelsOf(parentName, fieldName);

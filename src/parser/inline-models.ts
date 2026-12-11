@@ -16,6 +16,7 @@ import {
   buildFieldFromSchema,
   buildsComponentModel,
   classifyInlineSchema,
+  componentCatchAll,
   componentPropertyLedger,
   admits,
   componentSchemaOf,
@@ -337,18 +338,24 @@ export function mintedChildNameEntries(
  * is decided before any union is named (`markContestedTitles`): such a
  * variant never keeps its title, so by the time its union is named the
  * title is not among the context-free names on either side.
+ *
+ * `catchAll` is the schema of the values of a component's catch-all field,
+ * when `fieldName` is that field (`componentCatchAll`). The catch-all is no
+ * property. So the titles of the field are read from `catchAll`, and a
+ * property that has the name of the field is a sibling as each other is.
  */
 export function reservedInlineNames(
   fieldName: string,
   siblings: ReadonlyMap<string, SchemaObject> | undefined,
   parentModelName: string | undefined,
+  catchAll?: SchemaObject,
 ): ReadonlySet<string> {
   const reserved = new Set<string>();
   if (!siblings) return reserved;
 
   // The shape this field gives each title it would keep, in isolation.
   const ownShapes = new Map<string, string[]>();
-  const fieldSchema = siblings.get(fieldName);
+  const fieldSchema = catchAll ?? siblings.get(fieldName);
   if (fieldSchema) {
     for (const own of mintedInlineNameEntries(fieldName, fieldSchema, parentModelName)) {
       if (!own.contextFree || !own.schema) continue;
@@ -357,7 +364,7 @@ export function reservedInlineNames(
   }
 
   for (const [siblingName, siblingSchema] of siblings) {
-    if (siblingName === fieldName) continue;
+    if (siblingName === fieldName && !catchAll) continue;
     for (const minted of mintedInlineNameEntries(siblingName, siblingSchema, parentModelName)) {
       if (!minted.contextFree) {
         reserved.add(minted.name);
@@ -1562,6 +1569,10 @@ function mergedAllOfProperties(
  * plays no part. `schemaToTypeRef` and every extractor call this with the
  * same sibling set (`collectProperties`); otherwise the reference and the
  * model disagree.
+ *
+ * `catchAll` is set for the values of a component's catch-all field
+ * (`componentCatchAll`). That field is no property, so a property that has
+ * its name (`additionalProperties`) is a sibling as each other is.
  */
 export function elementContextName(
   fieldName: string,
@@ -1569,8 +1580,9 @@ export function elementContextName(
   siblings: ReadonlyMap<string, SchemaObject> | undefined,
   parentModelName: string | undefined,
   elementSchema: SchemaObject,
+  catchAll = false,
 ): string {
-  return elementContextDecision(fieldName, kind, siblings, parentModelName, elementSchema).context;
+  return elementContextDecision(fieldName, kind, siblings, parentModelName, elementSchema, catchAll).context;
 }
 
 /** Why `elementContextDecision` settled on a context. */
@@ -1600,6 +1612,7 @@ export function elementContextDecision(
   siblings: ReadonlyMap<string, SchemaObject> | undefined,
   parentModelName: string | undefined,
   elementSchema: SchemaObject,
+  catchAll = false,
 ): { context: string; reason: ElementContextReason } {
   if (!siblings) return { context: fieldName, reason: 'no-siblings' };
   // The names the elements would mint under a context — the context-dependent
@@ -1614,7 +1627,7 @@ export function elementContextDecision(
   // Every inline name the other siblings mint, with the schemas minting it.
   const claimed = new Map<string, SchemaObject[]>();
   for (const [siblingName, siblingSchema] of siblings) {
-    if (siblingName === fieldName) continue;
+    if (siblingName === fieldName && !catchAll) continue;
     for (const minted of mintedInlineNames(siblingName, siblingSchema, parentModelName)) {
       claimed.set(minted, [...(claimed.get(minted) ?? []), siblingSchema]);
     }
@@ -1783,6 +1796,21 @@ export function extractInlineModelsFromSchemas(
  * field that references it. Every call sees the same siblings, reserved
  * names and results list, so the names are exactly those one call over
  * the whole schema would mint.
+ *
+ * The catch-all field of the model is the last field, and its values are
+ * read last (#863). `componentCatchAll` gives their schema, their context
+ * name and their reserved names, as it gives them to the model reader
+ * (`catchAllFieldOf`). The values are read as the values of a map property
+ * are, with the same re-entry. Each shape that mints a name thus gets its
+ * models: an inline object, array items, the variants of a union, a nested
+ * map, a nullable object, an `allOf` merge.
+ *
+ * Before, no pass read these values. `Palette: { type: object,
+ * additionalProperties: { type: object, properties: { color } } }` named
+ * a `PaletteAdditionalProperty` that no model had. Only a component that
+ * builds a model has the field (`buildsComponentModel`). The group of the
+ * catch-all has the mark `catchAll`, because a property can have the name
+ * of that field.
  */
 export function extractComponentFieldModels(
   key: string,
@@ -1806,6 +1834,25 @@ export function extractComponentFieldModels(
     );
     groups?.push({ parentName, fieldName: entry.name, models: results.slice(before) });
   }
+  const catchAll =
+    isSchemaObject(schema) && buildsComponentModel(schema, schemas)
+      ? componentCatchAll(parentName, schema, schemas, siblings)
+      : undefined;
+  if (!catchAll) return;
+  const before = results.length;
+  // The re-entry of a map property's values: no sibling set of their own, and the reserved names handed down.
+  // Values that this pass cannot read as written stay unread, as before (`ComponentCatchAll.builds`).
+  if (catchAll.builds) {
+    extractInlineModelsFromProperties(
+      { properties: { [catchAll.context]: catchAll.values } },
+      results,
+      parentName,
+      schemas,
+      undefined,
+      catchAll.reserved,
+    );
+  }
+  groups?.push({ parentName, fieldName: 'additionalProperties', catchAll: true, models: results.slice(before) });
 }
 
 /**
@@ -1880,6 +1927,13 @@ export interface FieldInlineModelGroup {
   parentName: string;
   fieldName: string;
   models: Model[];
+  /**
+   * Set for the group of the catch-all field of the model
+   * (`isCatchAllField`), which is no property. A property of the component
+   * can have the name `additionalProperties` too, so a reader finds the
+   * field of this group by this mark, and not by `fieldName`.
+   */
+  catchAll?: true;
 }
 
 /**

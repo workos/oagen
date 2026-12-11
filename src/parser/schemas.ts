@@ -7335,7 +7335,7 @@ function extractModel(name: string, schema: SchemaObject, schemas?: Record<strin
     ),
   );
 
-  const catchAll = catchAllFieldOf(schema, name, schemas);
+  const catchAll = catchAllFieldOf(name, schema, schemas, siblings);
   if (catchAll) fields.push(catchAll);
 
   // A named union keeps its variants and discriminator beside the merged
@@ -11139,15 +11139,10 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
   // one reading for every spelling of a map component beside an
   // annotating layer (#679). A `$ref` member's stays on the component it
   // names, as its fields do under a merge, and a merge of several typing
-  // members carries none, as before.
-  let catchAll = catchAllFieldOf(schema, name, schemas);
-  for (
-    let member = allOfReadAsMember(schema);
-    member && !member.$ref && !catchAll;
-    member = allOfReadAsMember(member)
-  ) {
-    catchAll = catchAllFieldOf(member, name, schemas);
-  }
+  // members carries none, as before. `componentCatchAll` finds that schema,
+  // for this reader and for the field pass that builds the models of its
+  // values (#863).
+  const catchAll = catchAllFieldOf(name, schema, schemas, siblings);
   if (catchAll) fields.push(catchAll);
 
   // The text, link, flag and extensions are the wrapper layer's: the
@@ -11196,21 +11191,111 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
  * any schema with a keyword the field, its values typed by the reference.
  * A keyword beside the `$ref` makes it such a schema where the document
  * reads it, in OAS 3.1 (`namedSchema`): the field stays.
+ *
+ * `componentCatchAll` finds the schema of the values and says how to type
+ * them. The field pass asks the same function, so each name that the type
+ * of the values has is the name of a model that the field pass builds
+ * (#863). `siblings` is the sibling set of the fields of the component.
  */
 function catchAllFieldOf(
-  schema: SchemaObject,
   name: string,
+  schema: SchemaObject,
   schemas: Record<string, SchemaObject> | undefined,
+  siblings: ReadonlyMap<string, SchemaObject>,
 ): Field | undefined {
-  const named = namedSchema(schema.additionalProperties, schemas);
-  if (!named || typeof named !== 'object' || Object.keys(named).length === 0) return undefined;
-  const valueType = schemaToTypeRef(schema.additionalProperties as SchemaObject, 'additionalProperties', name);
+  const catchAll = componentCatchAll(name, schema, schemas, siblings);
+  if (!catchAll) return undefined;
+  const valueType = schemaToTypeRef(catchAll.values, catchAll.context, name, undefined, catchAll.reserved);
   return {
     name: 'additionalProperties',
     type: { kind: 'map', valueType },
     required: false,
     // The one field with this doc text: a reader tells it from a property named `additionalProperties` by it (`isCatchAllField`).
     description: CATCH_ALL_FIELD_DESCRIPTION,
+  };
+}
+
+/** The values of the catch-all field of a component, as `componentCatchAll` reads them. */
+export interface ComponentCatchAll {
+  /** The schema of the values: the `additionalProperties` that the model of the component reads. */
+  values: SchemaObject;
+  /** The context name of the values: the name that the type builder and the field pass give them. */
+  context: string;
+  /** The inline names that a union in the values must not take: the names that the properties of the component mint. */
+  reserved: ReadonlySet<string>;
+  /** Whether the field pass builds the models of the values: `false` for values that it cannot read as written. */
+  builds: boolean;
+}
+
+/**
+ * The values of the catch-all field of the component `schema` (resolved to
+ * `name`), or `undefined` when the model of the component has no such
+ * field. The model reader (`catchAllFieldOf`) types the values from this
+ * answer, and the field pass (`extractComponentFieldModels`) builds their
+ * models from it. Thus the two agree on the schema and on each name.
+ *
+ * The schema is the `additionalProperties` of the component itself when it
+ * declares values (`namedSchema`: an object with a keyword). With none, it
+ * is that of the member that the `allOf` of a composed component is read
+ * as (`allOfReadAsMember`), through each wrapper that nests. A `$ref`
+ * member ends the search.
+ *
+ * The values are named as the values of a map property are. The context
+ * is the name of the field, `additionalProperties`: an inline object in
+ * `Palette` is `PaletteAdditionalProperty`. The catch-all is no property,
+ * so each property of the component is a sibling (`siblings`), also one
+ * that has the name `additionalProperties`.
+ *
+ * When a sibling mints a name that the values mint, for a different
+ * shape, the context steps as that of a map does (`elementContextName`).
+ * `Note: { properties: { additional_property: { … } },
+ * additionalProperties: { … } }` gives `NoteAdditionalPropertiesValue`. A
+ * sibling that is an inline object of the identical shape shares its
+ * model. A union in the values does not take a name that a sibling mints
+ * (`reservedInlineNames`). With no property, or with values that mint no
+ * name, there is nothing to decide.
+ *
+ * Before #863 no reader went below the values: the model reader gave an
+ * inline object its name and stopped. So some values keep the reading
+ * that they had. These are values that a reader cannot read as written
+ * (`isReadableSchema`: `enum: 'cat'` on a property of the object), and
+ * values that are no Schema Object (a list). The model reader types them
+ * under `additionalProperties` with no reserved name, and the field pass
+ * builds nothing for them (`builds`). A document that parsed thus keeps
+ * its parse, and the parser reports the name with no model as before.
+ */
+export function componentCatchAll(
+  name: string,
+  schema: SchemaObject,
+  schemas: Record<string, SchemaObject> | undefined,
+  siblings: ReadonlyMap<string, SchemaObject>,
+): ComponentCatchAll | undefined {
+  const declaresValues = (holder: SchemaObject): boolean => {
+    const named = namedSchema(holder.additionalProperties, schemas);
+    return !!named && typeof named === 'object' && Object.keys(named).length > 0;
+  };
+  let holder = declaresValues(schema) ? schema : undefined;
+  if (!holder && composesComponentModel(schema)) {
+    for (
+      let member = allOfReadAsMember(schema);
+      member && !member.$ref && !holder;
+      member = allOfReadAsMember(member)
+    ) {
+      if (declaresValues(member)) holder = member;
+    }
+  }
+  if (!holder) return undefined;
+  const values = holder.additionalProperties as SchemaObject;
+  const context = 'additionalProperties';
+  const builds = isSchemaObject(values) && isReadableSchema(values);
+  if (!builds || siblings.size === 0 || mintedInlineNameEntries(context, values, name).length === 0) {
+    return { values, context, reserved: NO_RESERVED, builds };
+  }
+  return {
+    values,
+    context: elementContextName(context, 'value', siblings, name, values, true),
+    reserved: reservedInlineNames(context, siblings, name, values),
+    builds,
   };
 }
 
