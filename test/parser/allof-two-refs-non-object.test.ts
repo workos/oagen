@@ -915,6 +915,79 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
       `);
     });
 
+    it('reads a component that two `$ref`s name in the place of each `$ref`, in the order of the document', async () => {
+      // The readers do not keep a keyword from the same member. A `$ref` to a primitive component keeps the
+      // `pattern` of the last member, a `$ref` to an enum keeps the `pattern` of the first, and a field takes
+      // its text from the first. So each row is one IR with the same members written out in full, in the order
+      // of the document. (Greptile, review of #915: a schema stood one time only, at the place where a round
+      // of the step first put it. `[Name, Z, Wrapped]` was read as `[Name, Z, A]` and kept the `pattern` of
+      // `A`, where `[Name, Z, A, Z]` written inline keeps the `pattern` of `Z`.)
+      const A = { type: 'string', pattern: '^a', minLength: 1, description: 'The text of A.' };
+      const Z = { type: 'string', pattern: 'z$', maxLength: 9, description: 'The text of Z.' };
+      const more = {
+        ...base,
+        A,
+        Z,
+        Wrapped: { allOf: [ref('A'), ref('Z')] },
+        Twice: { allOf: [ref('Wrapped'), ref('Wrapped')] },
+        Deep: { allOf: [ref('Twice'), ref('Twice')] },
+        Kind: { type: 'string', enum: ['cat', 'dog'] },
+      };
+      const rows: Array<[string, Doc[], Doc[]]> = [
+        ['A, Z', [ref('A'), ref('Z')], [A, Z]],
+        ['Z, A', [ref('Z'), ref('A')], [Z, A]],
+        ['Wrapped, A', [ref('Wrapped'), ref('A')], [A, Z, A]],
+        ['A, Wrapped', [ref('A'), ref('Wrapped')], [A, A, Z]],
+        ['Wrapped, Z', [ref('Wrapped'), ref('Z')], [A, Z, Z]],
+        ['Z, Wrapped', [ref('Z'), ref('Wrapped')], [Z, A, Z]],
+        ['Twice, A', [ref('Twice'), ref('A')], [A, Z, A, Z, A]],
+        ['Z, Twice', [ref('Z'), ref('Twice')], [Z, A, Z, A, Z]],
+        ['Z, Deep, A', [ref('Z'), ref('Deep'), ref('A')], [Z, A, Z, A, Z, A, Z, A, Z, A]],
+        ['A, Z, A, Z, A', [ref('A'), ref('Z'), ref('A'), ref('Z'), ref('A')], [A, Z, A, Z, A]],
+        ['a wrapper written inline, A', [{ allOf: [ref('A'), ref('Z')] }, ref('A')], [A, Z, A]],
+        ['a union of one `$ref` to the wrapper, A', [one('Wrapped'), ref('A')], [A, Z, A]],
+      ];
+      const lines: string[] = [];
+      for (const first of ['Name', 'Kind']) {
+        for (const [label, later, written] of rows) {
+          for (const site of ['field', 'component'] as const) {
+            const spec = await expectOneIr(
+              document(openapi, site, { allOf: [ref(first), ...later] }, more),
+              document(openapi, site, { allOf: [ref(first), ...written.map((member) => ({ ...member }))] }, more),
+              `${first}, ${label}, ${site}`,
+            );
+            if (site === 'field') lines.push(`${first}, ${label}: ${nameOf(spec)}`);
+          }
+        }
+      }
+      expect(lines.join('\n')).toMatchInlineSnapshot(`
+        "Name, A, Z: string {"maxLength":9,"pattern":"z$","minLength":1} "The text of A."
+        Name, Z, A: string {"maxLength":9,"minLength":1,"pattern":"^a"} "The text of Z."
+        Name, Wrapped, A: string {"maxLength":9,"minLength":1,"pattern":"^a"} "The text of A."
+        Name, A, Wrapped: string {"maxLength":9,"pattern":"z$","minLength":1} "The text of A."
+        Name, Wrapped, Z: string {"maxLength":9,"pattern":"z$","minLength":1} "The text of A."
+        Name, Z, Wrapped: string {"maxLength":9,"pattern":"z$","minLength":1} "The text of Z."
+        Name, Twice, A: string {"maxLength":9,"minLength":1,"pattern":"^a"} "The text of A."
+        Name, Z, Twice: string {"maxLength":9,"pattern":"z$","minLength":1} "The text of Z."
+        Name, Z, Deep, A: string {"maxLength":9,"minLength":1,"pattern":"^a"} "The text of Z."
+        Name, A, Z, A, Z, A: string {"maxLength":9,"minLength":1,"pattern":"^a"} "The text of A."
+        Name, a wrapper written inline, A: string {"maxLength":9,"minLength":1,"pattern":"^a"} "The text of A."
+        Name, a union of one \`$ref\` to the wrapper, A: string {"maxLength":9,"minLength":1,"pattern":"^a"} "The text of A."
+        Kind, A, Z: enum Kind {"minLength":1,"pattern":"^a","maxLength":9}
+        Kind, Z, A: enum Kind {"maxLength":9,"pattern":"z$","minLength":1}
+        Kind, Wrapped, A: enum Kind {"minLength":1,"pattern":"^a","maxLength":9}
+        Kind, A, Wrapped: enum Kind {"minLength":1,"pattern":"^a","maxLength":9}
+        Kind, Wrapped, Z: enum Kind {"minLength":1,"pattern":"^a","maxLength":9}
+        Kind, Z, Wrapped: enum Kind {"maxLength":9,"pattern":"z$","minLength":1}
+        Kind, Twice, A: enum Kind {"minLength":1,"pattern":"^a","maxLength":9}
+        Kind, Z, Twice: enum Kind {"maxLength":9,"pattern":"z$","minLength":1}
+        Kind, Z, Deep, A: enum Kind {"maxLength":9,"pattern":"z$","minLength":1}
+        Kind, A, Z, A, Z, A: enum Kind {"minLength":1,"pattern":"^a","maxLength":9}
+        Kind, a wrapper written inline, A: enum Kind {"minLength":1,"pattern":"^a","maxLength":9}
+        Kind, a union of one \`$ref\` to the wrapper, A: enum Kind {"minLength":1,"pattern":"^a","maxLength":9}"
+      `);
+    });
+
     it('leaves the one union of one `$ref` that types an `allOf` the union that it was', async () => {
       // Alone, or beside members that only annotate, the member is the schema (#445, #555): no merge.
       const rows: Array<[string, Doc]> = [

@@ -5810,9 +5810,25 @@ interface SplicedMembers {
  * `$ref` member is (#717). The keywords that the member writes beside the
  * union stay in its place, as one member that declares no type.
  *
- * `standing` holds each schema put in place for this `allOf`. A schema
- * stands one time: JSON Schema applies `{ allOf: [X, X] }` as it applies
- * `{ allOf: [X] }`.
+ * The schemas stand in the order of the document, each `$ref` before the
+ * member after it, because the readers do not agree on which member they
+ * keep a keyword from. A field takes its text from the first member that
+ * writes one, and a `$ref` to a primitive component takes its `pattern`
+ * from the last. So a component that two `$ref`s name stands in the place
+ * of each of them, as the same schema written two times does: with `Wrapped:
+ * { allOf: [{ $ref: A }, { $ref: Z }] }`, `allOf: [{ $ref: Name }, { $ref:
+ * Z }, { $ref: Wrapped }]` is read as `[{ $ref: Name }, Z, A, Z]` and keeps
+ * the `pattern` of `Z`, as that list written inline does (Greptile, review
+ * of #915: a schema stood one time only, at the place where a round of the
+ * step first put it, so the list was `[{ $ref: Name }, Z, A]` and the
+ * `pattern` was the one of `A`).
+ *
+ * `standing` holds each schema that the step put in place for this
+ * `allOf`. A schema that stands three times or more is left out between
+ * its first place and its last place: JSON Schema applies `{ allOf: [X, Y,
+ * X, Y, X] }` as it applies `{ allOf: [X, Y, Y, X] }`, and no reader keeps
+ * a keyword from a place in the middle. So the list is as long as the
+ * schemas are many, however many `$ref`s name each of them.
  */
 function namedSchemasInPlace(
   spliced: SplicedMembers,
@@ -5859,11 +5875,20 @@ function namedSchemasInPlace(
   const refs = typingReferences(members, componentSchemas, owner);
   if (readSplicedAllOf(spliced, refs, owner, componentSchemas) !== 'merged') return undefined;
   const out: SchemaObject[] = [];
+  // Where each schema that the step put in place stands in `out`, in order.
+  const places = new Map<SchemaObject, number[]>();
+  const place = (schema: SchemaObject): void => {
+    const held = places.get(schema);
+    if (held === undefined) places.set(schema, [out.length]);
+    else held.push(out.length);
+    out.push(schema);
+  };
   let stands = false;
   for (const [index, member] of members.entries()) {
     const reference = named[index];
     if (reference === undefined) {
-      out.push(member);
+      if (standing.has(member)) place(member);
+      else out.push(member);
       continue;
     }
     if (reference !== member) {
@@ -5878,12 +5903,15 @@ function namedSchemasInPlace(
     const parts = namedSchemaParts(reference, componentSchemas);
     if (parts === undefined) return undefined;
     for (const part of parts) {
-      if (standing.has(part)) continue;
       standing.add(part);
-      out.push(part);
+      place(part);
     }
   }
-  return out;
+  // A schema that stands three times or more adds nothing between its
+  // first place and its last place.
+  const between = new Set<number>();
+  for (const held of places.values()) for (const at of held.slice(1, -1)) between.add(at);
+  return between.size === 0 ? out : out.filter((_, at) => !between.has(at));
 }
 
 /**
