@@ -216,9 +216,9 @@ interface OperationPlan {
   isIdempotentPost: boolean;
   pathParamsInOptions: boolean;
   isPaginated: boolean;
-  responseModelName: string | null; // null = void/primitive
+  responseModelName: string | null; // null = the response has no model
   paginatedItemModelName: string | null; // The model of one item of a paginated list, else null
-  isModelResponse: boolean;
+  isModelResponse: boolean; // `responseModelName` is not null
   isArrayResponse: boolean; // The response is an unpaginated array of models
   hasQueryParams: boolean;
   isAsync: boolean; // `op.async`, or `true` when the operation has no such value
@@ -227,8 +227,10 @@ interface OperationPlan {
 function planOperation(op: Operation): OperationPlan;
 ```
 
-- `responseModelName` is `null` for void/primitive responses. Each emitter maps this to its own fallback (`'void'` in Node, `'Object'` in Ruby).
-- `isDelete` is the HTTP method and no more. A DELETE operation that declares a response body has that body's model in `responseModelName`, and `isModelResponse` is `true`. An emitter must test `isModelResponse` before it writes a method that returns nothing for a DELETE operation.
+- `responseModelName` is the model that the primary response (`op.response`) names. That model is the response itself, the item type of an array, or the first model variant of a union. A nullable wrapper on the response, on the item type or on a variant does not change the name.
+- `responseModelName` is `null` for each other response. Examples are a response with no body, a primitive, an enum, a literal, a map, and an array of a primitive. A map of a model, an array of arrays of a model and a union without a model variant also give `null`. Each emitter maps this to its own fallback (`'void'` in Node, `'Object'` in Ruby).
+- `isModelResponse` is `true` when `responseModelName` is not `null`. It does not tell whether the primary response declares a body. A string, an enum and a map have `isModelResponse: false`, as a response with no body has. `op.responseContentTypes` tells that: it is present when the primary response declares a media type, and absent in each other case.
+- `isDelete` is the HTTP method and no more. The HTTP method does not change `responseModelName` or `isModelResponse`. An emitter must test `isModelResponse` before it writes a method that returns nothing for a DELETE operation. The reference emitter (`examples/reference-emitter`) gives a DELETE method the type of the response when `isModelResponse` is `true`, and `void` when it is `false`. Thus its DELETE method returns nothing for a response body that is no model, and its GET method has the type of that body.
 - `resolveResponseModelName(op)` is also exported for cases that only need the model name.
 
 ## Existing Emitters

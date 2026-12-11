@@ -190,8 +190,8 @@ Use the shared utilities from `@workos/oagen` (`toPascalCase`, `toSnakeCase`, `t
   - Query parameters for list methods
   - A per-request options parameter on every method (last parameter, using the language's idiomatic calling convention)
   - Documentation for parameters and return types using the target language's standard docstring format
-  - A delete method returns the response body that its operation declares, as each other method does. `planOperation(op).isModelResponse` is `true` for such an operation, and `responseModelName` is the model of the body. Test `isModelResponse` before you write a delete method that returns nothing
-  - A delete method with `isModelResponse` `false` signals "no response body" using the language's null/void type and returns nil/null/unit
+  - A delete method returns its response body when `planOperation(op).isModelResponse` is `true`, as each other method does. `isModelResponse` is `true` for a response that is a model, an array of a model, or a union with a model variant. A nullable wrapper on the response, on the array items or on a union variant does not change that result. `responseModelName` is that model. Test `isModelResponse` before you write a delete method that returns nothing
+  - A delete method with `isModelResponse` `false` has the language's null/void type and returns nil/null/unit. That is the result for an operation that declares no response body. It is also the result for a response body that is no model. Examples are a string, a number, a boolean, an enum, a constant, an array of strings and a map of strings. A map of a model, an array of arrays of a model and a union without a model variant are also in this group. A delete method does not return such a body
 
 **For Scenario A:** The method signatures, parameter ordering, and return types must match the existing SDK's patterns exactly. If the SDK takes an options object as the first parameter and an ID separately, replicate that. If it uses keyword arguments, replicate that. Read the resource pattern section of the design doc carefully.
 
@@ -271,7 +271,7 @@ Configuration class/module with: `api_key`, `base_url`, `max_retries`, `timeout`
 
 ## Type Signatures
 
-Language-specific. May be 0, 1, or 2 files depending on the language's type system. Examples: `.pyi` stubs for Python, `.d.ts` for JavaScript, nothing for Go/Rust (types are inline). Must include request options and idempotency key parameters on resource method signatures, enum type signatures using the target language's idiomatic enum representation, and delete operations returning the language's void/null type only when `planOperation(op).isModelResponse` is `false`. A delete operation that declares a response body has the type of that body.
+Language-specific. May be 0, 1, or 2 files depending on the language's type system. Examples: `.pyi` stubs for Python, `.d.ts` for JavaScript, nothing for Go/Rust (types are inline). Must include request options and idempotency key parameters on resource method signatures, enum type signatures using the target language's idiomatic enum representation, and delete operations returning the language's void/null type only when `planOperation(op).isModelResponse` is `false`. A delete operation with `isModelResponse` `true` has the type of its response body. A delete operation with `isModelResponse` `false` has the void/null type. That includes an operation whose response body is no model (a string, an enum, a map).
 
 ---
 
