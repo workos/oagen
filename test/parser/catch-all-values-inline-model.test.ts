@@ -477,6 +477,54 @@ describe('a component that has the name of the model of the values', () => {
   });
 });
 
+describe('a field of another component that mints the name of the values', () => {
+  // The values of `Holder` and the values of the map `HolderAdditional.properties` both mint
+  // `HolderAdditionalProperty`. The schema pass lifts neither, so no model owns the name.
+  const HolderAdditional = { type: 'object', properties: { properties: mapOf(point()) } };
+  const wide = { type: 'object', properties: { color: { type: 'string' }, tone: { type: 'string' } } };
+
+  it.each<[string, Doc]>([
+    ['the component with the catch-all is first', { Holder: mapOf(label()), HolderAdditional }],
+    ['the component with the catch-all is last', { HolderAdditional, Holder: mapOf(label()) }],
+    ['the values have more fields', { Holder: mapOf(wide), HolderAdditional }],
+  ])('the model of that field keeps the name, as before the values had a model: %s', async (_label, schemas) => {
+    const spec = await parse(document(schemas));
+    expect(showModel(model(spec, 'HolderAdditional')!)).toBe(
+      'HolderAdditional { properties: map<HolderAdditionalProperty> }',
+    );
+    expect(showModel(model(spec, 'HolderAdditionalProperty')!)).toBe('HolderAdditionalProperty { x: integer }');
+    // The values keep the type that they had, and the parser now reports the two definitions.
+    expect(show(catchAllValues(spec, 'Holder')!)).toBe('HolderAdditionalProperty');
+    expect(warnings()).toEqual([
+      expect.stringMatching(
+        /^\[oagen\] Warning: Inline model "HolderAdditionalProperty" has more than one definition .* keeping the one that is not the values of a catch-all field$/,
+      ),
+    ]);
+  });
+
+  it('a model that the schema pass lifts keeps the name, and the values take a numbered name', async () => {
+    const spec = await parse(
+      document({
+        Holder: mapOf(label()),
+        HolderAdditional: { type: 'object', properties: { property: point() } },
+      }),
+    );
+    expect(summary(spec)).toMatchInlineSnapshot(`
+      [
+        "Holder { additionalProperties: map<HolderAdditionalProperty2> }",
+        "HolderAdditional { property: HolderAdditionalProperty }",
+        "HolderAdditionalProperty { x: integer }",
+        "HolderAdditionalProperty2 { color: string }",
+      ]
+    `);
+    expect(warnings()).toMatchInlineSnapshot(`
+      [
+        "[oagen] Renamed inline model "HolderAdditionalProperty" → "HolderAdditionalProperty2": its shape differs from component schema "HolderAdditionalProperty"",
+      ]
+    `);
+  });
+});
+
 describe('a JSON Pointer into the values of a catch-all field', () => {
   it('names the model of the values, and reads a property of that model', async () => {
     const spec = await parse(

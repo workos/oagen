@@ -1897,6 +1897,13 @@ export interface InlineModelBundle {
    */
   sent?: boolean;
   /**
+   * Set for the site of the values of a catch-all field
+   * (`FieldInlineModelGroup.catchAll`). When a model of this site and a
+   * model of another site have one name and no owner, the model of the
+   * other site keeps the name (`keepLargestByName`; #863).
+   */
+  catchAll?: true;
+  /**
    * The sites of the copies that folded onto one of `models` (`foldOnto` in
    * the merge passes), each keyed to the model it folded onto (`owner`): the
    * copy's references name the owner from then on, so when the owner is
