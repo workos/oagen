@@ -1962,20 +1962,44 @@ export function besideRefSuite(): void {
       expect(valueOf(await parse(named('3.0.3')))).toBe('Tag[] | null');
       // On OAS 3.1 the component is the schema its `allOf` spelling is (workos/oagen#790: a component written
       // `{ $ref: Described, type: 'array' }` is `{ type: 'array', allOf: [{ $ref: Described }] }`), and that
-      // schema says what an instance is. The `null` is still rejected. The model comes from the reading of two
-      // `$ref` members that each say what an instance is: a merge, as for the two twins below, on `main` too.
-      // The three components are one reading. (This line pinned `Tag[]`: before #790 the component said nothing
-      // of what an instance is and was read in place. The member written inline, above, is `Tag[]` still.)
+      // schema says what an instance is. The `null` is still rejected. Two `$ref` members to array components
+      // bring no property to a merge, so the `allOf` is the first `$ref` with the second component read in
+      // its place (workos/oagen#864). It is `Tag[]`, as the member written inline, above, is. (Before #864
+      // each row below was the model `HolderValue {  }` of a merge of two `$ref`s. Before #790 the first row
+      // was `Tag[]` too: the component said nothing of what an instance is.)
+      const description = (spec: ApiSpec) => fieldOf(spec, 'Holder', 'value')?.description;
+      /** The IR with no text on `Holder.value`. */
+      const withoutText = (spec: ApiSpec): ApiSpec => ({
+        ...spec,
+        models: spec.models.map((model) =>
+          model.name === 'Holder'
+            ? { ...model, fields: model.fields.map((field) => ({ ...field, description: undefined })) }
+            : model,
+        ),
+      });
       const sibling = await parse(named('3.1.0'));
-      expect(valueOf(sibling)).toBe('HolderValue');
+      expect(valueOf(sibling)).toBe('Tag[]');
+      expect(description(sibling)).toBeUndefined();
+      expect(sibling.models.map(({ name }) => name)).not.toContain('HolderValue');
+      // The `$ref` spelling and the `allOf` spelling of the component are one IR, text included.
       expect(await parse(named('3.1.0', { type: 'array', allOf: [ref('Described')] }))).toEqual(sibling);
+      // A component that writes its text itself: the same type and the same models. Its text documents the
+      // field, as the text of the same member written inline does. Follow-up, pinned as it is: the text
+      // under the `allOf` of a typed member beside a `$ref` is not read (the two rows above have none).
       const plain = await parse(named('3.1.0', { type: 'array', description: 'Any.' }));
-      expect(plain).toEqual(sibling);
-      expect(valueOf(await parse(named('3.1.0', { type: 'array' })))).toBe('HolderValue');
+      expect(valueOf(plain)).toBe('Tag[]');
+      expect(description(plain)).toBe('Any.');
+      expect(withoutText(plain)).toEqual(withoutText(sibling));
+      const inline = (member: Doc) => parse(site('3.1.0', { allOf: [ref('Tags'), member] }, { Typed: member }));
+      expect(plain).toEqual(await inline({ type: 'array', description: 'Any.' }));
+      expect(await parse(named('3.1.0', { type: 'array', allOf: [ref('Described')] }))).toEqual(
+        await inline({ type: 'array', allOf: [ref('Described')] }),
+      );
+      expect(valueOf(await parse(named('3.1.0', { type: 'array' })))).toBe('Tag[]');
       for (const twin of [{ type: 'array', allOf: [ref('Described')] }, { type: 'array' }]) {
-        // On OAS 3.0.3 the two twins are the merge too: only the `$ref` spelling parts there, where the
+        // On OAS 3.0.3 the two twins are the array too: only the `$ref` spelling parts there, where the
         // keywords beside a Reference Object are ignored.
-        expect(valueOf(await parse(named('3.0.3', twin))), JSON.stringify(twin)).toBe('HolderValue');
+        expect(valueOf(await parse(named('3.0.3', twin))), JSON.stringify(twin)).toBe('Tag[]');
       }
       // Left as is: a `not` written directly beside a `$ref` is not read, on a member either (#716).
       const besideMember = { allOf: [ref('Tags'), { ...ref('Described'), not: { type: 'null' } }] };

@@ -667,7 +667,6 @@ describe.each(['3.1.0', '3.0.3'])('#717 an allOf member that is a union of one $
       ['an array component', () => ({ allOf: [one('Names'), ref('Owner')] }), ['ownerId?: string']],
       ['an enum component', () => ({ allOf: [one('Color'), ref('Owner')] }), ['ownerId?: string']],
       ['a primitive component', () => ({ allOf: [one('StringId'), ref('Owner')] }), ['ownerId?: string']],
-      ['two primitive components', () => ({ allOf: [one('StringId'), one('IntId')] }), []],
       [
         'a pointer into a component',
         () => ({ allOf: [{ oneOf: [{ $ref: '#/components/schemas/Nest/properties/meta' }] }, ref('Owner')] }),
@@ -677,6 +676,31 @@ describe.each(['3.1.0', '3.0.3'])('#717 an allOf member that is a union of one $
 
     it.each(named)('%s: read as the same member around the `$ref` itself is weighed', async (label, schema, fields) => {
       await expectTwins(schema(), fields, label, extra);
+    });
+
+    it('two primitive components: read as the two `$ref` members are, the first of them (workos/oagen#864)', async () => {
+      // No member brings a property, so no merge can build a field. Two `$ref` members to such components
+      // are the first `$ref`, and a union of one `$ref` is read as that `$ref`. (Each was the model with no
+      // fields that a merge of two `$ref`s was: `Comp {  }` and `HolderField {  }`.)
+      const members = await read(twins({ allOf: [ref('StringId'), ref('IntId')] }, extra));
+      for (const schema of [
+        { allOf: [one('StringId'), one('IntId')] },
+        { allOf: [one('StringId'), ref('IntId')] },
+        { allOf: [ref('StringId'), one('IntId', 'anyOf')] },
+      ]) {
+        const label = JSON.stringify(schema);
+        const { spec, warnings } = await read(twins(schema, extra));
+        expect(spec, label).toEqual(members.spec);
+        expect(modelNames(spec), label).not.toContain('Comp');
+        expect(modelNames(spec), label).not.toContain('HolderField');
+        expect(fieldsOf(model(spec, 'Holder')), label).toEqual(['field?: string', 'named?: string']);
+        expect(warnings, label).toEqual([]);
+      }
+      // One union of one `$ref` beside a member written inline is read as the `$ref` in its place is.
+      const beside = await read(twins({ allOf: [ref('StringId'), { type: 'integer' }] }, extra));
+      const union = await read(twins({ allOf: [one('StringId'), { type: 'integer' }] }, extra));
+      expect(union.spec).toEqual(beside.spec);
+      expect(fieldsOf(model(union.spec, 'Holder'))).toEqual(['field?: string', 'named?: string']);
     });
 
     it('a component of nothing but a description: read as the same member around the `$ref` itself is weighed', async () => {
@@ -1270,7 +1294,6 @@ describe.each(['3.1.0', '3.0.3'])('#717 an allOf member that is a union of one $
         ],
         ['an object beside an array component', { oneOf: [ref('Names')], anyOf: [ref('Owner')] }, ['ownerId?: string']],
         ['an object beside an inline primitive', { oneOf: [str], anyOf: [ref('Owner')] }, ['ownerId?: string']],
-        ['two primitive components', { oneOf: [ref('StringId')], anyOf: [ref('IntId')] }, []],
       ];
       for (const [label, unions, fields] of rows) {
         const { plain, beside, member } = spellings(unions);
@@ -1285,6 +1308,46 @@ describe.each(['3.1.0', '3.0.3'])('#717 an allOf member that is a union of one $
         );
         expect(fieldsOf(model(members.spec, 'Pick')), label).toEqual(fields);
       }
+    });
+
+    it('two primitive components compose no model: each spelling is the first `$ref`, as two `$ref` members are (workos/oagen#864)', async () => {
+      // No member brings a property, so no merge can build a field. (Each spelling was the model `Pick {  }`,
+      // and `HolderPick {  }` at the field, as two `$ref` members were.)
+      const extra = { StringId: { type: 'string', maxLength: 20 }, IntId: { type: 'integer' } };
+      const unions = { oneOf: [ref('StringId')], anyOf: [ref('IntId')] };
+      const { plain, beside, member } = spellings(unions);
+      const { spec, warnings } = await expectSameReading(sited(plain, extra), sited(beside, extra));
+      await expectSameReading(sited(plain, extra), sited(member, extra));
+      expect(warnings).toEqual([]);
+      const reading = (read: ApiSpec) => ({
+        models: modelNames(read).filter((name) => !known.has(name)),
+        named: model(read, 'Named').fields.map((f) => `${show(f.type)} ${JSON.stringify(f.constraints)}`),
+        holder: model(read, 'Holder').fields.map((f) => `${show(f.type)} ${JSON.stringify(f.constraints)}`),
+        combo: describeModel(model(read, 'Combo')),
+        merged: describeModel(model(read, 'ThroughMerged')),
+      });
+      expect(reading(spec)).toMatchInlineSnapshot(`
+        {
+          "combo": "Combo { id: string } bases [Base]",
+          "holder": [
+            "string {"maxLength":20}",
+          ],
+          "merged": "ThroughMerged { id: string } bases [Base]",
+          "models": [
+            "Named",
+            "Combo",
+            "Through",
+            "ThroughMerged",
+          ],
+          "named": [
+            "string {"maxLength":20}",
+          ],
+        }
+      `);
+      // The two `$ref` members, with the same text beside them, are the same IR.
+      const members = await read(sited({ description: 'A pick.', allOf: [...unions.oneOf, ...unions.anyOf] }, extra));
+      expect(members.spec).toEqual(spec);
+      expect(members.warnings).toEqual([]);
     });
 
     it('two unions that bring no component are still not composed: the `oneOf` alone, the `anyOf` reported (#680)', async () => {
