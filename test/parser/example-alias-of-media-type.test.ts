@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec, type OpenApiDocument } from '../../src/parser/parse.js';
-import { refSiblingsAsAllOf } from '../../src/parser/inline-models.js';
+import { arraysWithItems, refSiblingsAsAllOf } from '../../src/parser/inline-models.js';
 import { readSchemaSites } from '../../src/parser/schema-sites.js';
 import type { ApiSpec, Operation, Parameter, TypeRef } from '../../src/ir/types.js';
 
@@ -925,5 +925,54 @@ describe('#872 an `example` that is a YAML alias of the Media Type Object of a b
       expect(rewritten(out)).toBe(out);
       expect(doc).toEqual(before);
     });
+  });
+
+  // ---------------------------------------------------------------------------
+  // The second pass makes the same copy
+  // ---------------------------------------------------------------------------
+
+  describe('the pass that gives an array its `items` makes the same copy (`arraysWithItems`, #866)', () => {
+    // That pass writes `items: {}` on a copy of the document, in each OAS version. It makes the copy as
+    // `refSiblingsAsAllOf` does (`copyOfDocument`), so the same places hold data.
+    const bare = { type: 'array' };
+    /** `createNote` sends an array without `items`, and its Media Type Object stands in two data places too. */
+    const shared = (openapi: string): Doc => {
+      const doc = document(openapi);
+      const media = note(doc).requestBody.content['application/json'];
+      media.schema = { ...bare };
+      parameter(doc, 'withSchema').example = media;
+      thing(doc)['x-data'] = [media];
+      return doc;
+    };
+
+    it.each(['3.1.0', '3.0.3'])(
+      'keeps the `example` of a parameter and an extension of an operation as written (OAS %s)',
+      (openapi) => {
+        const doc = shared(openapi);
+        const before = unshared(doc);
+        const out = arraysWithItems(doc);
+        expect(note(out).requestBody.content['application/json'].schema).toEqual({ type: 'array', items: {} });
+        // Before, each of the two places held `{ schema: { type: 'array', items: {} } }`.
+        expect(parameter(out, 'withSchema').example).toEqual({ schema: bare });
+        expect(thing(out)['x-data']).toEqual([{ schema: bare }]);
+        expect(out).toEqual(arraysWithItems(before));
+        expect(arraysWithItems(out)).toBe(out);
+        expect(doc).toEqual(before);
+      },
+    );
+
+    it.each(['3.1.0', '3.0.3'])(
+      'gives the IR of the same document with each place written out (OAS %s)',
+      async (openapi) => {
+        const file = await writeFile('spec.json', JSON.stringify(document(openapi)));
+        const doc = shared(openapi);
+        const written = unshared(doc);
+        const together = await parseSpec(file, { transformSpec: () => doc as OpenApiDocument });
+        const apart = await parseSpec(file, { transformSpec: () => written as OpenApiDocument });
+        expect(JSON.stringify(together)).toBe(JSON.stringify(apart));
+        expect(parameterOf(together, 'updateThing', 'withSchema')?.example).toEqual({ schema: bare });
+        expect(operationOf(together, 'updateThing')?.extensions).toEqual({ 'x-data': [{ schema: bare }] });
+      },
+    );
   });
 });

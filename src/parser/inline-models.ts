@@ -5039,7 +5039,7 @@ export function arraysWithItems<T>(document: T): T {
   const written = schemasReadIn(document);
   const bare = new Set<unknown>(written.schemas.filter(isArrayWithoutItems));
   if (bare.size === 0) return document;
-  const { copy, sources } = copyOfDocument(document, written.components, written.holders);
+  const { copy, sources } = copyOfDocument(document, written);
   for (const twin of schemasReadIn(copy).schemas) {
     if (bare.has(sources.get(twin))) twin.items = {};
   }
