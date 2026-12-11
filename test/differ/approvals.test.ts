@@ -627,21 +627,21 @@ describe('diff approvals — the documents of #754', () => {
         'no kind',
         { kind: undefined },
         [
-          'diff.allow[0]: `kind` must be one of `model-removed`, `model-modified`, `enum-removed`, `enum-modified`, `service-removed`, `operation-removed`, `operation-modified`, `base-url-changed`, `server-removed`, `server-modified`, `security-changed`, `security-scheme-added`, `security-scheme-removed`, `security-scheme-modified`, `webhook-removed`, `webhook-modified`, `callback-removed`, `callback-modified`, not undefined.',
+          'diff.allow[0]: `kind` must be one of `model-removed`, `model-renamed`, `model-modified`, `enum-removed`, `enum-renamed`, `enum-modified`, `service-removed`, `operation-removed`, `operation-modified`, `base-url-changed`, `server-removed`, `server-modified`, `security-changed`, `security-scheme-added`, `security-scheme-removed`, `security-scheme-modified`, `webhook-removed`, `webhook-modified`, `callback-removed`, `callback-modified`, not undefined.',
         ],
       ],
       [
         'a kind that is not a string',
         { kind: 5 },
         [
-          'diff.allow[0]: `kind` must be one of `model-removed`, `model-modified`, `enum-removed`, `enum-modified`, `service-removed`, `operation-removed`, `operation-modified`, `base-url-changed`, `server-removed`, `server-modified`, `security-changed`, `security-scheme-added`, `security-scheme-removed`, `security-scheme-modified`, `webhook-removed`, `webhook-modified`, `callback-removed`, `callback-modified`, not 5.',
+          'diff.allow[0]: `kind` must be one of `model-removed`, `model-renamed`, `model-modified`, `enum-removed`, `enum-renamed`, `enum-modified`, `service-removed`, `operation-removed`, `operation-modified`, `base-url-changed`, `server-removed`, `server-modified`, `security-changed`, `security-scheme-added`, `security-scheme-removed`, `security-scheme-modified`, `webhook-removed`, `webhook-modified`, `callback-removed`, `callback-modified`, not 5.',
         ],
       ],
       [
         'a kind of a prototype key',
         { kind: 'constructor' },
         [
-          'diff.allow[0]: `kind` must be one of `model-removed`, `model-modified`, `enum-removed`, `enum-modified`, `service-removed`, `operation-removed`, `operation-modified`, `base-url-changed`, `server-removed`, `server-modified`, `security-changed`, `security-scheme-added`, `security-scheme-removed`, `security-scheme-modified`, `webhook-removed`, `webhook-modified`, `callback-removed`, `callback-modified`, not "constructor".',
+          'diff.allow[0]: `kind` must be one of `model-removed`, `model-renamed`, `model-modified`, `enum-removed`, `enum-renamed`, `enum-modified`, `service-removed`, `operation-removed`, `operation-modified`, `base-url-changed`, `server-removed`, `server-modified`, `security-changed`, `security-scheme-added`, `security-scheme-removed`, `security-scheme-modified`, `webhook-removed`, `webhook-modified`, `callback-removed`, `callback-modified`, not "constructor".',
         ],
       ],
       [
@@ -1045,6 +1045,11 @@ describe('diff approvals — each kind that can break', () => {
   const rows: Array<{ kind: string; edit: string; reverse?: boolean; allow: DiffApproval[] }> = [
     { kind: 'model-removed', edit: 'model removed', allow: [{ kind: 'model-removed', name: 'Legacy', reason }] },
     {
+      kind: 'model-renamed',
+      edit: 'model renamed',
+      allow: [{ kind: 'model-renamed', oldName: 'Owner', newName: 'Keeper', reason }],
+    },
+    {
       kind: 'model-modified',
       edit: 'field removed',
       allow: [
@@ -1052,6 +1057,11 @@ describe('diff approvals — each kind that can break', () => {
       ],
     },
     { kind: 'enum-removed', edit: 'enum removed', allow: [{ kind: 'enum-removed', name: 'LegacyKind', reason }] },
+    {
+      kind: 'enum-renamed',
+      edit: 'enum renamed',
+      allow: [{ kind: 'enum-renamed', oldName: 'PetStatus', newName: 'Status', reason }],
+    },
     {
       kind: 'enum-modified',
       edit: 'enum value removed',

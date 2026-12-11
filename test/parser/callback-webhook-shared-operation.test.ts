@@ -165,11 +165,15 @@ describe('#631 a callback and a webhook reaching one operation object share one 
     const error = await diffCommand({ old: oldFile, new: newFile }).catch((thrown: unknown) => thrown);
     if (!(error instanceof CommandError)) throw error;
     const report = JSON.parse(String(log.mock.calls.at(-1)![0])) as {
-      changes: Array<{ kind: string; name?: string; classification: string }>;
+      changes: Array<{ kind: string; name?: string; oldName?: string; newName?: string; classification: string }>;
     };
     return {
       exit: error.exitCode,
-      changes: report.changes.map(({ kind, name, classification }) => `${kind} ${name} (${classification})`),
+      // A rename has two names (`model-renamed`; #868).
+      changes: report.changes.map(
+        ({ kind, name, oldName, newName, classification }) =>
+          `${kind} ${oldName === undefined ? name : `${oldName} → ${newName}`} (${classification})`,
+      ),
     };
   }
 
@@ -691,11 +695,11 @@ describe('#631 a callback and a webhook reaching one operation object share one 
         }
       `);
       // The other webhook's rename is the `webhooks` map's own rule; the callback is not touched.
+      // The rename is one `model-renamed` since #868.
       expect(await diff(before, after)).toMatchInlineSnapshot(`
         {
           "changes": [
-            "model-added OnPetAdopted49Cb63Payload (additive)",
-            "model-removed OnPetAdoptedPayload (breaking)",
+            "model-renamed OnPetAdoptedPayload → OnPetAdopted49Cb63Payload (breaking)",
             "webhook-added petAdopted (additive)",
             "webhook-modified on_pet_adopted (additive)",
           ],
@@ -783,11 +787,11 @@ describe('#631 a callback and a webhook reaching one operation object share one 
           "OnPetAdopted49Cb63Payload { other }",
         ]
       `);
+      // The rename is one `model-renamed` since #868.
       expect(await diff(before, after)).toMatchInlineSnapshot(`
         {
           "changes": [
-            "model-added OnPetAdoptedPayload (additive)",
-            "model-removed OnPetAdoptedF9960APayload (breaking)",
+            "model-renamed OnPetAdoptedF9960APayload → OnPetAdoptedPayload (breaking)",
             "callback-modified petAdopted (additive)",
             "webhook-added petAdopted (additive)",
           ],
@@ -1679,11 +1683,11 @@ paths:
             { site: `dogAdopted ${EXPRESSION} post`, payload: 'CreateDogDogAdoptedShape | Note' },
           ],
         });
+        // The rename is one `model-renamed` since #868.
         expect(await diff(before, after)).toMatchInlineSnapshot(`
           {
             "changes": [
-              "model-added Shape (additive)",
-              "model-removed OnPetAdoptedShape (breaking)",
+              "model-renamed OnPetAdoptedShape → Shape (breaking)",
               "callback-modified petAdopted (additive)",
               "webhook-added petAdopted (additive)",
             ],

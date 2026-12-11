@@ -84,8 +84,35 @@ const projectPluginPaths: readonly string[] | undefined =
     : undefined;
 
 /**
+ * A new config of the bundler. Each config that the loader builds comes
+ * from this function, so each bundle has the one setting below.
+ *
+ * `resolve.doNotResolveExamples` is the setting of Redocly for the
+ * `example` of a Schema Object, a Parameter Object, a Header Object and a
+ * Media Type Object (#865). An `example` is a value, not a Reference
+ * Object. Without the setting, the bundler reads a `$ref` that is the value
+ * of an `example` as a reference: it copies the target over the `$ref`, it
+ * loads the file or the URL that the text names, and it fails the parse
+ * when the text names nothing. With the setting, the bundler does not read
+ * an `example`, in the document and in each external file. So an `example`
+ * stays as the document writes it, as a `default`, a `const`, an entry of
+ * `examples` and the `value` of an Example Object do.
+ *
+ * The bundler knows an `example` by the type of the place, not by the name
+ * of the key. Its type tree marks the four fields (`isExample`), and the
+ * setting makes each of them a field that the bundler does not resolve
+ * (`normalizeTypes` in `@redocly/openapi-core`). A property, a header or a
+ * component with the name `example` is not such a field, and neither is a
+ * key `example` of an `x-` value: the bundler reads each of them as before.
+ */
+function newBundlerConfig(): Promise<Config> {
+  return createConfig({ resolve: { doNotResolveExamples: true } });
+}
+
+/**
  * The config of the bundler, with the working directory that the loader
- * read before the build. A build from `{}` gives an equal config each time.
+ * read before the build. A build from the settings of `newBundlerConfig`
+ * gives an equal config each time.
  * Redocly walks its tree of config types two times for each build. That is
  * about one third of the time of a small parse in a warm process. So the
  * loader builds the config one time, and each parse gets that one.
@@ -140,10 +167,10 @@ function hasProjectPlugin(config: Config): boolean {
 function bundlerConfig(): Promise<Config> {
   const cwd = process.cwd();
   if (projectPluginPaths === undefined || projectPluginPaths.some((file) => existsSync(resolve(cwd, file)))) {
-    return createConfig({});
+    return newBundlerConfig();
   }
   if (sharedConfig?.cwd !== cwd) {
-    const config = createConfig({});
+    const config = newBundlerConfig();
     sharedConfig = { cwd, config };
     const drop = (): void => {
       sharedConfig = undefined;
@@ -153,7 +180,7 @@ function bundlerConfig(): Promise<Config> {
     }, drop);
     return config;
   }
-  const own = (): Promise<Config> => createConfig({});
+  const own = (): Promise<Config> => newBundlerConfig();
   return sharedConfig.config.then((config) => (hasProjectPlugin(config) ? own() : config), own);
 }
 
@@ -162,12 +189,14 @@ function bundlerConfig(): Promise<Config> {
  * the object it is a copy of. The YAML parser gives one object for an anchor
  * and for each alias of it, and the bundler writes into the objects that it
  * reads. It copies the target of a `$ref` over a `$ref` that is the value of
- * an `example`, or of a key of an `x-` value, and it leaves the `$ref` of a
- * schema as written (`replaceRef` in `@redocly/openapi-core`). With
- * `a: &s { $ref: '#/components/schemas/Owner' }` and `b: { example: *s }`,
- * the write for the `example` took the `$ref` from the property `a`. The
- * property was a model of its own (`NoteA`), where the same document with
- * the two values written out gives `Owner`.
+ * a key of an `x-` value, and it leaves the `$ref` of a schema as written
+ * (`replaceRef` in `@redocly/openapi-core`). With
+ * `a: &s { $ref: '#/components/schemas/Owner' }` and
+ * `b: { x-note: { inner: *s } }`, the write for the `x-` value took the
+ * `$ref` from the property `a`. The property was a model of its own
+ * (`NoteA`), where the same document with the two values written out gives
+ * `Owner`. The bundler does not read an `example` (`newBundlerConfig`), so
+ * it writes nothing there.
  *
  * So the bundler reads a document in which each place holds a value of its
  * own (`writeOutAliases`). The bundled document is then the one that the
@@ -399,12 +428,13 @@ function writeOutAliases(root: unknown, copies: AliasCopies, file: string): void
  *
  * The walk keeps the lists and maps that it is below in a list of its own,
  * and does not call itself. The bundler can nest a document deeper than the
- * file does: each `$ref` in a chain of `example` values adds a level.
+ * file does: each `$ref` in a chain of keys of `x-` values adds two levels.
  */
 function restoreAliases(document: unknown, copies: AliasCopies): void {
   if (copies.originals.size === 0 || !isContainer(document)) return;
   // Each list and map is restored one time. The bundler can put one object in two places, and it can make a
-  // value that holds itself (`Note: { example: { $ref: '#/components/schemas/Note' } }`): the walk ends on both.
+  // value that holds itself (`Note: { x-note: { self: { $ref: '#/components/schemas/Note' } } }`): the walk ends
+  // on both.
   // The value is `false` while the walk is below the list or the map.
   const restored = new Map<object, boolean>();
   // For each object, the copies that differ from it: one copy for each group of equal copies, by its form.

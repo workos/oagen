@@ -35,11 +35,16 @@ describe('loadAndBundleSpec', () => {
 /**
  * Follow-up of #803. The YAML parser gives one object for an anchor and for
  * each alias of it, and the bundler writes into the objects that it reads.
- * It copies the target of a `$ref` over a `$ref` that is the value of an
- * `example`, or of a key of an `x-` value, and it leaves the `$ref` of a
- * schema as written. So `a: &s { $ref: Owner }` beside `b: { example: *s }`
- * gave the property `a` an inline copy of `Owner`, where the same document
- * with the two values written out gives the reference.
+ * It copies the target of a `$ref` over a `$ref` that is the value of a key
+ * of an `x-` value, and it leaves the `$ref` of a schema as written. So
+ * `a: &s { $ref: Owner }` beside `b: { x-note: { inner: *s } }` gave the
+ * property `a` an inline copy of `Owner`, where the same document with the
+ * two values written out gives the reference.
+ *
+ * Until #865, the bundler did the same for a `$ref` that is the value of an
+ * `example`. It does not read an `example` now, so an `example` stays as
+ * written. Each test that used an `example` as the place where the bundler
+ * writes has a twin with a key of an `x-` value.
  */
 describe('loadAndBundleSpec: a YAML alias', () => {
   const VERSIONS = ['3.1.0', '3.0.3'] as const;
@@ -250,6 +255,26 @@ describe('loadAndBundleSpec: a YAML alias', () => {
         (get) => get.responses['200'].content['application/json'].examples.one.value,
       ),
     ],
+    // The bundler does not read an `example` since #865. A key of an `x-` value is the place of a parameter and
+    // of a media type where it still writes.
+    [
+      'key of an `x-` value of a parameter',
+      inOperation(
+        (held) => [
+          'parameters:',
+          `  - { name: q, in: query, schema: { type: object }, x-note: { inner: ${held} } }`,
+          ...OK_RESPONSE,
+        ],
+        (get) => get.parameters[0]['x-note'].inner,
+      ),
+    ],
+    [
+      'key of an `x-` value of a media type',
+      inOperation(
+        (held) => mediaType(`x-note: { inner: ${held} }`),
+        (get) => get.responses['200'].content['application/json']['x-note'].inner,
+      ),
+    ],
   ];
 
   /**
@@ -400,13 +425,29 @@ describe('loadAndBundleSpec: a YAML alias', () => {
 
     it('keeps the `$ref` of a property schema when an `example` is an alias of the schema', async () => {
       const text = noteDocument(openapi, { a: `&s ${OWNER}`, b: '{ type: object, example: *s }' });
-      // The bundler copies `Owner` into the `example`, as it does for an `example` with no alias.
-      expect(noteOf(await bundled(text)).properties).toEqual({
+      // The bundler does not read an `example` (#865). Before, it copied `Owner` into the `example`.
+      const properties = noteOf(await bundled(text)).properties;
+      expect(properties).toEqual({
         a: { $ref: '#/components/schemas/Owner' },
-        b: { type: 'object', example: ownerCopy },
+        b: { type: 'object', example: { $ref: '#/components/schemas/Owner' } },
       });
+      // The bundler wrote in no place, so the alias is the one value of its anchor again.
+      expect(properties.b.example).toBe(properties.a);
       const spec = await parsed(text);
       // Before the change, `a` was a model `NoteA` with the fields of `Owner`.
+      expect(fieldType(spec, 'a')).toEqual({ kind: 'model', name: 'Owner' });
+      expect(modelNames(spec)).toEqual(['Owner', 'Note']);
+    });
+
+    it('keeps the `$ref` of a property schema when a key of an `x-` value is an alias of the schema', async () => {
+      const text = noteDocument(openapi, { a: `&s ${OWNER}`, b: '{ type: object, x-note: { inner: *s } }' });
+      // The bundler copies `Owner` into the key of the `x-` value, as it does there with no alias.
+      expect(noteOf(await bundled(text)).properties).toEqual({
+        a: { $ref: '#/components/schemas/Owner' },
+        b: { type: 'object', 'x-note': { inner: ownerCopy } },
+      });
+      const spec = await parsed(text);
+      // Without a value of its own for each place, `a` is a model `NoteA` with the fields of `Owner`.
       expect(fieldType(spec, 'a')).toEqual({ kind: 'model', name: 'Owner' });
       expect(modelNames(spec)).toEqual(['Owner', 'Note']);
     });
@@ -414,7 +455,7 @@ describe('loadAndBundleSpec: a YAML alias', () => {
     it('gives the same result when the anchor is on the `example` and the alias is the schema', async () => {
       const text = noteDocument(openapi, { b: `{ type: object, example: &s ${OWNER} }`, a: '*s' });
       expect(noteOf(await bundled(text)).properties).toEqual({
-        b: { type: 'object', example: ownerCopy },
+        b: { type: 'object', example: { $ref: '#/components/schemas/Owner' } },
         a: { $ref: '#/components/schemas/Owner' },
       });
       const spec = await parsed(text);
@@ -422,18 +463,58 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       expect(modelNames(spec)).toEqual(['Owner', 'Note']);
     });
 
-    it('reads an external `$ref` as a component in the schema and as its target in the `example`', async () => {
+    it('gives the same result when the anchor is on the key of the `x-` value and the alias is the schema', async () => {
+      const text = noteDocument(openapi, { b: `{ type: object, x-note: { inner: &s ${OWNER} } }`, a: '*s' });
+      expect(noteOf(await bundled(text)).properties).toEqual({
+        b: { type: 'object', 'x-note': { inner: ownerCopy } },
+        a: { $ref: '#/components/schemas/Owner' },
+      });
+      const spec = await parsed(text);
+      expect(fieldType(spec, 'a')).toEqual({ kind: 'model', name: 'Owner' });
+      expect(modelNames(spec)).toEqual(['Owner', 'Note']);
+    });
+
+    it('reads an external `$ref` as a component in the schema and as written in the `example`', async () => {
       const aliased = noteDocument(openapi, { a: `&s ${SHAPE}`, b: '{ type: object, example: *s }' });
       const written = noteDocument(openapi, { a: SHAPE, b: `{ type: object, example: ${SHAPE} }` });
       const doc = await bundled(aliased, SHAPES);
+      // Before #865, the `example` held the copy of `Thing`.
       expect(noteOf(doc).properties).toEqual({
         a: { $ref: '#/components/schemas/Thing' },
-        b: { type: 'object', example: thingCopy },
+        b: { type: 'object', example: { $ref: './shapes.yaml#/Thing' } },
       });
       expect(doc).toEqual(await bundled(written, SHAPES));
       const spec = await parsed(aliased, SHAPES);
       expect(fieldType(spec, 'a')).toEqual({ kind: 'model', name: 'Thing' });
       expect(spec).toEqual(await parsed(written, SHAPES));
+    });
+
+    it('reads an external `$ref` as a component in the schema and as its target in a key of an `x-` value', async () => {
+      const aliased = noteDocument(openapi, { a: `&s ${SHAPE}`, b: '{ type: object, x-note: { inner: *s } }' });
+      const written = noteDocument(openapi, { a: SHAPE, b: `{ type: object, x-note: { inner: ${SHAPE} } }` });
+      const doc = await bundled(aliased, SHAPES);
+      expect(noteOf(doc).properties).toEqual({
+        a: { $ref: '#/components/schemas/Thing' },
+        b: { type: 'object', 'x-note': { inner: thingCopy } },
+      });
+      expect(doc).toEqual(await bundled(written, SHAPES));
+      const spec = await parsed(aliased, SHAPES);
+      expect(fieldType(spec, 'a')).toEqual({ kind: 'model', name: 'Thing' });
+      expect(spec).toEqual(await parsed(written, SHAPES));
+    });
+
+    /** A document whose `Note` is `Thing` of the file `shapes.yaml`, and that file with the text of `a` and of `b`. */
+    const EXTERNAL_NOTE = `${header(openapi)}${LIST_NOTES}components:\n  schemas:\n    Note: { $ref: './shapes.yaml#/Thing' }\n`;
+    const externalShapes = (a: string, b: string): Record<string, string> => ({
+      'shapes.yaml': [
+        'Owner: { type: object, properties: { name: { type: string } } }',
+        'Thing:',
+        '  type: object',
+        '  properties:',
+        `    a: ${a}`,
+        `    b: ${b}`,
+        '',
+      ].join('\n'),
     });
 
     it('reads an alias in an external file as the written-out file', async () => {
@@ -450,11 +531,23 @@ describe('loadAndBundleSpec: a YAML alias', () => {
         ].join('\n'),
       });
       const doc = await bundled(text, shapes("&s { $ref: '#/Owner' }", '*s'));
+      // The `example` holds the text of the external file (#865). Before, it held the copy of `Owner`.
       expect(doc.components.schemas.Thing.properties).toEqual({
         a: { $ref: '#/components/schemas/Owner' },
-        b: { type: 'object', example: ownerCopy },
+        b: { type: 'object', example: { $ref: '#/Owner' } },
       });
       expect(doc).toEqual(await bundled(text, shapes("{ $ref: '#/Owner' }", "{ $ref: '#/Owner' }")));
+    });
+
+    it('reads an alias in a key of an `x-` value of an external file as the written-out file', async () => {
+      const shapes = (a: string, held: string): Record<string, string> =>
+        externalShapes(a, `{ type: object, x-note: { inner: ${held} } }`);
+      const doc = await bundled(EXTERNAL_NOTE, shapes("&s { $ref: '#/Owner' }", '*s'));
+      expect(doc.components.schemas.Thing.properties).toEqual({
+        a: { $ref: '#/components/schemas/Owner' },
+        b: { type: 'object', 'x-note': { inner: ownerCopy } },
+      });
+      expect(doc).toEqual(await bundled(EXTERNAL_NOTE, shapes("{ $ref: '#/Owner' }", "{ $ref: '#/Owner' }")));
     });
 
     it('keeps the `$ref`s of a `properties` map when an `x-` value is an alias of the map', async () => {
@@ -509,9 +602,30 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       expect(note.properties.c).toBe(note.properties.a);
       expect(note.properties.b.default).toBe(note.properties.a);
       expect(note.properties.e).toBe(note.properties.d);
-      // The bundler wrote the `example` and no other place.
+      // The bundler wrote in no place: it does not read an `example` (#865). Before, the `example` held the copy
+      // of `Owner`.
       expect(note.properties.a).toEqual({ $ref: '#/components/schemas/Owner' });
-      expect(note.properties.b.example).toEqual(ownerCopy);
+      expect(note.properties.b.example).toBe(note.properties.a);
+    });
+
+    it('keeps an alias as one object where the bundler writes the same in each place, beside a key of an `x-` value', async () => {
+      const note = noteOf(
+        await bundled(
+          noteDocument(openapi, {
+            a: `&s ${OWNER}`,
+            b: '{ type: object, x-note: { inner: *s }, default: *s }',
+            c: '*s',
+            d: '&inline { type: object, properties: { x: { type: string } } }',
+            e: '*inline',
+          }),
+        ),
+      );
+      expect(note.properties.c).toBe(note.properties.a);
+      expect(note.properties.b.default).toBe(note.properties.a);
+      expect(note.properties.e).toBe(note.properties.d);
+      // The bundler wrote the key of the `x-` value and no other place.
+      expect(note.properties.a).toEqual({ $ref: '#/components/schemas/Owner' });
+      expect(note.properties.b['x-note'].inner).toEqual(ownerCopy);
     });
 
     it('keeps a `!!binary` value and a `!!set` value that an alias names as one value', async () => {
@@ -573,8 +687,36 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       expect(doc.paths['/animals']).toBe(doc.paths['/pets']);
       const media = doc.paths['/pets'].post.requestBody.content['application/json'];
       expect(media.schema.properties.owner).toEqual({ $ref: '#/components/schemas/Owner' });
-      expect(media.example).toEqual(ownerCopy);
+      // The `example` is as written (#865). Before, it held the copy of `Owner`.
+      expect(media.example).toEqual({ $ref: '#/components/schemas/Owner' });
       // The parser tells an Operation Object by identity: two written-out path items give two names.
+      expect(modelNames(await parsed(text))).toEqual(['Owner', 'CreatePetRequest']);
+    });
+
+    it('keeps one Path Item under two paths as one object where the bundler writes a key of an `x-` value in it', async () => {
+      const text = [
+        `${header(openapi)}paths:`,
+        '  /pets: &item',
+        '    post:',
+        '      operationId: createPet',
+        '      requestBody:',
+        '        content:',
+        '          application/json:',
+        `            schema: { type: object, properties: { owner: ${OWNER} } }`,
+        `            x-sample: { inner: ${OWNER} }`,
+        "      responses: { '204': { description: Created } }",
+        '  /animals: *item',
+        'components:',
+        '  schemas:',
+        '    Owner: { type: object, properties: { name: { type: string } } }',
+        '',
+      ].join('\n');
+      const doc = await bundled(text);
+      // The bundler writes the copy of `Owner` in the Path Item and in the copy of the Path Item: the two are equal.
+      expect(doc.paths['/animals']).toBe(doc.paths['/pets']);
+      const media = doc.paths['/pets'].post.requestBody.content['application/json'];
+      expect(media.schema.properties.owner).toEqual({ $ref: '#/components/schemas/Owner' });
+      expect(media['x-sample'].inner).toEqual(ownerCopy);
       expect(modelNames(await parsed(text))).toEqual(['Owner', 'CreatePetRequest']);
     });
 
@@ -738,17 +880,69 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       });
       const fromYaml = await bundled(yaml, SHAPES);
       const fromJson = (await loadAndBundleSpec(await write(json, SHAPES, 'spec.json'))).parsed as Doc;
-      // The bundler copies the target of a `$ref` into an `example` and into a key of an `x-` value, and no other place.
+      // The bundler copies the target of a `$ref` into a key of an `x-` value, and no other place. Before #865, it
+      // did the same for the two `example` values: they held the copy of `When` and the copy of `Thing`.
       expect(noteOf(fromYaml).properties).toEqual({
         a: sibling,
         b: {
           type: 'object',
-          example: { type: 'string', description: 'When to remind.', format: 'date-time' },
+          example: sibling,
           default: sibling,
           'x-note': sibling,
           'x-more': { inner: ownerCopy },
         },
-        c: { type: 'object', example: thingCopy, examples: [shape] },
+        c: { type: 'object', example: shape, examples: [shape] },
+      });
+      expect(fromJson).toEqual(fromYaml);
+    });
+
+    it('reads a key of an `x-` value with no alias as before, from a YAML file and from a JSON file', async () => {
+      // The twin of the test above for the two values that the bundler still writes: a `$ref` with a keyword
+      // beside it, and a `$ref` to an external file.
+      const yaml = noteDocument(openapi, {
+        b: `{ type: object, x-more: { inner: ${SIBLING} } }`,
+        c: `{ type: object, x-more: { inner: ${SHAPE} }, default: ${SHAPE} }`,
+      });
+      const properties = {
+        b: { type: 'object', 'x-more': { inner: { $ref: '#/components/schemas/When', type: 'string' } } },
+        c: {
+          type: 'object',
+          'x-more': { inner: { $ref: './shapes.yaml#/Thing' } },
+          default: { $ref: './shapes.yaml#/Thing' },
+        },
+      };
+      const json = JSON.stringify({
+        openapi,
+        info: { title: 'Notes', version: '1.0.0' },
+        paths: {
+          '/notes': {
+            get: {
+              operationId: 'listNotes',
+              responses: {
+                '200': {
+                  description: 'OK',
+                  content: { 'application/json': { schema: { $ref: '#/components/schemas/Note' } } },
+                },
+              },
+            },
+          },
+        },
+        components: {
+          schemas: {
+            When: { description: 'When to remind.', format: 'date-time' },
+            Owner: ownerCopy,
+            Note: { type: 'object', properties },
+          },
+        },
+      });
+      const fromYaml = await bundled(yaml, SHAPES);
+      const fromJson = (await loadAndBundleSpec(await write(json, SHAPES, 'spec.json'))).parsed as Doc;
+      expect(noteOf(fromYaml).properties).toEqual({
+        b: {
+          type: 'object',
+          'x-more': { inner: { type: 'string', description: 'When to remind.', format: 'date-time' } },
+        },
+        c: { type: 'object', 'x-more': { inner: thingCopy }, default: { $ref: './shapes.yaml#/Thing' } },
       });
       expect(fromJson).toEqual(fromYaml);
     });
@@ -1052,23 +1246,48 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       );
     });
 
+    /** A chain of schemas: `link` gives each schema but the last one a `$ref` to the next one, and the last one holds an alias. */
+    const chain = (levels: number, link: (next: string) => string): string => {
+      const schemas = Array.from({ length: levels }, (_unused, index) =>
+        index === levels - 1
+          ? `    S${index}: { type: object, properties: { a: &s { type: string }, b: *s } }`
+          : `    S${index}: { type: object, ${link(`{ $ref: '#/components/schemas/S${index + 1}' }`)} }`,
+      );
+      return `${header('3.1.0')}${LIST_NOTES}components:\n  schemas:\n    Note: { type: object }\n${schemas.join('\n')}\n`;
+    };
+
+    it(
+      'keeps a chain of 32,000 `$ref`s in `example` values as written',
+      async () => {
+        // Each `example` is a `$ref` to the next schema. Before #865, the bundler put each schema into the
+        // `example` of the schema before it: 32,000 levels. It does not read an `example` now, so the bundled
+        // document has the levels of the file. An alias makes the loader restore the document after the bundle.
+        const LEVELS = 32_000;
+        const doc = await bundled(chain(LEVELS, (next) => `example: ${next}`));
+        const schemas = doc.components.schemas;
+        for (let index = 0; index < LEVELS - 1; index++) {
+          expect(schemas[`S${index}`]).toEqual({
+            type: 'object',
+            example: { $ref: `#/components/schemas/S${index + 1}` },
+          });
+        }
+        const last = schemas[`S${LEVELS - 1}`];
+        expect(last.properties.b).toBe(last.properties.a);
+      },
+      TIMEOUT,
+    );
+
     it(
       'restores a document that the bundler nests deeper than a walk that calls itself can read',
       async () => {
-        // Each `example` is a `$ref` to the next schema, so the bundler puts each schema into the `example` of
-        // the schema before it: 32,000 levels. An alias makes the loader restore the document after the bundle.
+        // A key of an `x-` value of each schema is a `$ref` to the next schema, so the bundler puts each schema
+        // into the `x-` value of the schema before it: two levels for each schema. An alias makes the loader
+        // restore the document after the bundle.
         const LEVELS = 32_000;
-        const schemas = Array.from({ length: LEVELS }, (_unused, index) =>
-          index === LEVELS - 1
-            ? `    S${index}: { type: object, properties: { a: &s { type: string }, b: *s } }`
-            : `    S${index}: { type: object, example: { $ref: '#/components/schemas/S${index + 1}' } }`,
-        );
-        const doc = await bundled(
-          `${header('3.1.0')}${LIST_NOTES}components:\n  schemas:\n    Note: { type: object }\n${schemas.join('\n')}\n`,
-        );
+        const doc = await bundled(chain(LEVELS, (next) => `x-next: { s: ${next} }`));
         let held = doc.components.schemas.S0;
         let levels = 0;
-        while (held.example !== undefined) [held, levels] = [held.example, levels + 1];
+        while (held['x-next'] !== undefined) [held, levels] = [held['x-next'].s, levels + 1];
         expect(levels).toBe(LEVELS - 1);
         expect(held.properties.b).toBe(held.properties.a);
       },
@@ -1172,29 +1391,52 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       );
     });
 
+    /** `Note` with one more keyword, and `Other` as an alias of `Note`. */
+    const noteAndAlias = (keyword: string): string =>
+      `${header('3.1.0')}${LIST_NOTES}components:\n  schemas:\n    Note: &n\n      type: object\n      ${keyword}\n    Other: *n\n`;
+
     it('ends on an `example` that is a `$ref` to the alias of its own schema', async () => {
-      // The bundler copies `Other`, which is the copy of `Note`, into the `example` of each. The `example` of the
-      // copy then holds itself, and the walk that makes one object of the equal copies must end on it.
-      const doc = await bundled(
-        `${header('3.1.0')}${LIST_NOTES}components:\n  schemas:\n    Note: &n\n      type: object\n      example: { $ref: '#/components/schemas/Other' }\n    Other: *n\n`,
-      );
+      // Before #865, the bundler copied `Other`, which is the copy of `Note`, into the `example` of each, and the
+      // `example` of the copy then held itself. The bundler does not read an `example` now: each `example` is
+      // the `$ref` as written, and no value holds itself.
+      const doc = await bundled(noteAndAlias("example: { $ref: '#/components/schemas/Other' }"));
+      for (const schema of [noteOf(doc), doc.components.schemas.Other]) {
+        expect(schema).toEqual({ type: 'object', example: { $ref: '#/components/schemas/Other' } });
+      }
+      expect(doc.components.schemas.Other).toBe(noteOf(doc));
+      expect(() => JSON.stringify(doc)).not.toThrow();
+    });
+
+    it('ends on a key of an `x-` value that is a `$ref` to the alias of its own schema', async () => {
+      // The bundler copies `Other`, which is the copy of `Note`, into the key of the `x-` value of each. The key
+      // of the copy then holds itself, and the walk that makes one object of the equal copies must end on it.
+      const doc = await bundled(noteAndAlias("x-loop: { self: { $ref: '#/components/schemas/Other' } }"));
       for (const schema of [noteOf(doc), doc.components.schemas.Other]) {
         let held = schema;
         for (let depth = 0; depth < 6; depth++) {
-          expect(Object.keys(held)).toEqual(['type', 'example']);
+          expect(Object.keys(held)).toEqual(['type', 'x-loop']);
           expect(held.type).toBe('object');
-          held = held.example;
+          expect(Object.keys(held['x-loop'])).toEqual(['self']);
+          held = held['x-loop'].self;
         }
       }
     });
 
-    it('reads an `example` that is a `$ref` to its own schema as before: no alias holds the value', async () => {
-      // The bundler copies `Note` into the `example` of `Note`, so the copy holds itself. That is not a YAML alias.
-      const doc = await bundled(
-        `${header('3.1.0')}${LIST_NOTES}components:\n  schemas:\n    Note: &n\n      type: object\n      example: { $ref: '#/components/schemas/Note' }\n    Other: *n\n`,
-      );
-      expect(noteOf(doc).example.type).toBe('object');
-      expect(noteOf(doc).example.example).toBe(noteOf(doc).example);
+    it('reads an `example` that is a `$ref` to its own schema as written: no value holds itself', async () => {
+      // Before #865, the bundler copied `Note` into the `example` of `Note`, so the copy held itself.
+      const doc = await bundled(noteAndAlias("example: { $ref: '#/components/schemas/Note' }"));
+      expect(noteOf(doc)).toEqual({ type: 'object', example: { $ref: '#/components/schemas/Note' } });
+      expect(doc.components.schemas.Other).toBe(noteOf(doc));
+      expect(() => JSON.stringify(doc)).not.toThrow();
+    });
+
+    it('reads a key of an `x-` value that is a `$ref` to its own schema as before: no alias holds the value', async () => {
+      // The bundler copies `Note` into the key of the `x-` value of `Note`, so the copy holds itself. That is
+      // not a YAML alias.
+      const doc = await bundled(noteAndAlias("x-loop: { self: { $ref: '#/components/schemas/Note' } }"));
+      const self = noteOf(doc)['x-loop'].self;
+      expect(self.type).toBe('object');
+      expect(self['x-loop'].self).toBe(self);
       expect(doc.components.schemas.Other).toBe(noteOf(doc));
     });
   });
@@ -1421,5 +1663,58 @@ describe('loadAndBundleSpec: the config of the bundler', () => {
     await load(SPEC);
     expect(createConfig).toHaveBeenCalledTimes(3);
     expect(new Set(configs()).size).toBe(3);
+  });
+
+  /** What the loader gives Redocly for each config: the bundler does not read an `example` (#865). */
+  const SETTINGS = { resolve: { doNotResolveExamples: true } };
+
+  it('gives the one config the setting for an `example`, and each parse of the process gets it', async () => {
+    const { load, configs, createConfig } = await newLoader();
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oagen-refs-setting-'));
+    try {
+      const file = path.join(directory, 'spec.json');
+      const example = { $ref: '#/components/schemas/When', type: 'string' };
+      await fs.writeFile(
+        file,
+        JSON.stringify({
+          openapi: '3.1.0',
+          info: { title: 'Notes', version: '1.0.0' },
+          paths: {},
+          components: { schemas: { When: { format: 'date-time' }, Note: { type: 'object', example } } },
+        }),
+      );
+      // The second parse and the third parse get the config that the first parse built.
+      for (let parse = 0; parse < 3; parse++) {
+        const { parsed } = await load(file);
+        const { components } = parsed as { components: { schemas: { Note: { example: unknown } } } };
+        expect(components.schemas.Note.example, `parse ${parse}`).toEqual(example);
+      }
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+    expect(createConfig.mock.calls).toEqual([[SETTINGS]]);
+    expect(new Set(configs()).size).toBe(1);
+    expect(configs().map((config) => config.doNotResolveExamples)).toEqual([true, true, true]);
+  });
+
+  it('gives each config that it builds the setting for an `example`', async () => {
+    const { load, configs, makeDocumentFromString, createConfig } = await newLoader();
+    // A project with a plugin file: each parse builds a config.
+    workIn(PROJECT);
+    await load(SPEC);
+    await load(SPEC);
+    // A directory with no plugin file. One parse starts a build that fails, and one parse waits for it: that
+    // parse builds a config of its own. The next parse builds the config that the loader keeps.
+    workIn(FIXTURES);
+    const held = heldBuild(() => Promise.reject(new Error('no config')));
+    createConfig.mockImplementationOnce(held.build);
+    const parses = [load(SPEC), load(SPEC)].map((parse) => parse.catch((error: unknown) => error));
+    await vi.waitFor(() => expect(makeDocumentFromString).toHaveBeenCalledTimes(4), WAIT);
+    held.end();
+    await Promise.all(parses);
+    await load(SPEC);
+    expect(createConfig.mock.calls).toEqual([[SETTINGS], [SETTINGS], [SETTINGS], [SETTINGS], [SETTINGS]]);
+    // Four bundles: the parse whose build failed made none.
+    expect(configs().map((config) => config.doNotResolveExamples)).toEqual([true, true, true, true]);
   });
 });

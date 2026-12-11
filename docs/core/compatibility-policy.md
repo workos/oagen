@@ -83,7 +83,7 @@ compat: 83% (5/6 symbols preserved)
 
 Without the entry, the same change is `soft-risk` in Node. In PHP it is `breaking` by default, and `php: { methodParameterNamesArePublicApi: false }` makes it `soft-risk`.
 
-Two hints change a result of `verify`: `methodParameterNamesArePublicApi` and `parameterTypesAreStructural`. The two constructor hints apply to the parameters of a constructor. `verify` reads each class of an API surface as a service class, and it does not compare the constructor of a service class. The classifier does not read `callerUsesParamNames`, `overloadsArePublicApi` and `arityIsPublicApi`. An override of one of these five hints is valid, and it changes no result of `verify`.
+Four hints change a result of `verify`: `methodParameterNamesArePublicApi`, `parameterTypesAreStructural`, `constructorOrderMatters` and `constructorParameterNamesArePublicApi`. The two constructor hints apply to the parameters of a constructor. `verify` compares the constructor of a model where the API surface records it (`ApiInterface.constructorParams`: the Kotlin, Python, Swift and PHP extractors write it), so the two hints change a result there: see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members), "The constructor of a model". `verify` reads each class of an API surface as a service class, and it does not compare the constructor of a service class. The classifier does not read `callerUsesParamNames`, `overloadsArePublicApi` and `arityIsPublicApi`. An override of one of these three hints is valid, and it changes no result of `verify`.
 
 An entry that `verify` cannot read as it is written stops the run with exit code 1, before the first compat check. Without the check, the override does not apply, and the compat step is weaker with no message:
 
@@ -440,7 +440,7 @@ Compat report:
       hint: Schema "OwnerWithCode" looks like "Owner" with additional fields. Consider adding the new fields to "Owner" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 ```
 
-A type is one callers only build when a callable or a constructor takes it (see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)) and nothing hands it back to them as a member that is there. What hands a type back is read from the baseline, as what takes it is:
+A type is one callers only build when a callable or the constructor of a class takes it (see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)) and nothing hands it back to them as a member that is there. What hands a type back is read from the baseline, as what takes it is:
 
 - what a callable returns, under whatever holds it: `CreatePetOptions`, `Promise<CreatePetOptions>`, `CreatePetOptions[]`, `Page<CreatePetOptions>`, a union, a type one of whose fields names it, a subtype that inherits the field. `create(options: CreatePetOptions): CreatePetOptions` has readers again (`pets.create({ owner }).owner.name`), and the retype is `breaking`;
 - the type of a class's property: of the client the caller holds, of an error it catches;
@@ -471,7 +471,7 @@ Compat report:
     [field_type_changed] CreatePetOptions.owner — Type changed for "CreatePetOptions.owner" from "Owner" to "OwnerWithCode"
 ```
 
-**Which fields.** The fields of the types callers build, in the parts a callable takes (see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)): `create(options: CreatePetOptions)`, a constructor's parameter, a type one or more fields down from either, a type taken as an array, a map or a `Partial<…>`. A type that is both taken and returned counts as taken, and so does a callback's parameter type. A field callers only read keeps the downgrade as before: a field of a type that is only returned or that nothing takes, and a field the parameter leaves out (`Omit<CreatePetOptions, 'owner'>`, a `Pick` that does not list it). A return is never asked.
+**Which fields.** The fields of the types callers build, in the parts a callable takes (see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)): `create(options: CreatePetOptions)`, a parameter of the constructor of a class, a type one or more fields down from either, a type taken as an array, a map or a `Partial<…>`. A type that is both taken and returned counts as taken, and so does a callback's parameter type. A field callers only read keeps the downgrade as before: a field of a type that is only returned or that nothing takes, and a field the parameter leaves out (`Omit<CreatePetOptions, 'owner'>`, a `Pick` that does not list it). A return is never asked.
 
 This is asked beside [what the retype says of the value being absent](#a-retype-that-also-changes-when-the-value-may-be-absent), and a retype is downgraded only when both allow it. On a type callers only build, a field that turns optional as it is retyped (`owner: Owner` → `owner?: OwnerWithCode`) has no reader to find it missing, so what `OwnerWithCode` requires is all that decides it: `soft-risk` with `code?: string`, `breaking` with `code: string`. On a type that is also returned, the same edit is `breaking` either way.
 

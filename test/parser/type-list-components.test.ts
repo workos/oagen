@@ -160,7 +160,9 @@ describe('#730 a component whose type list names `array` or `object` beside anot
   /** `oagen diff` from one document to another, as its entries. */
   const changes = (from: ApiSpec, to: ApiSpec): string[] =>
     diffSpecs(from, to).changes.map((change) => {
-      const name = 'name' in change ? ` ${change.name}` : '';
+      // A rename has two names (`model-renamed`; #868).
+      const name =
+        'oldName' in change ? ` ${change.oldName} → ${change.newName}` : 'name' in change ? ` ${change.name}` : '';
       const fields =
         'fieldChanges' in change && change.fieldChanges
           ? ` [${change.fieldChanges.map((field) => `${field.kind} ${field.fieldName}`).join(', ')}]`
@@ -267,13 +269,11 @@ describe('#730 a component whose type list names `array` or `object` beside anot
       }).toMatchInlineSnapshot(`
         {
           "component -> inline": [
-            "model-added NoteOwner",
-            "model-removed Owner",
+            "model-renamed Owner → NoteOwner",
             "model-modified Note [field-type-changed owner]",
           ],
           "inline -> component": [
-            "model-added Owner",
-            "model-removed NoteOwner",
+            "model-renamed NoteOwner → Owner",
             "model-modified Note [field-type-changed owner]",
           ],
         }
