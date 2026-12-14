@@ -5652,9 +5652,13 @@ function typeRequestBodySchema(
     // `null` by a `null` variant, or by the OAS 3.0 flag standing for one
     // (`admitsNull` above; #677: the flag was dropped, so `{ oneOf: [{ $ref:
     // Cat }, { $ref: Dog }], nullable: true }` was a body that admits no
-    // `null` while the same schema on a field does).
+    // `null` while the same schema on a field does). Or by the type list of
+    // an inline variant. A `$ref` variant is the reference, and no keyword
+    // beside a `$ref` adds a `null` (#873). Before, `{ $ref: Dog, type:
+    // ['object', 'null'] }` or `type: ['null']` made the body nullable,
+    // and the same `oneOf` on a field was not.
     const hasNull =
-      admitsNull || schema.oneOf.some((v: SchemaObject) => Array.isArray(v.type) && v.type.includes('null'));
+      admitsNull || schema.oneOf.some((v: SchemaObject) => !v.$ref && Array.isArray(v.type) && v.type.includes('null'));
     // The discriminator is the one that the same `oneOf` gives as a field
     // or a response (`builtUnionDiscriminator`). Its sources are the
     // mapping of the document, the values that the variants pin under the

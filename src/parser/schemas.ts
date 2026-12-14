@@ -1199,10 +1199,21 @@ export function wrapperFormatEntry(inner: SchemaObject, wrapper: SchemaObject): 
  * `$ref` or composition written beside one stay variants, as
  * `{ enum: [null, 'x'] }` does. The one test of every site that sets a
  * union's null variant aside.
+ *
+ * A schema that writes a `$ref` is never the `null` variant, whatever
+ * stands beside the `$ref` (#873). Each reader reads such a schema as the
+ * reference, and no keyword beside a `$ref` adds a `null`. So `{ $ref:
+ * Kind, type: 'null' }` and `{ $ref: Kind, type: ['null'] }` are the
+ * variant `Kind`, as `{ $ref: Kind, const: null }` is. Before, the `type`
+ * was read first. Thus a union lost the variant and became nullable, and
+ * the same schema on a field was `Kind`. The test of the `$ref` is the
+ * first test of `classifyInlineSchema`: a `$ref` that is `false`, `null`,
+ * `0` or `''` is no `$ref` to the two functions.
  */
 export function isNullSchema(schema: SchemaObject): boolean {
   const { type } = schema;
-  if (type === 'null' || (Array.isArray(type) && type.length === 1 && type[0] === 'null')) return true;
+  if (schema.$ref) return false;
+  if (namesNullAlone(type)) return true;
   if (type !== undefined) return false;
   if (schema.const === null) return classifyInlineSchema(schema) === 'const';
   const values = schema.enum;
@@ -1212,6 +1223,11 @@ export function isNullSchema(schema: SchemaObject): boolean {
     values.every((value) => value === null) &&
     classifyInlineSchema(schema) === 'enum'
   );
+}
+
+/** Whether a `type` names `null` and no other type: `'null'`, or a list that holds `'null'` only. */
+function namesNullAlone(type: SchemaObject['type']): boolean {
+  return type === 'null' || (Array.isArray(type) && type.length === 1 && type[0] === 'null');
 }
 
 /**
@@ -5863,9 +5879,13 @@ function narrowsDeclaration(variant: SchemaObject, own: SchemaObject): boolean {
  * type (`type`) that is not `null` and admits `null` by no spelling the
  * parser reads (`isNullableEnumSchema`). A typeless declaration, or a
  * `$ref`, constrains nothing here.
+ *
+ * The function asks the `type` itself (`namesNullAlone`), and not
+ * `isNullSchema`: a declaration is no variant of a union. So `{ $ref:
+ * Name, type: 'null' }` forbids no `null`, as before #873.
  */
 function forbidsNull(schema: SchemaObject): boolean {
-  return schema.type !== undefined && !isNullSchema(schema) && !isNullableEnumSchema(schema);
+  return schema.type !== undefined && !namesNullAlone(schema.type) && !isNullableEnumSchema(schema);
 }
 
 /**
