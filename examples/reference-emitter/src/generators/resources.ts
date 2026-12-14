@@ -17,9 +17,12 @@ export function generateResources(services: Service[], _ctx: EmitterContext): Ge
     for (const op of service.operations) {
       const plan = planOperation(op);
       const method = tsMethodName(op.name);
-      // `isDelete` is the HTTP method and no more. A DELETE operation that
-      // declares a response body has `isModelResponse: true`, and its method
-      // returns that body, as the method of each other operation does.
+      // `isDelete` is the HTTP method and no more. A DELETE operation with
+      // `isModelResponse: true` (a model, an array of a model, a union with
+      // a model variant) has a method that returns its response body, as
+      // the method of each other operation does. For each other response
+      // the DELETE method returns nothing: an operation with no body, and
+      // also a body that is no model (a string, an enum, a map).
       const returnsNothing = plan.isDelete && !plan.isModelResponse;
       const returnType = returnsNothing ? 'void' : toTsType(op.response);
       const params: string[] = [];
