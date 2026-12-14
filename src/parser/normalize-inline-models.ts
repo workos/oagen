@@ -11,6 +11,7 @@ import {
   renameModelRefs,
   renameTypeRefModels,
 } from '../ir/types.js';
+import { isCatchAllField } from '../ir/body-field.js';
 import { numberedName } from '../utils/naming.js';
 import { modelFingerprint } from './operations.js';
 import { isComponentModelRef } from './schemas.js';
@@ -129,8 +130,23 @@ export function fieldInlineModelBundles(
   sent: ReadonlySet<string> = new Set(),
 ): InlineModelBundle[] {
   const byName = new Map(models.map((m) => [m.name, m]));
-  return groups.map(({ parentName, fieldName, models: fieldModels }) => {
+  return groups.map(({ parentName, fieldName, models: fieldModels, catchAll }) => {
     const parent = byName.get(parentName);
+    if (catchAll) {
+      // The catch-all field is found by what it is (`isCatchAllField`): a
+      // property of the component can have its name. No `allOf` merge
+      // copies that field and the schema pass lifts no model from it, so
+      // the records keyed `Parent.field` hold nothing of it. Those of a
+      // property named `additionalProperties` are not its own.
+      const field = parent?.fields.find(isCatchAllField);
+      return {
+        qualifier: parentName,
+        roots: field ? [field.type] : (parent?.fields.map((f) => f.type) ?? []),
+        models: [...fieldModels],
+        catchAll: true,
+        ...(sent.has(parentName) ? { sent: true } : {}),
+      };
+    }
     const field = parent?.fields.find((f) => f.name === fieldName);
     const own = field ? [field.type] : (parent?.fields.map((f) => f.type) ?? []);
     return {
@@ -164,9 +180,14 @@ export function refreshFieldInlineModelBundles(
   kept: readonly Model[],
 ): InlineModelBundle[] {
   const survivors = new Set(kept);
-  groups.forEach(({ parentName, fieldName }, i) => {
+  groups.forEach(({ parentName, fieldName, catchAll }, i) => {
     const bundle = bundles[i];
     if (!bundle) return;
+    // The site of a catch-all field has no copied reference and no twin (`fieldInlineModelBundles`).
+    if (catchAll) {
+      bundle.models = bundle.models.filter((model) => survivors.has(model));
+      return;
+    }
     for (const ref of inheritedModelRefsOf(parentName, fieldName))
       if (!bundle.roots.includes(ref)) bundle.roots.push(ref);
     const twins = liftedFieldModelsOf(parentName, fieldName);
@@ -275,8 +296,17 @@ function bundlesByModel(naming: InlineModelNaming | undefined): Map<Model, Inlin
  * survives it. A copy with a site that references a model of its own the
  * winner does not has left the name before this runs (`settleSharedNames`),
  * so no fold here leaves a nested model referenced by nothing.
+ *
+ * One rule comes before the field count (`takesName`; #863). A model of
+ * the values of a catch-all field yields the name to a model of another
+ * site, in either order. Before #863 that model was not built, and the
+ * other model had the name. Thus the field that had the right model keeps
+ * it: `HolderAdditional.properties`, a map of `{ x }`, stays
+ * `map<HolderAdditionalProperty>` with `{ x }` beside the catch-all of
+ * `Holder`, whose values mint the same name.
  */
 function keepLargestByName(models: Model[], naming?: InlineModelNaming): Model[] {
+  const bundleOf = bundlesByModel(naming);
   const byName = new Map<string, Model>();
   for (const model of models) {
     const existing = byName.get(model.name);
@@ -286,18 +316,19 @@ function keepLargestByName(models: Model[], naming?: InlineModelNaming): Model[]
       // survive, so say which, instead of silently handing every other
       // reference a model with someone else's fields.
       const kept =
-        model.fields.length === existing.fields.length
-          ? 'keeping the first definition'
-          : 'keeping the one with more fields';
+        yieldsName(model, bundleOf) !== yieldsName(existing, bundleOf)
+          ? 'keeping the one that is not the values of a catch-all field'
+          : model.fields.length === existing.fields.length
+            ? 'keeping the first definition'
+            : 'keeping the one with more fields';
       console.warn(
         `[oagen] Warning: Inline model "${model.name}" has more than one definition with different fields or field types (${model.fields.length} vs ${existing.fields.length}) — ${kept}`,
       );
     }
-    if (!existing || model.fields.length > existing.fields.length) {
+    if (!existing || takesName(model, existing, bundleOf)) {
       byName.set(model.name, model);
     }
   }
-  const bundleOf = bundlesByModel(naming);
   const folded = new Map<Model, Model>();
   for (const model of models) {
     const winner = byName.get(model.name)!;
@@ -615,7 +646,7 @@ function settleSharedNames(
       // still measured against every holder in `live`, so whether one folds
       // never depends on which definition document order keeps on a tie.
       if (live.length > 1) {
-        const kept = preferredDefinition(live);
+        const kept = preferredDefinition(live, bundleOf);
         renameClusters(
           name,
           live.filter((m) => m !== kept && strands(m, kept)),
@@ -702,7 +733,7 @@ function settleSharedNames(
       // inherit that order, so it is qualified whenever they disagree.
       if (live.length > 0 && live.every((l) => differOnlyByDeprecation(l, copy))) {
         console.warn(deprecatedFoldWarning(name, []));
-        foldOnto(copy, preferredDefinition(live), bundleOf, folded);
+        foldOnto(copy, preferredDefinition(live, bundleOf), bundleOf, folded);
         continue;
       }
       disagreeing.push(copy);
@@ -1043,11 +1074,28 @@ function bottomUp(groups: ReadonlyMap<string, Model[]>): string[] {
   return order;
 }
 
-/** The definition `keepLargestByName` keeps of a name: the one with the most fields, the first declared on a tie. */
-function preferredDefinition(models: Model[]): Model {
+/** The definition `keepLargestByName` keeps of a name: the one with the most fields, the first declared on a tie (`takesName`). */
+function preferredDefinition(models: Model[], bundleOf: ReadonlyMap<Model, InlineModelBundle>): Model {
   let best = models[0]!;
-  for (const model of models) if (model.fields.length > best.fields.length) best = model;
+  for (const model of models) if (takesName(model, best, bundleOf)) best = model;
   return best;
+}
+
+/** Whether `model` is of the values of a catch-all field (`InlineModelBundle.catchAll`): such a model yields a shared name to a model of another site. */
+function yieldsName(model: Model, bundleOf: ReadonlyMap<Model, InlineModelBundle>): boolean {
+  return bundleOf.get(model)?.catchAll === true;
+}
+
+/**
+ * Whether `model` takes a shared name from `held`, the definition that has
+ * it so far (`keepLargestByName`). A model of the values of a catch-all
+ * field yields to a model of another site (`yieldsName`). Between two
+ * models of one kind, the one with more fields takes the name, and `held`
+ * keeps it on a tie.
+ */
+function takesName(model: Model, held: Model, bundleOf: ReadonlyMap<Model, InlineModelBundle>): boolean {
+  const yields = yieldsName(held, bundleOf);
+  return yields === yieldsName(model, bundleOf) ? model.fields.length > held.fields.length : yields;
 }
 
 /**

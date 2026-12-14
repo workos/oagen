@@ -1649,6 +1649,15 @@ export interface Model {
    * has a doc text of its own, which tells it from a property that the
    * document names `additionalProperties` (`isCatchAllField` in
    * `ir/body-field.ts`).
+   *
+   * The values of that field are typed as the values of a map property
+   * are, and each inline schema among them that gets a name is a model of
+   * the spec (#863): `Palette: { type: object, additionalProperties: {
+   * type: object, properties: { color } } }` is `Palette {
+   * additionalProperties: map<PaletteAdditionalProperty> }` with the model
+   * `PaletteAdditionalProperty { color }`. When a property of the
+   * component mints that name for a different shape, the values take the
+   * name `<Component>AdditionalPropertiesValue`.
    */
   fields: Field[];
   /**
