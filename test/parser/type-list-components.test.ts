@@ -1515,18 +1515,22 @@ describe('#730 a component whose type list names `array` or `object` beside anot
       expect(warn).not.toHaveBeenCalled();
     });
 
-    it('stays the merge where a second `$ref` names a component the first already is', async () => {
+    it('stays the merge where a second `$ref` names an object component the first already is, and is the first `$ref` over two array components (workos/oagen#864)', async () => {
       // #733 reads `{ allOf: [{ $ref: Alias }, { $ref: Base }] }` as the
       // reference to `Alias` over plain objects alone. Over a component that
       // admits another type it is the merge it was: the model the merge
       // builds and nothing more, as any `allOf` that merges the component is.
+      // Two `$ref`s to an array component bring no property to a merge. Each is
+      // the first `$ref` (#864): `tagsTwice` is what a `$ref` to `Tags` is, and
+      // `arrayTwice` is the array. (Each was a model with no fields:
+      // `NoteTagsTwice {  }`, `NoteArrayTwice {  }`.)
       const spec = await parse({
         Note: {
           type: 'object',
           properties: {
             plain: { allOf: [ref('PlainAlias'), ref('Plain')] },
             twice: { allOf: [ref('OwnerAlias'), ref('Owner')] },
-            // Two `$ref`s to an array component merge into a fieldless model, a type list or not.
+            // Two `$ref`s to an array component are the first `$ref`, a type list or not (#864).
             tagsTwice: { allOf: [ref('TagsAlias'), ref('Tags')] },
             arrayTwice: { allOf: [ref('NamesAlias'), ref('Names')] },
             component: ref('Twice'),
@@ -1547,8 +1551,8 @@ describe('#730 a component whose type list names `array` or `object` beside anot
         [
           "plain: PlainAlias",
           "twice: NoteTwice",
-          "tagsTwice: NoteTagsTwice",
-          "arrayTwice: NoteArrayTwice",
+          "tagsTwice: (string[] | string)",
+          "arrayTwice: string[]",
           "component: Twice",
           "alias: (OwnerAlias | string)",
         ]
@@ -1561,8 +1565,6 @@ describe('#730 a component whose type list names `array` or `object` beside anot
           "OwnerAlias { name?: string } bases [Owner]",
           "Twice { name?: string } bases [OwnerAlias, Owner]",
           "NoteTwice { name?: string } bases [OwnerAlias, Owner]",
-          "NoteTagsTwice {  }",
-          "NoteArrayTwice {  }",
         ]
       `);
       expectNoDanglingReference(spec);

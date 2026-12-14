@@ -924,6 +924,9 @@ describe('#733 an inline `allOf` of two `$ref`s, one to a component the other al
       };
       expect(
         await table(openapi, [
+          // Two `$ref`s to components that are no object bring no property to a merge. Each `allOf` is the
+          // first `$ref`, with the limits and the text of the second, by another rule (workos/oagen#864).
+          // Before that rule, each of the next three rows was `HolderTag {  }`.
           ['an array and one composing it', all(ref('Pets'), ref('PetsNonEmpty')), schemas],
           ['one array twice', all(ref('Pets'), ref('Pets')), schemas],
           ['an enum and an alias of it', all(ref('Kind'), ref('KindAlias')), schemas],
@@ -933,9 +936,9 @@ describe('#733 an inline `allOf` of two `$ref`s, one to a component the other al
           ['an enum written over an object', all(ref('Tag'), ref('EnumOverTag')), schemas],
         ]),
       ).toMatchInlineSnapshot(`
-        "an array and one composing it: HolderTag {  }
-        one array twice: HolderTag {  }
-        an enum and an alias of it: HolderTag {  }
+        "an array and one composing it: string[] <constraints={"minItems":1}>
+        one array twice: string[]
+        an enum and an alias of it: Kind <description="An alias.">
         two annotating components, one composing the other: HolderTag {  }
         one annotating component twice: HolderTag {  }
         an enum written over an object: HolderTag { label?, color }"

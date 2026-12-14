@@ -2076,26 +2076,36 @@ describe('#560', () => {
     ]);
   });
 
-  it('keeps a component that is no alias a model: two $ref members, properties beside the allOf, a reference cycle', async () => {
+  it('keeps a component that is no alias a model: properties beside the allOf, a reference cycle; two $ref members to enums are the first enum (workos/oagen#864)', async () => {
     const spec = await parse({
-      Holder: { type: 'object', properties: { two: ref('TwoKinds'), props: ref('WithProps'), cycle: ref('CycleA') } },
+      Holder: {
+        type: 'object',
+        properties: { two: ref('TwoKinds'), props: ref('WithProps'), cycle: ref('CycleA'), mixed: ref('KindAndProps') },
+      },
       Kind: { type: 'string', enum: ['cat', 'dog'] },
       Size: { type: 'string', enum: ['large', 'small'] },
       TwoKinds: { allOf: [ref('Kind'), ref('Size')] },
       WithProps: { allOf: [ref('Kind')], properties: { name: { type: 'string' } } },
+      KindAndProps: { allOf: [ref('Kind'), ref('WithProps')] },
       CycleA: ref('CycleB'),
       CycleB: { allOf: [ref('CycleA')] },
     });
 
+    // `TwoKinds` names two components that bring no property to a merge. It is the first of them, as
+    // `{ allOf: [{ $ref: Kind }, { type: 'string', enum: ['large', 'small'] }] }` is. (It was the model
+    // `TwoKinds {  }`, and `two` was typed by that model.) A second `$ref` that brings a property keeps
+    // the model (`KindAndProps`).
     expect(names(spec)).toEqual({
       enums: ['Kind', 'Size'],
-      models: ['Holder', 'TwoKinds', 'WithProps', 'CycleA', 'CycleB'],
+      models: ['Holder', 'WithProps', 'KindAndProps', 'CycleA', 'CycleB'],
     });
     expect(fieldsOf(spec, 'Holder').map(typed)).toEqual([
-      { name: 'two', type: { kind: 'model', name: 'TwoKinds' } },
+      { name: 'two', type: { kind: 'enum', name: 'Kind' } },
       { name: 'props', type: { kind: 'model', name: 'WithProps' } },
       { name: 'cycle', type: { kind: 'model', name: 'CycleA' } },
+      { name: 'mixed', type: { kind: 'model', name: 'KindAndProps' } },
     ]);
+    expect(fieldsOf(spec, 'KindAndProps').map(({ name }) => name)).toEqual(['name']);
   });
 
   it('keeps the alias’s name claimed: an array component’s items step around it, as around any component’s', async () => {

@@ -777,9 +777,10 @@ describe('#866 an array schema that declares no `items` is an array of any value
       `);
     });
 
-    it('still merges several members that each type the schema into a model (workos/oagen#864)', async () => {
-      // The reading of an `allOf` of two typing members does not change. The components that are an
-      // array without `items` build no fieldless model of their own any more.
+    it('reads two `$ref` members to arrays as the first array (workos/oagen#864), and two members written inline as before', async () => {
+      // Two members written inline are read as neither (#555): that reading does not change. Two `$ref`
+      // members to array components are the first `$ref`, as the same `allOf` with the second array
+      // written inline is. (Each was a model with no fields, `Tags {  }` and `PetTags {  }`, before #864.)
       const more = { Bare: { type: 'array' }, Typed: { type: 'array', description: 'Any.' } };
       expect(
         await table(
@@ -799,12 +800,8 @@ describe('#866 an array schema that declares no `items` is an array of any value
         an \`allOf\` of the type twice:
           a component: Tags {  }; Tags {  }
           in place: unknown; (none) !! 1 warning(s)
-        an \`allOf\` of two \`$ref\`s, one to an array without \`items\`:
-          a component: Tags {  }; Tags {  }
-          in place: PetTags {  }; PetTags {  }
-        an \`allOf\` of two \`$ref\`s to arrays without \`items\`:
-          a component: Tags {  }; Tags {  }
-          in place: PetTags {  }; PetTags {  }"
+        an \`allOf\` of two \`$ref\`s, one to an array without \`items\`: Tag { label: string }[]; (none)
+        an \`allOf\` of two \`$ref\`s to arrays without \`items\`: unknown[]; (none)"
       `);
     });
   });
