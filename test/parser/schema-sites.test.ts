@@ -1872,6 +1872,49 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
       expect(doc).toEqual(before);
       expect(s).toEqual(asWritten);
     });
+
+    // #872: the object that holds the schema of a site is a Media Type Object, a Parameter Object or a Header
+    // Object. Such an object holds data under `example` and under an `x-` key. Here the data is the object itself.
+    it.each(sites)('$label: the object that holds the schema holds itself as data, as written', ({ label, build }) => {
+      const s = { ...asWritten };
+      const parts = build(s);
+      const components = (parts['components'] ?? {}) as Doc;
+      const doc = complete('3.1.0', {
+        ...parts,
+        components: {
+          ...components,
+          schemas: { ...(components['schemas'] as Doc | undefined), When: { format: 'date-time' } },
+        },
+      });
+      const holders = new Set<Doc>();
+      readSchemaSites(doc, (schema, _direction, holder) => {
+        if (schema === s) holders.add(holder);
+      });
+      for (const holder of holders) Object.assign(holder, { example: holder, 'x-self': holder });
+      const out = refSiblingsAsAllOf(doc, 'override');
+      // The walk reads the copy as it reads the document: each holder of the copy holds the `allOf`.
+      const copies = new Set<Doc>();
+      readSchemaSites(out, (schema, _direction, holder) => {
+        if (holder['x-self'] === undefined) return;
+        copies.add(holder);
+        expect(schema, label).toEqual({ type: 'string', allOf: [{ $ref: '#/components/schemas/When' }] });
+      });
+      expect(copies.size, label).toBe(holders.size);
+      for (const copy of copies) {
+        for (const key of ['example', 'x-self']) {
+          // Before, the data was the holder itself, and its `schema` held the `allOf`.
+          const data = copy[key] as Doc;
+          expect(data, label).not.toBe(copy);
+          expect(data['schema'], label).toEqual(asWritten);
+          // The data holds itself, as the object of the document does.
+          expect(data['example'], label).toBe(data);
+          expect(data['x-self'], label).toBe(data);
+        }
+        expect(copy['example'], label).toBe(copy['x-self']);
+      }
+      expect(refSiblingsAsAllOf(out, 'override')).toBe(out);
+      expect(s).toEqual(asWritten);
+    });
   });
 
   it("an operation's `Idempotency-Key` header of `$ref: Pet` sends nothing: `Pet.owner` is typed as without it", async () => {

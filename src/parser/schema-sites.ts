@@ -65,6 +65,27 @@ const TYPED_PARAMETER_LOCATIONS: Record<ParameterObject['in'], true> = {
   cookie: true,
 };
 
+/**
+ * The keys through which the walk reads each object with fixed fields. The
+ * keys of a Path Item Object are `parameters` and each method of
+ * `HTTP_METHODS`. `schemas` is the map of the components, which the passes
+ * read themselves. Under each other key, such an object holds data or text,
+ * and no schema that a reader types something from. Examples are an
+ * `example`, an `examples` map, an `x-` extension and the `encoding` of a
+ * Media Type Object. The `examples` and the `securitySchemes` of the
+ * `components` object are data too.
+ */
+const READ_THROUGH = {
+  document: ['paths', 'webhooks', 'components'],
+  components: ['schemas', 'pathItems', 'parameters', 'requestBodies', 'headers', 'callbacks', 'responses'],
+  operation: ['parameters', 'requestBody', 'callbacks', 'responses'],
+  requestBody: ['content'],
+  response: ['content', 'headers'],
+  /** A Parameter Object and a Header Object. */
+  declaration: ['schema', 'content'],
+  mediaType: ['schema'],
+} as const satisfies Record<string, readonly string[]>;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -162,12 +183,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * Object. A document can hold one schema object in two places. The holder
  * tells a place that a reader reads from a place that holds the same object
  * as data (`refSiblingsAsAllOf`).
+ *
+ * **The fixed fields.** `readThrough` gets each object with fixed fields
+ * that the walk reads, and the keys through which the walk reads it
+ * (`READ_THROUGH`). Such an object is the document, the `components`
+ * object, a Path Item Object, an Operation Object or a Request Body Object.
+ * A Response Object, a Parameter Object, a Header Object and a Media Type
+ * Object are such objects too. Under each other key, the object holds
+ * data. Thus the copy of `refSiblingsAsAllOf` can tell the Media Type
+ * Object of a body from the same object in the `example` of a parameter.
+ *
+ * The walk reports each entry of a `parameters` list that it resolves,
+ * before it asks whether a reader types the entry. The readers read the
+ * `example` of a parameter that has no schema too. The walk reports a
+ * header where it types the header.
+ *
+ * A map and a list have no fixed fields, and the walk does not report
+ * them. A key of a `headers` map is the name of a header, also when the
+ * name is `example`.
  */
 export function readSchemaSites(
   document: Record<string, unknown>,
   visit: (schema: SchemaObject, direction: SiteDirection, holder: Record<string, unknown>) => void,
+  readThrough?: (object: Record<string, unknown>, keys: readonly string[]) => void,
 ): void {
   const components = isRecord(document['components']) ? document['components'] : {};
+  readThrough?.(document, READ_THROUGH.document);
+  if (components === document['components']) readThrough?.(components, READ_THROUGH.components);
+  const pathItemKeys: readonly string[] = ['parameters', ...HTTP_METHODS];
   /** What a Reference Object chain into `section` leads to; `undefined` for one that loops or leads nowhere. */
   const follow = (value: unknown, section: ReferencedSection): Record<string, unknown> | undefined => {
     const entries = components[section];
@@ -200,7 +243,9 @@ export function readSchemaSites(
    */
   const requestContent = (value: unknown, direction: SiteDirection): void => {
     for (const mediaType of Object.values(mediaTypesOf(value) ?? {})) {
-      if (isRecord(mediaType)) schema(mediaType['schema'], direction, mediaType);
+      if (!isRecord(mediaType)) continue;
+      readThrough?.(mediaType, READ_THROUGH.mediaType);
+      schema(mediaType['schema'], direction, mediaType);
     }
   };
   /**
@@ -215,6 +260,7 @@ export function readSchemaSites(
   const responseContent = (value: unknown): void => {
     for (const [contentType, mediaType] of Object.entries(mediaTypesOf(value) ?? {})) {
       if (!isRecord(mediaType) || responseBodyReading(contentType) !== 'schema') continue;
+      readThrough?.(mediaType, READ_THROUGH.mediaType);
       schema(mediaType['schema'], 'received', mediaType);
     }
   };
@@ -230,7 +276,9 @@ export function readSchemaSites(
    */
   const typed = (declaration: Record<string, unknown>, direction: SiteDirection): void => {
     const { schema: typedBy, media } = parameterTyping(declaration as SchemaOrContent);
-    schema(typedBy, direction, (media as Record<string, unknown> | undefined) ?? declaration);
+    const holder = (media as Record<string, unknown> | undefined) ?? declaration;
+    if (holder !== declaration) readThrough?.(holder, READ_THROUGH.mediaType);
+    schema(typedBy, direction, holder);
   };
   /**
    * The parameters `operation` types, resolved as `buildOperation` and
@@ -252,6 +300,8 @@ export function readSchemaSites(
       if (!Array.isArray(list)) continue;
       for (const raw of list) {
         const resolved = follow(raw, 'parameters');
+        // A Parameter Object by its place in the list, whether or not a reader types it.
+        if (resolved) readThrough?.(resolved, READ_THROUGH.declaration);
         const location = resolved?.['in'];
         if (!resolved || typeof location !== 'string' || !Object.hasOwn(TYPED_PARAMETER_LOCATIONS, location)) continue;
         const name = resolved['name'];
@@ -308,7 +358,9 @@ export function readSchemaSites(
     for (const [name, header] of declared) {
       if (isIgnoredResponseHeader(name)) continue;
       const resolved = follow(header, 'headers');
-      if (resolved) typed(resolved, 'received');
+      if (!resolved) continue;
+      readThrough?.(resolved, READ_THROUGH.declaration);
+      typed(resolved, 'received');
     }
   };
   /**
@@ -339,12 +391,16 @@ export function readSchemaSites(
       if (key.kind === 'extension' || key.kind === 'unrecognized') continue;
       if (key.kind === 'status' && key.code < 200) continue;
       if (!isResponseEntry(entry)) continue;
-      const response = resolveResponseRef(entry, componentResponses, code, 'override', 'silent');
+      // `'ignore'`: the walk reads no text, and it reports the Response Object
+      // of the document (`readThrough`). With `'override'`, a `description`
+      // beside the `$ref` gives a copy of that object with the text.
+      const response = resolveResponseRef(entry, componentResponses, code, 'ignore', 'silent');
       if (response === undefined) continue;
       if (key.kind === 'range') {
         if (ranges.has(key.range)) continue;
         ranges.add(key.range);
       }
+      readThrough?.(response, READ_THROUGH.response);
       responseContent(response['content']);
       responseHeaders(response['headers']);
     }
@@ -352,11 +408,15 @@ export function readSchemaSites(
   /** A path item's operations, their requests read as sent or — a webhook's or a callback's — received. */
   const pathItem = (item: Record<string, unknown>, received: boolean): void => {
     const request: SiteDirection = received ? 'received' : 'sent';
+    readThrough?.(item, pathItemKeys);
     for (const method of HTTP_METHODS) {
       const operation = item[method];
       if (!isRecord(operation)) continue;
+      readThrough?.(operation, READ_THROUGH.operation);
       parameters(item, operation, request);
-      requestContent(follow(operation['requestBody'], 'requestBodies')?.['content'], request);
+      const body = follow(operation['requestBody'], 'requestBodies');
+      if (body) readThrough?.(body, READ_THROUGH.requestBody);
+      requestContent(body?.['content'], request);
       callbacks(operation['callbacks']);
       // A webhook's and a callback's responses type no body and no header
       // (`extractWebhookResponses`).

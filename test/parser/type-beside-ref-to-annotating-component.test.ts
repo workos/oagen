@@ -1513,9 +1513,11 @@ describe('#790 a keyword that says what an instance is beside a `$ref` to, or an
           expect(held).not.toBe(body);
           expect(Object.keys(held)).toEqual(['$ref', 'type', 'x-back']);
           expect(held['x-back']).toBe(example);
-          // The data of the schema holds itself too, and the object as written.
+          // The data of the schema holds itself too, and the object as written. The `x-back` of the schema and
+          // the `example` of the parameter are one object in the document, and each place holds data. Thus they
+          // are one copy (#872: before, the `example` stood outside the schemas and had a copy of its own).
           const back = body['x-back'] as Doc;
-          expect(back).not.toBe(example);
+          expect(back).toBe(example);
           expect(back['self']).toBe(back);
           expect(Object.keys(back['schema'] as Doc)).toEqual(['$ref', 'type', 'x-back']);
           expect((back['schema'] as Doc)['x-back']).toBe(back);
