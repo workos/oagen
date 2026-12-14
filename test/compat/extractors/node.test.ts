@@ -372,7 +372,12 @@ describe('nodeExtractor library files', () => {
   shared('keeps the id of a library symbol in a member name, and gives an SDK symbol a new id', async () => {
     // The compiler names a member that a symbol keys with the id of that symbol: `__@iterator@12`.
     // The id comes from a counter of the process, with shared files and without them.
-    const source = 'declare const tag: unique symbol;\nexport interface Page extends Array<string> { [tag]: string }\n';
+    // The extractor records that name only for a member that has the same name in brackets as
+    // another member of its type. The two string keys of `Page` take the names `[tag]` and
+    // `[Symbol.iterator]`, and each symbol-keyed member then keeps the name of the compiler.
+    const source =
+      'declare const tag: unique symbol;\n' +
+      "export interface Page extends Array<string> { [tag]: string; '[tag]': string; '[Symbol.iterator]': string }\n";
     const { root } = writeSdk(
       'symbol-ids',
       { target: 'ES2022', lib: ['es5', 'es2015.iterable'], strict: true },
@@ -392,6 +397,22 @@ describe('nodeExtractor library files', () => {
     expect(second.iterator).toBe(first.iterator);
     // Each program parses the file of the SDK again.
     expect(second.tag).toBeGreaterThan(first.tag);
+  });
+
+  shared('records a member that a symbol keys with the same name in each extract', async () => {
+    const source = 'declare const tag: unique symbol;\nexport interface Page extends Array<string> { [tag]: string }\n';
+    const { root } = writeSdk(
+      'symbol-names',
+      { target: 'ES2022', lib: ['es5', 'es2015.iterable'], strict: true },
+      source,
+    );
+    const names = (surface: Surface): string[] =>
+      Object.keys(surface.interfaces.Page.fields).filter((name) => name.startsWith('[') || name.startsWith('__@'));
+
+    const [first, second] = [await nodeExtractor.extract(root), await nodeExtractor.extract(root)].map(names);
+    // The name is the key in brackets. It has no id, for a library symbol and for a symbol of the SDK.
+    expect(first).toEqual(['[Symbol.iterator]', '[tag]']);
+    expect(second).toEqual(first);
   });
 
   shared('shares a library file between two projects, and not between two parse or bind settings', () => {

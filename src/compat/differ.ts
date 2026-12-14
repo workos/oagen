@@ -40,6 +40,7 @@ import {
 } from './type-graph.js';
 import type { DeclaredTypes } from './type-graph.js';
 import { acceptsEveryValue, keepsWhatWasRead, takesSuppliedValues } from './parameter-types.js';
+import { withOneNameForEachSymbolKey } from './symbol-key-names.js';
 import type {
   LocalNamesOfBoth,
   ParameterTypeAcceptance,
@@ -93,6 +94,12 @@ export function diffSnapshots(
   policy?: CompatPolicyHints,
   context?: SnapshotDiffContext,
 ): CompatDiffResult {
+  // A snapshot from an older extractor has another name for a member that a symbol keys.
+  [recordedBaseline, recordedCandidate, context] = withOneNameForEachSymbolKey(
+    recordedBaseline,
+    recordedCandidate,
+    context,
+  );
   const effectivePolicy = policy ?? recordedBaseline.policies;
   const changes: ClassifiedChange[] = [];
 

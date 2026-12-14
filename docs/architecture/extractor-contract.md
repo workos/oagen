@@ -50,7 +50,7 @@ The `exports` field maps file paths to their exported symbol names, capturing th
 
 ## Rules
 
-1. **Deterministic output** — Running the extractor twice on the same SDK must produce identical JSON. Sort keys and members consistently.
+1. **Deterministic output** — Running the extractor twice on the same SDK must produce identical JSON. Sort keys and members consistently. A name must not hold a value that changes between two runs or with a declaration elsewhere in the SDK. The `nodeExtractor` records a member that a symbol keys as `[Symbol.asyncIterator]`, and not with the id that the type checker gives the symbol (see [Compatibility IR → Types and Their Members](../core/compatibility-ir.md#types-and-their-members)).
 
 2. **Public surface only** — Extract only public/exported symbols. Internal implementation details, private methods, and unexported types are excluded.
 

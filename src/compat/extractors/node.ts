@@ -282,25 +282,19 @@ function extractClass(sym: ts.Symbol, checker: ts.TypeChecker, typeParameters: T
     }
   }
 
-  // Extract methods and properties from the type
-  for (const prop of type.getProperties()) {
-    // Skip private/protected members
+  // Extract methods and properties from the type. A private or a protected
+  // member is not in the surface, and it has no effect on the name of
+  // another member.
+  const members = type.getProperties().filter((prop) => !isPrivateOrProtected(prop));
+  const nameOf = memberNames(members, checker);
+  for (const prop of members) {
     const propDeclarations = prop.getDeclarations();
-    if (propDeclarations && propDeclarations.length > 0) {
-      const decl = propDeclarations[0];
-      const modifiers = ts.canHaveModifiers(decl) ? ts.getModifiers(decl) : undefined;
-      if (
-        modifiers?.some((m) => m.kind === ts.SyntaxKind.PrivateKeyword || m.kind === ts.SyntaxKind.ProtectedKeyword)
-      ) {
-        continue;
-      }
-    }
-
+    const name = nameOf(prop);
     const propType = checker.getTypeOfSymbolAtLocation(prop, declarations![0]);
     const callSignatures = propType.getCallSignatures();
 
     if (callSignatures.length > 0) {
-      const overloads = overloadsOf(methods, prop.name);
+      const overloads = overloadsOf(methods, name);
       // Extract ALL overloads, not just the first
       for (const sig of callSignatures) {
         // A parameter's type may name a type parameter of the signature or of
@@ -309,7 +303,7 @@ function extractClass(sym: ts.Symbol, checker: ts.TypeChecker, typeParameters: T
         const params = sig.getParameters().map((p) => extractParam(p, checker));
         for (const param of params) typeParameters.set(param, inScope);
         overloads.push({
-          name: prop.name,
+          name,
           params,
           returnType: checker.typeToString(sig.getReturnType()),
           async: checker.typeToString(sig.getReturnType()).startsWith('Promise<'),
@@ -321,8 +315,8 @@ function extractClass(sym: ts.Symbol, checker: ts.TypeChecker, typeParameters: T
         const mods = ts.canHaveModifiers(d) ? ts.getModifiers(d) : undefined;
         return mods?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword);
       });
-      properties[prop.name] = {
-        name: prop.name,
+      properties[name] = {
+        name,
         type: typeStr,
         readonly: !!isReadonly,
       };
@@ -336,6 +330,16 @@ function extractClass(sym: ts.Symbol, checker: ts.TypeChecker, typeParameters: T
     constructorParams,
     ...(deprecationMessage !== undefined && { deprecationMessage }),
   };
+}
+
+/** Whether the first declaration of a class member has the `private` or the `protected` modifier. */
+function isPrivateOrProtected(member: ts.Symbol): boolean {
+  const declaration = member.getDeclarations()?.[0];
+  const modifiers = declaration && ts.canHaveModifiers(declaration) ? ts.getModifiers(declaration) : undefined;
+  return (
+    modifiers?.some((m) => m.kind === ts.SyntaxKind.PrivateKeyword || m.kind === ts.SyntaxKind.ProtectedKeyword) ===
+    true
+  );
 }
 
 function extractParam(sym: ts.Symbol, checker: ts.TypeChecker): ApiParam {
@@ -422,7 +426,10 @@ function extractInterface(sym: ts.Symbol, checker: ts.TypeChecker, options: ts.C
     }
   }
 
-  for (const prop of type.getProperties()) {
+  const members = type.getProperties();
+  const nameOf = memberNames(members, checker);
+  for (const prop of members) {
+    const name = nameOf(prop);
     const propType = checker.getTypeOfSymbolAtLocation(prop, declarations![0]);
     const propDecl = prop.getDeclarations()?.[0];
     const isOptional = propDecl && ts.isPropertySignature(propDecl) ? !!propDecl.questionToken : false;
@@ -439,9 +446,9 @@ function extractInterface(sym: ts.Symbol, checker: ts.TypeChecker, options: ts.C
     // What the member is, whatever its spelling: its optionality, which a `?`
     // on a property signature always sets, and its type, recorded beside the
     // text above where the two differ.
-    const member = resolvedMember(prop, declarations![0], checker, options);
-    fields[prop.name] = {
-      name: prop.name,
+    const member = resolvedMember(prop, name, declarations![0], checker, options);
+    fields[name] = {
+      name,
       type: typeStr,
       optional: member.optional,
       ...(member.type !== typeStr ? { resolvedType: member.type } : {}),
@@ -451,12 +458,18 @@ function extractInterface(sym: ts.Symbol, checker: ts.TypeChecker, options: ts.C
   // Fallback: walk AST declaration members for fields that type.getProperties() missed.
   // This handles generic interfaces (e.g., List<T>) where the checker may not resolve
   // all properties when the type parameter is unbound.
+  //
+  // A name is read as the source writes it. A member that a symbol keys is
+  // the exception: it has the one name that `memberNames` gives it, and the
+  // loop above recorded it under that name. Its text in the source is not a
+  // second name (`[each]` for a constant that holds `Symbol.asyncIterator`).
   if (declarations) {
     for (const decl of declarations) {
       if (ts.isInterfaceDeclaration(decl)) {
         for (const member of decl.members) {
           if (ts.isPropertySignature(member) && member.name) {
-            const memberName = member.name.getText();
+            const keyed = ts.isComputedPropertyName(member.name) ? checker.getSymbolAtLocation(member.name) : undefined;
+            const memberName = keyed !== undefined && isKeyedBySymbol(keyed) ? nameOf(keyed) : member.name.getText();
             if (!fields[memberName]) {
               const memberType = member.type ? checker.typeToString(checker.getTypeFromTypeNode(member.type)) : 'any';
               const isOpt = !!member.questionToken;
@@ -560,8 +573,11 @@ function objectAliasMembers(
 
   const fields: Record<string, ApiField> = {};
   let leftOut = false;
-  for (const prop of type.getProperties()) {
-    if (isNamedPublicMember(prop)) fields[prop.name] = resolvedMember(prop, declaration, checker, options);
+  const members = type.getProperties();
+  const nameOf = memberNames(members, checker);
+  for (const prop of members) {
+    const name = nameOf(prop);
+    if (isNamedPublicMember(prop)) fields[name] = resolvedMember(prop, name, declaration, checker, options);
     else leftOut = true;
   }
   const written = ts.isIntersectionTypeNode(value) ? value.types.map(withoutParentheses) : [];
@@ -632,6 +648,7 @@ function unnamedMembers(type: ts.Type, checker: ts.TypeChecker): string[] {
  */
 function resolvedMember(
   prop: ts.Symbol,
+  name: string,
   location: ts.Node,
   checker: ts.TypeChecker,
   options: ts.CompilerOptions,
@@ -641,7 +658,7 @@ function resolvedMember(
     checker.typeToString(checker.getTypeOfSymbolAtLocation(prop, location)),
   );
   return {
-    name: prop.name,
+    name,
     type: optional && options.exactOptionalPropertyTypes !== true ? stripUndefined(typeStr) : typeStr,
     optional,
   };
@@ -651,15 +668,109 @@ function withoutParentheses(node: ts.TypeNode): ts.TypeNode {
   return ts.isParenthesizedTypeNode(node) ? withoutParentheses(node.type) : node;
 }
 
+/** The start of the name that the type checker gives a member that a symbol keys: `__@iterator@12`. */
+const SYMBOL_KEY_PREFIX = '__@';
+
+/**
+ * Whether a `unique symbol` keys the member: `[Symbol.iterator]`, or `[tag]`
+ * for a `unique symbol` that the SDK declares. The type checker puts an
+ * underscore before a string key that starts with two underscores. Thus no
+ * string key has this prefix.
+ */
+function isKeyedBySymbol(member: ts.Symbol): boolean {
+  return (member.escapedName as string).startsWith(SYMBOL_KEY_PREFIX);
+}
+
+/**
+ * The name that the surface records for each member of one type. Each place
+ * that records a member of a class, an interface or a type alias asks this
+ * function.
+ *
+ * A member with a string key or a number key has the name of the type
+ * checker. A member that a symbol keys does not: the type checker names it
+ * `__@<name>@<id>`, and the id counts the symbols that the type checker used
+ * before. A declaration that the extractor reads earlier changes the id. Its
+ * name here is the key in brackets:
+ *
+ *  - `[Symbol.asyncIterator]` for a well-known symbol, which is a
+ *    `unique symbol` member of the global `SymbolConstructor`;
+ *  - `[tag]` for a `unique symbol` that the SDK declares, by the name of that
+ *    symbol.
+ *
+ * The name comes from the symbol of the key, not from the text of the
+ * declaration. Thus a constant that holds `Symbol.asyncIterator`, a member
+ * that a library class declares and a member of a mapped type get the same
+ * name as `[Symbol.asyncIterator]` written in place.
+ *
+ * Two members of one type can come to one name: two symbols with the name
+ * `tag` from two modules, or a symbol and the string key `'[tag]'`. Each
+ * symbol-keyed member of them then takes the text of its declaration
+ * (`[a.tag]`, `[b.tag]`). If two names are still equal, each of these members
+ * keeps the name of the type checker. That name is not stable. A member with
+ * a string key always keeps its name.
+ */
+function memberNames(members: readonly ts.Symbol[], checker: ts.TypeChecker): (member: ts.Symbol) => string {
+  const names = new Map<ts.Symbol, string>(members.map((member) => [member, nameFromKey(member, checker)]));
+  const otherNames = [(member: ts.Symbol) => checker.symbolToString(member), (member: ts.Symbol) => member.name];
+  for (const otherName of otherNames) {
+    const count = new Map<string, number>();
+    for (const name of names.values()) count.set(name, (count.get(name) ?? 0) + 1);
+    for (const [member, name] of names) {
+      if ((count.get(name) ?? 0) > 1 && isKeyedBySymbol(member)) names.set(member, otherName(member));
+    }
+  }
+  // A member that the type does not list has no other member to share a name with.
+  return (member) => names.get(member) ?? nameFromKey(member, checker);
+}
+
+/** The name of one member from its key, before a check for two equal names. */
+function nameFromKey(member: ts.Symbol, checker: ts.TypeChecker): string {
+  if (!isKeyedBySymbol(member)) return member.name;
+  const checkerName = member.escapedName as string;
+  const id = checkerName.lastIndexOf('@');
+  if (id <= SYMBOL_KEY_PREFIX.length) return member.name;
+  const key = ts.unescapeLeadingUnderscores(checkerName.slice(SYMBOL_KEY_PREFIX.length, id) as ts.__String);
+  return isWellKnownSymbol(key, checkerName, checker) ? `[Symbol.${key}]` : `[${key}]`;
+}
+
+/**
+ * Whether the well-known symbol `Symbol.<key>` keys a member that the type
+ * checker names `checkerName`. A well-known symbol is a `unique symbol`
+ * member of the global `SymbolConstructor`, a member that the SDK adds in a
+ * `declare global` included. An interface with that name in a module is not
+ * the global one.
+ *
+ * The type of a `unique symbol` holds the name that the type checker gives a
+ * member that the symbol keys. The function reads the type of one member of
+ * `SymbolConstructor` only. Thus it makes no type that the program did not
+ * make already, except for a symbol of the SDK with the name of a well-known
+ * symbol.
+ */
+function isWellKnownSymbol(key: string, checkerName: string, checker: ts.TypeChecker): boolean {
+  const constructor = checker.resolveName('SymbolConstructor', undefined, ts.SymbolFlags.Interface, false);
+  const wellKnown = constructor && checker.getDeclaredTypeOfSymbol(constructor).getProperty(key);
+  const type = wellKnown && checker.getTypeOfSymbol(wellKnown);
+  return (
+    type !== undefined &&
+    (type.flags & ts.TypeFlags.UniqueESSymbol) !== 0 &&
+    (type as ts.UniqueESSymbolType).escapedName === checkerName
+  );
+}
+
 /**
  * A member a caller reads or writes by name: not one keyed by a symbol
- * (`[Symbol.iterator]`, which the checker names with a number that is not
- * stable from one program to the next), and not a `#private`, `private` or
- * `protected` member of a class an intersection takes in.
+ * (`[Symbol.iterator]`), and not a `#private`, `private` or `protected`
+ * member of a class an intersection takes in.
+ *
+ * A member that a symbol keys has a stable name (`memberNames`), and an
+ * interface and a class record it. An alias does not: the differ takes a
+ * name in brackets on an alias for a string key (`isStringKey` in
+ * `type-graph.ts`), because an alias records the names of the type checker
+ * only.
  */
 function isNamedPublicMember(prop: ts.Symbol): boolean {
   const escapedName = prop.escapedName as string;
-  if (escapedName.startsWith('__@') || escapedName.startsWith('__#')) return false;
+  if (isKeyedBySymbol(prop) || escapedName.startsWith('__#')) return false;
   return !prop.getDeclarations()?.some((declaration) => {
     const modifiers = ts.canHaveModifiers(declaration) ? ts.getModifiers(declaration) : undefined;
     return modifiers?.some(
