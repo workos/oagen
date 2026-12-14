@@ -34,6 +34,7 @@ import {
   declaredTypes,
   declaresSupertype,
   inputTypes,
+  isModelConstructor,
   isObjectAlias,
   isRecordedByNameOnly,
   outputTypes,
@@ -216,11 +217,27 @@ export function diffSnapshots(
   // change names its callable by `fqName`, which every overload shares.
   const retypedNames = new Map<ClassifiedChange, LocalNamesOfBoth>();
 
+  // The changes of the constructor of each model, with the model and the
+  // constructor of the candidate that they come from (see
+  // `dropRepeatedConstructorRows`).
+  const constructorRows = new Map<ClassifiedChange, ModelConstructor>();
+
   // Compare each baseline symbol against candidate
   for (const baseSym of baseline.symbols) {
     if (isServiceWrapperConstructor(baseSym, serviceAccessors)) continue;
     const candSym = candById.get(baseSym.id) ?? candByFqName.get(baseSym.fqName);
+    // The constructor of a model is compared where both snapshots record
+    // its parameters. A snapshot without them does not say that the model
+    // has no constructor: it was written before a model's constructor
+    // carried parameters, or its extractor could not read the constructor
+    // whole (`ApiInterface.constructorParams`). So a constructor that only
+    // the baseline records is not reported as removed.
+    const modelConstructor = isModelConstructor(baseSym, baselineTypes) ? baseSym.ownerFqName : undefined;
+    if (modelConstructor !== undefined && !Array.isArray(candSym?.parameters)) continue;
     const found = classifySymbolChanges(baseSym, candSym, effectivePolicy, baseline.source.language);
+    if (modelConstructor !== undefined && candSym !== undefined) {
+      for (const change of found) constructorRows.set(change, { model: modelConstructor, constructor: candSym });
+    }
     for (const change of found) {
       if (change.category === 'parameter_type_narrowed') {
         retypedNames.set(change, {
@@ -264,6 +281,10 @@ export function diffSnapshots(
   for (const candSym of candidate.symbols) {
     if (!baseByFqName.has(candSym.fqName)) {
       if (isServiceWrapperConstructor(candSym, serviceAccessors)) continue;
+      // The constructor of a model that only the candidate records is not
+      // reported as added, as one that only the baseline records is not
+      // reported as removed.
+      if (isModelConstructor(candSym, candidateTypes)) continue;
       // A required field on a type callers already build is not an addition
       // they can ignore: one change per field, the breaking one. A field of
       // a type that is itself new has no owner in the baseline to be taken,
@@ -285,7 +306,8 @@ export function diffSnapshots(
   // for one type. This is the one comparison for the two texts of a kept
   // field: for the code that supplies the field
   // (`retypeTakesSuppliedValues`) and for the code that reads it
-  // (`forkKeepsWhatWasRead`).
+  // (`forkKeepsWhatWasRead`). It also tells whether a parameter of a
+  // model's constructor and the field of the parameter have one type.
   const sameType = (oldText: string, newText: string): boolean =>
     !classifySymbolChanges(
       memberOfType(oldText),
@@ -293,6 +315,10 @@ export function diffSnapshots(
       effectivePolicy,
       baseline.source.language,
     ).some((change) => change.category === 'field_type_changed');
+
+  // One change of a member of a model is one report: the row of the field
+  // stands, and the constructor does not report the same fact again.
+  dropRepeatedConstructorRows(changes, constructorRows, sameType);
   // What the two snapshots say of the types a retype names. The old type is
   // read from the whole baseline: a field the scope leaves out of the
   // comparison is still one callers pass.
@@ -1368,6 +1394,127 @@ function setEquals(a: Set<string>, b: Set<string>): boolean {
     if (!b.has(v)) return false;
   }
   return true;
+}
+
+/**
+ * The row of a field that states the same fact as a row of the constructor
+ * of its model, by the category of the constructor's row.
+ *
+ * - A retype, when the parameter has the type of the field
+ *   (`statesTheFactOfTheField`). The field's `field_type_changed` reports it
+ *   for the code that reads the member and for the code that supplies it,
+ *   and the rules that weigh a retype (a schema fork, a rename, a declared
+ *   subtype) read that row.
+ * - A parameter that callers must now pass. The field's
+ *   `field_requiredness_increased` reports it for a model that a callable
+ *   takes.
+ *
+ * No other category is here. A field that is added, removed or renamed is a
+ * fact for the code that reads the model. The constructor's row for the
+ * parameter is a fact for the code that builds the model, and it holds what
+ * no row of a field can state: the position of the parameter.
+ */
+const SAME_FACT_OF_THE_FIELD: ReadonlyMap<string, string> = new Map([
+  ['parameter_type_narrowed', 'field_type_changed'],
+  ['parameter_requiredness_increased', 'field_requiredness_increased'],
+]);
+
+/** The constructor of a model that `diffSnapshots` compares. */
+interface ModelConstructor {
+  /** The name of the model (`ownerFqName` of the baseline's constructor). */
+  model: string;
+  /** The `constructor` symbol of the candidate. */
+  constructor: CompatSymbol;
+}
+
+/**
+ * The name of the `field` symbol that a parameter of a model's constructor
+ * sets: the field of the model under the name of the parameter, or under the
+ * parameter's `wireName` where the snapshot records one. The Kotlin
+ * extractor keys the fields of a data class by their `@JsonProperty` names,
+ * so the parameter `ownerId` sets the field `CreatePetOptions.owner_id`.
+ *
+ * The answer is a name only. The snapshot can have no field under it: a
+ * Kotlin parameter whose type has a comma is in the constructor and not in
+ * the fields.
+ */
+function fieldOfParameter({ model, constructor }: ModelConstructor, parameterName: string): string {
+  const parameters: unknown = constructor.parameters;
+  const parameter = Array.isArray(parameters)
+    ? parameters.find((entry) => entry?.publicName === parameterName)
+    : undefined;
+  const fieldName = typeof parameter?.wireName === 'string' ? parameter.wireName : parameterName;
+  return `${model}.${fieldName}`;
+}
+
+/**
+ * Take out each row of a model's constructor that states a fact a row of
+ * the parameter's field states already (`SAME_FACT_OF_THE_FIELD`).
+ *
+ * The constructor of a model takes the fields of the model, so one edit of
+ * the SDK changes a field and its parameter together. Without this step a
+ * retyped member is two rows. The second row is a breaking
+ * `parameter_type_narrowed` beside a field row that a rule made soft-risk,
+ * and the report then fails for a change that it weighed as safe.
+ *
+ * The constructor's row goes only when the field's row is there and states
+ * the same fact (`statesTheFactOfTheField`). A parameter with no field in
+ * the snapshot, a parameter whose field did not change, a parameter of
+ * another type than its field, and a model that no callable takes (which
+ * has no `field_requiredness_increased`) keep the constructor's row: each
+ * change is reported one time, and none is lost.
+ *
+ * `constructorRows` holds each change of a model's constructor with the
+ * model and the constructor of the candidate. `sameType` tells whether two
+ * type texts are one type, as the classifier compares the two texts of a
+ * field. Mutates `changes` in place.
+ */
+function dropRepeatedConstructorRows(
+  changes: ClassifiedChange[],
+  constructorRows: ReadonlyMap<ClassifiedChange, ModelConstructor>,
+  sameType: (one: string, other: string) => boolean,
+): void {
+  if (constructorRows.size === 0) return;
+  const reported = new Map<string, ClassifiedChange>();
+  for (const change of changes) {
+    if (!constructorRows.has(change)) reported.set(`${change.category} ${change.symbol}`, change);
+  }
+  for (let index = changes.length - 1; index >= 0; index--) {
+    const change = changes[index];
+    const constructor = constructorRows.get(change);
+    const sameFact = SAME_FACT_OF_THE_FIELD.get(change.category);
+    if (constructor === undefined || sameFact === undefined) continue;
+    const ofTheField = reported.get(`${sameFact} ${fieldOfParameter(constructor, change.new.parameter)}`);
+    if (ofTheField !== undefined && statesTheFactOfTheField(change, ofTheField, sameType)) changes.splice(index, 1);
+  }
+}
+
+/**
+ * Whether a row of a model's constructor states the fact that the row of
+ * the parameter's field states (`SAME_FACT_OF_THE_FIELD` gives the pair).
+ *
+ * A parameter and its field are two declarations, and a name does not make
+ * them one type. A Swift `init(owner: String)` can set a property `owner:
+ * Owner`, and the two can change in one release: `owner: OwnerWithCode` and
+ * `init(owner: Int)`. The field's row is then for the code that reads
+ * `pet.owner`, and a rule can make it soft-risk. The call `Pet(owner: "x")`
+ * no longer compiles, and only the constructor's row says so.
+ *
+ * So a retype of the parameter is the retype of the field only when the two
+ * old types are one type and the two new types are one type (`sameType`:
+ * Python writes one type in more than one text). A parameter that callers
+ * must now pass is one fact with the field's row, of each type: the
+ * constructor is how a caller passes the field.
+ */
+function statesTheFactOfTheField(
+  ofTheConstructor: ClassifiedChange,
+  ofTheField: ClassifiedChange,
+  sameType: (one: string, other: string) => boolean,
+): boolean {
+  if (ofTheConstructor.category !== 'parameter_type_narrowed') return true;
+  const texts = [ofTheConstructor.old.type, ofTheField.old.type, ofTheConstructor.new.type, ofTheField.new.type];
+  if (!texts.every((text) => typeof text === 'string')) return false;
+  return sameType(texts[0], texts[1]) && sameType(texts[2], texts[3]);
 }
 
 /**

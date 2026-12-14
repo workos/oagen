@@ -40,6 +40,16 @@ export interface ApiParam {
   /** Per-parameter passing style, populated by extractors.
    *  When absent, the bridge infers from language defaults. */
   passingStyle?: import('./ir.js').CompatPassingStyle;
+  /** On a parameter of `ApiInterface.constructorParams`: the key of `fields`
+   *  that holds the field of the parameter, when that key is not `name`. The
+   *  Kotlin extractor keys `fields` by the `@JsonProperty` name, so the
+   *  parameter `ownerId` of a property with the wire name `owner_id` has
+   *  `wireName: 'owner_id'`. The compat differ finds the field of a
+   *  parameter by it (see `fieldOfParameter` in `differ.ts`). Absent when
+   *  the field has the name of the parameter, when `fields` does not hold
+   *  the parameter, and from an extractor whose fields have the names of the
+   *  parameters. */
+  wireName?: string;
   /** The names `type` uses that the SDK declares itself and the surface does
    *  not record (`LocalNames`): a type parameter in scope where the parameter
    *  is declared, a declaration the entry point does not export. Absent when
@@ -93,9 +103,12 @@ export interface ApiInterface {
    *  class, the `__init__` of a Python dataclass, the memberwise `init` of a
    *  Swift struct, the `__construct` of a PHP class. `fields` does not hold
    *  that order. It is a record, most extractors sort its keys, and a key
-   *  can be the wire name of a field. An emitter reads this list to keep the
-   *  position of each parameter across regenerations, so that a positional
-   *  call keeps its meaning.
+   *  can be the wire name of a field. The list has two readers. An emitter
+   *  reads it to keep the position of each parameter across regenerations,
+   *  so that a positional call keeps its meaning. The compat snapshot keeps
+   *  it as the parameters of a `constructor` symbol below the type
+   *  (`apiSurfaceToSnapshot`), and `compat-diff` reports a parameter that
+   *  was added, removed, renamed, moved or made required.
    *
    *  `name` is the name a caller writes for the argument, without escape
    *  characters: `in` for the Kotlin parameter `` `in` ``. `optional` is true
@@ -111,7 +124,9 @@ export interface ApiInterface {
    *  a parameter that the list does not have for a new one and puts it after
    *  the others, so a list with a gap moves a shipped parameter. An extractor
    *  leaves the key out when it cannot read each parameter, when the type has
-   *  no such constructor, and when it does not look. */
+   *  no such constructor, and when it does not look. For `compat-diff`, an
+   *  absent key says that the constructor is not known. It compares the
+   *  constructor of a type only when the two snapshots record it. */
   constructorParams?: ApiParam[];
   /** True when the extractor cannot tell which of the fields may be left out
    *  and writes `optional: false` on each as a placeholder (a PHP class's

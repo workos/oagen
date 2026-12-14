@@ -58,15 +58,24 @@ export function buildSurface(
     };
     // The primary constructor, in declaration order, under the names a
     // caller writes. `fields` has sorted keys, under the wire names, so it
-    // cannot say which slot a positional argument binds to.
+    // cannot say which slot a positional argument binds to. A parameter
+    // whose field has another key than its name says which key
+    // (`ApiParam.wireName`): the compat differ finds the field of a
+    // parameter by it. The key is the one that `fields` has, so a parameter
+    // that `fields` does not hold has none.
+    const fieldKeys = new Map(dc.fields.map((field) => [field.name, field.jsonName || field.name]));
     statedConstructors.add(
       dc.name,
-      dc.constructorParams?.map((param) => ({
-        name: param.name,
-        type: param.type,
-        optional: param.hasDefault,
-        passingStyle: 'named' as const,
-      })),
+      dc.constructorParams?.map((param) => {
+        const fieldKey = fieldKeys.get(param.name);
+        return {
+          name: param.name,
+          type: param.type,
+          optional: param.hasDefault,
+          passingStyle: 'named' as const,
+          ...(fieldKey !== undefined && fieldKey !== param.name ? { wireName: fieldKey } : {}),
+        };
+      }),
     );
     collector.add(dc.sourceFile, dc.name);
   }

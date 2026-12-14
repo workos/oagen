@@ -15,7 +15,9 @@ import type { CompatSnapshot } from './ir.js';
  * `optional`, `extends`, `aliasOf`) does not change it, and neither do the
  * `field` symbols a type alias's members are written as: the differ reads
  * each only where both snapshots record it, so a snapshot written without
- * them diffs as it did, against one written with them as well.
+ * them diffs as it did, against one written with them as well. The same
+ * holds for the `constructor` symbol that a model has for its constructor
+ * parameters: the differ compares it only where both snapshots record it.
  *
  * `localNames` is optional too, and read where one snapshot has it: it says
  * a name in a type text is the SDK's own, and a snapshot without it cannot

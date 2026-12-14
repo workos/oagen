@@ -88,12 +88,22 @@ describe('kotlin: the primary constructor of a data class', () => {
     // A nullable parameter without a default is not optional: a caller must pass it.
     expect(token.fields.issuer.optional).toBe(true);
     expect(constructorOf(token)).toEqual(['grantType', 'clientId', 'issuer', 'unverifiedEmailDomain?', 'audience?']);
+    // `wireName` is the key of `fields` that holds the field of the
+    // parameter, where that key is not the name of the parameter (#897).
     expect(token.constructorParams![0]).toEqual({
       name: 'grantType',
       type: 'String',
       optional: false,
       passingStyle: 'named',
+      wireName: 'grant_type',
     });
+    expect(token.constructorParams!.map((param) => param.wireName)).toEqual([
+      'grant_type',
+      'client_id',
+      undefined,
+      'unverified_email_domain',
+      undefined,
+    ]);
   });
 
   it('reads a parameter whose type has a comma', async () => {

@@ -142,6 +142,11 @@ export type CompatPassingStyle =
 /** A parameter on a callable or constructor symbol. */
 export interface CompatParameter {
   publicName: string;
+  /** On a parameter of a model's constructor: the name of the `field`
+   *  symbol of the parameter below the model, when that is not `publicName`
+   *  (`ApiParam.wireName`). The differ finds the field of a parameter by it.
+   *  Absent when the field has the name of the parameter, and in snapshots
+   *  written before a model's constructor carried parameters. */
   wireName?: string;
   position: number;
   required: boolean;
@@ -195,6 +200,11 @@ import { identifiersIn } from './type-names.js';
  * type text uses that the surface does not record (`localNames`) and, where
  * the extractor resolved them, the alias's members as `field` symbols under
  * it, as an interface's are.
+ *
+ * It also keeps the constructor of a model where the surface records it
+ * (`ApiInterface.constructorParams`): a `constructor` symbol below the model
+ * with the parameters in declaration order, each with its `position` and
+ * `required`, as the constructor of a class has them.
  */
 export function apiSurfaceToSnapshot(surface: ApiSurface): CompatSnapshot {
   const language = (surface.language || 'node') as LanguageId;
@@ -289,8 +299,13 @@ export function apiSurfaceToSnapshot(surface: ApiSurface): CompatSnapshot {
       symbols.push(fieldSymbol(ifaceName, fieldName, field, iface.sourceFile, iface.fieldOptionalityUnknown !== true));
     }
 
-    // Constructor if interface has one
-    if (iface.hasCustomConstructor) {
+    // The constructor: with its parameters where the surface records them
+    // (`constructorParams`), as the constructor of a class has them, and
+    // without parameters for an interface that only says it has a
+    // constructor of its own. A model with an empty list gets the symbol
+    // too, so that the first required parameter is a change of it.
+    const constructorParams = wholeConstructor(iface.constructorParams);
+    if (constructorParams || iface.hasCustomConstructor) {
       symbols.push({
         id: `ctor:${ifaceName}`,
         kind: 'constructor',
@@ -300,6 +315,9 @@ export function apiSurfaceToSnapshot(surface: ApiSurface): CompatSnapshot {
         visibility: 'public',
         stability: 'stable',
         sourceKind: 'generated_resource_constructor',
+        ...(constructorParams
+          ? { parameters: constructorParams.map((p, i) => apiParamToCompatParam(p, i, language)) }
+          : {}),
         ...(iface.sourceFile ? { sourceFile: iface.sourceFile } : {}),
       });
     }
@@ -466,12 +484,35 @@ function aliasMembers(fields: unknown): Record<string, ApiField> | undefined {
   return Object.values(fields).every(isField) ? (fields as Record<string, ApiField>) : undefined;
 }
 
+/**
+ * The constructor of a model as the surface records it
+ * (`ApiInterface.constructorParams`), or undefined when it records none.
+ *
+ * The list is the whole constructor or it is absent, so it is read the same
+ * way: one entry that is not a parameter (a name, a type text and an
+ * `optional` that is `true` or `false`) makes the list no record at all. A
+ * list with a gap would report each parameter after the gap as moved.
+ */
+function wholeConstructor(params: unknown): ApiParam[] | undefined {
+  if (!Array.isArray(params)) return undefined;
+  const isParam = (value: unknown): boolean =>
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as Partial<ApiParam>).name === 'string' &&
+    typeof (value as Partial<ApiParam>).type === 'string' &&
+    typeof (value as Partial<ApiParam>).optional === 'boolean';
+  // `Array.from` reads an empty slot of a sparse list as `undefined`, which
+  // is no parameter. `every` on the list itself does not visit the slot.
+  return Array.from(params).every(isParam) ? (params as ApiParam[]) : undefined;
+}
+
 /** Convert a legacy ApiParam to a CompatParameter. */
 function apiParamToCompatParam(param: ApiParam, position: number, language: LanguageId): CompatParameter {
   const policy = getDefaultPolicy(language);
   const passing = param.passingStyle ?? inferPassingStyle(language);
   return {
     publicName: param.name,
+    ...(typeof param.wireName === 'string' && param.wireName !== '' ? { wireName: param.wireName } : {}),
     position,
     required: !param.optional,
     nullable: false,

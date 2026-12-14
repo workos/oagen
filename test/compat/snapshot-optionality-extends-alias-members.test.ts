@@ -3302,6 +3302,18 @@ end
 
 const OWNER_ID_BREAKING = (owner: string, field: string) => [`breaking field_requiredness_increased ${owner}.${field}`];
 const OWNER_ID_ADDITIVE = (owner: string, field: string) => [`additive symbol_added ${owner}.${field}`];
+// #897: a model whose constructor the extractor records (a Python dataclass, a
+// PHP class with promoted properties, a Kotlin data class) has a row for the
+// parameter of the new field too. Where the field has its own breaking row
+// (`OWNER_ID_BREAKING`), the constructor adds none for the same fact.
+const OWNER_ID_OPTIONAL_PARAMETER = (owner: string, field: string) => [
+  `additive parameter_added_optional_terminal ${owner}.constructor`,
+  ...OWNER_ID_ADDITIVE(owner, field),
+];
+const OWNER_ID_REQUIRED_PARAMETER = (owner: string, field: string) => [
+  `breaking parameter_requiredness_increased ${owner}.constructor`,
+  ...OWNER_ID_ADDITIVE(owner, field),
+];
 
 describe('#750 the other extractors', () => {
   const pythonModels = createPythonExtractor({ modelBaseClasses: ['BaseModel'] });
@@ -3341,7 +3353,7 @@ describe('#750 the other extractors', () => {
       pythonExtractor,
       pythonSdk('@dataclass\nclass CreatePetOptions:\n    name: str\n'),
       pythonSdk('@dataclass\nclass CreatePetOptions:\n    name: str\n    owner_id: Optional[str] = None\n'),
-      OWNER_ID_ADDITIVE('CreatePetOptions', 'owner_id'),
+      OWNER_ID_OPTIONAL_PARAMETER('CreatePetOptions', 'owner_id'),
     ],
     [
       'python: a default that is dropped',
@@ -3415,7 +3427,7 @@ describe('#750 the other extractors', () => {
       phpExtractor,
       phpSdk(['public readonly string $name']),
       phpSdk(['public readonly string $name', 'public readonly ?string $ownerId = null']),
-      OWNER_ID_ADDITIVE('CreatePetOptions', 'ownerId'),
+      OWNER_ID_OPTIONAL_PARAMETER('CreatePetOptions', 'ownerId'),
     ],
     [
       'php: a default that is dropped',
@@ -3425,19 +3437,23 @@ describe('#750 the other extractors', () => {
       OWNER_ID_BREAKING('CreatePetOptions', 'ownerId'),
     ],
     [
-      // A property declared in the body says nothing about the constructor.
+      // A property declared in the body says nothing about the constructor,
+      // so no field of the class is known to be required. The constructor
+      // itself says that it takes one parameter more (#897).
       'php: a class with a property declared in its body',
       phpExtractor,
       phpSdk(['public readonly string $name'], '    public string $tag = "";\n'),
       phpSdk(['public readonly string $name', 'public readonly string $ownerId'], '    public string $tag = "";\n'),
-      OWNER_ID_ADDITIVE('CreatePetOptions', 'ownerId'),
+      OWNER_ID_REQUIRED_PARAMETER('CreatePetOptions', 'ownerId'),
     ],
     [
+      // The field stays additive: no method takes the class. Its public
+      // constructor has a required parameter more (#897).
       'php: a class that is only returned',
       phpExtractor,
       phpSdk(['public readonly string $name']),
       phpSdk(['public readonly string $name'], '', ['public readonly string $id', 'public readonly string $ownerId']),
-      OWNER_ID_ADDITIVE('Pet', 'ownerId'),
+      OWNER_ID_REQUIRED_PARAMETER('Pet', 'ownerId'),
     ],
     // The others: what each surface calls optional.
     [
@@ -3473,7 +3489,7 @@ describe('#750 the other extractors', () => {
       kotlinExtractor,
       kotlinSdk(''),
       kotlinSdk(',\n    val ownerId: String? = null'),
-      OWNER_ID_ADDITIVE('CreatePetOptions', 'ownerId'),
+      OWNER_ID_OPTIONAL_PARAMETER('CreatePetOptions', 'ownerId'),
     ],
     [
       'dotnet: a non-nullable property',
