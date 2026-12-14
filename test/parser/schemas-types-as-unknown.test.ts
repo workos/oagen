@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { parseSpec } from '../../src/parser/parse.js';
 import { schemaToTypeRef, typesAsUnknown } from '../../src/parser/schemas.js';
 import { bodyTypesAsUnknown, classifyAndExtractResponse } from '../../src/parser/responses.js';
 import type { SchemaObject } from '../../src/parser/schemas.js';
@@ -69,6 +73,44 @@ describe('typesAsUnknown agrees with schemaToTypeRef', () => {
   it.each(typedShapes)('%s is typed before typing and after', (_label, schema) => {
     expect(typesAsUnknown(schema)).toBe(false);
     expect(isUnknown(schemaToTypeRef(schema))).toBe(false);
+  });
+
+  it('gives the answer for `an array without items` to a caller only: a document hands in none (#866)', async () => {
+    // The row 'an array without items' above is the answer of the two readers
+    // for the schema itself. `parseSpec` writes `items: {}` into such a schema
+    // before a reader runs (`arraysWithItems`), so a document gives
+    // `unknown[]`, at a field and as the body the primary response is chosen
+    // from, with no warning.
+    const array = { type: 'array' };
+    expect(typesAsUnknown(array)).toBe(true);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'oagen-types-as-unknown-'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const file = path.join(dir, 'spec.json');
+      const ok = (schema: unknown) => ({ description: 'OK', content: { 'application/json': { schema } } });
+      await fs.writeFile(
+        file,
+        JSON.stringify({
+          openapi: '3.1.0',
+          info: { title: 'arrays', version: '1' },
+          paths: {
+            '/tags': {
+              get: { operationId: 'listTags', responses: { '200': ok(array), '201': ok({ type: 'string' }) } },
+            },
+          },
+          components: { schemas: { Holder: { type: 'object', properties: { tags: array } } } },
+        }),
+      );
+      const spec = await parseSpec(file);
+      const unknownArray: TypeRef = { kind: 'array', items: { kind: 'primitive', type: 'unknown' } };
+      expect(spec.models.find((m) => m.name === 'Holder')?.fields.map((f) => f.type)).toEqual([unknownArray]);
+      // The `200` is typed now, so it is the primary response. Before, it was `unknown` and the `201` was.
+      expect(spec.services.flatMap((s) => s.operations).map((op) => op.response)).toEqual([unknownArray]);
+      expect(warn.mock.calls).toEqual([]);
+    } finally {
+      warn.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('warns once, with the context, about a shape it does not read, and not about an empty schema', () => {

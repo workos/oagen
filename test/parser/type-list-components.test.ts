@@ -1848,7 +1848,9 @@ describe('#730 a component whose type list names `array` or `object` beside anot
       `);
     });
 
-    it('keeps the fieldless model of a list whose array has no `items`, as `type: array` without them', async () => {
+    // workos/oagen#866: this test had the name 'keeps the fieldless model of a list whose array has no
+    // `items`, as `type: array` without them'. Such a list is not left as it was: it is the list with `items: {}`.
+    it('reads a list whose array has no `items` as the list with `items: {}`, as `type: array` without them', async () => {
       expect(
         await table({
           "['array', 'string'] without items": { type: ['array', 'string'] },
@@ -1856,9 +1858,9 @@ describe('#730 a component whose type list names `array` or `object` beside anot
           "type: 'array' without items": { type: 'array' },
         }),
       ).toMatchInlineSnapshot(`
-        "['array', 'string'] without items: X ; X {  }
-        ['array', 'object'] without items: X ; X { name?: string }
-        type: 'array' without items: X ; X {  }"
+        "['array', 'string'] without items: (unknown[] | string)
+        ['array', 'object'] without items: (unknown[] | X) ; X { name?: string }
+        type: 'array' without items: unknown[]"
       `);
     });
 

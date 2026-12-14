@@ -1078,7 +1078,7 @@ describe('#788 every site a pointer to `true` stands at: read as a `$ref` to `An
       an array component's items
         Note { name?: string, list?: unknown[] }
       a \`prefixItems\` entry
-        Note { name?: string, pair?: unknown } !! Unknown schema shape treated as unknown (context: pair)
+        Note { name?: string, pair?: unknown[] }
       map values
         Note { name?: string, labels?: map<unknown> }
       map values beside a pattern
@@ -1219,7 +1219,7 @@ describe('#788 every site a pointer to `true` stands at: read as a `$ref` to `An
       an array component's items
         Note { name?: string, list?: unknown[] }
       a \`prefixItems\` entry
-        Note { name?: string, pair?: unknown } !! Unknown schema shape treated as unknown (context: pair)
+        Note { name?: string, pair?: unknown[] }
       map values
         Note { name?: string, labels?: map<unknown> }
       map values beside a pattern

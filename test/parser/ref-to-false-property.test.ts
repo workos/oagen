@@ -1830,8 +1830,8 @@ describe.each(VERSIONS)('#746 a `$ref` to `false` read for a type, OpenAPI %s', 
         false: Pet { name?: string }; getPet(path petId: string, query filter: unknown) -> Pet
         $ref:  Pet { name?: string }; getPet(path petId: string, query filter: unknown[]) -> Pet
       a \`prefixItems\` entry
-        false: Pet { name?: string, pair?: unknown }
-        $ref:  Pet { name?: string, pair?: unknown }
+        false: Pet { name?: string, pair?: unknown[] }
+        $ref:  Pet { name?: string, pair?: unknown[] }
       \`additionalProperties\`
         false: Pet { name?: string, extra?: map<unknown> }
         $ref:  Pet { name?: string, extra?: map<unknown> }

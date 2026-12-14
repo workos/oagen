@@ -3063,22 +3063,26 @@ describe('#569', () => {
     expect(names(spec)).toEqual({
       enums: ['OneConst'],
       // A type list naming `array` beside other types is no model (#730); one
-      // naming `object` still is, the object it names.
-      models: [
-        'Holder',
-        'ArrayWithoutItems',
-        'ArrayOrStringWithoutItems',
-        'ObjectOrString',
-        'NullOnly',
-        'NullList',
-        'MapWithoutType',
-        'UnreadType',
-      ],
+      // naming `object` still is, the object it names. An array that declares
+      // no `items`, alone or in such a list, is no model either
+      // (workos/oagen#866: `ArrayWithoutItems` and `ArrayOrStringWithoutItems`
+      // were two fieldless models here).
+      models: ['Holder', 'ObjectOrString', 'NullOnly', 'NullList', 'MapWithoutType', 'UnreadType'],
     });
     expect(fieldsOf(spec, 'Holder').map(({ name, type }) => ({ name, type }))).toEqual([
-      { name: 'array_without_items', type: { kind: 'model', name: 'ArrayWithoutItems' } },
-      // A list whose `array` declares no `items` is unread as `type: 'array'` without them is.
-      { name: 'array_or_string_without_items', type: { kind: 'model', name: 'ArrayOrStringWithoutItems' } },
+      // An array that declares no `items` is an array of any value, as `items: {}` says (#866).
+      { name: 'array_without_items', type: { kind: 'array', items: { kind: 'primitive', type: 'unknown' } } },
+      // A list whose `array` declares no `items` is read as the list with `items: {}`, as `type: 'array'` is.
+      {
+        name: 'array_or_string_without_items',
+        type: {
+          kind: 'union',
+          variants: [
+            { kind: 'array', items: { kind: 'primitive', type: 'unknown' } },
+            { kind: 'primitive', type: 'string' },
+          ],
+        },
+      },
       // #730: a `$ref` to a type list naming `object` or `array` beside another
       // type is the union the list is where it is written — the model beside
       // the `string`, and the array beside it — where each was the model alone.

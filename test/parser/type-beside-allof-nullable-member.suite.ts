@@ -1518,12 +1518,12 @@ export function allOfSuite(): void {
           Tag[]: false, null
       the \`allOf\` beside the \`type\`:
           fails: true, false, null, a number, an unknown name, a list of \`null\`, {}
-          unknown: an empty list, a list of a number
+          unknown[]: an empty list, a list of a number
       a member beside the nullable one:
           Tag[]: true, false, a number, an unknown name, an empty list, a list of a number, a list of \`null\`, {}
           fails: null
       the one member:
-          unknown: true, false, a number, an unknown name, an empty list, a list of a number, a list of \`null\`, {}
+          unknown[]: true, false, a number, an unknown name, an empty list, a list of a number, a list of \`null\`, {}
           fails: null
       the \`allOf\` of a wrapper around the \`$ref\`:
           fails: true, false, null, a number, an unknown name, a list of \`null\`, {}
