@@ -766,7 +766,8 @@ describe('#753 a body moved to a model that still serves its reader or its write
       // Both documents declare both: a move between two models, which nothing else reports (#390).
       expect(await judged([{ Pet: BasePet, Pet2: BasePet }, ref('Pet')], copy)).toEqual(breaking);
       expect(await judged(copy, [{ Pet: BasePet, Pet2: BasePet }, ref('Pet')])).toEqual(breaking);
-      // Renamed: the operation's own change is additive, and the removed model is what breaks.
+      // Renamed: the operation's own change is additive, and the renamed model is what breaks
+      // (one `model-renamed` since #868, in the place of a `model-removed` and a `model-added`).
       const renamed: [Schemas, Schema] = [{ Pet2: BasePet }, ref('Pet2')];
       expect(await judged(old, renamed)).toEqual(additive);
       const report = await diffDocuments(
@@ -774,8 +775,7 @@ describe('#753 a body moved to a model that still serves its reader or its write
         siteDocument(openapi, sites.response, ...renamed),
       );
       expect(report.changes.map((change) => `${change.kind}: ${change.classification}`)).toEqual([
-        'model-added: additive',
-        'model-removed: breaking',
+        'model-renamed: breaking',
         'operation-modified: additive',
       ]);
       expect(exitOf(report)).toBe(2);

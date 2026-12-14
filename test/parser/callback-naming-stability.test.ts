@@ -424,8 +424,12 @@ describe('#382 naming stability under one edit', () => {
         expect(changes).toEqual([]);
         return;
       }
-      const removed = changes.filter((change) => change.kind === 'model-removed').map(label);
-      expect(removed.sort()).toEqual((row.renamed ?? []).map((name) => `model-removed ${name}`).sort());
+      // A base model whose name is gone is a `model-removed`, or the old name
+      // of a `model-renamed` when the model kept its shape (#868).
+      const gone = changes.flatMap((change) =>
+        change.kind === 'model-removed' ? [change.name] : change.kind === 'model-renamed' ? [change.oldName] : [],
+      );
+      expect(gone.sort()).toEqual([...(row.renamed ?? [])].sort());
       const modified = changes.filter((change) => change.kind.endsWith('-modified')).map(label);
       expect(modified.sort()).toEqual([...(row.touched ?? [])].sort());
 

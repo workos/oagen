@@ -192,11 +192,15 @@ describe('#634 a contested inline enum moves under its callback stem', () => {
     const error = await diffCommand({ old: oldFile, new: newFile }).catch((thrown: unknown) => thrown);
     if (!(error instanceof CommandError)) throw error;
     const report = JSON.parse(String(log.mock.calls.at(-1)![0])) as {
-      changes: Array<{ kind: string; name?: string; classification: string }>;
+      changes: Array<{ kind: string; name?: string; oldName?: string; newName?: string; classification: string }>;
     };
     return {
       exit: error.exitCode,
-      changes: report.changes.map(({ kind, name, classification }) => `${kind} ${name} (${classification})`),
+      // A rename has two names (`model-renamed`, `enum-renamed`; #868).
+      changes: report.changes.map(
+        ({ kind, name, oldName, newName, classification }) =>
+          `${kind} ${oldName === undefined ? name : `${oldName} → ${newName}`} (${classification})`,
+      ),
     };
   }
 
@@ -821,17 +825,17 @@ describe('#634 a contested inline enum moves under its callback stem', () => {
         models: ['Note { kind: "note", text: string }', 'Shape { kind: "shape", sides: integer, size: ShapeSize }'],
       });
       // The same edit already renamed the first callback's `Shape`; its
-      // enum now goes with it, wherever the new callback is declared.
+      // enum now goes with it, wherever the new callback is declared. Each
+      // rename is one change since #868, in the place of a removal and an
+      // addition.
       const expected = {
         exit: 2,
         changes: [
-          'model-added CreatePetPetAdoptedShape (additive)',
+          'model-renamed Shape → CreatePetPetAdoptedShape (breaking)',
           'model-added CreatePetPetReturnedShape (additive)',
           'model-added Memo (additive)',
-          'model-removed Shape (breaking)',
-          'enum-added CreatePetPetAdoptedShapeSize (additive)',
+          'enum-renamed ShapeSize → CreatePetPetAdoptedShapeSize (breaking)',
           'enum-added CreatePetPetReturnedShapeSize (additive)',
-          'enum-removed ShapeSize (breaking)',
           // Additive since #753: the payload moved to a model with every field of `Shape`.
           'callback-modified petAdopted (additive)',
           'callback-added petReturned (additive)',
@@ -1223,10 +1227,9 @@ describe('#634 a contested inline enum moves under its callback stem', () => {
           [
             // Additive since #753: the payload moved to a model with every field of the old one.
             'callback-modified petAdopted (additive)',
-            'enum-added ShapeSize (additive)',
-            'enum-removed OnPetAdoptedShapeSize (breaking)',
-            'model-added Shape (additive)',
-            'model-removed OnPetAdoptedShape (breaking)',
+            // Each rename is one change since #868, in the place of a removal and an addition.
+            'enum-renamed OnPetAdoptedShapeSize → ShapeSize (breaking)',
+            'model-renamed OnPetAdoptedShape → Shape (breaking)',
             'webhook-added petAdopted (additive)',
           ].sort(),
         );

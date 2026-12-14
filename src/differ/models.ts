@@ -1,6 +1,6 @@
 import type { Model, TypeRef, UnionType } from '../ir/types.js';
 import { assertNever } from '../ir/types.js';
-import type { Change, FieldChange, ModelModified, ModelRemoved, VariantChange } from './types.js';
+import type { Change, FieldChange, ModelModified, ModelRemoved, ModelRenamed, VariantChange } from './types.js';
 import { MODEL_MODIFIED, WHOLE, classified, flagParts, listParts } from './breaking-parts.js';
 import {
   classifyConstraintsChange,
@@ -13,6 +13,7 @@ import {
 import { constraintsShift, constraintsSides, pairVariants } from './constraints.js';
 import type { DirectionIndex, ModelDirection } from './direction.js';
 import { directionOf } from './direction.js';
+import type { Renames } from './renames.js';
 import { oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 
 /**
@@ -24,27 +25,39 @@ import { oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
  * `shapes` (from `documentTypes`) lets `diffFields` read a field type
  * through to its shape (#867). Without `shapes`, `diffFields` compares a
  * field type by name only.
+ *
+ * `renames` (the `models` of `detectRenames`) gives the models that only
+ * changed their name (#868). Each is one `model-renamed` change, in the
+ * place of the `model-removed` of the old name, and the new name has no
+ * `model-added`. Without `renames`, each such model is a `model-removed`
+ * and a `model-added`.
  */
 export function diffModels(
   oldModels: Model[],
   newModels: Model[],
   directions?: DirectionIndex,
   shapes?: DocumentShapes,
+  renames?: Renames['models'],
 ): Change[] {
   const changes: Change[] = [];
   const oldByName = new Map(oldModels.map((m) => [m.name, m]));
   const newByName = new Map(newModels.map((m) => [m.name, m]));
+  const renamedTo = new Set(renames?.values());
 
   for (const [name] of newByName) {
-    if (!oldByName.has(name)) {
+    if (!oldByName.has(name) && !renamedTo.has(name)) {
       changes.push({ kind: 'model-added', name, classification: 'additive' });
     }
   }
 
   for (const [name] of oldByName) {
-    if (!newByName.has(name)) {
-      changes.push(classified<ModelRemoved>({ kind: 'model-removed', name }, WHOLE));
-    }
+    if (newByName.has(name)) continue;
+    const newName = renames?.get(name);
+    changes.push(
+      newName === undefined
+        ? classified<ModelRemoved>({ kind: 'model-removed', name }, WHOLE)
+        : classified<ModelRenamed>({ kind: 'model-renamed', oldName: name, newName }, WHOLE),
+    );
   }
 
   for (const [name, newModel] of newByName) {

@@ -29,6 +29,20 @@ import { diffRequestBodyContentTypes, ownRepresentationKept } from './media-type
 import { compatibleShape, type DocumentShapes } from './shapes.js';
 
 /**
+ * The key that pairs a webhook of the old document with one of the new
+ * document: its `httpMethod` and its `name`. `diffWebhooks` and
+ * `detectRenames` use it, so the two pair the same webhooks.
+ */
+export function webhookKey(webhook: Pick<Webhook, 'name' | 'httpMethod'>): string {
+  return `${webhook.httpMethod} ${webhook.name}`;
+}
+
+/** The key that pairs two callbacks of one owner: `httpMethod`, `name` and `expression`. See `webhookKey`. */
+export function callbackKey(callback: Pick<Callback, 'name' | 'expression' | 'httpMethod'>): string {
+  return `${callback.httpMethod}\n${callback.name}\n${callback.expression}`;
+}
+
+/**
  * Report webhooks added, removed and modified between two specs. A webhook is
  * keyed by `name` + `httpMethod` (one `webhooks` key may declare several
  * methods), so a method change is a removal plus an addition.
@@ -44,9 +58,8 @@ export function diffWebhooks(
   shapes?: DocumentShapes,
 ): Change[] {
   const changes: Change[] = [];
-  const key = (webhook: Webhook): string => `${webhook.httpMethod} ${webhook.name}`;
-  const oldByKey = new Map(oldWebhooks.map((w) => [key(w), w]));
-  const newByKey = new Map(newWebhooks.map((w) => [key(w), w]));
+  const oldByKey = new Map(oldWebhooks.map((w) => [webhookKey(w), w]));
+  const newByKey = new Map(newWebhooks.map((w) => [webhookKey(w), w]));
 
   for (const [k, webhook] of newByKey) {
     if (!oldByKey.has(k)) {
@@ -121,10 +134,9 @@ export function diffCallbacks(
   shapes?: DocumentShapes,
 ): Change[] {
   const changes: Change[] = [];
-  const key = (callback: Callback): string => `${callback.httpMethod}\n${callback.name}\n${callback.expression}`;
   const identity = ({ name, expression, httpMethod }: Callback) => ({ name, expression, httpMethod });
-  const oldByKey = new Map(oldCallbacks.map((c) => [key(c), c]));
-  const newByKey = new Map(newCallbacks.map((c) => [key(c), c]));
+  const oldByKey = new Map(oldCallbacks.map((c) => [callbackKey(c), c]));
+  const newByKey = new Map(newCallbacks.map((c) => [callbackKey(c), c]));
 
   for (const [k, callback] of newByKey) {
     if (!oldByKey.has(k)) {

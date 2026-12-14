@@ -13,6 +13,7 @@ import type {
   DocumentSecurityChanged,
   EnumModified,
   EnumRemoved,
+  EnumRenamed,
   EnumValueChange,
   ExtensionsChanged,
   ExtensionsNode,
@@ -33,6 +34,7 @@ import {
 } from './classify.js';
 import { buildDirectionIndex, buildEnumReadIndex, readsClosed, type EnumReadIndex } from './direction.js';
 import { diffModels } from './models.js';
+import { detectRenames, type Renames } from './renames.js';
 import { classifySecurityChange, securityEqual, type DocumentSecurity, type SecuritySide } from './security.js';
 import { diffServers } from './servers.js';
 import { diffServices } from './services.js';
@@ -77,6 +79,9 @@ export function diffSpecs(
   // The documents' named types travel along so two paired bodies compare by
   // shape: a model the parser only renamed is not a retyped media type.
   const shapes: DocumentShapes = { old: documentTypes(oldSpec), new: documentTypes(newSpec) };
+  // The models and the enums that only changed their name (#868). Each is
+  // one `model-renamed` or `enum-renamed` change.
+  const renames = detectRenames(oldSpec, newSpec, shapes);
 
   const changes: Change[] = [
     // Where the client sends requests comes first: it is the one change that
@@ -87,8 +92,8 @@ export function diffSpecs(
     // Then what carrying it puts on the wire: the scheme definitions the
     // requirements name (#384).
     ...diffAuthSchemes(oldSpec, newSpec),
-    ...diffModels(oldSpec.models, newSpec.models, directions, shapes),
-    ...diffEnums(oldSpec.enums, newSpec.enums, read),
+    ...diffModels(oldSpec.models, newSpec.models, directions, shapes, renames.models),
+    ...diffEnums(oldSpec.enums, newSpec.enums, read, renames.enums),
     // The documents' servers travel along so an operation is judged by where
     // it is actually served from, not by whether it carries an override.
     ...diffServices(
@@ -314,7 +319,14 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
       continue;
     }
 
-    if (c.kind !== 'operation-modified') continue;
+    if (c.kind !== 'operation-modified') {
+      // No other kind has a flag or an entry to mirror. The assignment
+      // fails to compile for a new kind, until `Unmirrored` lists the kind
+      // or the code above reads it.
+      const unmirrored: Unmirrored = c;
+      void unmirrored;
+      continue;
+    }
     if (c.deprecatedChanged) {
       out.push(flipped({ node: 'operation', serviceName: c.serviceName, operationName: c.operationName }, c));
     }
@@ -388,6 +400,36 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
   return out;
 }
 
+/**
+ * The changes that `collectBehaviorChanges` mirrors nothing of: a node
+ * added, removed or renamed, and a server change. They have no
+ * `deprecated` flag, no extensions, no security and no parameter default.
+ */
+type Unmirrored = Extract<
+  Change,
+  {
+    kind:
+      | 'model-added'
+      | 'model-removed'
+      | 'model-renamed'
+      | 'enum-added'
+      | 'enum-removed'
+      | 'enum-renamed'
+      | 'service-added'
+      | 'service-removed'
+      | 'operation-added'
+      | 'operation-removed'
+      | 'base-url-changed'
+      | 'server-added'
+      | 'server-removed'
+      | 'server-modified'
+      | 'webhook-added'
+      | 'webhook-removed'
+      | 'callback-added'
+      | 'callback-removed';
+  }
+>;
+
 /** The site a `callback-modified` change carries, as its `behaviorChanges` mirrors carry it: the owner's name, and `parents` when nested. */
 function callbackSiteOf(change: CallbackModified): CallbackSite {
   const parents = change.parents ? { parents: change.parents } : {};
@@ -402,22 +444,31 @@ function callbackSiteOf(change: CallbackModified): CallbackSite {
  * reads the enum closed to it in the old spec, additive otherwise. Without
  * it every added value is additive, the classification of an enum nothing
  * is known to deliver.
+ *
+ * `renames` (the `enums` of `detectRenames`) gives the enums that only
+ * changed their name (#868). Each is one `enum-renamed` change, as
+ * `diffModels` reports a model.
  */
-function diffEnums(oldEnums: Enum[], newEnums: Enum[], read?: EnumReadIndex): Change[] {
+function diffEnums(oldEnums: Enum[], newEnums: Enum[], read?: EnumReadIndex, renames?: Renames['enums']): Change[] {
   const changes: Change[] = [];
   const oldByName = new Map(oldEnums.map((e) => [e.name, e]));
   const newByName = new Map(newEnums.map((e) => [e.name, e]));
+  const renamedTo = new Set(renames?.values());
 
   for (const [name] of newByName) {
-    if (!oldByName.has(name)) {
+    if (!oldByName.has(name) && !renamedTo.has(name)) {
       changes.push({ kind: 'enum-added', name, classification: 'additive' });
     }
   }
 
   for (const [name] of oldByName) {
-    if (!newByName.has(name)) {
-      changes.push(classified<EnumRemoved>({ kind: 'enum-removed', name }, WHOLE));
-    }
+    if (newByName.has(name)) continue;
+    const newName = renames?.get(name);
+    changes.push(
+      newName === undefined
+        ? classified<EnumRemoved>({ kind: 'enum-removed', name }, WHOLE)
+        : classified<EnumRenamed>({ kind: 'enum-renamed', oldName: name, newName }, WHOLE),
+    );
   }
 
   for (const [name, newEnum] of newByName) {
@@ -507,23 +558,40 @@ function diffEnumValues(oldEnum: Enum, newEnum: Enum, read?: EnumReadIndex): Enu
   return changes;
 }
 
+/**
+ * The count of `summary` that a change is in, by the last word of its
+ * kind. `base-url-changed` and `security-changed` are modifications of the
+ * document root, so each change is in exactly one count.
+ */
+const SUMMARY_COUNT = {
+  added: 'added',
+  removed: 'removed',
+  renamed: 'renamed',
+  modified: 'modified',
+  changed: 'modified',
+} as const;
+
+/** The last word of a kind: `removed` for `security-scheme-removed`. */
+type LastWord<K extends string> = K extends `${string}-${infer Rest}` ? LastWord<Rest> : K;
+
 function summarize(changes: Change[]) {
-  let added = 0;
-  let removed = 0;
-  let modified = 0;
+  const counts = { added: 0, removed: 0, renamed: 0, modified: 0 };
   let breaking = 0;
   let additive = 0;
 
   for (const c of changes) {
-    if (c.kind.endsWith('-added')) added++;
-    else if (c.kind.endsWith('-removed')) removed++;
-    // `base-url-changed` is a modification of the document root, so every
-    // change lands in exactly one of the three counts.
-    else if (c.kind.endsWith('-modified') || c.kind.endsWith('-changed')) modified++;
+    // The type of `word` has the last word of each kind of `Change`. The
+    // lookup thus fails to compile for a kind whose last word has no count
+    // in `SUMMARY_COUNT`.
+    const word = c.kind.slice(c.kind.lastIndexOf('-') + 1) as LastWord<Change['kind']>;
+    counts[SUMMARY_COUNT[word]]++;
 
     if (c.classification === 'breaking') breaking++;
     else additive++;
   }
 
-  return { added, removed, modified, breaking, additive };
+  // `renamed` is present only when there is a rename, so a report without
+  // one has the keys that it had before (#868).
+  const { added, removed, renamed, modified } = counts;
+  return { added, removed, ...(renamed > 0 ? { renamed } : {}), modified, breaking, additive };
 }

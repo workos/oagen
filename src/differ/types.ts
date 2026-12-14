@@ -28,6 +28,13 @@ export interface DiffReport {
   summary: {
     added: number;
     removed: number;
+    /**
+     * The `model-renamed` and `enum-renamed` changes (#868). Present only
+     * when there is at least one, so a report without a rename has the
+     * keys that it had before the kinds existed. Each change is in exactly
+     * one of `added`, `removed`, `renamed` and `modified`.
+     */
+    renamed?: number;
     modified: number;
     breaking: number;
     additive: number;
@@ -204,9 +211,11 @@ export type ExtensionsNode =
 export type Change =
   | ModelAdded
   | ModelRemoved
+  | ModelRenamed
   | ModelModified
   | EnumAdded
   | EnumRemoved
+  | EnumRenamed
   | EnumModified
   | ServiceAdded
   | ServiceRemoved
@@ -237,6 +246,25 @@ export interface ModelAdded {
 export interface ModelRemoved {
   kind: 'model-removed';
   name: string;
+  classification: 'breaking';
+}
+
+/**
+ * A model that only changed its name (#868). The old document declares
+ * `oldName` and the new document does not. The new document declares
+ * `newName` and the old document does not. The two models are one shape
+ * (`oneShape`), and `newName` is in the place of `oldName` in each place
+ * that the two documents share (`detectRenames`).
+ *
+ * The change replaces the `model-removed` and the `model-added` of the two
+ * names. It is breaking: the generated SDK names the type after the model,
+ * also when the parser derived the old name from an inline schema. A model
+ * that also changed stays a `model-removed` and a `model-added`.
+ */
+export interface ModelRenamed {
+  kind: 'model-renamed';
+  oldName: string;
+  newName: string;
   classification: 'breaking';
 }
 
@@ -408,6 +436,18 @@ export interface EnumAdded {
 export interface EnumRemoved {
   kind: 'enum-removed';
   name: string;
+  classification: 'breaking';
+}
+
+/**
+ * An enum that only changed its name: the same values, default and
+ * `deprecated` flag under a new name. The rules are those of
+ * `ModelRenamed`.
+ */
+export interface EnumRenamed {
+  kind: 'enum-renamed';
+  oldName: string;
+  newName: string;
   classification: 'breaking';
 }
 
@@ -1723,6 +1763,8 @@ export type DiffApproval = DiffApprovalRecord & DiffApprovalCount & DiffApproval
 /** The change a `DiffApproval` names, and the parts of it the entry accepts. */
 export type DiffApprovalTarget =
   | { kind: 'model-removed' | 'enum-removed' | 'service-removed'; name: string }
+  /** A rename is named by its two names, so the approval says where the model or the enum went. */
+  | { kind: 'model-renamed' | 'enum-renamed'; oldName: string; newName: string }
   | ({ kind: 'model-modified'; name: string } & ModelModifiedParts)
   | ({ kind: 'enum-modified'; name: string } & EnumModifiedParts)
   | { kind: 'operation-removed'; serviceName: string; operationName: string }

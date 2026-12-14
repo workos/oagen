@@ -362,6 +362,25 @@ export const MUTATIONS: Mutation[] = [
   // Nodes removed (and, in the other direction, added).
   { name: 'model removed', apply: (spec) => void (spec.models = drop(spec.models, 'Legacy')) },
   { name: 'enum removed', apply: (spec) => void (spec.enums = drop(spec.enums, 'LegacyKind')) },
+  // A node that only has a new name (#868): the name, and the one place that holds it.
+  {
+    name: 'model renamed',
+    apply: (spec) => {
+      mod(spec, 'Owner').name = 'Keeper';
+      const accepted = op(spec, 'getPet').successResponses?.find((entry) => entry.statusCode === 202);
+      if (!accepted) throw new Error('no 202 response');
+      accepted.type = model('Keeper');
+    },
+  },
+  {
+    name: 'enum renamed',
+    apply: (spec) => {
+      const status = spec.enums.find((entry) => entry.name === 'PetStatus');
+      if (!status) throw new Error('no PetStatus');
+      status.name = 'Status';
+      field(spec, 'Pet', 'status').type = { kind: 'enum', name: 'Status' };
+    },
+  },
   { name: 'service removed', apply: (spec) => void (spec.services = drop(spec.services, 'Admin')) },
   {
     name: 'operation removed',

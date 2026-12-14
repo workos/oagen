@@ -54,9 +54,11 @@ export async function diffCommand(opts: {
   // breaking change, as before.
   const approvals = hasDiffApprovals(diff) ? diff : undefined;
   const failed = approvals ? diffApprovalsFail(approvals) : diff.summary.breaking > 0;
+  // `1` is for a report that has a change. The code does not read the counts
+  // of `summary`, so a change of a new kind cannot give `0` (#868).
   throw new CommandError(
     approvals && failed ? explainDiffApprovals(approvals).join('\n') : '',
     '',
-    failed ? 2 : diff.summary.modified > 0 || diff.summary.removed > 0 ? 1 : diff.summary.added > 0 ? 1 : 0,
+    failed ? 2 : diff.changes.length > 0 ? 1 : 0,
   );
 }

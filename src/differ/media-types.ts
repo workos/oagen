@@ -307,7 +307,7 @@ function declaresBody(body: RequestBodyMediaTypes): boolean {
 }
 
 /** A request body's media types as the differ compares them, the one `requestBody` was read from marked `own`. */
-function requestBodyBodies(body: RequestBodyMediaTypes): MediaTypeBody[] {
+export function requestBodyBodies(body: RequestBodyMediaTypes): MediaTypeBody[] {
   return mediaTypeBodies(body.requestBodyContentTypes ?? [], body.requestBodyContents ?? [], body.requestBody);
 }
 

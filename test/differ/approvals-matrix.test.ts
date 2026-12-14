@@ -199,7 +199,7 @@ describe('diff approvals — generated table', () => {
 
     const breakingKinds = (Object.keys(CHANGE_SCHEMA) as Change['kind'][]).filter((kind) => CHANGE_SCHEMA[kind].breaks);
     expect([...kinds].sort()).toEqual([...breakingKinds].sort());
-    expect(breakingKinds).toHaveLength(18);
+    expect(breakingKinds).toHaveLength(20);
 
     const partNames = (schema: { flags: readonly string[]; lists: Record<string, unknown> }): string[] =>
       [...schema.flags, ...Object.keys(schema.lists)].sort();

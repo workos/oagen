@@ -2,8 +2,9 @@
  * Issue #867: `diffFields` compared the two types of a field by name
  * (`typeRefsEqual`). A field typed by a model that only had a new name was
  * thus a breaking `field-type-changed`. The `model-removed` and the
- * `model-added` beside it already report the rename. A body moved to such
- * a model is not a retype (`sameShape`, #758).
+ * `model-added` beside it already reported the rename (one `model-renamed`
+ * since #868). A body moved to such a model is not a retype (`sameShape`,
+ * #758).
  *
  * `diffFields` now reads a field type through to its shape
  * (`renamedFieldType`). The same shape with a different name is an
@@ -111,11 +112,14 @@ const modified = ({ changes }: DiffReport, name: string): Modified | undefined =
   changes.find((change): change is Modified => change.kind === 'model-modified' && change.name === name);
 /** The field entries that the report has for `Pet`. */
 const petFields = (report: DiffReport): FieldChange[] => modified(report, 'Pet')?.fieldChanges ?? [];
-/** Every change but a `model-modified`, as `kind name`, sorted. */
+/** Every change but a `model-modified`, as `kind name`, sorted. A rename is `kind oldName → newName` (#868). */
 const others = ({ changes }: DiffReport): string[] =>
   changes
     .filter((change) => change.kind !== 'model-modified')
-    .map((change) => `${change.kind} ${'name' in change ? change.name : ''}`)
+    .map((change) => {
+      if ('oldName' in change) return `${change.kind} ${change.oldName} → ${change.newName}`;
+      return `${change.kind} ${'name' in change ? change.name : ''}`;
+    })
     .sort();
 const renamed = (fieldName: string, from: string, to: string): FieldChange => ({
   kind: 'field-type-changed',
@@ -150,17 +154,19 @@ describe.each(OPENAPI_VERSIONS)('a field typed by a model that was only renamed 
       deprecatedChanged: false,
       classification: 'additive',
     });
-    // The two changes beside it report the rename one time.
-    expect(others(report)).toEqual([`model-added ${to}`, `model-removed ${from}`]);
+    // The change beside it reports the rename one time (one `model-renamed` since #868).
+    expect(others(report)).toEqual([`model-renamed ${from} → ${to}`]);
     expect(report.summary.breaking).toBe(1);
     expect(await exitCodeOf(before, after)).toBe(2);
   });
 
-  it('is approved by one diff.allow entry for the model-removed', async () => {
-    const allow = [{ kind: 'model-removed' as const, name: 'Owner', reason: 'Renamed to PetOwner.' }];
+  it('is approved by one diff.allow entry for the model-renamed', async () => {
+    const allow = [
+      { kind: 'model-renamed' as const, oldName: 'Owner', newName: 'PetOwner', reason: 'Renamed to PetOwner.' },
+    ];
     expect(await exitCodeOf(component, renamedDoc, { allow })).toBe(1);
     expect(await exitCodeOf(component, inline, { allow })).toBe(1);
-    // Without an entry, only the removal stays open.
+    // Without an entry, only the rename stays open.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const open = diffSpecs(await parseSpec(await writeSpec(component)), await parseSpec(await writeSpec(renamedDoc)), {
       allow: [],
@@ -168,7 +174,7 @@ describe.each(OPENAPI_VERSIONS)('a field typed by a model that was only renamed 
     warn.mockRestore();
     expect(open.summary).toMatchObject({ breaking: 1, unapprovedBreaking: 1 });
     expect(open.changes.filter((change) => change.approval).map((change) => change.approval?.entry)).toEqual([
-      { kind: 'model-removed', name: 'Owner' },
+      { kind: 'model-renamed', oldName: 'Owner', newName: 'PetOwner' },
     ]);
   });
 
@@ -202,7 +208,7 @@ describe.each(OPENAPI_VERSIONS)('a field typed by a model that was only renamed 
     const after = document(openapi, { Pet: pet(ref('PetStatus'), 'status'), PetStatus: status });
     const report = await diffDocuments(before, after);
     expect(petFields(report)).toEqual([renamed('status', 'Status', 'PetStatus')]);
-    expect(others(report)).toEqual(['enum-added PetStatus', 'enum-removed Status']);
+    expect(others(report)).toEqual(['enum-renamed Status → PetStatus']);
     expect(petFields(await diffDocuments(inlineEnum, before))).toEqual([renamed('status', 'PetStatus', 'Status')]);
     // An enum that also changed is a different type.
     const widened = document(openapi, {
@@ -240,12 +246,7 @@ describe.each(OPENAPI_VERSIONS)('a field typed by a model that was only renamed 
       }),
     );
     expect(petFields(both)).toEqual([renamed('owner', 'Owner', 'PetOwner')]);
-    expect(others(both)).toEqual([
-      'model-added Location',
-      'model-added PetOwner',
-      'model-removed Address',
-      'model-removed Owner',
-    ]);
+    expect(others(both)).toEqual(['model-renamed Address → Location', 'model-renamed Owner → PetOwner']);
   });
 
   it('terminates on a renamed model that names itself', async () => {

@@ -278,6 +278,10 @@ const VARIABLE_CHANGES = kinds<ServerVariableChange>()({
 });
 
 const NAMED = node<Extract<Change, { name: string }>>()({ keys: [text('name')] });
+/** A rename is named by its two names (#868). It has no smaller part. */
+const RENAMED = node<Extract<Change, { kind: 'model-renamed' | 'enum-renamed' }>>()({
+  keys: [text('oldName'), text('newName')],
+});
 const OPERATION = node<Extract<Change, { kind: 'operation-removed' }>>()({
   keys: [text('serviceName'), text('operationName')],
 });
@@ -410,9 +414,11 @@ export type BreakingChangeKind = { [K in Change['kind']]: Breaks<K> extends true
 export const CHANGE_SCHEMA: { readonly [K in Change['kind']]: NodeSchema & { readonly breaks: Breaks<K> } } = {
   'model-added': ADDITIVE,
   'model-removed': NAMED,
+  'model-renamed': RENAMED,
   'model-modified': MODEL_MODIFIED,
   'enum-added': ADDITIVE,
   'enum-removed': NAMED,
+  'enum-renamed': RENAMED,
   'enum-modified': ENUM_MODIFIED,
   'service-added': ADDITIVE,
   'service-removed': NAMED,

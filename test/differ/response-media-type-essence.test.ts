@@ -536,17 +536,14 @@ describe('parser to differ — a secondary inline body under a respelled key (Gr
     // The model the parser mints for the key is renamed with it; the differ reads
     // both through to the same fields, so the body is not retyped and the rename
     // is the models diff's business. The parameter edit itself stays visible,
-    // additive.
-    expect(changes.map((c) => c.kind).sort()).toEqual(['model-added', 'model-removed', 'operation-modified']);
+    // additive. The rename is one `model-renamed` since #868, in the place
+    // of a `model-removed` and a `model-added`.
+    expect(changes.map((c) => c.kind).sort()).toEqual(['model-renamed', 'operation-modified']);
     expect(changes).toContainEqual({
-      kind: 'model-removed',
-      name: 'GetReportApplicationYamlVersion1Response',
+      kind: 'model-renamed',
+      oldName: 'GetReportApplicationYamlVersion1Response',
+      newName: 'GetReportApplicationYamlVersion3Response',
       classification: 'breaking',
-    });
-    expect(changes).toContainEqual({
-      kind: 'model-added',
-      name: 'GetReportApplicationYamlVersion3Response',
-      classification: 'additive',
     });
     expect(changes.find((c) => c.kind === 'operation-modified')).toMatchObject({
       responseChanged: false,
@@ -624,12 +621,13 @@ describe('parser to differ — a secondary inline body under a respelled key (Gr
         ['application/yaml; version=4', title],
       ]),
     );
-    expect(
-      changes
-        .filter((c) => c.kind === 'model-removed')
-        .map((c) => (c as { name: string }).name)
-        .sort(),
-    ).toEqual(['GetReportApplicationYamlVersion1Response', 'GetReportApplicationYamlVersion2Response']);
+    // Each body is one `model-renamed` since #868, to the model of the key
+    // that its shape pairs it with.
+    expect(changes.flatMap((c) => (c.kind === 'model-renamed' ? [`${c.oldName} → ${c.newName}`] : [])).sort()).toEqual([
+      'GetReportApplicationYamlVersion1Response → GetReportApplicationYamlVersion4Response',
+      'GetReportApplicationYamlVersion2Response → GetReportApplicationYamlVersion3Response',
+    ]);
+    expect(changes.filter((c) => c.kind === 'model-removed' || c.kind === 'model-added')).toEqual([]);
     expect(changes.find((c) => c.kind === 'operation-modified')).toMatchObject({
       responseContentTypeChanges: [
         {
@@ -717,22 +715,14 @@ describe('parser to differ — a secondary inline body on a default or range res
       notes({ 'application/yaml; version=1': title, 'application/yaml; version=2': { summary: { type: 'string' } } }),
       notes({ 'application/yaml; version=3': title, 'application/yaml; version=2': { summary: { type: 'string' } } }),
     );
-    expect(changes.map((c) => c.kind).sort()).toEqual([
-      'model-added',
-      'model-added',
-      'model-removed',
-      'model-removed',
-      'operation-modified',
-    ]);
-    expect(
-      changes
-        .filter((c) => c.kind === 'model-removed')
-        .map((c) => (c as { name: string }).name)
-        .sort(),
-    ).toEqual([
+    // Each model is one `model-renamed` since #868, in the place of a
+    // `model-removed` and a `model-added`. The four models are one shape:
+    // each fallback pairs its own.
+    expect(changes.map((c) => c.kind).sort()).toEqual(['model-renamed', 'model-renamed', 'operation-modified']);
+    expect(changes.flatMap((c) => (c.kind === 'model-renamed' ? [`${c.oldName} → ${c.newName}`] : [])).sort()).toEqual([
       // A `4XX` secondary body is an error body, `<Op>Error4Xx<MediaType>` (workos/oagen#304).
-      'ListNotesDefaultApplicationYamlVersion1Response',
-      'ListNotesError4XxApplicationYamlVersion1',
+      'ListNotesDefaultApplicationYamlVersion1Response → ListNotesDefaultApplicationYamlVersion3Response',
+      'ListNotesError4XxApplicationYamlVersion1 → ListNotesError4XxApplicationYamlVersion3',
     ]);
     const respelled = { from: 'application/yaml; version=1', to: 'application/yaml; version=3' };
     expect(changes.find((c) => c.kind === 'operation-modified')).toMatchObject({
