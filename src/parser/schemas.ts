@@ -2828,7 +2828,7 @@ function rejectsNullItself(schema: SchemaObject, path: Set<SchemaObject> = new S
  * never a rejection of it. A flag that is not `true` (`nullable: 'yes'`)
  * names none, as `wrapsOwnType` and `writesNull` read it.
  */
-function typeNamesNull(schema: SchemaObject): boolean {
+export function typeNamesNull(schema: SchemaObject): boolean {
   const { type } = schema;
   if (type === undefined) return false;
   return type === 'null' || (Array.isArray(type) && type.includes('null')) || schema.nullable === true;

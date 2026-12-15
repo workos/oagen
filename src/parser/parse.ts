@@ -222,9 +222,11 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   // nothing but `null` (`Nothing: { type: 'null' }`) is written as that
   // schema. Thus each reader reads the variant as the `null` variant, as it
   // reads the schema written in place of the `$ref`
-  // (`nullRefVariantsInline`; #917). This step does not write to the
-  // document of the caller either.
-  const transformed = nullRefVariantsInline(arraysWithItems(refSiblingsAsAllOf(overlaid, siblingDocsMode(version))));
+  // (`nullRefVariantsInline`; #917). In an OAS 3.1 document, a `$ref` with
+  // a keyword beside it that can reject the `null` stays as written. This
+  // step does not write to the document of the caller either.
+  const refSiblings = siblingDocsMode(version);
+  const transformed = nullRefVariantsInline(arraysWithItems(refSiblingsAsAllOf(overlaid, refSiblings)), refSiblings);
 
   const spec = transformed as {
     openapi?: string;

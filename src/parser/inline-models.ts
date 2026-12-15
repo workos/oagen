@@ -74,6 +74,7 @@ import {
   sourceDeclaration,
   titleMappedVariantNames,
   typedDeclaration,
+  typeNamesNull,
   typesItself,
   variantMemberSchemas,
   foldSiblingProperties,
@@ -5108,30 +5109,42 @@ function isArrayWithoutItems(schema: SchemaObject): boolean {
  * Only a variant changes. A `$ref` to `Nothing` at each other place stays
  * the reference. A `$ref` to a schema that admits `null` beside another
  * type stays a variant. So does a `$ref` to a schema that admits no `null`,
- * also with `type: 'null'` beside the `$ref` (#873).
+ * also with `type: 'null'` beside the `$ref` (#873). In an OAS 3.1
+ * document, a `$ref` with a keyword beside it that can reject the `null`
+ * stays the reference too (`besideRefMayRejectNull`). `siblings` is the
+ * reading of the document by its version (`siblingDocsMode`).
  *
  * Run after `refSiblingsAsAllOf`. Thus a `$ref` that the readers read with
  * the keywords beside it is an `allOf` here, and it stays as it is. The
  * walk and the copy are the ones of that pass (`schemasReadIn`,
  * `copyOfDocument`). The document handed in is never written to. The pass
  * returns the document itself where no variant is such a `$ref`. Else the
- * answer is a copy, and each variant that the pass writes is a new object
- * with the keywords of the schema of the copy that the `$ref` names.
+ * answer is a copy. Each variant that the pass writes is a new object with
+ * the keywords of the schema of the copy that the `$ref` names, in a new
+ * list. The copy can hold one list under a `oneOf` and under an `allOf`,
+ * and the `allOf` keeps each `$ref` as written (Greptile on #924).
  */
-export function nullRefVariantsInline<T>(document: T): T {
+export function nullRefVariantsInline<T>(document: T, siblings: SiblingDocs): T {
   if (!isRecord(document)) return document;
   const written = schemasReadIn(document);
   const variants = new Set<unknown>(
-    written.schemas.flatMap(unionListsOf).flatMap((list) => list.filter((v) => nullSchemaNamed(v, written.components))),
+    written.schemas
+      .flatMap(unionListsOf)
+      .flatMap((list) => list.filter((variant) => nullSchemaNamed(variant, written.components, siblings))),
   );
   if (variants.size === 0) return document;
   const { copy, sources } = copyOfDocument(document, written);
   const read = schemasReadIn(copy);
-  for (const list of read.schemas.flatMap(unionListsOf)) {
-    for (const [index, variant] of list.entries()) {
-      if (!isSchemaObject(variant) || !variants.has(sources.get(variant))) continue;
-      const named = nullSchemaNamed(variant, read.components);
-      if (named) list[index] = { ...named };
+  const inline = (variant: SchemaObject): SchemaObject => {
+    const named = variants.has(sources.get(variant)) ? nullSchemaNamed(variant, read.components, siblings) : undefined;
+    return named ? { ...named } : variant;
+  };
+  for (const twin of read.schemas) {
+    for (const keyword of ['oneOf', 'anyOf'] as const) {
+      const list = twin[keyword];
+      if (Array.isArray(list) && list.some((variant) => variants.has(sources.get(variant)))) {
+        twin[keyword] = list.map(inline);
+      }
     }
   }
   return copy;
@@ -5148,18 +5161,40 @@ function unionListsOf(schema: SchemaObject): unknown[][] {
  * names a component, or the schema that a pointer into one lands on
  * (`schemaRefTarget`). The test of the `$ref` is the first test of
  * `classifyInlineSchema`. A variant that writes no `$ref` gives
- * `undefined`, and so does a chain that names nothing or leads back to
- * itself.
+ * `undefined`. So does a chain that names nothing, that leads back to
+ * itself, or that has a `$ref` with a keyword beside it that can reject
+ * `null` (`besideRefMayRejectNull`).
  */
-function nullSchemaNamed(variant: unknown, components: Record<string, SchemaObject>): SchemaObject | undefined {
+function nullSchemaNamed(
+  variant: unknown,
+  components: Record<string, SchemaObject>,
+  siblings: SiblingDocs,
+): SchemaObject | undefined {
   if (!isSchemaObject(variant) || !variant.$ref) return undefined;
   const seen = new Set<unknown>();
   let named: unknown = variant;
   while (isSchemaObject(named) && named.$ref && !seen.has(named)) {
+    if (besideRefMayRejectNull(named, siblings)) return undefined;
     seen.add(named);
     named = schemaRefTarget(named.$ref, components);
   }
   return isSchemaObject(named) && isNullSchema(named) ? named : undefined;
+}
+
+/**
+ * Whether a keyword beside the `$ref` of `schema` can reject `null`, in an
+ * OAS 3.1 document (`siblings` is `'override'`): a `type` that names no
+ * `null` (`typeNamesNull`), or an `allOf` with a member. The readers read
+ * the `$ref` with those keywords, and a rejection removes the `null` of
+ * the reference (`referenceSiblingsRejectNull` in `schemas.ts`; #785).
+ * This pass runs before the readers, so each member of an `allOf` counts,
+ * whatever it says. An OAS 3.0 document ignores the keywords beside a
+ * `$ref`.
+ */
+function besideRefMayRejectNull(schema: SchemaObject, siblings: SiblingDocs): boolean {
+  if (siblings !== 'override') return false;
+  const { type, allOf } = schema;
+  return (type !== undefined && !typeNamesNull(schema)) || (Array.isArray(allOf) && allOf.length > 0);
 }
 
 /**

@@ -458,6 +458,54 @@ describe('#917: the limits of the rule', () => {
     ).toMatchInlineSnapshot(`"f: nullable<Nothing>, g: nullable<Nothing>, h: nullable<Nothing>[]"`);
   });
 
+  it('keeps a `$ref` with a keyword beside it that rejects `null` as the reference, in OAS 3.1 (#785)', async () => {
+    // JSON Schema 2020-12 applies a `type` beside a `$ref` with it. A `type` that names no `null`
+    // rejects the `null` of `Nothing`, at each `$ref` of a chain. The parser reads the `$ref` as
+    // the reference without its `null`, as before #917. An `allOf` beside the `$ref` stays as
+    // before too. An OAS 3.0 document ignores the keywords beside a `$ref`.
+    const pet = {
+      f: { anyOf: [{ ...ref('Nothing'), type: 'string' }, int] },
+      g: { oneOf: [ref('NotNull'), int] },
+      h: { oneOf: [{ ...ref('Nothing'), allOf: [str] }, int] },
+      k: { oneOf: [{ ...ref('Nothing'), type: ['null'] }, int] },
+    };
+    const schemas = { NotNull: { ...ref('Nothing'), type: ['string'] } };
+    const lines = async (version: Version): Promise<string> => {
+      const { spec } = await parse(documentOf(version, { type: 'null' }, { pet, schemas }));
+      return Object.keys(pet)
+        .map((name) => `${name}: ${show(fieldOf(spec, 'Pet', name))}`)
+        .join(', ');
+    };
+    // `f`, `g` and `h` are as before #917. A `type` that names `null` rejects nothing: before, `k`
+    // was `union(nullable<Nothing> | integer)`.
+    expect(await lines('3.1.0')).toBe(
+      'f: union(Nothing | integer), g: union(NotNull | integer), h: union(Nothing | integer), k: nullable<integer>',
+    );
+    expect(await lines('3.0.3')).toBe(
+      'f: nullable<integer>, g: nullable<integer>, h: nullable<integer>, k: nullable<integer>',
+    );
+  });
+
+  it('keeps a list that a `oneOf` shares with an `allOf` as written in the `allOf`', async () => {
+    // A YAML alias or a `transformSpec` hook can write one list in two places.
+    const doc = documentOf(
+      '3.1.0',
+      { type: 'null' },
+      {
+        pet: { f: { oneOf: [ref('Nothing')] }, g: { allOf: [ref('Nothing')] } },
+      },
+    );
+    const share = (document: Schema): Schema => {
+      const { Pet } = (document.components as { schemas: Record<string, { properties: Record<string, Schema> }> })
+        .schemas;
+      Pet!.properties.g!.allOf = Pet!.properties.f!.oneOf;
+      return document;
+    };
+    const shared = await parse(doc, { transformSpec: share });
+    expect(shared).toEqual(await parse(doc));
+    expect(show(fieldOf(shared.spec, 'Pet', 'g'))).toBe('nullable<Nothing>');
+  });
+
   it('never writes to the document that a `transformSpec` hook returns', async () => {
     const doc = issueDocument('3.1.0', { type: 'null' }, () => ref('Nothing'));
     const own = structuredClone(doc);
