@@ -318,9 +318,6 @@ describe('reference emitter: a DELETE method whose response body is no model', (
     expect(resultOf('Model').getType).toBe('Pet');
   });
 
-  // The row `ArrayOfNullableModels` has the text that the type mapper of the
-  // reference emitter writes for an array of a nullable type: `Pet | null[]`,
-  // without parentheses. That text is not the subject of this file.
   it('has the types of this table for each row', () => {
     expect(table(results)).toMatchInlineSnapshot(`
       "Enum: GET Promise<Status> | DELETE Promise<void> | isModelResponse false | responseModelName null
@@ -350,7 +347,7 @@ describe('reference emitter: a DELETE method whose response body is no model', (
       InlineObject: GET Promise<GetInlineObjectResponse> | DELETE Promise<DeleteInlineObjectResponse> | isModelResponse true | responseModelName DeleteInlineObjectResponse
       AllOf: GET Promise<GetAllOfResponse> | DELETE Promise<DeleteAllOfResponse> | isModelResponse true | responseModelName DeleteAllOfResponse
       ArrayOfModels: GET Promise<Pet[]> | DELETE Promise<Pet[]> | isModelResponse true | responseModelName Pet
-      ArrayOfNullableModels: GET Promise<Pet | null[]> | DELETE Promise<Pet | null[]> | isModelResponse true | responseModelName Pet
+      ArrayOfNullableModels: GET Promise<(Pet | null)[]> | DELETE Promise<(Pet | null)[]> | isModelResponse true | responseModelName Pet
       NullableArrayOfModels: GET Promise<Pet[] | null> | DELETE Promise<Pet[] | null> | isModelResponse true | responseModelName Pet
       UnionOfModels: GET Promise<Pet | Cat> | DELETE Promise<Pet | Cat> | isModelResponse true | responseModelName Pet
       UnionOfStringAndModel: GET Promise<string | Pet> | DELETE Promise<string | Pet> | isModelResponse true | responseModelName Pet
