@@ -11336,8 +11336,11 @@ export function componentCatchAll(
  * builder reads the same schema inline as the reference to `Owner`, which
  * has the field. Before, a `$ref` ended the search, and the model lost the
  * other keys. A merge of several members has no member that it is read
- * as, so it still has no catch-all field. A chain that names no schema,
- * or that comes back to a schema that it read, gives none.
+ * as, so it still has no catch-all field. Properties of its own beside an
+ * `allOf` of one `$ref` make such a merge (`hasFoldableProperties`), as
+ * the type builder folds them in. So that `$ref` also ends the search. A
+ * chain that names no schema, or that comes back to a schema that it
+ * read, gives none.
  */
 function catchAllHolder(
   schema: SchemaObject,
@@ -11347,8 +11350,12 @@ function catchAllHolder(
   for (let next: SchemaObject | undefined = schema; isSchemaObject(next) && !read.has(next);) {
     read.add(next);
     if (declaresCatchAllValues(next, schemas)) return next;
-    if (next.$ref !== undefined) next = schemaRefTarget(next.$ref, schemas);
-    else next = composesComponentModel(next) ? allOfReadAsMember(next) : undefined;
+    if (next.$ref !== undefined) {
+      next = schemaRefTarget(next.$ref, schemas);
+      continue;
+    }
+    const member = composesComponentModel(next) ? allOfReadAsMember(next) : undefined;
+    next = member?.$ref !== undefined && hasFoldableProperties(next) ? undefined : member;
   }
   return undefined;
 }
