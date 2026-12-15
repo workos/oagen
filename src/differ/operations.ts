@@ -24,7 +24,7 @@ import {
   retypesBreak,
   type MediaTypeBody,
 } from './media-types.js';
-import { compatibleShape, type DocumentShapes } from './shapes.js';
+import { compatibleShape, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 import type {
   Change,
   OperationModified,
@@ -54,6 +54,7 @@ import {
   diffFields,
   formatChangeDetails,
   primitivesDifferOnlyByFormat,
+  renameDetails,
   typeRefsEqual,
 } from './models.js';
 import { classifySecurityChange, securityShift, type DocumentSecurity } from './security.js';
@@ -112,7 +113,7 @@ export function diffOperations(
     const oldOp = oldByName.get(name);
     if (!oldOp) continue;
 
-    const paramChanges = diffParams(oldOp, newOp);
+    const paramChanges = diffParams(oldOp, newOp, shapes);
     // `response` is `unknown` both for a 2xx/3xx without a body (a lone `204`
     // or `302`) and for none at all, so the operation gaining or losing its
     // only 2xx/3xx is told by `responseStatusCode` appearing or disappearing.
@@ -167,7 +168,7 @@ export function diffOperations(
     const responseContentTypesChanged = responseContentTypeChanges.length > 0;
     // The headers each response entry declares, which an SDK may expose as
     // typed accessors on a response wrapper (#296).
-    const responseHeaderChanges = diffResponseHeaders(oldOp, newOp);
+    const responseHeaderChanges = diffResponseHeaders(oldOp, newOp, shapes);
     const responseHeadersChanged = responseHeaderChanges.length > 0;
     // The status code `response` is read from (`responseStatusCode`, present
     // exactly when a 2xx or 3xx is declared), compared only while both sides
@@ -673,9 +674,9 @@ export function pairResponseHeaders(
  * error or fallback entry only one spec declares is the errors or fallback
  * diff's business, and a 2xx the new spec adds is no header change. A
  * webhook's accepted responses carry no headers in the IR, so `diffWebhooks`
- * has nothing of the kind to compare.
+ * has nothing of the kind to compare. `shapes` is for `headerChanges`.
  */
-function diffResponseHeaders(oldOp: Operation, newOp: Operation): ResponseHeaderChange[] {
+function diffResponseHeaders(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes): ResponseHeaderChange[] {
   const oldEntries = contentEntries(oldOp);
   const newEntries = contentEntries(newOp);
   const pairs = pairContentEntries(oldEntries, newEntries);
@@ -697,7 +698,7 @@ function diffResponseHeaders(oldOp: Operation, newOp: Operation): ResponseHeader
     for (const header of added) changes.push(at(entry, classifyResponseHeaderChange('header-added', header.name)));
     for (const header of removed) changes.push(at(old, classifyResponseHeaderChange('header-removed', header.name)));
     for (const [before, after] of headers) {
-      for (const change of headerChanges(before, after)) changes.push(at(entry, change));
+      for (const change of headerChanges(before, after, shapes)) changes.push(at(entry, change));
     }
   }
   for (const old of oldEntries) {
@@ -729,17 +730,32 @@ function entryLocation(entry: ContentEntry): Pick<ResponseHeaderChange, 'statusC
  * carries none of its own), its requiredness, its `deprecated` flag. Each
  * kind is classified from the reader's side by
  * `classifyResponseHeaderChange`; the name is the new spec's spelling.
+ *
+ * With `shapes`, a type that `typeRefsEqual` finds different is also read
+ * through to its shape, as a field type is (`renamedFieldType`; #867,
+ * #920). A type that has the same shape and a different name is an
+ * additive `header-type-changed` entry. Its `details` name the two types
+ * (`renameDetails`). The models diff or the enums diff reports the rename.
  */
-function headerChanges(before: ResponseHeader, after: ResponseHeader): ResponseHeaderChange[] {
+function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: DocumentShapes): ResponseHeaderChange[] {
   const changes: ResponseHeaderChange[] = [];
   const name = after.name;
   const respelled = parameterNameShift(before, after);
   if (respelled) changes.push({ ...classifyResponseHeaderChange('header-name-changed', name), ...respelled });
+  // True when the new type is the same shape with a different name (#920).
+  const renamedType = renamedFieldType(before.type, after.type, shapes);
   if (!typeRefsEqual(before.type, after.type)) {
     if (primitivesDifferOnlyByFormat(before.type, after.type)) {
       changes.push({
         ...classifyResponseHeaderChange('header-format-changed', name),
         details: formatChangeDetails(before.type, after.type),
+      });
+    } else if (renamedType) {
+      changes.push({
+        kind: 'header-type-changed',
+        headerName: name,
+        classification: 'additive',
+        details: renameDetails(before.type, after.type),
       });
     } else {
       changes.push(classifyResponseHeaderChange('header-type-changed', name));
@@ -747,7 +763,13 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader): ResponseH
   }
   // The limits the header's type carries, which `typeRefsEqual` passes
   // over; additive either way, since the SDK only reads the header (#599).
-  const limits = constraintsShift(before, after);
+  // For a type with a new name, two variants that are one shape are the
+  // same type, as for a field (`SameVariant`).
+  const limits = constraintsShift(
+    before,
+    after,
+    renamedType ? (old, variant) => oneShape(old, variant, shapes) : 'byType',
+  );
   if (limits) {
     changes.push({
       ...classifyResponseHeaderChange('header-constraints-changed', name),
@@ -1041,8 +1063,14 @@ function classifyKeyedResponsesChange<K>(
  * #599) — its media type, requiredness, default and `deprecated` flag.
  * Cookie parameters were left out of this walk until #294, so a change to
  * one came out as no change.
+ *
+ * With `shapes`, a type that `typeRefsEqual` finds different is also read
+ * through to its shape, as a field type is (`renamedFieldType`; #867,
+ * #920). A type that has the same shape and a different name is an
+ * additive `param-type-changed` entry. Its `details` name the two types
+ * (`renameDetails`). The models diff or the enums diff reports the rename.
  */
-function diffParams(oldOp: Operation, newOp: Operation): ParamChange[] {
+function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes): ParamChange[] {
   const changes: ParamChange[] = [];
   const oldByKey = new Map(locatedParams(oldOp).map((e) => [paramKey(e.loc, e.p.name), e]));
   const newByKey = new Map(locatedParams(newOp).map((e) => [paramKey(e.loc, e.p.name), e]));
@@ -1076,10 +1104,16 @@ function diffParams(oldOp: Operation, newOp: Operation): ParamChange[] {
       changes.push({ ...at(classifyParamChange('param-name-changed', name), loc), ...renamed });
     }
 
+    // True when the new type is the same shape with a different name (#920).
+    const renamedType = renamedFieldType(oldEntry.p.type, newEntry.p.type, shapes);
     if (!typeRefsEqual(oldEntry.p.type, newEntry.p.type)) {
       if (primitivesDifferOnlyByFormat(oldEntry.p.type, newEntry.p.type)) {
         const change = at(classifyParamChange('param-format-changed', name), loc);
         change.details = formatChangeDetails(oldEntry.p.type, newEntry.p.type);
+        changes.push(change);
+      } else if (renamedType) {
+        const change = at({ kind: 'param-type-changed', paramName: name, classification: 'additive' }, loc);
+        change.details = renameDetails(oldEntry.p.type, newEntry.p.type);
         changes.push(change);
       } else {
         changes.push(at(classifyParamChange('param-type-changed', name), loc));
@@ -1088,8 +1122,14 @@ function diffParams(oldOp: Operation, newOp: Operation): ParamChange[] {
 
     // The limits the parameter and its type carry, at every level, judged
     // from the caller's side: a keyword tightened rejects a value a caller
-    // sends today, so it is breaking; loosened is additive (#599).
-    const limits = constraintsShift(oldEntry.p, newEntry.p);
+    // sends today, so it is breaking; loosened is additive (#599). For a
+    // type with a new name, two variants that are one shape are the same
+    // type, as for a field (`SameVariant`).
+    const limits = constraintsShift(
+      oldEntry.p,
+      newEntry.p,
+      renamedType ? (old, variant) => oneShape(old, variant, shapes) : 'byType',
+    );
     if (limits) {
       changes.push({
         ...at(classifyParamChange('param-constraints-changed', name, limits.tightened), loc),

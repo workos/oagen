@@ -631,15 +631,16 @@ export function diffFields(
 }
 
 /**
- * Gives the `details` of a `field-type-changed` entry for a type that has
- * the same shape and a different name (`renamedFieldType`). The text
+ * Gives the `details` of a `field-type-changed`, `param-type-changed` or
+ * `header-type-changed` entry for a type that has the same shape and a
+ * different name (`renamedFieldType`; #867, #920). The text
  * names the two types with the labels that a variant uses: `type renamed
  * from Owner to PetOwner`, `type renamed from array<Owner> to
  * array<PetOwner>`. A label does not show a model that only a
  * discriminator mapping names. When the two labels are equal, the text is
  * `type renamed`.
  */
-function renameDetails(oldType: TypeRef, newType: TypeRef): string {
+export function renameDetails(oldType: TypeRef, newType: TypeRef): string {
   const [from, to] = [variantLabel(oldType), variantLabel(newType)];
   return from === to ? 'type renamed' : `type renamed from ${from} to ${to}`;
 }

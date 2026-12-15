@@ -926,6 +926,9 @@ export interface ResponseHeaderChange {
   newConstraints?: Constraints;
   /**
    * What changed, in words: `format <old> → <new>` for `header-format-changed`,
+   * `type renamed from Kind to PetKind` for a `header-type-changed` entry
+   * whose type has the same shape and a different name, which is additive
+   * (#920; see `FieldChange.details`),
    * `optional → required` or `required → optional` for
    * `header-required-changed`, `name <old> → <new>` for `header-name-changed`,
    * `live → deprecated` or `deprecated → live` for `header-deprecated-changed`,
@@ -1352,6 +1355,9 @@ export interface ParamChange {
    */
   paramLocation?: ParamLocation;
   /**
+   * For `param-type-changed`: `type renamed from Kind to PetKind` for a
+   * type that has the same shape and a different name, which is additive
+   * (#920; see `FieldChange.details`).
    * For `param-deprecated-changed`: `live → deprecated` or `deprecated → live`.
    * For `param-name-changed`: `name X-Pet-Token → x-pet-token`.
    * For `param-content-type-changed`: `content type <schema> → application/json`,

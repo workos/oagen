@@ -63,8 +63,9 @@ export type VariantPairing = 'byType' | 'inOrder' | SameVariant;
  * `pairVariants` pairs two variants when `typeRefsEqual` finds them equal,
  * when the new variant only widened the old union, or when this function
  * returns `true`. `diffFields` gives a function that reads a model or an
- * enum with a new name as the same type (`oneShape` in `shapes.ts`). The
- * pairs are then the pairs of a type that kept its name.
+ * enum with a new name as the same type (`oneShape` in `shapes.ts`), and
+ * so does the differ of parameters and response headers (#920). The pairs
+ * are then the pairs of a type that kept its name.
  */
 export type SameVariant = (old: TypeRef, variant: TypeRef) => boolean;
 
