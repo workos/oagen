@@ -5092,6 +5092,77 @@ function isArrayWithoutItems(schema: SchemaObject): boolean {
 }
 
 /**
+ * The document with each `oneOf`/`anyOf` variant that is a `$ref` to a
+ * schema of nothing but `null` (`nullSchemaNamed`) written as that schema
+ * (workos/oagen#917). The readers read the schema in place of the `$ref`
+ * as the `null` variant (`isNullSchema`), which makes the union nullable.
+ * Thus each reader reads the two spellings as one.
+ *
+ * Before, each reader read such a `$ref` as a variant of its own. With
+ * `Nothing: { type: 'null' }`, `age: { oneOf: [{ $ref: Nothing }, { type:
+ * 'integer' }] }` was `union(nullable<Nothing> | integer)`, where `{ type:
+ * 'null' }` in place of the `$ref` gives `nullable<integer>`. A pass, and
+ * not the test of a `null` variant, makes the change: many readers read a
+ * `$ref` variant before they ask that test.
+ *
+ * Only a variant changes. A `$ref` to `Nothing` at each other place stays
+ * the reference. A `$ref` to a schema that admits `null` beside another
+ * type stays a variant. So does a `$ref` to a schema that admits no `null`,
+ * also with `type: 'null'` beside the `$ref` (#873).
+ *
+ * Run after `refSiblingsAsAllOf`. Thus a `$ref` that the readers read with
+ * the keywords beside it is an `allOf` here, and it stays as it is. The
+ * walk and the copy are the ones of that pass (`schemasReadIn`,
+ * `copyOfDocument`). The document handed in is never written to. The pass
+ * returns the document itself where no variant is such a `$ref`. Else the
+ * answer is a copy, and each variant that the pass writes is a new object
+ * with the keywords of the schema of the copy that the `$ref` names.
+ */
+export function nullRefVariantsInline<T>(document: T): T {
+  if (!isRecord(document)) return document;
+  const written = schemasReadIn(document);
+  const variants = new Set<unknown>(
+    written.schemas.flatMap(unionListsOf).flatMap((list) => list.filter((v) => nullSchemaNamed(v, written.components))),
+  );
+  if (variants.size === 0) return document;
+  const { copy, sources } = copyOfDocument(document, written);
+  const read = schemasReadIn(copy);
+  for (const list of read.schemas.flatMap(unionListsOf)) {
+    for (const [index, variant] of list.entries()) {
+      if (!isSchemaObject(variant) || !variants.has(sources.get(variant))) continue;
+      const named = nullSchemaNamed(variant, read.components);
+      if (named) list[index] = { ...named };
+    }
+  }
+  return copy;
+}
+
+/** The `oneOf` and the `anyOf` list that `schema` writes. A value that is no list holds no variant. */
+function unionListsOf(schema: SchemaObject): unknown[][] {
+  return [schema.oneOf, schema.anyOf].filter((list): list is SchemaObject[] => Array.isArray(list));
+}
+
+/**
+ * The schema of nothing but `null` (`isNullSchema`) at the end of the
+ * chain of `$ref`s that starts at `variant`, or `undefined`. Each `$ref`
+ * names a component, or the schema that a pointer into one lands on
+ * (`schemaRefTarget`). The test of the `$ref` is the first test of
+ * `classifyInlineSchema`. A variant that writes no `$ref` gives
+ * `undefined`, and so does a chain that names nothing or leads back to
+ * itself.
+ */
+function nullSchemaNamed(variant: unknown, components: Record<string, SchemaObject>): SchemaObject | undefined {
+  if (!isSchemaObject(variant) || !variant.$ref) return undefined;
+  const seen = new Set<unknown>();
+  let named: unknown = variant;
+  while (isSchemaObject(named) && named.$ref && !seen.has(named)) {
+    seen.add(named);
+    named = schemaRefTarget(named.$ref, components);
+  }
+  return isSchemaObject(named) && isNullSchema(named) ? named : undefined;
+}
+
+/**
  * What a schema holds under `keyword`: one schema (`'schema'`), a map or a
  * list of schemas (`'schemas'`), or data (`'data'`). The keywords that hold
  * schemas are the steps a JSON Pointer takes (`SCHEMA_KEYWORDS`,

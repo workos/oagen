@@ -761,8 +761,9 @@ describe('#873: the limits of the rule', () => {
   it('reads a `$ref` to a `null` component as the plain `$ref` to it', async () => {
     for (const version of VERSIONS) {
       const plain = await tagOf(version, ref('Nothing'));
-      // Before, the variant with the `type` was `nullable<integer>`.
-      expect(plain.tag, version).toBe('union(nullable<Nothing> | integer)');
+      // Since #917, the plain `$ref` is the `null` variant, as `{ type: 'null' }` in its place is.
+      // Before #917, the two spellings were `union(nullable<Nothing> | integer)`.
+      expect(plain.tag, version).toBe('nullable<integer>');
       for (const [label, type] of NULL_TYPES) {
         expect(await tagOf(version, { ...ref('Nothing'), type }), `${version}, ${label}`).toEqual(plain);
       }

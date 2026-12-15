@@ -27,6 +27,7 @@ import {
 import type { OwnBodyNames } from './contested-body-names.js';
 import {
   arraysWithItems,
+  nullRefVariantsInline,
   refSiblingsAsAllOf,
   sentOnlyComponentNames,
   type FieldInlineModelGroup,
@@ -216,7 +217,14 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   // says the same thing: an array of any value. Thus no reader below meets
   // an array without `items` (`arraysWithItems`; #866). This step does not
   // write to the document of the caller either.
-  const transformed = arraysWithItems(refSiblingsAsAllOf(overlaid, siblingDocsMode(version)));
+  //
+  // Last, each `oneOf`/`anyOf` variant that is a `$ref` to a schema of
+  // nothing but `null` (`Nothing: { type: 'null' }`) is written as that
+  // schema. Thus each reader reads the variant as the `null` variant, as it
+  // reads the schema written in place of the `$ref`
+  // (`nullRefVariantsInline`; #917). This step does not write to the
+  // document of the caller either.
+  const transformed = nullRefVariantsInline(arraysWithItems(refSiblingsAsAllOf(overlaid, siblingDocsMode(version))));
 
   const spec = transformed as {
     openapi?: string;
