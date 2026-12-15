@@ -30,6 +30,7 @@ import {
   nullRefVariantsInline,
   refSiblingsAsAllOf,
   sentOnlyComponentNames,
+  typeListsOfOneType,
   type FieldInlineModelGroup,
 } from './inline-models.js';
 import { collectExistingEnumNames, collectExistingNames, extractWebhooks, type SharedMinting } from './webhooks.js';
@@ -204,14 +205,19 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
     );
   }
 
-  // The one step between the document and its readers. In an OAS 3.1
-  // document a `$ref` with a keyword beside it that says what an instance is
-  // is written as the `allOf` it is one schema with (`{ $ref: When, type:
-  // 'string' }` as `{ type: 'string', allOf: [{ $ref: When }] }`), so no
-  // reader below meets the first spelling (`refSiblingsAsAllOf`; #790). The
-  // document a `transformSpec` hook returns may be the caller's own: it is
-  // never written to, and what is read from here on is that document, or a
-  // copy of it where such a `$ref` stands.
+  // The steps between the document and its readers. First, each `type`
+  // list of one type that is not `null` is written as that type: `type:
+  // ['array']` as `type: 'array'`. Thus no step or reader below meets such
+  // a list (`typeListsOfOneType`; #919).
+  //
+  // Then, in an OAS 3.1 document a `$ref` with a keyword beside it that
+  // says what an instance is is written as the `allOf` it is one schema
+  // with (`{ $ref: When, type: 'string' }` as `{ type: 'string', allOf: [{
+  // $ref: When }] }`), so no reader below meets the first spelling
+  // (`refSiblingsAsAllOf`; #790). The document a `transformSpec` hook
+  // returns may be the caller's own: it is never written to, and what is
+  // read from here on is that document, or a copy of it where a step
+  // writes.
   //
   // Then each array schema that declares no `items` gets `items: {}`, which
   // says the same thing: an array of any value. Thus no reader below meets
@@ -226,7 +232,10 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   // a keyword beside it that can reject the `null` stays as written. This
   // step does not write to the document of the caller either.
   const refSiblings = siblingDocsMode(version);
-  const transformed = nullRefVariantsInline(arraysWithItems(refSiblingsAsAllOf(overlaid, refSiblings)), refSiblings);
+  const transformed = nullRefVariantsInline(
+    arraysWithItems(refSiblingsAsAllOf(typeListsOfOneType(overlaid), refSiblings)),
+    refSiblings,
+  );
 
   const spec = transformed as {
     openapi?: string;

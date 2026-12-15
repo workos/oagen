@@ -621,6 +621,23 @@ describe('#866 an array schema that declares no `items` is an array of any value
         patternProperties: unknown[]; (none)"
       `);
     });
+
+    it('reads a list of one entry as the type (workos/oagen#919): `[array]` is an array, with `items` or without', async () => {
+      // `parseSpec` writes `type: ['array']` as `type: 'array'` (`typeListsOfOneType`). Before #919 the
+      // readers did not read the list, and each row was `unknown`, with two warnings as a component and one
+      // in place. The component built a fieldless model before #910.
+      expect(
+        await table('3.1.0', {
+          "type: ['array']": { type: ['array'] },
+          "type: ['array'] with `items: {}`": { type: ['array'], items: {} },
+          "type: ['array'] with `items` of strings": { type: ['array'], items: string },
+        }),
+      ).toMatchInlineSnapshot(`
+        "type: ['array']: unknown[]; (none)
+        type: ['array'] with \`items: {}\`: unknown[]; (none)
+        type: ['array'] with \`items\` of strings: string[]; (none)"
+      `);
+    });
   });
 
   describe('where the items come from another place', () => {
@@ -752,28 +769,6 @@ describe('#866 an array schema that declares no `items` is an array of any value
         a \`$ref\` to a model beside the type:
           a component: Tags { label: string }; Tags { label }
           in place: Tag { label: string }; (none)"
-      `);
-    });
-
-    it('reads a list of one entry as before: `[array]` is no array to the readers, with `items` or without', async () => {
-      // Follow-up: the readers do not read `type: ['array']` as `type: 'array'`, so this spelling is not
-      // `unknown[]`. It is what its twin is. The component built a fieldless model before.
-      expect(
-        await table('3.1.0', {
-          "type: ['array']": { type: ['array'] },
-          "type: ['array'] with `items: {}`": { type: ['array'], items: {} },
-          "type: ['array'] with `items` of strings": { type: ['array'], items: string },
-        }),
-      ).toMatchInlineSnapshot(`
-        "type: ['array']:
-          a component: unknown; (none) !! 2 warning(s)
-          in place: unknown; (none) !! 1 warning(s)
-        type: ['array'] with \`items: {}\`:
-          a component: unknown; (none) !! 2 warning(s)
-          in place: unknown; (none) !! 1 warning(s)
-        type: ['array'] with \`items\` of strings:
-          a component: unknown; (none) !! 2 warning(s)
-          in place: unknown; (none) !! 1 warning(s)"
       `);
     });
 

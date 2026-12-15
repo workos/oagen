@@ -432,11 +432,12 @@ describe('#730 a component whose type list names `array` or `object` beside anot
       `);
     });
 
-    it('reads a list of one entry as before: `[array]` with `items` is typed as it is in place', async () => {
-      // Not this issue: a list of one type that is no `null` is unread where it is written too.
+    it('reads a list of one entry as the type (#919): `[array]` with `items` is typed as it is in place', async () => {
+      // `parseSpec` writes a list of one type that is not `null` as that type (`typeListsOfOneType`).
+      // Before #919 the list was unread as a component and in place, and each was `unknown`.
       const schema = { type: ['array'], items };
       expect(await component(schema)).toBe(await inline(schema));
-      expect(await component(schema)).toMatchInlineSnapshot(`"unknown"`);
+      expect(await component(schema)).toMatchInlineSnapshot(`"string[]"`);
     });
   });
 
