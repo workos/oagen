@@ -1129,7 +1129,9 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
     it('keeps the model of a component that writes a map beside its `allOf`, and the model that the component reader builds for the twin', async () => {
       // Follow-up: a component that is an `allOf` of a `$ref` to a map, a union of primitives or an object
       // with no property, and a member that is no object, is a model with no fields. The component reader
-      // builds that model for the member written inline too, so the `$ref` spelling is that reading.
+      // builds that model for the member written inline too, so the `$ref` spelling is that reading. The
+      // model of the map row takes the catch-all field of the map that it is read as, and so `Dict` is its
+      // base (#918).
       const more = {
         Dict: { type: 'object', additionalProperties: string },
         Scalar: { oneOf: [string, { type: 'integer' }] },
@@ -1159,8 +1161,8 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
       expect(lines.join('\n')).toMatchInlineSnapshot(`
         "a typed map beside the \`allOf\`: a component: Label + Label { additionalProperties: map<integer> }; a field: PetName + PetName {  }
         \`additionalProperties: true\` beside the \`allOf\`: a component: Label + Label {  }; a field: PetName + PetName {  }
-        a map component and a string: a component: Label + Label {  }; a field: Dict {"minLength":2}
-          the second member inline: a component: Label + Label {  }; a field: Dict {"minLength":2}
+        a map component and a string: a component: Label + Label { additionalProperties: map<string> } bases [Dict]; a field: Dict {"minLength":2}
+          the second member inline: a component: Label + Label { additionalProperties: map<string> } bases [Dict]; a field: Dict {"minLength":2}
         a union of primitives and a string: a component: Label + Label {  } bases [Scalar]; a field: Scalar {"minLength":2}
           the second member inline: a component: Label + Label {  } bases [Scalar]; a field: Scalar {"minLength":2}
         an object with no property and a string: a component: Label + Label {  } bases [Empty]; a field: Empty {"minLength":2}

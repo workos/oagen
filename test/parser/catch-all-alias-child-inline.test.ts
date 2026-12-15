@@ -1,0 +1,316 @@
+import { describe, it, expect, afterAll, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { parseSpec } from '../../src/parser/parse.js';
+import { diffSpecs } from '../../src/differ/diff.js';
+import { isCatchAllField } from '../../src/ir/body-field.js';
+import { componentCatchAll, type SchemaObject } from '../../src/parser/schemas.js';
+import type { ApiSpec, Field, Model, TypeRef } from '../../src/ir/types.js';
+
+/**
+ * #918: only the model of a component that writes `additionalProperties`
+ * had the catch-all field. The same object written inline at a property,
+ * an alias of the component (`{ $ref: Owner }`) and a component that is an
+ * `allOf` of it alone (`{ allOf: [{ $ref: Owner }] }`) had each named
+ * field of `Owner`, and no catch-all field. So a generated SDK lost the
+ * other keys there. `oagen diff` between the component and its inline
+ * spelling also reported a breaking removal, where it reports a rename
+ * without the keyword.
+ */
+
+const dirs: string[] = [];
+afterAll(async () => {
+  await Promise.all(dirs.map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+let warn: MockInstance;
+beforeEach(() => {
+  warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+afterEach(() => {
+  warn.mockRestore();
+});
+const warnings = (): string[] => warn.mock.calls.map(([m]) => String(m));
+
+async function writeDoc(doc: unknown): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'oagen-918-'));
+  dirs.push(dir);
+  const file = path.join(dir, 'spec.json');
+  await fs.writeFile(file, JSON.stringify(doc));
+  return file;
+}
+const parse = async (doc: unknown): Promise<ApiSpec> => parseSpec(await writeDoc(doc));
+
+type Doc = Record<string, unknown>;
+const ref = (name: string): Doc => ({ $ref: `#/components/schemas/${name}` });
+const string: Doc = { type: 'string' };
+const json = (schema: unknown) => ({ content: { 'application/json': { schema } } });
+const label = (): Doc => ({ type: 'object', properties: { color: string } });
+/** The `Owner` of the issue: one named field, and other keys whose values are `values`. */
+const owner = (values: unknown = string): Doc => ({
+  type: 'object',
+  properties: { name: string },
+  required: ['name'],
+  additionalProperties: values,
+});
+
+const getPet = {
+  '/pets/{petId}': {
+    get: {
+      operationId: 'getPet',
+      parameters: [{ name: 'petId', in: 'path', required: true, schema: string }],
+      responses: { '200': { description: 'OK', ...json(ref('Pet')) } },
+    },
+  },
+};
+const document = (schemas: Doc, openapi = '3.1.0', paths: Doc = getPet): Doc => ({
+  openapi,
+  info: { title: 'Pets', version: '1.0.0' },
+  paths,
+  components: { schemas },
+});
+/** The components of the issue: `Owner`, its alias, its `allOf` child, and `Pet`, which also writes `Owner` inline. */
+const issueSchemas = (component: Doc = owner()): Doc => ({
+  Owner: component,
+  OwnerAlias: ref('Owner'),
+  OwnerChild: { allOf: [ref('Owner')] },
+  Pet: {
+    type: 'object',
+    properties: { alias: ref('OwnerAlias'), child: ref('OwnerChild'), inline: component, owner: ref('Owner') },
+  },
+});
+
+const show = (type: TypeRef): string => {
+  switch (type.kind) {
+    case 'primitive':
+      return type.type;
+    case 'array':
+      return `${show(type.items)}[]`;
+    case 'map':
+      return `map<${show(type.valueType)}>`;
+    case 'nullable':
+      return `${show(type.inner)} | null`;
+    case 'union':
+      return `(${type.variants.map(show).join(' | ')})`;
+    case 'model':
+      return type.name;
+    case 'enum':
+      return `enum ${type.name}`;
+    case 'literal':
+      return `literal ${JSON.stringify(type.value)}`;
+  }
+};
+const showModel = (model: Model): string =>
+  `${model.name} { ${model.fields.map((field) => `${field.name}: ${show(field.type)}`).join(', ')} }`;
+const summary = (spec: ApiSpec): string[] => spec.models.map(showModel);
+const model = (spec: ApiSpec, name: string): Model | undefined => spec.models.find((m) => m.name === name);
+/** The catch-all field that the parser gives a model, with values of the type `valueType`. */
+const catchAll = (valueType: TypeRef): Field => ({
+  name: 'additionalProperties',
+  type: { kind: 'map', valueType },
+  required: false,
+  description: 'Additional properties not captured by named fields',
+});
+
+/** The names that the types of the spec name and that no model or enum of the spec has. */
+function dangling(spec: ApiSpec): string[] {
+  const known = new Set([...spec.models, ...spec.enums].map(({ name }) => name));
+  const named = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(visit);
+    if (typeof value !== 'object' || value === null) return;
+    const node = value as { kind?: unknown; name?: unknown };
+    if ((node.kind === 'model' || node.kind === 'enum') && typeof node.name === 'string') named.add(node.name);
+    Object.values(value).forEach(visit);
+  };
+  visit([spec.models, spec.services]);
+  return [...named].filter((name) => !known.has(name));
+}
+
+describe.each(['3.0.3', '3.1.0'])('the documents of the issue (OAS %s)', (openapi) => {
+  it('gives the inline object, the alias and the `allOf` child the catch-all field of `Owner`', async () => {
+    const spec = await parse(document(issueSchemas(), openapi));
+    expect(summary(spec)).toEqual([
+      'Owner { name: string, additionalProperties: map<string> }',
+      'OwnerAlias { name: string, additionalProperties: map<string> }',
+      'OwnerChild { name: string, additionalProperties: map<string> }',
+      'Pet { alias: OwnerAlias, child: OwnerChild, inline: PetInline, owner: Owner }',
+      'PetInline { name: string, additionalProperties: map<string> }',
+    ]);
+    for (const name of ['Owner', 'OwnerAlias', 'OwnerChild', 'PetInline']) {
+      expect(model(spec, name)!.fields.find(isCatchAllField)).toEqual(catchAll({ kind: 'primitive', type: 'string' }));
+    }
+    expect(warnings()).toEqual([]);
+  });
+
+  it('reports the rename only between the component and its inline spelling, as without the keyword', async () => {
+    const pair = async (component: Doc) => ({
+      named: await parse(
+        document({ Owner: component, Pet: { type: 'object', properties: { owner: ref('Owner') } } }, openapi),
+      ),
+      inline: await parse(document({ Pet: { type: 'object', properties: { owner: component } } }, openapi)),
+    });
+    const withKeyword = await pair(owner());
+    const { additionalProperties: _values, ...plain } = owner();
+    const withoutKeyword = await pair(plain);
+    for (const [from, to] of [
+      ['named', 'inline'],
+      ['inline', 'named'],
+    ] as const) {
+      const report = diffSpecs(withKeyword[from], withKeyword[to]);
+      expect(report).toEqual(diffSpecs(withoutKeyword[from], withoutKeyword[to]));
+      // One `model-renamed`, and `Pet.owner` an additive `field-type-changed`: no `model-removed` and no `model-added`.
+      expect(report.changes.map((change) => change.kind)).toEqual(['model-renamed', 'model-modified']);
+      expect(report.changes[1]).toMatchObject({
+        fieldChanges: [{ kind: 'field-type-changed', fieldName: 'owner', classification: 'additive' }],
+      });
+    }
+  });
+});
+
+describe('a component that is read as the component it names', () => {
+  it('gives the alias and the `allOf` child of a map-only component its catch-all field', async () => {
+    const spec = await parse(
+      document({
+        Palette: { type: 'object', additionalProperties: string },
+        PaletteAlias: ref('Palette'),
+        PaletteChild: { allOf: [ref('Palette')] },
+        Pet: { type: 'object', properties: { alias: ref('PaletteAlias'), child: ref('PaletteChild') } },
+      }),
+    );
+    for (const name of ['Palette', 'PaletteAlias', 'PaletteChild']) {
+      expect(model(spec, name)?.fields).toEqual([catchAll({ kind: 'primitive', type: 'string' })]);
+    }
+    expect(warnings()).toEqual([]);
+  });
+
+  it.each<[string, Doc]>([
+    ['an alias of the alias', ref('OwnerAlias')],
+    ['an alias of the `allOf` child', ref('OwnerChild')],
+    ['an `allOf` child of the alias', { allOf: [ref('OwnerAlias')] }],
+    ['an `allOf` child beside an annotating member', { allOf: [ref('Owner'), { description: 'An owner.' }] }],
+    ['an `allOf` child inside an `allOf`', { allOf: [{ allOf: [ref('Owner')] }] }],
+    ['an `allOf` child of an annotated `allOf` child', { allOf: [ref('Annotated')] }],
+  ])('takes the catch-all field with the fields: %s', async (_label, Holder) => {
+    const spec = await parse(
+      document({
+        ...issueSchemas(),
+        Annotated: { allOf: [ref('Owner'), { description: 'An owner.' }] },
+        Holder,
+        Pet: { type: 'object', properties: { holder: ref('Holder') } },
+      }),
+    );
+    expect(showModel(model(spec, 'Holder')!)).toBe('Holder { name: string, additionalProperties: map<string> }');
+    expect(model(spec, 'Holder')!.fields.at(-1)).toEqual(catchAll({ kind: 'primitive', type: 'string' }));
+    expect(warnings()).toEqual([]);
+  });
+
+  it('types the values under the name of each model, and builds each model that they name', async () => {
+    const spec = await parse(document(issueSchemas(owner(label()))));
+    expect(summary(spec)).toEqual([
+      'Owner { name: string, additionalProperties: map<OwnerAdditionalProperty> }',
+      'OwnerAlias { name: string, additionalProperties: map<OwnerAliasAdditionalProperty> }',
+      'OwnerChild { name: string, additionalProperties: map<OwnerChildAdditionalProperty> }',
+      'Pet { alias: OwnerAlias, child: OwnerChild, inline: PetInline, owner: Owner }',
+      'PetInline { name: string, additionalProperties: map<PetInlineAdditionalProperty> }',
+      'OwnerAdditionalProperty { color: string }',
+      'OwnerAliasAdditionalProperty { color: string }',
+      'OwnerChildAdditionalProperty { color: string }',
+      'PetInlineAdditionalProperty { color: string }',
+    ]);
+    expect(dangling(spec)).toEqual([]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it.each([
+    ['`true`', true],
+    ['`{}`', {}],
+    ['`false`', false],
+  ])('gives no catch-all field when `additionalProperties` says nothing of the values: %s', async (_label, values) => {
+    const spec = await parse(document(issueSchemas(owner(values))));
+    for (const name of ['Owner', 'OwnerAlias', 'OwnerChild', 'PetInline']) {
+      expect(showModel(model(spec, name)!)).toBe(`${name} { name: string }`);
+    }
+  });
+
+  it('gives a merge of `Owner` and an object of its own no catch-all field, as before', async () => {
+    const spec = await parse(
+      document({
+        Owner: owner(),
+        Merged: { allOf: [ref('Owner'), { type: 'object', properties: { extra: { type: 'integer' } } }] },
+        Pet: { type: 'object', properties: { merged: ref('Merged') } },
+      }),
+    );
+    expect(showModel(model(spec, 'Merged')!)).toBe('Merged { name: string, extra: integer }');
+  });
+
+  // The bundler rejects such a document. So the test calls `componentCatchAll` directly.
+  it.each<[string, Record<string, SchemaObject>]>([
+    ['a chain that comes back to its start', { A: ref('B'), B: ref('A') }],
+    ['a chain that names no component', { A: ref('Missing') }],
+  ])('ends at a chain of aliases that gives no values: %s', (_label, schemas) => {
+    expect(componentCatchAll('A', schemas.A!, schemas, new Map())).toBeUndefined();
+  });
+});
+
+describe('an inline object that builds a model', () => {
+  it.each<[string, Doc]>([
+    ['an inline object in an inline object', { type: 'object', properties: { nested: owner(label()) } }],
+    ['an inline object in an array', { type: 'array', items: owner(label()) }],
+    ['the inline object variant of a union', { oneOf: [owner(label()), { type: 'integer' }] }],
+    ['an `allOf` of one inline object', { allOf: [owner(label())] }],
+  ])('has the catch-all field, and each model that the values name: %s', async (_label, inline) => {
+    const spec = await parse(document({ Pet: { type: 'object', properties: { inline } } }));
+    const holders = spec.models.filter((m) => m.fields.some((field) => field.name === 'name'));
+    expect(holders.length).toBe(1);
+    expect(holders[0]!.fields.at(-1)).toEqual(
+      catchAll({ kind: 'model', name: `${holders[0]!.name}AdditionalProperty` }),
+    );
+    expect(showModel(model(spec, `${holders[0]!.name}AdditionalProperty`)!)).toBe(
+      `${holders[0]!.name}AdditionalProperty { color: string }`,
+    );
+    expect(dangling(spec)).toEqual([]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it.each<[string, Doc]>([
+    ['beside an object that writes no values', { type: 'object', properties: { tag: string } }],
+    [
+      'beside an object whose values are `true`',
+      { type: 'object', properties: { tag: string }, additionalProperties: true },
+    ],
+  ])('keeps the values that one of two declarations writes, in either order: %s', async (_label, other) => {
+    for (const declarations of [
+      [owner(), other],
+      [other, owner()],
+    ]) {
+      const spec = await parse(
+        document({ Pet: { allOf: declarations.map((declaration) => ({ properties: { owner: declaration } })) } }),
+      );
+      expect(model(spec, 'PetOwner')!.fields.at(-1)).toEqual(catchAll({ kind: 'primitive', type: 'string' }));
+    }
+  });
+
+  it('has the catch-all field as a request body and as a response body', async () => {
+    const spec = await parse(
+      document({}, '3.1.0', {
+        '/pets': {
+          post: {
+            operationId: 'createPet',
+            requestBody: json(owner(label())),
+            responses: { '200': { description: 'OK', ...json(owner(label())) } },
+          },
+        },
+      }),
+    );
+    expect(summary(spec)).toEqual([
+      'CreatePetResponse { name: string, additionalProperties: map<CreatePetResponseAdditionalProperty> }',
+      'CreatePetResponseAdditionalProperty { color: string }',
+      'CreatePetRequest { name: string, additionalProperties: map<CreatePetRequestAdditionalProperty> }',
+      'CreatePetRequestAdditionalProperty { color: string }',
+    ]);
+    expect(dangling(spec)).toEqual([]);
+    expect(warnings()).toEqual([]);
+  });
+});

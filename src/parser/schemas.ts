@@ -4400,51 +4400,19 @@ function extractNestedSchema(
     for (const variant of schema.oneOf) {
       const variantName = variantNames.get(variant);
       if (variantName === undefined) continue;
-      const source = branch ?? variant;
       // Build the variant's fields under its own name: an inline object
       // nested under variant N is then referenced as `<VariantN>Child`
       // (`ThingShapeWithSideCenter`), which is the name the field extractor
-      // materializes it under — not `<Variant0>Child`.
-      const requiredSet = new Set(source.required ?? []);
-      const siblings = collectProperties(source);
-      const fields: Field[] = [];
-      for (const [fn, fs] of Object.entries(source.properties ?? {})) {
-        if (!isDeclaredProperty(fs, schemas)) continue;
-        fields.push(buildFieldFromSchema(fn, fs, variantName, requiredSet, schemas, siblings));
-      }
-      models.push({
-        name: variantName,
-        description: source.description,
-        ...externalDocsEntry(source.externalDocs),
-        fields,
-        ...deprecatedEntry(source),
-        ...constraintsEntry(source),
-        ...schemaExtensionsEntry(source),
-      });
+      // materializes it under — not `<Variant0>Child`. The one builder of
+      // the field extractor builds it, so the two copies agree (#918).
+      models.push(buildInlineModel(variantName, branch ?? variant, schemas));
     }
     return models;
   }
 
   // Handle direct object
   if (kind === 'object' && schema.properties && (schema.type === 'object' || !schema.type)) {
-    const requiredSet = new Set(schema.required ?? []);
-    const siblings = collectProperties(schema);
-    const fields: Field[] = [];
-    for (const [fn, fs] of Object.entries(schema.properties)) {
-      if (!isDeclaredProperty(fs, schemas)) continue;
-      fields.push(buildFieldFromSchema(fn, fs, name, requiredSet, schemas, siblings));
-    }
-    return [
-      {
-        name,
-        description: schema.description,
-        ...externalDocsEntry(schema.externalDocs),
-        fields,
-        ...deprecatedEntry(schema),
-        ...constraintsEntry(schema),
-        ...schemaExtensionsEntry(schema),
-      },
-    ];
+    return [buildInlineModel(name, schema, schemas)];
   }
 
   // Handle array with inline items — typed, nullable, or `items` with no
@@ -4456,24 +4424,7 @@ function extractNestedSchema(
   // (`extractComponentFieldModels`) — a model of the properties alone would
   // take their name.
   if (isArraySchema(schema) && schema.items?.properties && classifyInlineSchema(schema.items) === 'object') {
-    const requiredSet = new Set(schema.items.required ?? []);
-    const siblings = collectProperties(schema.items);
-    const fields: Field[] = [];
-    for (const [fn, fs] of Object.entries(schema.items.properties)) {
-      if (!isDeclaredProperty(fs, schemas)) continue;
-      fields.push(buildFieldFromSchema(fn, fs, name, requiredSet, schemas, siblings));
-    }
-    return [
-      {
-        name,
-        description: schema.items.description,
-        ...externalDocsEntry(schema.items.externalDocs),
-        fields,
-        ...deprecatedEntry(schema.items),
-        ...constraintsEntry(schema.items),
-        ...schemaExtensionsEntry(schema.items),
-      },
-    ];
+    return [buildInlineModel(name, schema.items, schemas)];
   }
 
   return [];
@@ -9909,7 +9860,7 @@ function extractNamedUnionVariantModels(
   const models: Model[] = [];
   for (const [variant, variantName] of plan.inlineNames) {
     models.push(buildInlineModel(variantName, variant, schemas));
-    extractInlineModelsFromProperties(variant, models, variantName, schemas);
+    extractInlineObjectModels(variantName, variant, models, schemas);
     extractInlineModelsFromProperties(
       { properties: variantMemberSchemas(variant, variantName) },
       models,
@@ -11276,8 +11227,10 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
  * them. The field pass asks the same function, so each name that the type
  * of the values has is the name of a model that the field pass builds
  * (#863). `siblings` is the sibling set of the fields of the component.
+ * The model of an inline object gets its field here too
+ * (`buildInlineModel`; #918), under the name of that model.
  */
-function catchAllFieldOf(
+export function catchAllFieldOf(
   name: string,
   schema: SchemaObject,
   schemas: Record<string, SchemaObject> | undefined,
@@ -11312,13 +11265,14 @@ export interface ComponentCatchAll {
  * `name`), or `undefined` when the model of the component has no such
  * field. The model reader (`catchAllFieldOf`) types the values from this
  * answer, and the field pass (`extractComponentFieldModels`) builds their
- * models from it. Thus the two agree on the schema and on each name.
+ * models from it. Thus the two agree on the schema and on each name. An
+ * inline object that builds a model (`buildInlineModel`) asks the same
+ * question of its schema, under the name of its model
+ * (`extractInlineObjectModels`; #918).
  *
- * The schema is the `additionalProperties` of the component itself when it
- * declares values (`namedSchema`: an object with a keyword). With none, it
- * is that of the member that the `allOf` of a composed component is read
- * as (`allOfReadAsMember`), through each wrapper that nests. A `$ref`
- * member ends the search.
+ * The schema of the values is the `additionalProperties` that
+ * `catchAllHolder` finds: that of the component itself, of the member
+ * that its `allOf` is read as, or of the component that its `$ref` names.
  *
  * The values are named as the values of a map property are. The context
  * is the name of the field, `additionalProperties`: an inline object in
@@ -11350,20 +11304,7 @@ export function componentCatchAll(
   schemas: Record<string, SchemaObject> | undefined,
   siblings: ReadonlyMap<string, SchemaObject>,
 ): ComponentCatchAll | undefined {
-  const declaresValues = (holder: SchemaObject): boolean => {
-    const named = namedSchema(holder.additionalProperties, schemas);
-    return !!named && typeof named === 'object' && Object.keys(named).length > 0;
-  };
-  let holder = declaresValues(schema) ? schema : undefined;
-  if (!holder && composesComponentModel(schema)) {
-    for (
-      let member = allOfReadAsMember(schema);
-      member && !member.$ref && !holder;
-      member = allOfReadAsMember(member)
-    ) {
-      if (declaresValues(member)) holder = member;
-    }
-  }
+  const holder = catchAllHolder(schema, schemas);
   if (!holder) return undefined;
   const values = holder.additionalProperties as SchemaObject;
   const context = 'additionalProperties';
@@ -11377,6 +11318,53 @@ export function componentCatchAll(
     reserved: reservedInlineNames(context, siblings, name, values),
     builds,
   };
+}
+
+/**
+ * The schema whose `additionalProperties` declares the values of the
+ * catch-all field of the model of `schema` (`componentCatchAll`), or
+ * `undefined` for none. It is `schema` itself when it declares values
+ * (`namedSchema`: an object with a keyword). With none, it is the member
+ * that the `allOf` of a composed component is read as
+ * (`allOfReadAsMember`), through each wrapper that nests.
+ *
+ * A `$ref` there is followed into the schema that it names, and the search
+ * starts again at that schema (#918). This is the `$ref` of an alias
+ * (`OwnerAlias: { $ref: Owner }`), or the member that `OwnerChild: { allOf:
+ * [{ $ref: Owner }] }` is read as. The model of each takes the fields of
+ * `Owner`, and so it also takes the catch-all field of `Owner`. The type
+ * builder reads the same schema inline as the reference to `Owner`, which
+ * has the field. Before, a `$ref` ended the search, and the model lost the
+ * other keys. A merge of several members has no member that it is read
+ * as, so it still has no catch-all field. A chain that names no schema,
+ * or that comes back to a schema that it read, gives none.
+ */
+function catchAllHolder(
+  schema: SchemaObject,
+  schemas: Record<string, SchemaObject> | undefined,
+): SchemaObject | undefined {
+  const read = new Set<SchemaObject>();
+  for (let next: SchemaObject | undefined = schema; isSchemaObject(next) && !read.has(next);) {
+    read.add(next);
+    if (declaresCatchAllValues(next, schemas)) return next;
+    if (next.$ref !== undefined) next = schemaRefTarget(next.$ref, schemas);
+    else next = composesComponentModel(next) ? allOfReadAsMember(next) : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Whether the `additionalProperties` of `schema` declares the values of a
+ * catch-all field: a schema with a keyword, written there or as a `$ref`
+ * that leads to one (`namedSchema`). `true`, `{}` and `false` declare
+ * none, and neither does a `$ref` that leads to one of them.
+ */
+export function declaresCatchAllValues(
+  schema: SchemaObject,
+  schemas: Record<string, SchemaObject> | undefined,
+): boolean {
+  const named = namedSchema(schema.additionalProperties, schemas);
+  return !!named && typeof named === 'object' && Object.keys(named).length > 0;
 }
 
 /**
@@ -12606,7 +12594,7 @@ function deriveDiscriminatedVariantName(
  */
 function extractInlineModelDeep(name: string, schema: SchemaObject, schemas?: Record<string, SchemaObject>): Model[] {
   const nestedModels: Model[] = [];
-  extractInlineModelsFromProperties(schema, nestedModels, name, schemas);
+  extractInlineObjectModels(name, schema, nestedModels, schemas);
   return [buildInlineModel(name, schema, schemas), ...nestedModels];
 }
 
@@ -14206,6 +14194,7 @@ import {
   elementContextName,
   extractInlineModelsFromProperties,
   extractInlineModelsFromSchemas,
+  extractInlineObjectModels,
   firstFreeElementContext,
   isContestedTitle,
   isInheritedModelRef,
