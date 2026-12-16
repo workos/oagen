@@ -619,7 +619,7 @@ describe('Python type-form normalization', () => {
     it('treats an embedded double quote across quote styles as equivalent', () => {
       // Literal['say "hi"'] (single-quoted, unescaped inner ") ≡ Literal["say \"hi\""] (double-quoted, escaped)
       const baseline = makeSymbol({ fqName: 'M.f', kind: 'field', typeRef: { name: 'Literal[\'say "hi"\']' } });
-      const candidate = makeSymbol({ fqName: 'M.f', kind: 'field', typeRef: { name: 'Literal["say \\\"hi\\\""]' } });
+      const candidate = makeSymbol({ fqName: 'M.f', kind: 'field', typeRef: { name: 'Literal["say \\"hi\\""]' } });
       expect(classifySymbolChanges(baseline, candidate, py, 'python')).toHaveLength(0);
     });
 
