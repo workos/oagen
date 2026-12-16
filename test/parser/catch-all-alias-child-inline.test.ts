@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
 import { diffSpecs } from '../../src/differ/diff.js';
-import { isCatchAllField } from '../../src/ir/body-field.js';
+import { CATCH_ALL_FIELD_DESCRIPTION, isCatchAllField } from '../../src/ir/body-field.js';
 import { componentCatchAll, type SchemaObject } from '../../src/parser/schemas.js';
 import type { ApiSpec, Field, Model, TypeRef } from '../../src/ir/types.js';
 
@@ -69,6 +69,27 @@ const document = (schemas: Doc, openapi = '3.1.0', paths: Doc = getPet): Doc => 
   info: { title: 'Pets', version: '1.0.0' },
   paths,
   components: { schemas },
+});
+const pet: Doc = { type: 'object', properties: { id: string } };
+/** A `GET` that returns a list envelope of `Pet` with the companion `metadata`. `after` is the cursor of the list. */
+const list = (operationId: string, metadata: Doc) => ({
+  get: {
+    operationId,
+    parameters: [{ name: 'after', in: 'query', schema: string }],
+    responses: {
+      '200': {
+        description: 'OK',
+        ...json({
+          type: 'object',
+          properties: {
+            object: { type: 'string', const: 'list' },
+            data: { type: 'array', items: ref('Pet') },
+            list_metadata: metadata,
+          },
+        }),
+      },
+    },
+  },
 });
 /** The components of the issue: `Owner`, its alias, its `allOf` child, and `Pet`, which also writes `Owner` inline. */
 const issueSchemas = (component: Doc = owner()): Doc => ({
@@ -315,5 +336,189 @@ describe('an inline object that builds a model', () => {
     ]);
     expect(dangling(spec)).toEqual([]);
     expect(warnings()).toEqual([]);
+  });
+});
+
+describe.each(['3.0.3', '3.1.0'])('a property named `additionalProperties` beside the keyword (OAS %s)', (openapi) => {
+  /** An object with a property named `additionalProperties`, and the keyword. Its model has the two fields. */
+  const twoFields = (more: Doc = {}): Doc => ({
+    type: 'object',
+    properties: { additionalProperties: { type: 'integer' } },
+    additionalProperties: string,
+    ...more,
+  });
+
+  it('builds one model for the inline object, with the two fields of the component', async () => {
+    const inline = await parse(document({ Pet: { type: 'object', properties: { owner: twoFields() } } }, openapi));
+    // Before, the two copies of `PetOwner` were not one shape: a second model `PetOwner2`, and a warning.
+    expect(summary(inline)).toEqual([
+      'Pet { owner: PetOwner }',
+      'PetOwner { additionalProperties: integer, additionalProperties: map<string> }',
+    ]);
+    expect(warnings()).toEqual([]);
+    const named = await parse(
+      document({ Owner: twoFields(), Pet: { type: 'object', properties: { owner: ref('Owner') } } }, openapi),
+    );
+    expect(model(inline, 'PetOwner')!.fields).toEqual(model(named, 'Owner')!.fields);
+  });
+
+  it('folds a deprecated copy onto a live component of its shape, and names no looser field', async () => {
+    const required = { required: ['additionalProperties'] };
+    const spec = await parse(
+      document(
+        {
+          PetOwner: twoFields(required),
+          Pet: { type: 'object', properties: { owner: twoFields({ ...required, deprecated: true }) } },
+        },
+        openapi,
+      ),
+    );
+    expect(summary(spec)).toEqual([
+      'PetOwner { additionalProperties: integer, additionalProperties: map<string> }',
+      'Pet { owner: PetOwner }',
+    ]);
+    // Before, the warning compared the property with the catch-all field: `does not require "additionalProperties"`.
+    expect(warnings()).toEqual([
+      '[oagen] Warning: Inline model "PetOwner" is declared both deprecated and live with the same shape — keeping the live definition under the shared name',
+    ]);
+  });
+
+  it('gives the property the text of the live copy when a deprecated copy built the model', async () => {
+    // The constant `object` gives the two bodies of the operation one name, `Pet`.
+    const body = (text: string, more: Doc = {}): Doc => ({
+      type: 'object',
+      properties: {
+        object: { type: 'string', const: 'pet' },
+        additionalProperties: { type: 'object', additionalProperties: { type: 'integer' }, description: text },
+      },
+      required: ['object'],
+      additionalProperties: string,
+      ...more,
+    });
+    const spec = await parse(
+      document({}, openapi, {
+        '/pets': {
+          get: {
+            operationId: 'getPet',
+            responses: {
+              '200': { description: 'OK', ...json(body('The old text.', { deprecated: true })) },
+              '202': { description: 'OK', ...json(body('The live text.')) },
+            },
+          },
+        },
+      }),
+    );
+    expect(summary(spec)).toEqual([
+      'Pet { object: literal "pet", additionalProperties: map<integer>, additionalProperties: map<string> }',
+    ]);
+    // Before, the property took the text of the catch-all field, and the model had two catch-all fields.
+    expect(model(spec, 'Pet')!.fields.map((field) => field.description)).toEqual([
+      undefined,
+      'The live text.',
+      CATCH_ALL_FIELD_DESCRIPTION,
+    ]);
+    expect(model(spec, 'Pet')!.fields.filter(isCatchAllField)).toHaveLength(1);
+  });
+
+  it('gives two list envelopes one model for the companion', async () => {
+    const paths = { '/pets': list('listPets', twoFields()), '/cats': list('listCats', twoFields()) };
+    const spec = await parse(document({ Pet: pet }, openapi, paths));
+    // Before, each operation had a companion model of its own: `ListPetsListMetadata` and `ListCatsListMetadata`.
+    expect(summary(spec)).toEqual([
+      'Pet { id: string }',
+      'ListMetadata { additionalProperties: integer, additionalProperties: map<string> }',
+    ]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it('folds a deprecated companion onto a live component, and names only the property as looser', async () => {
+    const companion = twoFields({ required: ['additionalProperties'], deprecated: true });
+    const schemas = { Pet: pet, ListMetadata: twoFields() };
+    const spec = await parse(document(schemas, openapi, { '/pets': list('listPets', companion) }));
+    expect(summary(spec)).toEqual([
+      'Pet { id: string }',
+      'ListMetadata { additionalProperties: integer, additionalProperties: map<string> }',
+    ]);
+    // Before, the companion was not one shape with the component, and kept a model of its own.
+    expect(warnings()).toEqual([
+      '[oagen] Warning: Inline model "ListMetadata" is declared both deprecated and live, with a looser live definition that does not require "additionalProperties" — keeping the live definition under the shared name',
+    ]);
+  });
+});
+
+describe('a property named `additionalProperties`, and the catch-all field of another object', () => {
+  /** An object with a property named `additionalProperties` that is a map of strings: one key. */
+  const withProperty: Doc = {
+    type: 'object',
+    properties: { name: string, additionalProperties: { type: 'object', additionalProperties: string } },
+  };
+  /** An object with the keyword: its catch-all field has the name and the type of the property of `withProperty`. */
+  const withKeyword: Doc = { type: 'object', properties: { name: string }, additionalProperties: string };
+  const flags = (spec: ApiSpec, name: string): boolean[] => model(spec, name)!.fields.map(isCatchAllField);
+  const createPet = {
+    '/pets': {
+      post: { operationId: 'createPet', requestBody: json(ref('Pet')), responses: { '204': { description: 'OK' } } },
+    },
+  };
+
+  // Before, the inline object took the model of the component, and lost its catch-all field or its property.
+  describe.each([
+    ['a response', getPet],
+    ['a request body', createPet],
+  ])('in %s', (_site, paths) => {
+    it.each([
+      ['the component has the property, and the inline object has the keyword', withProperty, withKeyword],
+      ['the component has the keyword, and the inline object has the property', withKeyword, withProperty],
+    ])('gives the inline object a model of its own: %s', async (_label, component, inline) => {
+      const schemas = { PetOwner: component, Pet: { type: 'object', properties: { owner: inline } } };
+      const spec = await parse(document(schemas, '3.1.0', paths));
+      expect(summary(spec)).toEqual([
+        'PetOwner { name: string, additionalProperties: map<string> }',
+        'Pet { owner: PetOwner2 }',
+        'PetOwner2 { name: string, additionalProperties: map<string> }',
+      ]);
+      expect(flags(spec, 'PetOwner')).toEqual([false, component === withKeyword]);
+      expect(flags(spec, 'PetOwner2')).toEqual([false, inline === withKeyword]);
+      expect(warnings()).toEqual([
+        '[oagen] Renamed inline model "PetOwner" → "PetOwner2": its shape differs from component schema "PetOwner"',
+      ]);
+    });
+  });
+
+  it('warns when two operations give the two objects one name', async () => {
+    // The constant `object` gives the two bodies one name, `Pet`.
+    const named = (body: Doc): Doc => ({
+      ...body,
+      properties: { object: { type: 'string', const: 'pet' }, ...(body.properties as Doc) },
+      required: ['object'],
+    });
+    const get = (operationId: string, body: Doc) => ({
+      get: { operationId, responses: { '200': { description: 'OK', ...json(named(body)) } } },
+    });
+    const paths = { '/pets': get('getPet', withProperty), '/cats': get('getCat', withKeyword) };
+    const spec = await parse(document({}, '3.1.0', paths));
+    expect(summary(spec)).toEqual(['Pet { object: literal "pet", name: string, additionalProperties: map<string> }']);
+    expect(flags(spec, 'Pet')).toEqual([false, false, false]);
+    // Before, the parser kept the first definition and gave no warning.
+    expect(warnings()).toEqual([
+      '[oagen] Warning: Inline model "Pet" has more than one definition with different fields or field types (3 vs 3) — keeping the first definition',
+    ]);
+  });
+
+  it('gives the bare name of a list envelope companion to the shape that the most operations have', async () => {
+    const paths = {
+      '/pets': list('listPets', withProperty),
+      '/cats': list('listCats', withKeyword),
+      '/dogs': list('listDogs', withKeyword),
+    };
+    const spec = await parse(document({ Pet: pet }, '3.1.0', paths));
+    // Before, the three operations had one companion model, `ListMetadata`, with the property of `listPets`.
+    expect(summary(spec)).toEqual([
+      'Pet { id: string }',
+      'ListPetsListMetadata { name: string, additionalProperties: map<string> }',
+      'ListMetadata { name: string, additionalProperties: map<string> }',
+    ]);
+    expect(flags(spec, 'ListPetsListMetadata')).toEqual([false, false]);
+    expect(flags(spec, 'ListMetadata')).toEqual([false, true]);
   });
 });

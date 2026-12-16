@@ -10,6 +10,7 @@ import type {
   UnionType,
 } from '../ir/types.js';
 import { collectModelRefs, collectModelTypeRefs, renameTypeRefModels, walkTypeRef } from '../ir/types.js';
+import { isCatchAllField } from '../ir/body-field.js';
 import { toPascalCase, stripListItemMarkers, singularizeTrailingWord } from '../utils/naming.js';
 import type { ComponentCatchAll, ComponentOrigin, ModelProvenance, SchemaObject } from './schemas.js';
 import {
@@ -513,9 +514,9 @@ const MODEL_IDENTITY_KEYS: ReadonlySet<string> = new Set(['name', ...MODEL_DOC_K
  */
 export function takeModelDocumentation(into: Model, from: Model): void {
   takeKeys(into, from, MODEL_DOC_KEYS);
-  const namesakes = new Map(from.fields.map((field) => [field.name, field]));
+  const namesakeOf = namesakeReader(from);
   for (const field of into.fields) {
-    const namesake = namesakes.get(field.name);
+    const namesake = namesakeOf(field);
     if (!namesake) continue;
     takeKeys(field, namesake, FIELD_TEXT_KEYS);
     takeEnumDocumentation(field.type, namesake.type);
@@ -546,6 +547,31 @@ export function foldLiveCopy(kept: Model, copy: Model): boolean {
   delete kept.deprecated;
   takeModelDocumentation(kept, copy);
   return true;
+}
+
+/**
+ * Gives a function that finds, for a field of a second model, the field of
+ * `model` with the same name. A model can have two fields with the name
+ * `additionalProperties`. The first is a property that the document names
+ * so. The second is the catch-all field, which is the last field
+ * (`Model.fields`). The first call with a name gives the first field of
+ * that name, and the second call gives the second. Thus a caller reads the
+ * property against the property, and the catch-all field against the
+ * catch-all field (#918). A map from each name to one field gave the
+ * catch-all field for the two. So two copies of one such inline object
+ * were not one shape, and the second copy got a name of its own
+ * (`PetOwner2`). Call the function one time for each field of the second
+ * model, in the order of its fields.
+ */
+export function namesakeReader(model: Model): (field: Field) => Field | undefined {
+  const fields = new Map<string, Field[]>();
+  for (const field of model.fields) fields.set(field.name, [...(fields.get(field.name) ?? []), field]);
+  const calls = new Map<string, number>();
+  return (field) => {
+    const place = calls.get(field.name) ?? 0;
+    calls.set(field.name, place + 1);
+    return fields.get(field.name)?.[place];
+  };
 }
 
 /** Give `into` each of `keys` as `from` carries it, a key `from` lacks removed. */
@@ -636,7 +662,21 @@ export function modelFingerprint(model: Model): string {
 
 /** A field's shape as `modelFingerprint` reads it: everything but its documentation, the type through `shapeWithEnumFlags`. */
 function fieldShapeKey(field: Field): string {
-  return stableStringify({ ...omitKeys(field, FIELD_DOC_KEYS), type: shapeWithEnumFlags(field.type) });
+  return stableStringify({ ...shapeProperties(field, FIELD_DOC_KEYS), type: shapeWithEnumFlags(field.type) });
+}
+
+/**
+ * The properties of `field` that a shape key reads: each property that is
+ * set and that is not in `omitted`. The result also says whether the field
+ * is the catch-all field (`isCatchAllField`). Only the doc text of a field
+ * says that, and a shape key does not read the doc text. The catch-all
+ * field takes the keys that no property has. A property with the name
+ * `additionalProperties` and a map type is one key. So the two are not one
+ * shape, and an inline object with the one does not share a model with a
+ * component that has the other (#918).
+ */
+function shapeProperties(field: Field, omitted: ReadonlySet<string>): Record<string, unknown> {
+  return { ...omitKeys(field, omitted), ...(isCatchAllField(field) ? { catchAll: true } : {}) };
 }
 
 /**
@@ -795,9 +835,9 @@ export interface ShapeReadOptions {
 export function modelAdmits(owner: Model, candidate: Model, options: ShapeReadOptions = {}): boolean {
   if (!modelPropertiesAdmit(owner, candidate)) return false;
   if (owner.fields.length !== candidate.fields.length) return false;
-  const ownerFields = new Map(owner.fields.map((field) => [field.name, field]));
+  const namesake = namesakeReader(owner);
   for (const field of candidate.fields) {
-    const own = ownerFields.get(field.name);
+    const own = namesake(field);
     if (!own || !fieldAdmits(own, field, options)) return false;
   }
   return modelStructureKey(owner, options) === modelStructureKey(candidate, options);
@@ -901,11 +941,11 @@ export function modelShares(owner: Model, candidate: Model, sent = false, fieldM
  * named by the warning it is announced with (`deprecatedFoldWarning`).
  */
 export function looserFields(owner: Model, candidate: Model): string[] {
-  const owned = new Map(owner.fields.map((field) => [field.name, field]));
+  const namesake = namesakeReader(owner);
   const optional: string[] = [];
   const nullable: string[] = [];
   for (const field of candidate.fields) {
-    const looser = owned.get(field.name);
+    const looser = namesake(field);
     if (!looser) continue;
     if (field.required && !looser.required) optional.push(`"${field.name}"`);
     if (field.type.kind !== 'nullable' && looser.type.kind === 'nullable') nullable.push(`"${field.name}"`);
@@ -967,7 +1007,8 @@ export function fieldAdmits(owner: Field, candidate: Field, options: ShapeReadOp
 export function fieldPropertiesAdmit(owner: Field, candidate: Field): boolean {
   if (!fieldFlagAgrees(owner, candidate)) return false;
   if (owner.required && !candidate.required) return false;
-  return stableStringify(omitKeys(owner, FIELD_ADMIT_KEYS)) === stableStringify(omitKeys(candidate, FIELD_ADMIT_KEYS));
+  const read = (field: Field): string => stableStringify(shapeProperties(field, FIELD_ADMIT_KEYS));
+  return read(owner) === read(candidate);
 }
 
 /**
@@ -979,7 +1020,7 @@ export function fieldPropertiesAdmit(owner: Field, candidate: Field): boolean {
  * of the type, so the shapes it counts agree with the folds it allows.
  */
 export function fieldPropertiesKey(field: Field): string {
-  return stableStringify(omitKeys(field, FIELD_PROPERTY_KEYS_OMITTED));
+  return stableStringify(shapeProperties(field, FIELD_PROPERTY_KEYS_OMITTED));
 }
 
 /**

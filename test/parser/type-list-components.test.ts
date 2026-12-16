@@ -1902,7 +1902,9 @@ describe('#730 a component whose type list names `array` or `object` beside anot
         type: ['array', 'string'],
         items: { type: 'object', properties: named, required: 5 },
       },
-      'a format that names the component': { type: ['array', 'string'], items: string, format: ref('X') },
+      // workos/oagen#922: this table had the row 'a format that names the component'. Since
+      // `@redocly/openapi-core` 2.88.0, that `format` is the `$ref` as written, and no reader throws on it. The
+      // two tests after this table read the old and the new document.
       // No reader throws on these: the items are typed as a model the field
       // extractor builds for no schema, in a component or in place, so read
       // as the union the document would name a model it does not hold.
@@ -1929,6 +1931,44 @@ describe('#730 a component whose type list names `array` or `object` beside anot
       const type = fieldOf(spec, 'Note', 'x').type;
       expect(type.kind === 'nullable' ? type.inner : type).toEqual({ kind: 'model', name: 'X' });
       expect(names(spec)).toEqual(['Note', 'X']);
+      expectNoDanglingReference(spec);
+    });
+
+    /** A list whose `format` is a `$ref` to the list. */
+    const FORMAT_OF_X = { type: ['array', 'string'], items: string, format: ref('X') };
+
+    it('leaves a format that holds the component the model it was', async () => {
+      // Before `@redocly/openapi-core` 2.88.0, the bundler copied `X` into the place of its `format`, so the
+      // `format` held itself. The hook makes that copy, as a consumer's hook can.
+      const file = await writeJson(document({ Note: note(ref('X')), X: FORMAT_OF_X }));
+      const spec = await parseSpec(file, {
+        transformSpec: (doc) => {
+          const { schemas } = doc.components as { schemas: Record<string, Record<string, unknown>> };
+          const copy: Record<string, unknown> = { ...schemas.X };
+          copy.format = copy;
+          schemas.X.format = copy;
+          return doc;
+        },
+      });
+      const type = fieldOf(spec, 'Note', 'x').type;
+      expect(type.kind === 'nullable' ? type.inner : type).toEqual({ kind: 'model', name: 'X' });
+      expect(names(spec)).toEqual(['Note', 'X']);
+      expectNoDanglingReference(spec);
+    });
+
+    it('reads a format that is a `$ref` to the component as the list, with the `$ref` as written', async () => {
+      // Since `@redocly/openapi-core` 2.88.0, the bundler keeps the `format` as the `$ref` as written, and no
+      // reader throws on it. The string of the list carries the `format` beside its `type` as written.
+      const spec = await parse({ Note: note(ref('X')), X: FORMAT_OF_X });
+      const type = fieldOf(spec, 'Note', 'x').type;
+      expect(type.kind === 'nullable' ? type.inner : type).toEqual({
+        kind: 'union',
+        variants: [
+          { kind: 'array', items: { kind: 'primitive', type: 'string' } },
+          { kind: 'primitive', type: 'string', format: ref('X') },
+        ],
+      });
+      expect(names(spec)).toEqual(['Note']);
       expectNoDanglingReference(spec);
     });
 
