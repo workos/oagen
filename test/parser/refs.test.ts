@@ -1408,18 +1408,44 @@ describe('loadAndBundleSpec: a YAML alias', () => {
     });
 
     it('ends on a key of an `x-` value that is a `$ref` to the alias of its own schema', async () => {
-      // The bundler copies `Other`, which is the copy of `Note`, into the key of the `x-` value of each. The key
-      // of the copy then holds itself, and the walk that makes one object of the equal copies must end on it.
+      // Since `@redocly/openapi-core` 2.88.0, the bundler keeps the `$ref` in the key of `Other` as written, because
+      // `Other` holds that `$ref`. It copies `Other` into the key of `Note`, and the copy has the `x-` value of
+      // `Other`. No value holds itself. Before 2.88.0, the bundler copied `Other` into the key of each, and the key
+      // of the copy then held itself.
       const doc = await bundled(noteAndAlias("x-loop: { self: { $ref: '#/components/schemas/Other' } }"));
-      for (const schema of [noteOf(doc), doc.components.schemas.Other]) {
-        let held = schema;
-        for (let depth = 0; depth < 6; depth++) {
-          expect(Object.keys(held)).toEqual(['type', 'x-loop']);
-          expect(held.type).toBe('object');
-          expect(Object.keys(held['x-loop'])).toEqual(['self']);
-          held = held['x-loop'].self;
-        }
+      const other = doc.components.schemas.Other;
+      expect(other).toEqual({ type: 'object', 'x-loop': { self: { $ref: '#/components/schemas/Other' } } });
+      expect(noteOf(doc)).toEqual({ type: 'object', 'x-loop': { self: other } });
+      expect(noteOf(doc)['x-loop'].self['x-loop']).toBe(other['x-loop']);
+      expect(() => JSON.stringify(doc)).not.toThrow();
+    });
+
+    it('ends on a key of an `x-` value that is a `$ref` to its own Path Item in an external file', async () => {
+      // No component holds a Path Item of an external file, so the bundler copies the Path Item into the key of
+      // its `x-` value. The key of the copy then holds itself, and the walk that makes one object of the equal
+      // copies must end on it. The bundler of `@redocly/openapi-core` 2.88.0 still makes this value.
+      const doc = await bundled(
+        `${header('3.1.0')}paths:\n  /notes: &p { $ref: './paths.yaml#/notes' }\n  /memos: *p\n`,
+        {
+          'paths.yaml': [
+            'notes:',
+            '  get:',
+            '    operationId: listNotes',
+            "    responses: { '200': { description: OK } }",
+            "  x-loop: { self: { $ref: '#/notes' } }",
+            '',
+          ].join('\n'),
+        },
+      );
+      const notes = doc.paths['/notes'];
+      let held = notes;
+      for (let depth = 0; depth < 6; depth++) {
+        expect(Object.keys(held)).toEqual(['get', 'x-loop']);
+        held = held['x-loop'].self;
       }
+      const copy = notes['x-loop'].self;
+      expect(copy['x-loop'].self).toBe(copy);
+      expect(doc.paths['/memos']).toBe(notes);
     });
 
     it('reads an `example` that is a `$ref` to its own schema as written: no value holds itself', async () => {
@@ -1430,14 +1456,19 @@ describe('loadAndBundleSpec: a YAML alias', () => {
       expect(() => JSON.stringify(doc)).not.toThrow();
     });
 
-    it('reads a key of an `x-` value that is a `$ref` to its own schema as before: no alias holds the value', async () => {
-      // The bundler copies `Note` into the key of the `x-` value of `Note`, so the copy holds itself. That is
-      // not a YAML alias.
+    it('reads a key of an `x-` value that is a `$ref` to its own schema as the bundler writes it: no value holds itself', async () => {
+      // Since `@redocly/openapi-core` 2.88.0, the bundler keeps the `$ref` in the key of `Note` as written, because
+      // `Note` holds that `$ref`. It copies `Note` into the key of `Other`, and the copy has the `x-` value of
+      // `Note`. Before 2.88.0, the bundler copied `Note` into the key of the `x-` value of `Note`, so the copy held
+      // itself. That was not a YAML alias.
       const doc = await bundled(noteAndAlias("x-loop: { self: { $ref: '#/components/schemas/Note' } }"));
-      const self = noteOf(doc)['x-loop'].self;
-      expect(self.type).toBe('object');
-      expect(self['x-loop'].self).toBe(self);
-      expect(doc.components.schemas.Other).toBe(noteOf(doc));
+      const note = noteOf(doc);
+      const other = doc.components.schemas.Other;
+      expect(note).toEqual({ type: 'object', 'x-loop': { self: { $ref: '#/components/schemas/Note' } } });
+      expect(other).toEqual({ type: 'object', 'x-loop': { self: note } });
+      expect(other['x-loop'].self['x-loop']).toBe(note['x-loop']);
+      expect(other).not.toBe(note);
+      expect(() => JSON.stringify(doc)).not.toThrow();
     });
   });
 });
