@@ -716,8 +716,8 @@ describe('#744 a pair that is not two maps keeps the first, as before', () => {
       an inline object: alone PetOutputTags PetOutputTags { a?: string }
         then the map: PetOutputTags PetOutputTags { a?: string } <from=Pet>
         after the map: Record<string, TagOutput> <from=Pet>
-      an inline object with \`additionalProperties\`: alone PetOutputTags PetOutputTags { a?: string }
-        then the map: PetOutputTags PetOutputTags { a?: string } <from=Pet>
+      an inline object with \`additionalProperties\`: alone PetOutputTags PetOutputTags { a?: string, additionalProperties?: Record<string, TagOutput> }
+        then the map: PetOutputTags PetOutputTags { a?: string, additionalProperties?: Record<string, TagOutput> } <from=Pet>
         after the map: Record<string, TagOutput> <from=Pet>
       a \`$ref\` to a map component: alone TagMap
         then the map: TagMap <from=Pet>
@@ -743,11 +743,12 @@ describe('#744 a pair that is not two maps keeps the first, as before', () => {
     `);
   });
 
-  it('two inline objects that both write `additionalProperties` are the model of their properties, as before', async () => {
+  // The model has the catch-all field of the two (#918). Their values combine as the values of two maps do, in either order.
+  it('two inline objects that both write `additionalProperties` are the model of their properties and of their values', async () => {
     const first = { type: 'object', properties: { a: string }, additionalProperties: ref('Tag') };
     const second = { type: 'object', properties: { b: string }, additionalProperties: ref('TagOutput') };
     expect(await bothOrders('3.1.0', [['properties and values, both', first, second]])).toMatchInlineSnapshot(
-      `"properties and values, both: PetOutputTags PetOutputTags { a?: string, b?: string } / PetOutputTags PetOutputTags { b?: string, a?: string }"`,
+      `"properties and values, both: PetOutputTags PetOutputTags { a?: string, b?: string, additionalProperties?: Record<string, TagOutput> } / PetOutputTags PetOutputTags { b?: string, a?: string, additionalProperties?: Record<string, TagOutput> }"`,
     );
   });
 

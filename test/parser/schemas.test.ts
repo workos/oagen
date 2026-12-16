@@ -4344,8 +4344,9 @@ describe('#539', () => {
         expect(fieldOf(spec, 'Maps', 'any')?.type).toEqual({ kind: 'map', valueType: unknown });
         expect(responseOf(spec, 'getAnyValues')).toEqual(unknown);
         expect(responseOf(spec, 'getAnyPattern')).toEqual(unknown);
-        // An inline object with named properties builds no catch-all field, and no model carries a pattern.
-        expect(responseOf(spec, 'getBoxedValues')).toEqual(unknown);
+        // An inline object with named properties carries its catch-all field too (#918); no model carries a pattern.
+        expect(fieldOf(spec, 'MapsBoxed', 'additionalProperties')?.type).toEqual({ kind: 'map', valueType: integer });
+        expect(responseOf(spec, 'getBoxedValues')).toEqual(integer);
         expect(responseOf(spec, 'getPatternedValues')).toEqual(unknown);
         // The primary-response pick reads the same rule: the `^n` pointer settles to unknown, so the typed 201 wins.
         expect(operation(spec, 'getPatternNOrMade')?.response).toEqual(model('Made'));
@@ -4358,7 +4359,6 @@ describe('#539', () => {
             other('Maps/properties/byPattern/patternProperties/^n', 'patternProperties/^n', 'C.getPatternN.response'),
             other('Maps/properties/both/patternProperties/^s', 'patternProperties/^s', 'E.getBothPattern.response'),
             other('Maps/properties/any/patternProperties/^s', 'patternProperties/^s', 'G.getAnyPattern.response'),
-            '[oagen] Warning: Unresolved schema $ref "#/components/schemas/Maps/properties/boxed/additionalProperties" in H.getBoxedValues.response: model "MapsBoxed" is no map to read "additionalProperties" from — typing the site as unknown',
             '[oagen] Warning: Unresolved schema $ref "#/components/schemas/Maps/properties/patterned/patternProperties/^s" in I.getPatternedValues.response: a schema with named properties types no "patternProperties/^s" values — typing the site as unknown',
             other(
               'Maps/properties/byPattern/patternProperties/^n',
@@ -4493,12 +4493,10 @@ describe('#539', () => {
         expect(responseOf(spec, 'getBoxItem')).toEqual(integer);
         expect(responseOf(spec, 'getBoxN')).toEqual(integer);
         expect(responseOf(spec, 'getDictValue')).toEqual({ kind: 'primitive', type: 'boolean' });
-        // Beside named properties the object member is an inline model, which builds no catch-all field, so the values are reported.
-        expect(responseOf(spec, 'getBoxedValue')).toEqual(unknown);
+        // Beside named properties the object member is an inline model, whose catch-all field holds the values (#918).
+        expect(responseOf(spec, 'getBoxedValue')).toEqual({ kind: 'primitive', type: 'boolean' });
         expect(modelNames(spec)).toEqual(['SquareThingShape', 'Thing', 'ThingBox', 'ThingBoxed', 'ThingShape']);
-        expect(warnings).toEqual([
-          '[oagen] Warning: Unresolved schema $ref "#/components/schemas/Thing/properties/boxed/additionalProperties" in E.getBoxedValue.response: model "ThingBoxed" is no map to read "additionalProperties" from — typing the site as unknown',
-        ]);
+        expect(warnings).toEqual([]);
       });
 
       it('reads the one non-null member of a union collapsed to a nullable wrapper whole, never its own first variant', async () => {

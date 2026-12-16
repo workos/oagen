@@ -1658,6 +1658,10 @@ export interface Model {
    * `PaletteAdditionalProperty { color }`. When a property of the
    * component mints that name for a different shape, the values take the
    * name `<Component>AdditionalPropertiesValue`.
+   *
+   * The model of an inline object has the field of its own
+   * `additionalProperties` too, and an alias or an `allOf` of one `$ref`
+   * has the field of the component that it names (#918).
    */
   fields: Field[];
   /**

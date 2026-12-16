@@ -62,7 +62,6 @@ import {
 import type { SchemaObject } from './schemas.js';
 import {
   schemaToTypeRef,
-  buildFieldFromSchema,
   nameInlineVariant,
   resolveSchemaName,
   nonEmptyExamples,
@@ -71,7 +70,6 @@ import {
   extractConstraints,
   schemaConstraints,
   componentReference,
-  constraintsEntry,
   builtUnionDiscriminator,
   type BuiltUnionVariant,
   deprecatedEntry,
@@ -118,8 +116,9 @@ import {
   allOfWrapperLayer,
   annotatingAllOfMembers,
   agreedExtensions,
-  collectProperties,
+  buildInlineModel,
   extractInlineModelsFromProperties,
+  extractInlineObjectModels,
   foldLiveCopy,
   isInheritedModelRef,
   shapeFingerprint,
@@ -5433,28 +5432,15 @@ function typeRequestBodySchema(
     !typedBeforeProperties(schema) &&
     (schema.type === 'object' || !schema.type)
   ) {
-    const requiredSet = new Set(schema.required ?? []);
-    const siblings = collectProperties(schema);
-    const fields: Field[] = [];
-    for (const [fieldName, fieldSchema] of Object.entries(schema.properties)) {
-      if (!isDeclaredProperty(fieldSchema, componentSchemas)) continue;
-      fields.push(buildFieldFromSchema(fieldName, fieldSchema, contextName, requiredSet, componentSchemas, siblings));
-    }
-    inlineModels.push({
-      name: contextName,
-      description: schema.description,
-      ...externalDocsEntry(schema.externalDocs),
-      fields,
-      ...deprecatedEntry(schema),
-      ...constraintsEntry(schema),
-      ...schemaExtensionsEntry(schema),
-    });
+    // The one builder of every inline object, so the body has the catch-all
+    // field of its `additionalProperties` too (#918).
+    inlineModels.push(buildInlineModel(contextName, schema, componentSchemas));
     // Nested inline objects (e.g. a `user` property that is itself an inline
     // object) are referenced by name from the fields above but are not emitted
     // by this branch. Recurse to materialize them, matching how component
     // schemas are handled in extractInlineModelsFromSchemas — otherwise the
     // generated body model references a model that never gets generated.
-    extractInlineModelsFromProperties(schema, inlineModels, contextName, componentSchemas);
+    extractInlineObjectModels(contextName, schema, inlineModels, componentSchemas);
     return { kind: 'model', name: contextName };
   }
 
@@ -5577,23 +5563,8 @@ function typeRequestBodySchema(
       if (named.fromContent) contentNamed.push(variantName);
       objectVariantNames.set(variant, variantName);
       const source = branch ?? variant;
-      const requiredSet = new Set(source.required ?? []);
-      const siblings = collectProperties(source);
-      const fields: Field[] = [];
-      for (const [fieldName, fieldSchema] of Object.entries(source.properties ?? {})) {
-        if (!isDeclaredProperty(fieldSchema, componentSchemas)) continue;
-        fields.push(buildFieldFromSchema(fieldName, fieldSchema, variantName, requiredSet, componentSchemas, siblings));
-      }
-      inlineModels.push({
-        name: variantName,
-        description: source.description,
-        ...externalDocsEntry(source.externalDocs),
-        fields,
-        ...deprecatedEntry(source),
-        ...constraintsEntry(source),
-        ...schemaExtensionsEntry(source),
-      });
-      extractInlineModelsFromProperties(source, inlineModels, variantName, componentSchemas);
+      inlineModels.push(buildInlineModel(variantName, source, componentSchemas));
+      extractInlineObjectModels(variantName, source, inlineModels, componentSchemas);
     }
     // Every other variant that mints a name — an array or map, a nested
     // union, a nullable wrapper around an object, an `allOf`, an inline enum

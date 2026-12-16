@@ -18,8 +18,6 @@ import {
   buildFieldFromSchema,
   besideUnionsCompose,
   classifyInlineSchema,
-  constraintsEntry,
-  deprecatedEntry,
   foldSiblingProperties,
   isArrayComponentRef,
   namesSeveralTypes,
@@ -43,17 +41,17 @@ import {
 import { isPendingVariant } from './schema-refs.js';
 import type { EnvelopeCompanion } from './envelope-companion-names.js';
 import {
+  buildInlineModel,
   collectProperties,
   combineDeclarations,
   extractInlineModelsFromProperties,
+  extractInlineObjectModels,
   mergeAllOfMembers,
   mergedObjectSchema,
   readInlineAllOf,
   unionOfDeclarations,
   unwrappedAllOfMember,
 } from './inline-models.js';
-import { externalDocsEntry } from './external-docs.js';
-import { schemaExtensionsEntry } from './extensions.js';
 import { materializeInlineSchema, type InlineModelRegistry, type KeptDefinition } from './materialize-inline.js';
 import type { BodyNameYields } from './contested-body-names.js';
 
@@ -1529,38 +1527,21 @@ function extractInlineModel(
   schema: SchemaObject,
   componentSchemas?: Record<string, SchemaObject>,
 ): Model[] {
-  const requiredSet = new Set(schema.required ?? []);
-  const fields: Field[] = [];
-  const properties = schema.properties ?? {};
+  // The one builder of every inline object, so the body has the catch-all
+  // field of its `additionalProperties` too (#918).
+  const model = buildInlineModel(name, schema, componentSchemas);
   const nestedModels: Model[] = [];
-
-  const siblings = collectProperties(schema);
-  for (const [fieldName, fieldSchema] of Object.entries(properties)) {
-    if (!isDeclaredProperty(fieldSchema, componentSchemas)) continue;
-    fields.push(buildFieldFromSchema(fieldName, fieldSchema, name, requiredSet, componentSchemas, siblings));
-  }
 
   // Every nested inline model a field references — an inline object, array
   // items, map values, an `allOf` merge or `$ref` augmentation, every
   // `oneOf`/`anyOf` variant (numbered, const-prefixed, nullable, multi-type,
   // with `<Variant>Item` members), with sibling-aware item/value names —
   // comes from the same extractor that materializes them for component
-  // schemas and request bodies. `buildFieldFromSchema` above named the
+  // schemas and request bodies. `buildInlineModel` above named the
   // references through `schemaToTypeRef`; this names the models the same way,
   // so they agree by construction instead of through a response-local copy of
-  // the rules.
-  extractInlineModelsFromProperties(schema, nestedModels, name, componentSchemas);
+  // the rules. The values of the catch-all field are read the same way.
+  extractInlineObjectModels(name, schema, nestedModels, componentSchemas);
 
-  return [
-    {
-      name,
-      description: schema.description,
-      ...externalDocsEntry(schema.externalDocs),
-      fields,
-      ...deprecatedEntry(schema),
-      ...constraintsEntry(schema),
-      ...schemaExtensionsEntry(schema),
-    },
-    ...nestedModels,
-  ];
+  return [model, ...nestedModels];
 }

@@ -10,14 +10,17 @@ import type {
   UnionType,
 } from '../ir/types.js';
 import { collectModelRefs, collectModelTypeRefs, renameTypeRefModels, walkTypeRef } from '../ir/types.js';
+import { isCatchAllField } from '../ir/body-field.js';
 import { toPascalCase, stripListItemMarkers, singularizeTrailingWord } from '../utils/naming.js';
-import type { ComponentOrigin, ModelProvenance, SchemaObject } from './schemas.js';
+import type { ComponentCatchAll, ComponentOrigin, ModelProvenance, SchemaObject } from './schemas.js';
 import {
   buildFieldFromSchema,
   buildsComponentModel,
+  catchAllFieldOf,
   classifyInlineSchema,
   componentCatchAll,
   componentPropertyLedger,
+  declaresCatchAllValues,
   admits,
   componentSchemaOf,
   componentUnionDispatches,
@@ -511,9 +514,9 @@ const MODEL_IDENTITY_KEYS: ReadonlySet<string> = new Set(['name', ...MODEL_DOC_K
  */
 export function takeModelDocumentation(into: Model, from: Model): void {
   takeKeys(into, from, MODEL_DOC_KEYS);
-  const namesakes = new Map(from.fields.map((field) => [field.name, field]));
+  const namesakeOf = namesakeReader(from);
   for (const field of into.fields) {
-    const namesake = namesakes.get(field.name);
+    const namesake = namesakeOf(field);
     if (!namesake) continue;
     takeKeys(field, namesake, FIELD_TEXT_KEYS);
     takeEnumDocumentation(field.type, namesake.type);
@@ -544,6 +547,31 @@ export function foldLiveCopy(kept: Model, copy: Model): boolean {
   delete kept.deprecated;
   takeModelDocumentation(kept, copy);
   return true;
+}
+
+/**
+ * Gives a function that finds, for a field of a second model, the field of
+ * `model` with the same name. A model can have two fields with the name
+ * `additionalProperties`. The first is a property that the document names
+ * so. The second is the catch-all field, which is the last field
+ * (`Model.fields`). The first call with a name gives the first field of
+ * that name, and the second call gives the second. Thus a caller reads the
+ * property against the property, and the catch-all field against the
+ * catch-all field (#918). A map from each name to one field gave the
+ * catch-all field for the two. So two copies of one such inline object
+ * were not one shape, and the second copy got a name of its own
+ * (`PetOwner2`). Call the function one time for each field of the second
+ * model, in the order of its fields.
+ */
+export function namesakeReader(model: Model): (field: Field) => Field | undefined {
+  const fields = new Map<string, Field[]>();
+  for (const field of model.fields) fields.set(field.name, [...(fields.get(field.name) ?? []), field]);
+  const calls = new Map<string, number>();
+  return (field) => {
+    const place = calls.get(field.name) ?? 0;
+    calls.set(field.name, place + 1);
+    return fields.get(field.name)?.[place];
+  };
 }
 
 /** Give `into` each of `keys` as `from` carries it, a key `from` lacks removed. */
@@ -634,7 +662,21 @@ export function modelFingerprint(model: Model): string {
 
 /** A field's shape as `modelFingerprint` reads it: everything but its documentation, the type through `shapeWithEnumFlags`. */
 function fieldShapeKey(field: Field): string {
-  return stableStringify({ ...omitKeys(field, FIELD_DOC_KEYS), type: shapeWithEnumFlags(field.type) });
+  return stableStringify({ ...shapeProperties(field, FIELD_DOC_KEYS), type: shapeWithEnumFlags(field.type) });
+}
+
+/**
+ * The properties of `field` that a shape key reads: each property that is
+ * set and that is not in `omitted`. The result also says whether the field
+ * is the catch-all field (`isCatchAllField`). Only the doc text of a field
+ * says that, and a shape key does not read the doc text. The catch-all
+ * field takes the keys that no property has. A property with the name
+ * `additionalProperties` and a map type is one key. So the two are not one
+ * shape, and an inline object with the one does not share a model with a
+ * component that has the other (#918).
+ */
+function shapeProperties(field: Field, omitted: ReadonlySet<string>): Record<string, unknown> {
+  return { ...omitKeys(field, omitted), ...(isCatchAllField(field) ? { catchAll: true } : {}) };
 }
 
 /**
@@ -793,9 +835,9 @@ export interface ShapeReadOptions {
 export function modelAdmits(owner: Model, candidate: Model, options: ShapeReadOptions = {}): boolean {
   if (!modelPropertiesAdmit(owner, candidate)) return false;
   if (owner.fields.length !== candidate.fields.length) return false;
-  const ownerFields = new Map(owner.fields.map((field) => [field.name, field]));
+  const namesake = namesakeReader(owner);
   for (const field of candidate.fields) {
-    const own = ownerFields.get(field.name);
+    const own = namesake(field);
     if (!own || !fieldAdmits(own, field, options)) return false;
   }
   return modelStructureKey(owner, options) === modelStructureKey(candidate, options);
@@ -899,11 +941,11 @@ export function modelShares(owner: Model, candidate: Model, sent = false, fieldM
  * named by the warning it is announced with (`deprecatedFoldWarning`).
  */
 export function looserFields(owner: Model, candidate: Model): string[] {
-  const owned = new Map(owner.fields.map((field) => [field.name, field]));
+  const namesake = namesakeReader(owner);
   const optional: string[] = [];
   const nullable: string[] = [];
   for (const field of candidate.fields) {
-    const looser = owned.get(field.name);
+    const looser = namesake(field);
     if (!looser) continue;
     if (field.required && !looser.required) optional.push(`"${field.name}"`);
     if (field.type.kind !== 'nullable' && looser.type.kind === 'nullable') nullable.push(`"${field.name}"`);
@@ -965,7 +1007,8 @@ export function fieldAdmits(owner: Field, candidate: Field, options: ShapeReadOp
 export function fieldPropertiesAdmit(owner: Field, candidate: Field): boolean {
   if (!fieldFlagAgrees(owner, candidate)) return false;
   if (owner.required && !candidate.required) return false;
-  return stableStringify(omitKeys(owner, FIELD_ADMIT_KEYS)) === stableStringify(omitKeys(candidate, FIELD_ADMIT_KEYS));
+  const read = (field: Field): string => stableStringify(shapeProperties(field, FIELD_ADMIT_KEYS));
+  return read(owner) === read(candidate);
 }
 
 /**
@@ -977,7 +1020,7 @@ export function fieldPropertiesAdmit(owner: Field, candidate: Field): boolean {
  * of the type, so the shapes it counts agree with the folds it allows.
  */
 export function fieldPropertiesKey(field: Field): string {
-  return stableStringify(omitKeys(field, FIELD_PROPERTY_KEYS_OMITTED));
+  return stableStringify(shapeProperties(field, FIELD_PROPERTY_KEYS_OMITTED));
 }
 
 /**
@@ -1858,19 +1901,53 @@ export function extractComponentFieldModels(
       : undefined;
   if (!catchAll) return;
   const before = results.length;
-  // The re-entry of a map property's values: no sibling set of their own, and the reserved names handed down.
-  // Values that this pass cannot read as written stay unread, as before (`ComponentCatchAll.builds`).
-  if (catchAll.builds) {
-    extractInlineModelsFromProperties(
-      { properties: { [catchAll.context]: catchAll.values } },
-      results,
-      parentName,
-      schemas,
-      undefined,
-      catchAll.reserved,
-    );
-  }
+  extractCatchAllModels(parentName, catchAll, results, schemas);
   groups?.push({ parentName, fieldName: 'additionalProperties', catchAll: true, models: results.slice(before) });
+}
+
+/**
+ * The models that the values of the catch-all field of the model `name`
+ * reference (`componentCatchAll`), into `results`. The values are the
+ * re-entry of the values of a map property: no sibling set of their own,
+ * and the reserved names handed down. Values that this pass cannot read as
+ * written stay unread, as before (`ComponentCatchAll.builds`).
+ */
+function extractCatchAllModels(
+  name: string,
+  catchAll: ComponentCatchAll,
+  results: Model[],
+  componentSchemas?: Record<string, SchemaObject>,
+): void {
+  if (!catchAll.builds) return;
+  extractInlineModelsFromProperties(
+    { properties: { [catchAll.context]: catchAll.values } },
+    results,
+    name,
+    componentSchemas,
+    undefined,
+    catchAll.reserved,
+  );
+}
+
+/**
+ * The models that an inline object references, under the name of its own
+ * model (`buildInlineModel`), into `results`: the models of its properties
+ * (`extractInlineModelsFromProperties`), then the models of the values of
+ * its catch-all field (#918). The model and this pass ask
+ * `componentCatchAll` with one sibling set, so each name in the type of
+ * the values is the name of a model here, as for a component
+ * (`extractComponentFieldModels`). Each site that builds the model of an
+ * inline object calls this function for the models below it.
+ */
+export function extractInlineObjectModels(
+  name: string,
+  schema: SchemaObject,
+  results: Model[],
+  componentSchemas?: Record<string, SchemaObject>,
+): void {
+  extractInlineModelsFromProperties(schema, results, name, componentSchemas);
+  const catchAll = componentCatchAll(name, schema, componentSchemas, collectProperties(schema));
+  if (catchAll) extractCatchAllModels(name, catchAll, results, componentSchemas);
 }
 
 /**
@@ -2238,7 +2315,7 @@ export function extractInlineModelsFromProperties(
       const baseName = toPascalCase(fieldName);
       const modelName = qualifyInlineModelName(baseName, parentName);
       results.push(buildInlineModel(modelName, fieldSchema, componentSchemas));
-      extractInlineModelsFromProperties(fieldSchema, results, modelName, componentSchemas);
+      extractInlineObjectModels(modelName, fieldSchema, results, componentSchemas);
     }
 
     // Array: schemaToTypeRef types the items with the field's own context
@@ -2374,7 +2451,7 @@ export function extractInlineModelsFromProperties(
           const model = buildInlineModel(variantName, variant, componentSchemas);
           existingByName.set(variantName, model);
           results.push(model);
-          extractInlineModelsFromProperties(variant, results, variantName, componentSchemas);
+          extractInlineObjectModels(variantName, variant, results, componentSchemas);
           // A multi-type variant (`type: ['object', 'array']`) types the
           // items of its array member under the variant's name
           // (`<Variant>Item`, see `variantMemberSchemas`); re-enter with
@@ -2447,7 +2524,7 @@ function warnOnVariantNameClash(
 ): void {
   const candidate = buildInlineModel(variantName, variant, componentSchemas);
   const built: Model[] = [candidate];
-  extractInlineModelsFromProperties(variant, built, variantName, componentSchemas);
+  extractInlineObjectModels(variantName, variant, built, componentSchemas);
   if (deepModelFingerprint(existing, results) === deepModelFingerprint(candidate, built)) return;
   const fieldList = (model: Model): string => model.fields.map((f) => f.name).join(', ') || '(no fields)';
   const site = parentName ? ` under ${parentName}` : '';
@@ -3623,8 +3700,10 @@ export function resetCombinedDeclarations(): void {
  * a `Pet[]` whose items carry the text. Two typing declarations conjoin as JSON Schema
  * applies both: two inline objects (`isInlineObjectSchema`) merge their
  * properties — a name both declare by this same rule — and unite their
- * `required`, the later's other keywords (a `description`) over the
- * earlier's; two arrays, each under a nullable wrapper of any spelling or
+ * `required`, combine the values of their `additionalProperties` as two
+ * maps combine theirs (`conjoinedCatchAllValues`; #918), the later's other
+ * keywords (a `description`) over the earlier's; two arrays, each under a
+ * nullable wrapper of any spelling or
  * none (`arraySchemaOf`), merge as the bare arrays they wrap, so the `items`
  * land in the one array that is then read, whichever declaration wore the
  * wrapper — an array a `$ref` names among them, read as the same array
@@ -3974,6 +4053,24 @@ function withAnnotatedItems(typing: SchemaObject, annotating: SchemaObject): Sch
   return items === typing.items ? typing : { ...typing, items };
 }
 
+/**
+ * The `additionalProperties` of the conjunction of two inline objects
+ * (`conjoinTypedDeclarations`), which the catch-all field of its model
+ * reads (#918). When the two declare values (`declaresCatchAllValues`),
+ * the values are combined by the rule of `combineDeclarations`, as two
+ * maps conjoin their values (`conjoinMapDeclarations`). When one declares
+ * values, they are its values. So the field is the same in either member
+ * order. `undefined` when neither declares values: then the later keyword
+ * stands, as for each other keyword, and the model has no such field.
+ */
+function conjoinedCatchAllValues(first: SchemaObject, second: SchemaObject): SchemaObject | undefined {
+  const schemas = documentComponentSchemas();
+  const [held, added] = [first, second].map((object) =>
+    declaresCatchAllValues(object, schemas) ? (object.additionalProperties as SchemaObject) : undefined,
+  );
+  return held && added ? combineDeclarations(held, added) : (held ?? added);
+}
+
 /** Two typing declarations of one property, conjoined as `combineDeclarations` describes; `first` when they do not combine. */
 function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): SchemaObject {
   if (isInlineObjectSchema(first) && isInlineObjectSchema(second)) {
@@ -3995,12 +4092,14 @@ function conjoinTypedDeclarations(first: SchemaObject, second: SchemaObject): Sc
     // lost the `null` the 3.1 spelling's variant kept).
     const { nullable: _firstFlag, ...firstBare } = withFlaggedNullVariant(first);
     const { nullable: _secondFlag, ...secondBare } = withFlaggedNullVariant(second);
+    const values = conjoinedCatchAllValues(first, second);
     return {
       ...firstBare,
       ...secondBare,
       properties,
       ...conjoinedObjectType(first, second),
       ...(required.length > 0 && { required }),
+      ...(values !== undefined && { additionalProperties: values }),
     };
   }
   // An array is one written in place (`arraySchemaOf`) or one a `$ref`
@@ -7870,6 +7969,13 @@ export function mapValueSchema(
  * `name`, with its description and constraints. Shared with the named-union
  * extractor in schemas.ts, which materializes a union's inline object variants
  * exactly as the union branch below does.
+ *
+ * The catch-all field of its `additionalProperties` is the last field, as
+ * for a component (`catchAllFieldOf`; #918). Before, only a component had
+ * that field, so the same object inline at a property or as a body lost
+ * the other keys, and `oagen diff` between the two spellings reported a
+ * breaking change. `extractInlineObjectModels` builds the models that the
+ * values of the field name.
  */
 export function buildInlineModel(
   name: string,
@@ -7884,6 +7990,8 @@ export function buildInlineModel(
     if (!isDeclaredProperty(fieldSchema, componentSchemas)) continue;
     fields.push(buildFieldFromSchema(fieldName, fieldSchema, name, requiredSet, componentSchemas, siblings));
   }
+  const catchAll = catchAllFieldOf(name, schema, componentSchemas, siblings);
+  if (catchAll) fields.push(catchAll);
 
   return {
     name,

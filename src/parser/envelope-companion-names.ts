@@ -7,6 +7,7 @@ import {
   looserFields,
   modelPropertiesAdmit,
   modelPropertiesKey,
+  namesakeReader,
   ownerFlagAdmits,
   type InlineModelBundle,
 } from './inline-models.js';
@@ -295,10 +296,10 @@ function looserThanCompanion(
   const own = companion.models[0]!;
   const local = new Map(companion.models.map((m) => [m.name, m]));
   const inner = (type: TypeRef): TypeRef => (type.kind === 'nullable' ? type.inner : type);
-  const targets = new Map(component.fields.map((field) => [field.name, field]));
+  const namesake = namesakeReader(component);
   const deeper = own.fields
     .filter((field) => {
-      const target = targets.get(field.name);
+      const target = namesake(field);
       return target !== undefined && !typeAdmits(inner(field.type), local, inner(target.type), componentMap, new Set());
     })
     .map((field) => `"${field.name}"`);
@@ -336,9 +337,9 @@ function admits(
     // what every site reads after a fold.
     if (!modelPropertiesAdmit(target, copy)) return false;
     if (target.fields.length !== copy.fields.length) return false;
-    const targetFields = new Map(target.fields.map((f) => [f.name, f]));
+    const namesake = namesakeReader(target);
     for (const field of copy.fields) {
-      const expected = targetFields.get(field.name);
+      const expected = namesake(field);
       if (!expected) return false;
       // Everything but the type is read as `fieldAdmits` reads it
       // (`fieldPropertiesAdmit`): the flag agrees in either direction, the

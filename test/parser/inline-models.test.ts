@@ -881,6 +881,8 @@ describe('non-object members of multi-type union variants are named from the var
     member: (variantName: string) => unknown;
     models: (variantName: string) => string[];
     nullable?: boolean;
+    /** The field types of the model of the object member: `{ side }` when not given. */
+    own?: (variantName: string) => Record<string, unknown>;
   };
   const cases: MemberCase[] = [
     {
@@ -946,15 +948,17 @@ describe('non-object members of multi-type union variants are named from the var
     },
     {
       // `properties` make the object member a model, so `additionalProperties`
-      // never turns it into a map; no `<Variant>Value` model exists.
+      // never turns it into a map; no `<Variant>Value` model exists. The
+      // model has the catch-all field of a component of the same schema (#918).
       label: 'object member with properties and additionalProperties (not a map)',
       variant: { type: ['object', 'string'], properties: side, additionalProperties: point },
       member: () => ({ kind: 'primitive', type: 'string' }),
-      models: () => [],
+      models: (v) => [`${v}AdditionalProperty`],
+      own: (v) => ({ side: num, additionalProperties: { kind: 'map', valueType: model(`${v}AdditionalProperty`) } }),
     },
   ];
 
-  it.each(cases)('$label, at field level and array-item level', async ({ variant, member, models, nullable }) => {
+  it.each(cases)('$label, at field level and array-item level', async ({ variant, member, models, nullable, own }) => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const variants = [withRadius, variant];
@@ -994,8 +998,9 @@ describe('non-object members of multi-type union variants are named from the var
           variants: [model('ThingMarker'), second('ThingMarkerWithSide')],
         }),
       });
-      expect(types['ThingShapeWithSide']).toEqual({ side: num });
-      expect(types['ThingMarkerWithSide']).toEqual({ side: num });
+      const fields = own ?? (() => ({ side: num }));
+      expect(types['ThingShapeWithSide']).toEqual(fields('ThingShapeWithSide'));
+      expect(types['ThingMarkerWithSide']).toEqual(fields('ThingMarkerWithSide'));
       expect(ir.models.map((m) => m.name).sort()).toEqual(
         [
           'Gadget',
