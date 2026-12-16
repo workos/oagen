@@ -1225,7 +1225,9 @@ describe('#g26: left as it is', () => {
     },
   );
 
-  it("reads `type: ['array']` as an array in each response body, and not on a field", async () => {
+  // This row changed in #919. #g26 left the field `unknown`, with a warning. Now `parseSpec` writes the
+  // list as `type: 'array'` (`typeListsOfOneType`), so the field is the array of `type: 'array'` too.
+  it("reads `type: ['array']` as an array in each response body and on a field (#919)", async () => {
     const single = { type: ['array'], items: obj('name') };
     const { spec, warnings } = await parse(
       document(
@@ -1245,8 +1247,8 @@ describe('#g26: left as it is', () => {
       'response application/x-ndjson': 'ListPetsApplicationXNdjsonItem[]',
       default: 'ListPetsDefaultItem[]',
     });
-    expect(show(spec.models.find((model) => model.name === 'Holder')?.fields[0].type)).toBe('unknown');
-    expect(warnings).toEqual(['[oagen] Warning: Unknown schema shape treated as unknown (context: body)']);
+    expect(show(spec.models.find((model) => model.name === 'Holder')?.fields[0].type)).toBe('HolderBody[]');
+    expect(warnings).toEqual([]);
   });
 
   it.each(ONE_VERSION)('steps the enum of a later 2xx by number in another media type, OpenAPI %s', async (version) => {

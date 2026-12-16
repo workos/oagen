@@ -5134,6 +5134,48 @@ export function refSiblingsAsAllOf<T>(document: T, siblings: SiblingDocs): T {
 }
 
 /**
+ * The document with each `type` list of one type that is not `null`
+ * written as that type: `type: ['array']` as `type: 'array'`
+ * (workos/oagen#919). In OAS 3.1 the two say the same thing. Thus each
+ * reader reads the two spellings as one, and no reader meets such a list.
+ *
+ * Before, many readers read only the string. `{ type: ['array'], items: {
+ * type: 'string' } }` was `unknown` with a warning at a property, and
+ * `string[]` as a response body. `type: ['object']` was `unknown` at each
+ * site, where `type: 'object'` is a map.
+ *
+ * A list with `null` stays as written, and so does a list of several
+ * types: the readers read each of them as a nullable type or as a union.
+ * The pass runs first. Thus each later pass meets the string too.
+ *
+ * The walk and the copy are the ones of `refSiblingsAsAllOf`
+ * (`schemasReadIn`, `copyOfDocument`). Thus the pass writes only where a
+ * schema stands, and data stays as written. The document handed in is
+ * never written to. The pass returns the document itself where it holds
+ * no such list. Else the answer is a copy.
+ */
+export function typeListsOfOneType<T>(document: T): T {
+  if (!isRecord(document)) return document;
+  const written = schemasReadIn(document);
+  const listed = new Set<unknown>(written.schemas.filter((schema) => oneTypeOfList(schema) !== undefined));
+  if (listed.size === 0) return document;
+  const { copy, sources } = copyOfDocument(document, written);
+  for (const twin of schemasReadIn(copy).schemas) {
+    const type = listed.has(sources.get(twin)) ? oneTypeOfList(twin) : undefined;
+    if (type !== undefined) twin.type = type;
+  }
+  return copy;
+}
+
+/** The one type that the `type` list of `schema` names, where the list holds one string that is not `null`. */
+function oneTypeOfList(schema: SchemaObject): string | undefined {
+  const type: unknown = schema.type;
+  if (!Array.isArray(type) || type.length !== 1) return undefined;
+  const [only]: unknown[] = type;
+  return typeof only === 'string' && only !== 'null' ? only : undefined;
+}
+
+/**
  * The document with `items: {}` in each array schema that declares no
  * `items` (workos/oagen#866). JSON Schema reads an array without `items` as
  * an array of any value, and `items: {}` says the same thing. The readers
