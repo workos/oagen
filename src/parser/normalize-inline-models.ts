@@ -1138,12 +1138,13 @@ function differOnlyByDeprecation(a: Model, b: Model): boolean {
  * parser builds a given shape's TypeRef with the same key order every time,
  * so equal shapes serialize identically. An inline enum serializes with its
  * per-value deprecation (`shapeWithEnumFlags`), so a member deprecated on
- * one side only is a different type.
+ * one side only is a different type. The catch-all field and a property
+ * with its name and its type are not the same field (`isCatchAllField`).
  */
 function haveSameFields(a: Model, b: Model): boolean {
   const signatures = (m: Model) =>
     new Set([
-      ...m.fields.map((f) => `${f.name}:${JSON.stringify(shapeWithEnumFlags(f.type))}`),
+      ...m.fields.map((f) => `${f.name}:${isCatchAllField(f)}:${JSON.stringify(shapeWithEnumFlags(f.type))}`),
       ...(m.variants ?? []).map((v, i) => `variant${i}:${JSON.stringify(shapeWithEnumFlags(v))}`),
     ]);
   const aSignatures = signatures(a);
