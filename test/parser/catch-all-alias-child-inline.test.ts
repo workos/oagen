@@ -70,6 +70,27 @@ const document = (schemas: Doc, openapi = '3.1.0', paths: Doc = getPet): Doc => 
   paths,
   components: { schemas },
 });
+const pet: Doc = { type: 'object', properties: { id: string } };
+/** A `GET` that returns a list envelope of `Pet` with the companion `metadata`. `after` is the cursor of the list. */
+const list = (operationId: string, metadata: Doc) => ({
+  get: {
+    operationId,
+    parameters: [{ name: 'after', in: 'query', schema: string }],
+    responses: {
+      '200': {
+        description: 'OK',
+        ...json({
+          type: 'object',
+          properties: {
+            object: { type: 'string', const: 'list' },
+            data: { type: 'array', items: ref('Pet') },
+            list_metadata: metadata,
+          },
+        }),
+      },
+    },
+  },
+});
 /** The components of the issue: `Owner`, its alias, its `allOf` child, and `Pet`, which also writes `Owner` inline. */
 const issueSchemas = (component: Doc = owner()): Doc => ({
   Owner: component,
@@ -398,6 +419,31 @@ describe.each(['3.0.3', '3.1.0'])('a property named `additionalProperties` besid
     ]);
     expect(model(spec, 'Pet')!.fields.filter(isCatchAllField)).toHaveLength(1);
   });
+
+  it('gives two list envelopes one model for the companion', async () => {
+    const paths = { '/pets': list('listPets', twoFields()), '/cats': list('listCats', twoFields()) };
+    const spec = await parse(document({ Pet: pet }, openapi, paths));
+    // Before, each operation had a companion model of its own: `ListPetsListMetadata` and `ListCatsListMetadata`.
+    expect(summary(spec)).toEqual([
+      'Pet { id: string }',
+      'ListMetadata { additionalProperties: integer, additionalProperties: map<string> }',
+    ]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it('folds a deprecated companion onto a live component, and names only the property as looser', async () => {
+    const companion = twoFields({ required: ['additionalProperties'], deprecated: true });
+    const schemas = { Pet: pet, ListMetadata: twoFields() };
+    const spec = await parse(document(schemas, openapi, { '/pets': list('listPets', companion) }));
+    expect(summary(spec)).toEqual([
+      'Pet { id: string }',
+      'ListMetadata { additionalProperties: integer, additionalProperties: map<string> }',
+    ]);
+    // Before, the companion was not one shape with the component, and kept a model of its own.
+    expect(warnings()).toEqual([
+      '[oagen] Warning: Inline model "ListMetadata" is declared both deprecated and live, with a looser live definition that does not require "additionalProperties" — keeping the live definition under the shared name',
+    ]);
+  });
 });
 
 describe('a property named `additionalProperties`, and the catch-all field of another object', () => {
@@ -460,31 +506,12 @@ describe('a property named `additionalProperties`, and the catch-all field of an
   });
 
   it('gives the bare name of a list envelope companion to the shape that the most operations have', async () => {
-    const list = (operationId: string, metadata: Doc) => ({
-      get: {
-        operationId,
-        parameters: [{ name: 'after', in: 'query', schema: string }],
-        responses: {
-          '200': {
-            description: 'OK',
-            ...json({
-              type: 'object',
-              properties: {
-                object: { type: 'string', const: 'list' },
-                data: { type: 'array', items: ref('Pet') },
-                list_metadata: metadata,
-              },
-            }),
-          },
-        },
-      },
-    });
     const paths = {
       '/pets': list('listPets', withProperty),
       '/cats': list('listCats', withKeyword),
       '/dogs': list('listDogs', withKeyword),
     };
-    const spec = await parse(document({ Pet: { type: 'object', properties: { id: string } } }, '3.1.0', paths));
+    const spec = await parse(document({ Pet: pet }, '3.1.0', paths));
     // Before, the three operations had one companion model, `ListMetadata`, with the property of `listPets`.
     expect(summary(spec)).toEqual([
       'Pet { id: string }',

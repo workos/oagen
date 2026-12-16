@@ -563,7 +563,7 @@ export function foldLiveCopy(kept: Model, copy: Model): boolean {
  * (`PetOwner2`). Call the function one time for each field of the second
  * model, in the order of its fields.
  */
-function namesakeReader(model: Model): (field: Field) => Field | undefined {
+export function namesakeReader(model: Model): (field: Field) => Field | undefined {
   const fields = new Map<string, Field[]>();
   for (const field of model.fields) fields.set(field.name, [...(fields.get(field.name) ?? []), field]);
   const calls = new Map<string, number>();
