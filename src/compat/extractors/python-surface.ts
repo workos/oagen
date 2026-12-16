@@ -539,10 +539,8 @@ export function buildSurface(
     }
 
     // Add __all__ exports
-    if (file.allExports.length > 0) {
-      for (const name of file.allExports) {
-        collector.add(file.sourceFile, name);
-      }
+    for (const name of file.allExports) {
+      collector.add(file.sourceFile, name);
     }
   }
 
