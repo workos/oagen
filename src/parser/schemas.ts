@@ -1245,6 +1245,11 @@ export function wrapperFormatEntry(inner: SchemaObject, wrapper: SchemaObject): 
  * the same schema on a field was `Kind`. The test of the `$ref` is the
  * first test of `classifyInlineSchema`: a `$ref` that is `false`, `null`,
  * `0` or `''` is no `$ref` to the two functions.
+ *
+ * A variant that is a `$ref` to a schema of nothing but `null` does not
+ * come here as a `$ref`. `parseSpec` writes it as that schema before a
+ * reader runs (`nullRefVariantsInline`; #917). Thus such a variant is the
+ * `null` variant, as the schema written in place of the `$ref` is.
  */
 export function isNullSchema(schema: SchemaObject): boolean {
   const { type } = schema;
@@ -2823,7 +2828,7 @@ function rejectsNullItself(schema: SchemaObject, path: Set<SchemaObject> = new S
  * never a rejection of it. A flag that is not `true` (`nullable: 'yes'`)
  * names none, as `wrapsOwnType` and `writesNull` read it.
  */
-function typeNamesNull(schema: SchemaObject): boolean {
+export function typeNamesNull(schema: SchemaObject): boolean {
   const { type } = schema;
   if (type === undefined) return false;
   return type === 'null' || (Array.isArray(type) && type.includes('null')) || schema.nullable === true;
