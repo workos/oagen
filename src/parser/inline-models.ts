@@ -10,6 +10,7 @@ import type {
   UnionType,
 } from '../ir/types.js';
 import { collectModelRefs, collectModelTypeRefs, renameTypeRefModels, walkTypeRef } from '../ir/types.js';
+import { isCatchAllField } from '../ir/body-field.js';
 import { toPascalCase, stripListItemMarkers, singularizeTrailingWord } from '../utils/naming.js';
 import type { ComponentCatchAll, ComponentOrigin, ModelProvenance, SchemaObject } from './schemas.js';
 import {
@@ -661,7 +662,21 @@ export function modelFingerprint(model: Model): string {
 
 /** A field's shape as `modelFingerprint` reads it: everything but its documentation, the type through `shapeWithEnumFlags`. */
 function fieldShapeKey(field: Field): string {
-  return stableStringify({ ...omitKeys(field, FIELD_DOC_KEYS), type: shapeWithEnumFlags(field.type) });
+  return stableStringify({ ...shapeProperties(field, FIELD_DOC_KEYS), type: shapeWithEnumFlags(field.type) });
+}
+
+/**
+ * The properties of `field` that a shape key reads: each property that is
+ * set and that is not in `omitted`. The result also says whether the field
+ * is the catch-all field (`isCatchAllField`). Only the doc text of a field
+ * says that, and a shape key does not read the doc text. The catch-all
+ * field takes the keys that no property has. A property with the name
+ * `additionalProperties` and a map type is one key. So the two are not one
+ * shape, and an inline object with the one does not share a model with a
+ * component that has the other (#918).
+ */
+function shapeProperties(field: Field, omitted: ReadonlySet<string>): Record<string, unknown> {
+  return { ...omitKeys(field, omitted), ...(isCatchAllField(field) ? { catchAll: true } : {}) };
 }
 
 /**
@@ -992,7 +1007,8 @@ export function fieldAdmits(owner: Field, candidate: Field, options: ShapeReadOp
 export function fieldPropertiesAdmit(owner: Field, candidate: Field): boolean {
   if (!fieldFlagAgrees(owner, candidate)) return false;
   if (owner.required && !candidate.required) return false;
-  return stableStringify(omitKeys(owner, FIELD_ADMIT_KEYS)) === stableStringify(omitKeys(candidate, FIELD_ADMIT_KEYS));
+  const read = (field: Field): string => stableStringify(shapeProperties(field, FIELD_ADMIT_KEYS));
+  return read(owner) === read(candidate);
 }
 
 /**
@@ -1004,7 +1020,7 @@ export function fieldPropertiesAdmit(owner: Field, candidate: Field): boolean {
  * of the type, so the shapes it counts agree with the folds it allows.
  */
 export function fieldPropertiesKey(field: Field): string {
-  return stableStringify(omitKeys(field, FIELD_PROPERTY_KEYS_OMITTED));
+  return stableStringify(shapeProperties(field, FIELD_PROPERTY_KEYS_OMITTED));
 }
 
 /**
