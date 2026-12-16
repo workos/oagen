@@ -967,12 +967,12 @@ retypes('#752 a TypeScript parameter typed by a type alias of a union', [
     expected: SOFT_RISK,
   },
   {
-    // Written in place it is cut short (`... 34 more ...`), and what was
-    // left out of the old one may be missing from the new one.
+    // Inline unions are extracted in full, so the checker can prove
+    // the wider type still accepts every literal the old type accepted.
     name: 'forty literals in place to forty-one',
     old: `order: ${Array.from({ length: 40 }, (_, index) => `'value_number_${index}'`).join(' | ')}`,
     new: `order: ${Array.from({ length: 41 }, (_, index) => `'value_number_${index}'`).join(' | ')}`,
-    expected: BREAKING,
+    expected: SOFT_RISK,
   },
 ]);
 
