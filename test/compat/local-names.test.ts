@@ -911,7 +911,7 @@ export declare class PetsClient {
     expect(Object.keys(localNamesOf(written)['method:PetsClient.list(holder)'])).toEqual(['Holder', 'big']);
   }, 60_000);
 
-  it('lists every word of a text that does not read as a type, with no text', async () => {
+  it('resolves long inline types and treats anonymous classes as opaque', async () => {
     const letters = [...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'];
     const written = await snapshotOf(
       nodeSdk(`interface Filter { species: string }
@@ -924,18 +924,14 @@ export declare class PetsClient {
     );
     const parameter = (callable: string, name: string) =>
       written.symbols.find((sym) => sym.id === callable)!.parameters!.find((entry) => entry.publicName === name)!;
-    // The checker cut these two short, and has no name for the third. What
-    // each word is, a member's name or a type's, is not told apart.
     const shape = parameter('method:PetsClient.list', 'shape');
-    expect(shape.type.name).toMatch(/\.\.\. \d+ more \.\.\./);
-    expect(shape.localNames).toMatchObject({ Filter: null, species: null, string: null, more: null, aa: null });
-    expect(parameter('method:PetsClient.get', 'kind').type.name).toMatch(/\.\.\. \d+ more \.\.\./);
-    expect(parameter('method:PetsClient.get', 'kind').localNames).toMatchObject({ a: null, more: null });
+    expect(shape.type.name).toContain('ZZ: Filter');
+    expect(Object.keys(shape.localNames!)).toEqual(['Filter']);
+    const kind = parameter('method:PetsClient.get', 'kind');
+    expect(kind.type.name).toContain('"Z"');
+    expect(kind.localNames ?? {}).toEqual({});
     expect(parameter('method:PetsClient.get', 'made').type.name).toBe('(Anonymous class)');
     expect(parameter('method:PetsClient.get', 'made').localNames).toEqual({ Anonymous: null, class: null });
-    for (const { localNames } of [shape, parameter('method:PetsClient.get', 'kind')]) {
-      expect(Object.values(localNames!).every((text) => text === null)).toBe(true);
-    }
   });
 
   it('writes the same list on every run, names in order', async () => {
