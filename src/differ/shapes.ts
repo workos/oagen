@@ -13,7 +13,8 @@ export interface DocumentTypes {
  * The two documents' named types. `diffSpecs` supplies them so paired bodies
  * compare by shape (`sameShape`); a direct caller may leave them out, in
  * which case bodies compare by name alone, as `typeRefsEqual` does. A
- * field type compares by shape with them too (`renamedFieldType`, #867).
+ * field type compares by shape with them too (`renamedFieldType`, #867),
+ * and so does a parameter type or a response header type (#920).
  */
 export interface DocumentShapes {
   old: DocumentTypes;
@@ -143,7 +144,8 @@ function bothDeclared(
  * everywhere in the differ: what changed about it is its own
  * `model-modified`.
  *
- * `diffFields` also uses it for a field type (`renamedFieldType`, #867).
+ * `diffFields` also uses it for a field type (`renamedFieldType`, #867),
+ * and the differ of parameters and response headers for theirs (#920).
  */
 export function oneShape(a: TypeRef, b: TypeRef, shapes?: DocumentShapes): boolean {
   return sameShapeWithin(a, b, shapes, new Set(), 'vouched');
@@ -152,7 +154,9 @@ export function oneShape(a: TypeRef, b: TypeRef, shapes?: DocumentShapes): boole
 /**
  * Tells whether a field type has the same shape as the old type and a
  * different name (#867). `diffFields` calls this function for two types
- * that `typeRefsEqual` finds different.
+ * that `typeRefsEqual` finds different. `diffParams`, `headerChanges` and
+ * `diffWebhookParams` call it for the type of a parameter or a response
+ * header (#920).
  *
  * The rule is the rule that `compatibleShape` uses for a field type
  * (`oneShape`):

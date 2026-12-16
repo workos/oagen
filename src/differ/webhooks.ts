@@ -22,11 +22,11 @@ import {
   tagsShift,
   type RequestBodyEncodingShift,
 } from './classify.js';
-import { formatChangeDetails, primitivesDifferOnlyByFormat, typeRefsEqual } from './models.js';
+import { formatChangeDetails, primitivesDifferOnlyByFormat, renameDetails, typeRefsEqual } from './models.js';
 import { constraintsShift, constraintsSides } from './constraints.js';
 import { classifySecurityChange, securityShift, type DocumentSecurity } from './security.js';
 import { diffRequestBodyContentTypes, ownRepresentationKept } from './media-types.js';
-import { compatibleShape, type DocumentShapes } from './shapes.js';
+import { compatibleShape, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 
 /**
  * The key that pairs a webhook of the old document with one of the new
@@ -187,7 +187,7 @@ export function diffReceivedRequest(
   documentSecurity?: DocumentSecurity,
   shapes?: DocumentShapes,
 ): ReceivedRequestModified | undefined {
-  const paramChanges = diffWebhookParams(oldNode, newNode);
+  const paramChanges = diffWebhookParams(oldNode, newNode, shapes);
   const body = diffWebhookBody(oldNode, newNode, shapes);
   const responses = diffWebhookResponses(oldNode, newNode);
   // Additive either way: the handler's signature is unchanged, but a
@@ -377,6 +377,9 @@ function diffWebhookResponses(oldWebhook: Webhook, newWebhook: Webhook): { chang
  *   the same (RFC 9110 §5.1).
  * - removed: breaking — handler code that read it has nothing to read.
  * - type changed: breaking; format-only changes are additive, as elsewhere.
+ *   With `shapes`, a type that only has a new name (the same shape,
+ *   `renamedFieldType`; #920) is additive, with `details` that name the two
+ *   types, as on an operation's parameter.
  * - limits changed (the parameter's own `constraints` and its type's at
  *   every level, `constraintsShift`; #599): additive either way — the
  *   receiver reads the value and never supplies it, so a limit tightened
@@ -389,7 +392,7 @@ function diffWebhookResponses(oldWebhook: Webhook, newWebhook: Webhook): { chang
  * - deprecated flipped: additive either way, as on an operation's parameter —
  *   the value is still carried with the same type and requiredness.
  */
-function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook): ParamChange[] {
+function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: DocumentShapes): ParamChange[] {
   const changes: ParamChange[] = [];
   const oldByKey = new Map(locatedParams(oldWebhook).map((e) => [paramKey(e.loc, e.p.name), e]));
   const newByKey = new Map(locatedParams(newWebhook).map((e) => [paramKey(e.loc, e.p.name), e]));
@@ -423,6 +426,8 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook): ParamChang
       });
     }
 
+    // True when the new type is the same shape with a different name (#920).
+    const renamedType = renamedFieldType(oldParam.type, newParam.type, shapes);
     if (!typeRefsEqual(oldParam.type, newParam.type)) {
       if (primitivesDifferOnlyByFormat(oldParam.type, newParam.type)) {
         changes.push({
@@ -432,6 +437,14 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook): ParamChang
           paramLocation: loc,
           details: formatChangeDetails(oldParam.type, newParam.type),
         });
+      } else if (renamedType) {
+        changes.push({
+          kind: 'param-type-changed',
+          paramName: name,
+          classification: 'additive',
+          paramLocation: loc,
+          details: renameDetails(oldParam.type, newParam.type),
+        });
       } else {
         changes.push({ kind: 'param-type-changed', paramName: name, classification: 'breaking', paramLocation: loc });
       }
@@ -439,8 +452,13 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook): ParamChang
 
     // The limits the parameter and its type carry, at every level: additive
     // either way from the receiver's side, which reads the value and never
-    // supplies it (#599).
-    const limits = constraintsShift(oldParam, newParam);
+    // supplies it (#599). For a type with a new name, two variants that are
+    // one shape are the same type, as for a field (`SameVariant`).
+    const limits = constraintsShift(
+      oldParam,
+      newParam,
+      renamedType ? (old, variant) => oneShape(old, variant, shapes) : 'byType',
+    );
     if (limits) {
       changes.push({
         kind: 'param-constraints-changed',
