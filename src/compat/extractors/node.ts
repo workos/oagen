@@ -266,7 +266,13 @@ function extractClass(sym: ts.Symbol, checker: ts.TypeChecker, typeParameters: T
             const inScope = typeParametersInScope([member]);
             for (const param of member.parameters) {
               const { name: paramName, isDestructured } = extractParameterInfo(param, param.name.getText());
-              const paramType = param.type ? checker.typeToString(checker.getTypeFromTypeNode(param.type)) : 'any';
+              const paramType = param.type
+                ? checker.typeToString(
+                    checker.getTypeFromTypeNode(param.type),
+                    undefined,
+                    ts.TypeFormatFlags.NoTruncation,
+                  )
+                : 'any';
               const constructorParam: ApiParam = {
                 name: paramName,
                 type: paramType,
@@ -302,11 +308,12 @@ function extractClass(sym: ts.Symbol, checker: ts.TypeChecker, typeParameters: T
         const inScope = typeParametersInScope([sig.getDeclaration(), ...(declarations ?? [])]);
         const params = sig.getParameters().map((p) => extractParam(p, checker));
         for (const param of params) typeParameters.set(param, inScope);
+        const returnType = checker.typeToString(sig.getReturnType(), undefined, ts.TypeFormatFlags.NoTruncation);
         overloads.push({
           name,
           params,
-          returnType: checker.typeToString(sig.getReturnType()),
-          async: checker.typeToString(sig.getReturnType()).startsWith('Promise<'),
+          returnType,
+          async: returnType.startsWith('Promise<'),
         });
       }
     } else {
@@ -347,7 +354,9 @@ function extractParam(sym: ts.Symbol, checker: ts.TypeChecker): ApiParam {
   const isOptional = decl && ts.isParameter(decl) ? !!decl.questionToken || !!decl.initializer : false;
   const type = checker.getTypeOfSymbolAtLocation(sym, decl!);
   const { name, isDestructured } = extractParameterInfo(decl, sym.name);
-  const typeStr = checker.typeToString(type);
+  // The emitter can use an inline parameter type verbatim. An ellipsis
+  // from the checker's display text would make the generated method invalid.
+  const typeStr = checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation);
 
   // Detect options object pattern:
   // - destructured object binding ({a, b}: Options)

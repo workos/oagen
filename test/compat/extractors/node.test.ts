@@ -332,6 +332,25 @@ describe('nodeExtractor library files', () => {
     return { root, index };
   }
 
+  it('keeps the full inline type of long method and constructor signatures', async () => {
+    const fields = Array.from({ length: 40 }, (_, i) => `property${i}: string;`).join(' ');
+    const options = `{ ${fields} }`;
+    const { root } = writeSdk(
+      'long-signature',
+      { noLib: true },
+      `
+      export declare class Client {
+        constructor(options: ${options});
+        create(options: ${options}): ${options};
+      }
+    `,
+    );
+    const client = (await nodeExtractor.extract(root)).classes.Client;
+    expect(client.constructorParams[0].type).toBe(options);
+    expect(client.methods.create[0].params[0].type).toBe(options);
+    expect(client.methods.create[0].returnType).toBe(options);
+  });
+
   /** The files that the compiler reads from disk while `run` runs. */
   async function readsOf<T>(run: () => Promise<T>): Promise<{ result: T; library: string[]; sdk: string[] }> {
     const readFile = vi.spyOn(ts.sys, 'readFile');
