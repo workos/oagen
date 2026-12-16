@@ -8077,8 +8077,9 @@ function typeListComponentCopies(schema: SchemaObject): SchemaObject[] | undefin
  * them — and a document that writes there what those readers do not read
  * parsed all the same: a keyword of the wrong kind at any depth, which
  * they throw on (`items: { enum: true }`, `items: { type: 'object',
- * required: 5 }`, a `format` that is a `$ref` back to the component), or
- * a schema they type without building what it references (`readsWhole`:
+ * required: 5 }`, a `format` that holds itself, which the bundler made of
+ * a `$ref` back to the component before `@redocly/openapi-core` 2.88.0),
+ * or a schema they type without building what it references (`readsWhole`:
  * `items` that are themselves a type list of an array of inline objects,
  * whose item model the field extractor builds for no schema, in a
  * component or in place). So each candidate's reading is rehearsed here
