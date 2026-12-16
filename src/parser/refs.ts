@@ -433,8 +433,9 @@ function writeOutAliases(root: unknown, copies: AliasCopies, file: string): void
 function restoreAliases(document: unknown, copies: AliasCopies): void {
   if (copies.originals.size === 0 || !isContainer(document)) return;
   // Each list and map is restored one time. The bundler can put one object in two places, and it can make a
-  // value that holds itself (`Note: { x-note: { self: { $ref: '#/components/schemas/Note' } } }`): the walk ends
-  // on both.
+  // value that holds itself: the walk ends on both. Before `@redocly/openapi-core` 2.88.0, the bundler made such a
+  // value of `Note: { x-note: { self: { $ref: '#/components/schemas/Note' } } }`. It still makes one of a `$ref` in
+  // a key of an `x-` value of a Path Item in an external file, when the `$ref` names that Path Item.
   // The value is `false` while the walk is below the list or the map.
   const restored = new Map<object, boolean>();
   // For each object, the copies that differ from it: one copy for each group of equal copies, by its form.
