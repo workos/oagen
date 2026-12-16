@@ -28,7 +28,9 @@ export function toTsType(ref: TypeRef): string {
           return 'unknown';
       }
     },
-    array: (_r: ArrayType, items: string) => `${items}[]`,
+    // Without parentheses, `Pet | null[]` is a `Pet` or an array of `null`.
+    array: (r: ArrayType, items: string) =>
+      r.items.kind === 'union' || r.items.kind === 'nullable' ? `(${items})[]` : `${items}[]`,
     model: (r: ModelRef) => tsTypeName(r.name),
     enum: (r: EnumRef) => tsTypeName(r.name),
     union: (_r: UnionType, variants: string[]) => variants.join(' | '),
