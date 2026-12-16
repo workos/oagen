@@ -513,9 +513,9 @@ const MODEL_IDENTITY_KEYS: ReadonlySet<string> = new Set(['name', ...MODEL_DOC_K
  */
 export function takeModelDocumentation(into: Model, from: Model): void {
   takeKeys(into, from, MODEL_DOC_KEYS);
-  const namesakes = new Map(from.fields.map((field) => [field.name, field]));
+  const namesakeOf = namesakeReader(from);
   for (const field of into.fields) {
-    const namesake = namesakes.get(field.name);
+    const namesake = namesakeOf(field);
     if (!namesake) continue;
     takeKeys(field, namesake, FIELD_TEXT_KEYS);
     takeEnumDocumentation(field.type, namesake.type);
@@ -546,6 +546,31 @@ export function foldLiveCopy(kept: Model, copy: Model): boolean {
   delete kept.deprecated;
   takeModelDocumentation(kept, copy);
   return true;
+}
+
+/**
+ * Gives a function that finds, for a field of a second model, the field of
+ * `model` with the same name. A model can have two fields with the name
+ * `additionalProperties`. The first is a property that the document names
+ * so. The second is the catch-all field, which is the last field
+ * (`Model.fields`). The first call with a name gives the first field of
+ * that name, and the second call gives the second. Thus a caller reads the
+ * property against the property, and the catch-all field against the
+ * catch-all field (#918). A map from each name to one field gave the
+ * catch-all field for the two. So two copies of one such inline object
+ * were not one shape, and the second copy got a name of its own
+ * (`PetOwner2`). Call the function one time for each field of the second
+ * model, in the order of its fields.
+ */
+function namesakeReader(model: Model): (field: Field) => Field | undefined {
+  const fields = new Map<string, Field[]>();
+  for (const field of model.fields) fields.set(field.name, [...(fields.get(field.name) ?? []), field]);
+  const calls = new Map<string, number>();
+  return (field) => {
+    const place = calls.get(field.name) ?? 0;
+    calls.set(field.name, place + 1);
+    return fields.get(field.name)?.[place];
+  };
 }
 
 /** Give `into` each of `keys` as `from` carries it, a key `from` lacks removed. */
@@ -795,9 +820,9 @@ export interface ShapeReadOptions {
 export function modelAdmits(owner: Model, candidate: Model, options: ShapeReadOptions = {}): boolean {
   if (!modelPropertiesAdmit(owner, candidate)) return false;
   if (owner.fields.length !== candidate.fields.length) return false;
-  const ownerFields = new Map(owner.fields.map((field) => [field.name, field]));
+  const namesake = namesakeReader(owner);
   for (const field of candidate.fields) {
-    const own = ownerFields.get(field.name);
+    const own = namesake(field);
     if (!own || !fieldAdmits(own, field, options)) return false;
   }
   return modelStructureKey(owner, options) === modelStructureKey(candidate, options);
@@ -901,11 +926,11 @@ export function modelShares(owner: Model, candidate: Model, sent = false, fieldM
  * named by the warning it is announced with (`deprecatedFoldWarning`).
  */
 export function looserFields(owner: Model, candidate: Model): string[] {
-  const owned = new Map(owner.fields.map((field) => [field.name, field]));
+  const namesake = namesakeReader(owner);
   const optional: string[] = [];
   const nullable: string[] = [];
   for (const field of candidate.fields) {
-    const looser = owned.get(field.name);
+    const looser = namesake(field);
     if (!looser) continue;
     if (field.required && !looser.required) optional.push(`"${field.name}"`);
     if (field.type.kind !== 'nullable' && looser.type.kind === 'nullable') nullable.push(`"${field.name}"`);

@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
 import { diffSpecs } from '../../src/differ/diff.js';
-import { isCatchAllField } from '../../src/ir/body-field.js';
+import { CATCH_ALL_FIELD_DESCRIPTION, isCatchAllField } from '../../src/ir/body-field.js';
 import { componentCatchAll, type SchemaObject } from '../../src/parser/schemas.js';
 import type { ApiSpec, Field, Model, TypeRef } from '../../src/ir/types.js';
 
@@ -315,5 +315,87 @@ describe('an inline object that builds a model', () => {
     ]);
     expect(dangling(spec)).toEqual([]);
     expect(warnings()).toEqual([]);
+  });
+});
+
+describe.each(['3.0.3', '3.1.0'])('a property named `additionalProperties` beside the keyword (OAS %s)', (openapi) => {
+  /** An object with a property named `additionalProperties`, and the keyword. Its model has the two fields. */
+  const twoFields = (more: Doc = {}): Doc => ({
+    type: 'object',
+    properties: { additionalProperties: { type: 'integer' } },
+    additionalProperties: string,
+    ...more,
+  });
+
+  it('builds one model for the inline object, with the two fields of the component', async () => {
+    const inline = await parse(document({ Pet: { type: 'object', properties: { owner: twoFields() } } }, openapi));
+    // Before, the two copies of `PetOwner` were not one shape: a second model `PetOwner2`, and a warning.
+    expect(summary(inline)).toEqual([
+      'Pet { owner: PetOwner }',
+      'PetOwner { additionalProperties: integer, additionalProperties: map<string> }',
+    ]);
+    expect(warnings()).toEqual([]);
+    const named = await parse(
+      document({ Owner: twoFields(), Pet: { type: 'object', properties: { owner: ref('Owner') } } }, openapi),
+    );
+    expect(model(inline, 'PetOwner')!.fields).toEqual(model(named, 'Owner')!.fields);
+  });
+
+  it('folds a deprecated copy onto a live component of its shape, and names no looser field', async () => {
+    const required = { required: ['additionalProperties'] };
+    const spec = await parse(
+      document(
+        {
+          PetOwner: twoFields(required),
+          Pet: { type: 'object', properties: { owner: twoFields({ ...required, deprecated: true }) } },
+        },
+        openapi,
+      ),
+    );
+    expect(summary(spec)).toEqual([
+      'PetOwner { additionalProperties: integer, additionalProperties: map<string> }',
+      'Pet { owner: PetOwner }',
+    ]);
+    // Before, the warning compared the property with the catch-all field: `does not require "additionalProperties"`.
+    expect(warnings()).toEqual([
+      '[oagen] Warning: Inline model "PetOwner" is declared both deprecated and live with the same shape — keeping the live definition under the shared name',
+    ]);
+  });
+
+  it('gives the property the text of the live copy when a deprecated copy built the model', async () => {
+    // The constant `object` gives the two bodies of the operation one name, `Pet`.
+    const body = (text: string, more: Doc = {}): Doc => ({
+      type: 'object',
+      properties: {
+        object: { type: 'string', const: 'pet' },
+        additionalProperties: { type: 'object', additionalProperties: { type: 'integer' }, description: text },
+      },
+      required: ['object'],
+      additionalProperties: string,
+      ...more,
+    });
+    const spec = await parse(
+      document({}, openapi, {
+        '/pets': {
+          get: {
+            operationId: 'getPet',
+            responses: {
+              '200': { description: 'OK', ...json(body('The old text.', { deprecated: true })) },
+              '202': { description: 'OK', ...json(body('The live text.')) },
+            },
+          },
+        },
+      }),
+    );
+    expect(summary(spec)).toEqual([
+      'Pet { object: literal "pet", additionalProperties: map<integer>, additionalProperties: map<string> }',
+    ]);
+    // Before, the property took the text of the catch-all field, and the model had two catch-all fields.
+    expect(model(spec, 'Pet')!.fields.map((field) => field.description)).toEqual([
+      undefined,
+      'The live text.',
+      CATCH_ALL_FIELD_DESCRIPTION,
+    ]);
+    expect(model(spec, 'Pet')!.fields.filter(isCatchAllField)).toHaveLength(1);
   });
 });
