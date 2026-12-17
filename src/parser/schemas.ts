@@ -11162,18 +11162,11 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
     buildFieldFromSchema(entry.name, declaredComponentProperty(entry), name, requiredSet, schemas, siblings),
   );
 
-  // The component's own `additionalProperties` — beside its `allOf`, as
-  // its own `properties` are read as a member — or, with none, that of the
-  // one typing member the `allOf` is read as under members that only
-  // annotate or limit it (`allOfReadAsMember`, as the type builder reads
-  // the same `allOf` inline), followed through wrappers that nest, is the
-  // catch-all field `extractModel` gives the same schema written plain:
-  // one reading for every spelling of a map component beside an
-  // annotating layer (#679). A `$ref` member's stays on the component it
-  // names, as its fields do under a merge, and a merge of several typing
-  // members carries none, as before. `componentCatchAll` finds that schema,
-  // for this reader and for the field pass that builds the models of its
-  // values (#863).
+  // The component takes the catch-all field from each schema that always
+  // applies to it, even in a merge (#931). Its own `additionalProperties`
+  // comes first, then the declarations of the members in document order.
+  // `componentCatchAll` combines the values for this reader and the field
+  // pass that builds their models (#863).
   const catchAll = catchAllFieldOf(name, schema, schemas, siblings);
   if (catchAll) fields.push(catchAll);
 
@@ -11251,7 +11244,7 @@ export function catchAllFieldOf(
 
 /** The values of the catch-all field of a component, as `componentCatchAll` reads them. */
 export interface ComponentCatchAll {
-  /** The schema of the values: the `additionalProperties` that the model of the component reads. */
+  /** The schema of the values, or the combination when two schemas declare values. */
   values: SchemaObject;
   /** The context name of the values: the name that the type builder and the field pass give them. */
   context: string;
@@ -11271,9 +11264,9 @@ export interface ComponentCatchAll {
  * question of its schema, under the name of its model
  * (`extractInlineObjectModels`; #918).
  *
- * The schema of the values is the `additionalProperties` that
- * `catchAllHolder` finds: that of the component itself, of the member
- * that its `allOf` is read as, or of the component that its `$ref` names.
+ * `catchAllValuesOf` finds the `additionalProperties` declarations of the
+ * component and its members. It combines their values as two maps combine
+ * theirs (#931).
  *
  * The values are named as the values of a map property are. The context
  * is the name of the field, `additionalProperties`: an inline object in
@@ -11305,9 +11298,8 @@ export function componentCatchAll(
   schemas: Record<string, SchemaObject> | undefined,
   siblings: ReadonlyMap<string, SchemaObject>,
 ): ComponentCatchAll | undefined {
-  const holder = catchAllHolder(schema, schemas);
-  if (!holder) return undefined;
-  const values = holder.additionalProperties as SchemaObject;
+  const values = catchAllValuesOf(schema, schemas);
+  if (values === undefined) return undefined;
   const context = 'additionalProperties';
   const builds = isSchemaObject(values) && isReadableSchema(values);
   if (!builds || siblings.size === 0 || mintedInlineNameEntries(context, values, name).length === 0) {
@@ -11322,43 +11314,46 @@ export function componentCatchAll(
 }
 
 /**
- * The schema whose `additionalProperties` declares the values of the
- * catch-all field of the model of `schema` (`componentCatchAll`), or
- * `undefined` for none. It is `schema` itself when it declares values
- * (`namedSchema`: an object with a keyword). With none, it is the member
- * that the `allOf` of a composed component is read as
- * (`allOfReadAsMember`), through each wrapper that nests.
+ * The catch-all values come from each schema that always applies to the
+ * model, as the fields do (`readComponentAllOf`). The parser reads the
+ * schema itself, each member (`componentAllOfMembers`) and the schema that
+ * a `$ref` names. It reads the one non-null variant of a nullable wrapper
+ * (`nullableAxisBranch`), but no variant of any other union. It reads each
+ * schema once.
  *
- * A `$ref` there is followed into the schema that it names, and the search
- * starts again at that schema (#918). This is the `$ref` of an alias
- * (`OwnerAlias: { $ref: Owner }`), or the member that `OwnerChild: { allOf:
- * [{ $ref: Owner }] }` is read as. The model of each takes the fields of
- * `Owner`, and so it also takes the catch-all field of `Owner`. The type
- * builder reads the same schema inline as the reference to `Owner`, which
- * has the field. Before, a `$ref` ended the search, and the model lost the
- * other keys. A merge of several members has no member that it is read
- * as, so it still has no catch-all field. Properties of its own beside an
- * `allOf` of one `$ref` make such a merge (`hasFoldableProperties`), as
- * the type builder folds them in. So that `$ref` also ends the search. A
- * chain that names no schema, or that comes back to a schema that it
- * read, gives none.
+ * `combineDeclarations` combines two declarations as it combines the values
+ * of two maps (#931). The component's own keyword comes first, then the
+ * members in document order. If two values do not conjoin, the first stands.
+ * Before #931, only a member that stood for the whole `allOf` could supply
+ * the field, so a merge lost it.
  */
-function catchAllHolder(
+function catchAllValuesOf(
   schema: SchemaObject,
   schemas: Record<string, SchemaObject> | undefined,
 ): SchemaObject | undefined {
   const read = new Set<SchemaObject>();
-  for (let next: SchemaObject | undefined = schema; isSchemaObject(next) && !read.has(next);) {
-    read.add(next);
-    if (declaresCatchAllValues(next, schemas)) return next;
-    if (next.$ref !== undefined) {
-      next = schemaRefTarget(next.$ref, schemas);
-      continue;
-    }
-    const member = composesComponentModel(next) ? allOfReadAsMember(next) : undefined;
-    next = member?.$ref !== undefined && hasFoldableProperties(next) ? undefined : member;
-  }
-  return undefined;
+  const counted = new Set<SchemaObject>();
+  let values: SchemaObject | undefined;
+  const note = (holder: SchemaObject): void => {
+    if (!declaresCatchAllValues(holder, schemas)) return;
+    const declared = holder.additionalProperties as SchemaObject;
+    if (counted.has(declared)) return;
+    counted.add(declared);
+    values = values === undefined ? declared : combineDeclarations(values, declared);
+  };
+  const readMember = (member: SchemaObject | undefined): void => {
+    if (!isSchemaObject(member) || read.has(member)) return;
+    read.add(member);
+    note(member);
+    if (member.$ref !== undefined) return readMember(schemaRefTarget(member.$ref, schemas));
+    if (allOfComposesComponent(member)) return componentAllOfMembers(member).forEach(readMember);
+    for (const variants of unionAxesOf(member)) readMember(nullableAxisBranch(member, variants));
+  };
+  if (!isSchemaObject(schema)) return undefined;
+  read.add(schema);
+  note(schema);
+  for (const member of componentAllOfMembers(schema)) readMember(member);
+  return values;
 }
 
 /**
@@ -14193,6 +14188,7 @@ import {
   annotatingAllOfMembers,
   buildInlineModel,
   collectProperties,
+  combineDeclarations,
   conjoinsObjectMember,
   declarationKeywords,
   declareProperty,

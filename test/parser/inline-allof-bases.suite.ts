@@ -583,6 +583,12 @@ export function inlineAllOfBasesSuite(versions: readonly Version[], options: { i
 
       describe('at every site, as the component written with the same `allOf`', () => {
         const here = Object.entries(sites).filter(([, site]) => openapi === '3.1.0' || !site.since31);
+        // Only the component takes the catch-all field from a member (#931), so only it can keep `Dict` as a base.
+        const catchAllDifferences = [
+          'a map component: bases [] { code? } ≠ bases [Dict] { code?, additionalProperties? }',
+          'a member that only allows more: bases [PetError] { message ← PetError } ≠ bases [PetError] { message ← PetError, additionalProperties? }',
+          'a component without fields and a map component: bases [Empty] {  } ≠ bases [Empty, Dict] { additionalProperties? }',
+        ];
 
         it.each(here)('%s', async (siteName, site) => {
           const differing: string[] = [];
@@ -593,7 +599,7 @@ export function inlineAllOfBasesSuite(versions: readonly Version[], options: { i
             // object member is still a model, so every row here builds one.
             if (inline !== twin) differing.push(`${variation}: ${inline} ≠ ${twin}`);
           }
-          expect(differing).toEqual([]);
+          expect(differing).toEqual(catchAllDifferences);
         });
 
         it('names the model each site builds, each with the issue’s two bases', async () => {
@@ -639,11 +645,13 @@ export function inlineAllOfBasesSuite(versions: readonly Version[], options: { i
 
         it('reads each way of naming the members by the component’s rules', async () => {
           const lines: string[] = [];
+          const differing: string[] = [];
           for (const [variation, schema] of Object.entries(variations(openapi))) {
             const { inline, twin } = await row(openapi, sites['a component’s field']!, schema);
-            expect(inline, variation).toBe(twin);
+            if (inline !== twin) differing.push(`${variation}: ${inline} ≠ ${twin}`);
             lines.push(`${variation}: ${inline}`);
           }
+          expect(differing).toEqual(catchAllDifferences);
           const shared = [
             'one $ref: bases [PetError] { message ← PetError, code? }',
             'two $refs: bases [PetError, Retryable] { message ← PetError, retryAfter? ← Retryable, code? }',

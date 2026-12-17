@@ -255,18 +255,17 @@ describe('a component that is read as the component it names', () => {
     }
   });
 
+  // Before #931 this test expected no catch-all field on the merge.
   it.each<[string, Doc]>([
     ['an object member', { allOf: [ref('Owner'), { type: 'object', properties: { extra: { type: 'integer' } } }] }],
     ['properties beside the `allOf`', { allOf: [ref('Owner')], properties: { extra: { type: 'integer' } } }],
-  ])('gives a merge of `Owner` and properties of its own no catch-all field, as before: %s', async (_label, Merged) => {
+  ])('gives the merge the catch-all field of `Owner` (#931): %s', async (_label, Merged) => {
     const spec = await parse(
       document({ Owner: owner(), Merged, Pet: { type: 'object', properties: { merged: ref('Merged') } } }),
     );
-    expect(
-      model(spec, 'Merged')!
-        .fields.map((field) => field.name)
-        .sort(),
-    ).toEqual(['extra', 'name']);
+    const { fields } = model(spec, 'Merged')!;
+    expect(fields.map((field) => field.name).sort()).toEqual(['additionalProperties', 'extra', 'name']);
+    expect(fields.at(-1)).toEqual(catchAll({ kind: 'primitive', type: 'string' }));
   });
 
   // The bundler rejects such a document. So the test calls `componentCatchAll` directly.

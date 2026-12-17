@@ -1662,6 +1662,11 @@ export interface Model {
    * The model of an inline object has the field of its own
    * `additionalProperties` too, and an alias or an `allOf` of one `$ref`
    * has the field of the component that it names (#918).
+   *
+   * An `allOf` component has the field if it or any member declares the
+   * values. This includes the component that a `$ref` member names. The
+   * parser combines two declarations as it combines the values of two maps
+   * (#931).
    */
   fields: Field[];
   /**
