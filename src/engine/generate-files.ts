@@ -128,11 +128,14 @@ export function aggregateSurfaceServices(spec: ApiSpec, ctx: EmitterContext): Se
   const scope = ctx.scopedServices;
   if (!scope || scope.size === 0) return spec.services;
   const present = ctx.presentServiceKeys ?? new Set<string>();
-  const postMountOf = (service: Service): string =>
-    ctx.resolvedOperations?.find((r) => r.service.name === service.name)?.mountOn ?? service.name;
-  return spec.services.filter((s) => {
-    const postMount = postMountOf(s);
-    return scope.has(postMount) || present.has(canonicalServiceKey(postMount));
+  // A source service can contribute to several SDK clients. Its first
+  // operation cannot decide whether a later client's models are reachable.
+  const mounts = new Map(ctx.resolvedOperations?.map(({ operation, mountOn }) => [operation, mountOn]));
+  const included = (name: string) => scope.has(name) || present.has(canonicalServiceKey(name));
+  return spec.services.flatMap((service) => {
+    const operations = service.operations.filter((op) => included(mounts.get(op) ?? service.name));
+    if (!operations.length) return !service.operations.length && included(service.name) ? [service] : [];
+    return operations.length === service.operations.length ? [service] : [{ ...service, operations }];
   });
 }
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildEmitterContext, collectReferencedNames } from '../../src/engine/generate-files.js';
+import {
+  aggregateSurfaceServices,
+  buildEmitterContext,
+  collectReferencedNames,
+} from '../../src/engine/generate-files.js';
 import { canonicalServiceKey } from '../../src/engine/scoped-services.js';
 import type { ApiSpec, Model, Service } from '../../src/ir/types.js';
 import { defaultSdkBehavior } from '../../src/ir/sdk-behavior.js';
@@ -241,6 +245,14 @@ describe('buildEmitterContext scopedModelNames (selected-only, minimal scope)', 
     });
     expect(ctx.scopedModelNames?.has('AlphaModel')).toBe(true); // selected op's model
     expect(ctx.scopedModelNames?.has('BetaModel')).toBe(false); // sibling op mounts to Beta — excluded
+    // Aggregate model generation must also see a selected operation when
+    // the first operation of the same source service mounts elsewhere.
+    const second = { ...ctx, scopedServices: new Set(['Beta']) };
+    const surface = aggregateSurfaceServices(split, second);
+    expect(surface.flatMap((service) => service.operations.map((op) => op.path))).toEqual(['/beta']);
+    expect(
+      aggregateSurfaceServices(split, { ...second, presentServiceKeys: new Set([canonicalServiceKey('Alpha')]) }),
+    ).toEqual(split.services);
   });
 });
 
