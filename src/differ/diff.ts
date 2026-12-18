@@ -29,6 +29,7 @@ import {
   classifyEnumValueAdded,
   deprecationDetails,
   deprecationFlip,
+  descriptionShift,
   extensionsShift,
   type ExtensionsShift,
 } from './classify.js';
@@ -402,8 +403,10 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
 
 /**
  * The changes that `collectBehaviorChanges` mirrors nothing of: a node
- * added, removed or renamed, and a server change. They have no
- * `deprecated` flag, no extensions, no security and no parameter default.
+ * added, removed or renamed, a server change, and a service whose
+ * description changed. They have no `deprecated` flag, no extensions, no
+ * security and no parameter default. A summary or a description that
+ * changed is mirrored nowhere: the text changes no behavior.
  */
 type Unmirrored = Extract<
   Change,
@@ -417,6 +420,7 @@ type Unmirrored = Extract<
       | 'enum-renamed'
       | 'service-added'
       | 'service-removed'
+      | 'service-modified'
       | 'operation-added'
       | 'operation-removed'
       | 'base-url-changed'
@@ -481,7 +485,9 @@ function diffEnums(oldEnums: Enum[], newEnums: Enum[], read?: EnumReadIndex, ren
     const deprecation = deprecationFlip(oldEnum, newEnum);
     // So is a change to the enum's own extensions (`extensionsShift`).
     const extensions = extensionsShift(oldEnum, newEnum);
-    if (valueChanges.length > 0 || deprecation || extensions) {
+    // And to the enum's own description (`descriptionShift`).
+    const description = descriptionShift(oldEnum, newEnum);
+    if (valueChanges.length > 0 || deprecation || extensions || description) {
       // The enum breaks exactly when a value change does: each one that
       // breaks is a part, and the classification is read from the parts.
       changes.push(
@@ -493,6 +499,7 @@ function diffEnums(oldEnums: Enum[], newEnums: Enum[], read?: EnumReadIndex, ren
             deprecatedChanged: deprecation !== undefined,
             ...deprecation,
             ...(extensions ? { extensionsChanged: true, ...extensions } : {}),
+            ...(description ? { descriptionChanged: true, ...description } : {}),
           },
           listParts(ENUM_MODIFIED, 'valueChanges', valueChanges),
         ),
@@ -551,6 +558,18 @@ function diffEnumValues(oldEnum: Enum, newEnum: Enum, read?: EnumReadIndex): Enu
         classification: 'additive',
         ...deprecation,
         details: deprecationDetails(deprecation.newDeprecated),
+      });
+    }
+
+    // The text an emitter writes beside the value: additive, as the value
+    // is still accepted and still emitted (`descriptionShift`).
+    const description = descriptionShift(oldVal, newVal);
+    if (description) {
+      changes.push({
+        kind: 'value-description-changed',
+        valueName: name,
+        classification: 'additive',
+        ...description,
       });
     }
   }

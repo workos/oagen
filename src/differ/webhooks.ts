@@ -15,10 +15,12 @@ import { jsonEncodedOnBothSides, locatedParams, paramKey, parameterContentTypeSh
 import {
   deprecationDetails,
   deprecationFlip,
+  descriptionShift,
   parameterNameShift,
   requestBodyEncodingDetails,
   requestBodyEncodingShift,
   requestBodyRequiredCompared,
+  summaryShift,
   tagsShift,
   type RequestBodyEncodingShift,
 } from './classify.js';
@@ -177,7 +179,7 @@ export function diffCallbacks(
  * Compare a request the SDK user receives — a webhook, or a callback — from
  * the receiver's side: its parameters (`diffWebhookParams`), payload
  * (`diffWebhookBody`), accepted responses (`diffWebhookResponses`),
- * `deprecated` flag, security and tags. `undefined` when nothing differs;
+ * `deprecated` flag, security, tags, summary and description. `undefined` when nothing differs;
  * otherwise the fields a `webhook-modified` or `callback-modified` change
  * carries, classified breaking when any part is.
  */
@@ -206,13 +208,18 @@ export function diffReceivedRequest(
   // Additive always, as on an operation.
   const tags = tagsShift(oldNode, newNode);
   const tagsChanged = tags !== undefined;
+  // Additive always, as on an operation: the text beside the handler.
+  const summary = summaryShift(oldNode, newNode);
+  const description = descriptionShift(oldNode, newNode);
   if (
     paramChanges.length === 0 &&
     body.changes.length === 0 &&
     responses.changes.length === 0 &&
     !deprecatedChanged &&
     !securityChanged &&
-    !tagsChanged
+    !tagsChanged &&
+    !summary &&
+    !description
   ) {
     return undefined;
   }
@@ -244,6 +251,8 @@ export function diffReceivedRequest(
       ...security,
       tagsChanged,
       ...tags,
+      ...(summary ? { summaryChanged: true, ...summary } : {}),
+      ...(description ? { descriptionChanged: true, ...description } : {}),
       ...(details.length > 0 ? { details: details.join('; ') } : {}),
     },
     parts,
@@ -519,6 +528,18 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: Do
         paramLocation: loc,
         ...deprecation,
         details: deprecationDetails(deprecation.newDeprecated),
+      });
+    }
+
+    // The text beside the parameter, additive as on an operation.
+    const description = descriptionShift(oldParam, newParam);
+    if (description) {
+      changes.push({
+        kind: 'param-description-changed',
+        paramName: name,
+        classification: 'additive',
+        paramLocation: loc,
+        ...description,
       });
     }
   }

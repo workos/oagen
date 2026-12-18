@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
-import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges } from '../differ/without-text.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import {
   namesHeldAcrossStems,
@@ -133,8 +133,9 @@ describe('#712', () => {
       ...(spec.webhooks ?? []).map((webhook) => `webhook ${webhook.name}: ${show(webhook.requestBody)}`),
     ].sort();
   /** Every change a diff reports, its breaking ones marked. */
+  /** What `oagen diff` reports between the two, the text of the documents put aside. */
   const changes = (before: ApiSpec, after: ApiSpec) =>
-    diffSpecs(before, after).changes.map(
+    contractChanges(before, after).map(
       (change) =>
         `${change.kind} ${'name' in change ? change.name : ''}${change.classification === 'breaking' ? ' (breaking)' : ''}`,
     );

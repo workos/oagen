@@ -558,7 +558,7 @@ describe('#666 a shared error body keeps the description and externalDocs every 
     });
   });
 
-  describe('`oagen diff` reports nothing: documentation is not shape', () => {
+  describe('`oagen diff` reports the text alone, as additive: documentation is not shape', () => {
     const diffOf = async (before: Doc[], after: Doc[]) => {
       const [oldSpec, newSpec] = [await parse(errorDoc(before)), await parse(errorDoc(after))];
       const diff = diffSpecs(oldSpec, newSpec);
@@ -570,20 +570,32 @@ describe('#666 a shared error body keeps the description and externalDocs every 
       };
     };
 
-    it('one of two agreeing bodies changes its text: the shared model loses it, exit 0', async () => {
+    /** The one change a text of `ErrorBody` gives: additive, with the side or sides that have a text. */
+    const textChange = (sides: { oldDescription?: string; newDescription?: string }) => ({
+      kind: 'model-modified',
+      name: 'ErrorBody',
+      fieldChanges: [],
+      deprecatedChanged: false,
+      descriptionChanged: true,
+      ...sides,
+      classification: 'additive',
+    });
+
+    it('one of two agreeing bodies changes its text: the shared model loses it, exit 1 for the text alone', async () => {
       expect(await diffOf([issueBody, issueBody], [issueBody, { ...issueBody, description: 'Changed.' }])).toEqual({
-        changes: [],
-        exitCode: 0,
+        changes: [textChange({ oldDescription: TEXT })],
+        exitCode: 1,
         before: { description: TEXT, externalDocs: LINK },
         after: { description: undefined, externalDocs: LINK },
       });
     });
 
-    it('every body gains the text and the link: the shared model gains both, exit 0', async () => {
+    it('every body gains the text and the link: the shared model gains both, exit 1 for the text alone', async () => {
       const { 'x-kind': _kind, ...documented } = issueBody;
+      // The link is not compared; the text is the one change.
       expect(await diffOf([body(), body()], [documented, documented])).toEqual({
-        changes: [],
-        exitCode: 0,
+        changes: [textChange({ newDescription: TEXT })],
+        exitCode: 1,
         before: { description: undefined, externalDocs: undefined },
         after: { description: TEXT, externalDocs: LINK },
       });
@@ -596,10 +608,13 @@ describe('#666 a shared error body keeps the description and externalDocs every 
       });
     });
 
-    it('an undocumented body joins two documented ones: the shared model loses both, exit 1 for the added `getTag` alone', async () => {
+    it('an undocumented body joins two documented ones: the shared model loses both, exit 1 for the lost text and the added `getTag`', async () => {
       const { 'x-kind': _kind, ...documented } = issueBody;
       const result = await diffOf([documented, documented], [documented, documented, body()]);
-      expect(result.changes.map((change) => change.kind)).toEqual(['service-added']);
+      expect(result.changes).toEqual([
+        textChange({ oldDescription: TEXT }),
+        { kind: 'service-added', name: expect.any(String), classification: 'additive' },
+      ]);
       expect(result).toMatchObject({
         exitCode: 1,
         before: { description: TEXT, externalDocs: LINK },

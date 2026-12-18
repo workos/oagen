@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
 import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges } from '../differ/without-text.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import {
   axisDiscriminatorOf,
@@ -1231,8 +1232,8 @@ describe.each(['3.1.0', '3.0.3'])('#680 a oneOf beside an anyOf (OAS %s)', (open
         const a = await read(at(plain, shape));
         const b = await read(at(beside, shape));
         expect(typesOf(a.spec)).toEqual(typesOf(b.spec));
-        expect(diffSpecs(a.spec, b.spec).changes).toEqual([]);
-        expect(diffSpecs(b.spec, a.spec).changes).toEqual([]);
+        expect(contractChanges(a.spec, b.spec)).toEqual([]);
+        expect(contractChanges(b.spec, a.spec)).toEqual([]);
         // The union that is not read is named once per schema, in either spelling; a composition drops nothing.
         const reported = (shape.unread ?? []).map(unread);
         expect(a.warnings).toEqual(reported);

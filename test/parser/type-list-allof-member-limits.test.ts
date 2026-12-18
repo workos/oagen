@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
 import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges } from '../differ/without-text.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import type { ApiSpec, Field, TypeRef } from '../../src/ir/types.js';
 
@@ -126,15 +127,14 @@ describe('#711 a type list’s variants carry none of the limits an `allOf` memb
     if (bare.kind !== 'union') throw new Error(`not a union: ${show(type)}`);
     return bare;
   };
-  /** `oagen diff` between two parsed documents, both directions: nothing moved. */
+  /** `oagen diff` between two parsed documents, both directions: nothing moved but the text a `description` member writes. */
   const expectNoDiff = (a: ApiSpec, b: ApiSpec, label: string) => {
     for (const [from, to] of [
       [a, b],
       [b, a],
     ] as const) {
-      const diff = diffSpecs(from, to);
-      expect(diff.changes, label).toEqual([]);
-      expect(diff.summary.breaking, label).toBe(0);
+      expect(contractChanges(from, to), label).toEqual([]);
+      expect(diffSpecs(from, to).summary.breaking, label).toBe(0);
     }
   };
 

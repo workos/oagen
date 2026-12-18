@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { parseSpec, type ParseOptions } from '../../src/parser/parse.js';
 import { arraysWithItems } from '../../src/parser/inline-models.js';
 import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges, textOnlyExit } from '../differ/without-text.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import type { ApiSpec, Model, Operation, TypeRef } from '../../src/ir/types.js';
 
@@ -182,13 +183,17 @@ async function diffExit(oldDoc: unknown, newDoc: unknown): Promise<number> {
     log.mockRestore();
   }
 }
-/** `diffSpecs` reports nothing between the two documents, in either direction, and `oagen diff` exits 0. */
+/**
+ * `diffSpecs` reports nothing between the two documents but the text one
+ * of them writes, in either direction, and `oagen diff` exits 1 for that
+ * text and 0 without it.
+ */
 async function expectNoDiff(first: unknown, second: unknown, label = ''): Promise<void> {
   const [a, b] = [await parse(first), await parse(second)];
-  expect(diffSpecs(a, b).changes, label).toEqual([]);
-  expect(diffSpecs(b, a).changes, label).toEqual([]);
-  expect(await diffExit(first, second), label).toBe(0);
-  expect(await diffExit(second, first), label).toBe(0);
+  expect(contractChanges(a, b), label).toEqual([]);
+  expect(contractChanges(b, a), label).toEqual([]);
+  expect(await diffExit(first, second), label).toBe(textOnlyExit(a, b));
+  expect(await diffExit(second, first), label).toBe(textOnlyExit(b, a));
 }
 /** The document is one IR with its twin, and prints the same warnings. */
 async function expectOneIrWithTwin(doc: Doc, label: string): Promise<ApiSpec> {

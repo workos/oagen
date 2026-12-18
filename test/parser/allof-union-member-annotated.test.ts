@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
 import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges } from '../differ/without-text.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import { classifyInlineSchema, isReadableSchema, schemaToTypeRef } from '../../src/parser/schemas.js';
 import type { SchemaObject } from '../../src/parser/schemas.js';
@@ -230,17 +231,35 @@ describe.each(['3.1.0', '3.0.3'])(
         );
       });
 
-      it('`oagen diff` between `bare.json` and `described.json` reports nothing and exits 0, in either direction', async () => {
+      it('`oagen diff` between `bare.json` and `described.json` reports the description alone and exits 1, in either direction', async () => {
         const files = [await write(bare, 'bare.json'), await write(described, 'described.json')];
         vi.spyOn(console, 'log').mockImplementation(() => {});
         for (const [from, to] of [files, [...files].reverse()]) {
           const error = (await diffCommand({ old: from!, new: to! }).catch((e: unknown) => e)) as { exitCode: number };
-          expect(error.exitCode).toBe(0);
+          // 1, never 2: the text is additive.
+          expect(error.exitCode).toBe(1);
         }
         const [lone, beside] = [await read(bare), await read(described)];
         // The base reported two `model-added` and a breaking `model-modified` of `Pet`.
-        expect(diffSpecs(lone.spec, beside.spec).changes).toEqual([]);
-        expect(diffSpecs(beside.spec, lone.spec).changes).toEqual([]);
+        expect(contractChanges(lone.spec, beside.spec)).toEqual([]);
+        expect(contractChanges(beside.spec, lone.spec)).toEqual([]);
+        // What is left is the text that `described.json` writes beside each union.
+        const text = (side: 'oldDescription' | 'newDescription') => [
+          {
+            kind: 'model-modified',
+            name: 'Pet',
+            fieldChanges: ['contact', 'nick'].map((fieldName) => ({
+              kind: 'field-description-changed',
+              fieldName,
+              classification: 'additive',
+              [side]: 'Who to call.',
+            })),
+            deprecatedChanged: false,
+            classification: 'additive',
+          },
+        ];
+        expect(diffSpecs(lone.spec, beside.spec).changes).toEqual(text('newDescription'));
+        expect(diffSpecs(beside.spec, lone.spec).changes).toEqual(text('oldDescription'));
       });
     });
 

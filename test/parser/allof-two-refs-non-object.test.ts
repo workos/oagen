@@ -370,7 +370,7 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
       `);
     });
 
-    it('gives one field for each spelling, and `oagen diff` between any two of them exits 0', async () => {
+    it('gives one field for each spelling, and `oagen diff` between any two of them reports no more than the field’s text', async () => {
       // In OAS 3.0 nothing beside a `$ref` is read. So `Text: { $ref: Described, type: 'string' }` is an alias of
       // `Described`, a component that only annotates, and the member is the keywords of `Described` in its
       // place (#731). That spelling gives the field the text of `Described`, which is no claim of the issue.
@@ -389,7 +389,10 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
             a.map((field) => ({ ...field, description: undefined })),
             `${from} -> ${to}`,
           ).toEqual(b.map((field) => ({ ...field, description: undefined })));
-          expect(await diffExit(spellings[from], spellings[to]), `${from} -> ${to}`).toBe(0);
+          // The text of `Described` on the one spelling is all that `oagen diff` can report: exit 1 there, 0 elsewhere.
+          expect(await diffExit(spellings[from], spellings[to]), `${from} -> ${to}`).toBe(
+            text(from) === text(to) ? 0 : 1,
+          );
         }
       }
     });

@@ -1,6 +1,7 @@
 import type { Service } from '../ir/types.js';
 import type { Change, ServiceRemoved } from './types.js';
 import { WHOLE, classified } from './breaking-parts.js';
+import { descriptionShift } from './classify.js';
 import { diffOperations, type DocumentServers } from './operations.js';
 import type { DocumentSecurity } from './security.js';
 import type { DocumentShapes } from './shapes.js';
@@ -38,6 +39,19 @@ export function diffServices(
   for (const [name, newService] of newByName) {
     const oldService = oldByName.get(name);
     if (!oldService) continue;
+
+    // The service's own description — its tag's — before its operations:
+    // the text an emitter writes beside the service. Additive always.
+    const description = descriptionShift(oldService, newService);
+    if (description) {
+      changes.push({
+        kind: 'service-modified',
+        name,
+        descriptionChanged: true,
+        ...description,
+        classification: 'additive',
+      });
+    }
 
     changes.push(
       ...diffOperations(name, oldService.operations, newService.operations, documentServers, documentSecurity, shapes),

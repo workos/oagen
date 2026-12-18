@@ -182,6 +182,63 @@ export function extensionsShift(
   };
 }
 
+/** A node's text as compared: an absent key and an empty string both read as none. */
+function declaredText(text: string | undefined): string | undefined {
+  return text !== undefined && text !== '' ? text : undefined;
+}
+
+/** The two sides of a `description` change, carried on the change that reports it; each side present only when the node had a description there. */
+export interface DescriptionShift {
+  oldDescription?: string;
+  newDescription?: string;
+}
+
+/**
+ * `{ oldDescription?, newDescription? }` when a node's `description`
+ * differs between the two specs, `undefined` when it does not. The two
+ * texts are compared as the IR carries them, character for character; an
+ * absent key and an empty string are the same thing, no text. A
+ * description is no contract: the node is still there with the same shape,
+ * so the change is additive wherever it is reported. It is reported since
+ * an emitter writes the text into the SDK as a comment, so the generated
+ * code differs although no signature does. The differ spreads the result
+ * onto the owning change, as it does an extensions change; a side the node
+ * had no description on is left absent.
+ */
+export function descriptionShift(
+  oldNode: { description?: string },
+  newNode: { description?: string },
+): DescriptionShift | undefined {
+  const oldDescription = declaredText(oldNode.description);
+  const newDescription = declaredText(newNode.description);
+  if (oldDescription === newDescription) return undefined;
+  return {
+    ...(oldDescription !== undefined ? { oldDescription } : {}),
+    ...(newDescription !== undefined ? { newDescription } : {}),
+  };
+}
+
+/** The two sides of a `summary` change, carried on the change that reports it; each side present only when the node had a summary there. */
+export interface SummaryShift {
+  oldSummary?: string;
+  newSummary?: string;
+}
+
+/**
+ * `{ oldSummary?, newSummary? }` when a node's `summary` differs between
+ * the two specs, `undefined` when it does not; compared, and additive, as a
+ * description is (`descriptionShift`).
+ */
+export function summaryShift(oldNode: { summary?: string }, newNode: { summary?: string }): SummaryShift | undefined {
+  const oldSummary = declaredText(oldNode.summary);
+  const newSummary = declaredText(newNode.summary);
+  if (oldSummary === newSummary) return undefined;
+  return {
+    ...(oldSummary !== undefined ? { oldSummary } : {}),
+    ...(newSummary !== undefined ? { newSummary } : {}),
+  };
+}
+
 /** The two sides of a `requestBodyEncoding` change, carried on the change that reports it. */
 export interface RequestBodyEncodingShift {
   /** The node's `requestBodyEncoding` in the old spec; `undefined` when its body carried none. */
@@ -325,6 +382,11 @@ export function classifyFieldChange(
       // type and requiredness. The caller spreads the two sides on
       // (`extensionsShift`).
       return { kind, fieldName, classification: 'additive' };
+    case 'field-description-changed':
+      // A description is not shape either: only the text an emitter writes
+      // beside the field moved. The caller spreads the two sides on
+      // (`descriptionShift`).
+      return { kind, fieldName, classification: 'additive' };
     case 'field-constraints-changed':
       // A limit tightened (`flag`) rejects a value the old document
       // accepted, so it is breaking wherever a caller constructs the value —
@@ -354,6 +416,7 @@ export function classifyFieldChange(
  *   additive — an emitter may derive an identifier from the name as written.
  * - deprecated flipped: additive either way — the header is still sent with
  *   the same type and requiredness.
+ * - description changed: additive — only the text beside the header moved.
  * - limits changed: additive either way — the SDK reads the value and never
  *   sends it, so nothing it compiles against moves (#599).
  *
@@ -384,6 +447,10 @@ export function classifyResponseHeaderChange(
     case 'header-name-changed':
       return { kind, headerName, classification: 'additive' };
     case 'header-deprecated-changed':
+      return { kind, headerName, classification: 'additive' };
+    case 'header-description-changed':
+      // See `field-description-changed`: only the text beside the header
+      // moved. The caller spreads the two sides on (`descriptionShift`).
       return { kind, headerName, classification: 'additive' };
     case 'header-constraints-changed':
       // The SDK reads the header and never sends it, so a limit tightened or
@@ -434,6 +501,10 @@ export function classifyParamChange(kind: ParamChange['kind'], paramName: string
     case 'param-deprecated-changed':
       // See `field-deprecated-changed`: the parameter is still accepted with
       // the same type and requiredness, so this is additive either way.
+      return { kind, paramName, classification: 'additive' };
+    case 'param-description-changed':
+      // See `field-description-changed`: only the text beside the parameter
+      // moved. The caller spreads the two sides on (`descriptionShift`).
       return { kind, paramName, classification: 'additive' };
     case 'param-name-changed':
       // See `parameterNameShift`: only a header's case can differ between

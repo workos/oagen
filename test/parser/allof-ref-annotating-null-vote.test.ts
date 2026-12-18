@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
-import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges, textOnlyExit } from '../differ/without-text.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import {
   clearSchemaNameTransform,
@@ -185,13 +185,18 @@ async function diffExit(oldDoc: unknown, newDoc: unknown): Promise<number> {
   }
 }
 
-/** The two documents parse to one IR and `oagen diff` between them exits 0, in either direction. */
+/**
+ * The two documents parse to one contract, in either direction: `oagen
+ * diff` between them reports nothing but the text that one spelling puts
+ * on another node than the other does, and exits 1 for that text and 0
+ * without it.
+ */
 async function expectNoDiff(first: unknown, second: unknown, label = ''): Promise<void> {
   const [firstSpec, secondSpec] = [await parse(first), await parse(second)];
-  expect(diffSpecs(firstSpec, secondSpec).changes, label).toEqual([]);
-  expect(diffSpecs(secondSpec, firstSpec).changes, label).toEqual([]);
-  expect(await diffExit(first, second), label).toBe(0);
-  expect(await diffExit(second, first), label).toBe(0);
+  expect(contractChanges(firstSpec, secondSpec), label).toEqual([]);
+  expect(contractChanges(secondSpec, firstSpec), label).toEqual([]);
+  expect(await diffExit(first, second), label).toBe(textOnlyExit(firstSpec, secondSpec));
+  expect(await diffExit(second, first), label).toBe(textOnlyExit(secondSpec, firstSpec));
 }
 
 describe('#715 an `allOf` member that is a `$ref` to a component that only annotates has no vote on `null`', () => {

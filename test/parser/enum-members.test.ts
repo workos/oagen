@@ -631,8 +631,17 @@ describe('inline enums carry their members to the lifted enum', () => {
         details: 'deprecated → live',
       },
     ]);
-    // A description change alone is not a change to the enum.
-    expect(report.changes.find((c) => c.kind === 'enum-modified' && c.name === 'PetColor')).toBeUndefined();
+    // A description change alone is a text change to the enum: additive, with no value moved.
+    expect(report.changes.find((c) => c.kind === 'enum-modified' && c.name === 'PetColor')).toEqual({
+      kind: 'enum-modified',
+      name: 'PetColor',
+      valueChanges: [
+        { kind: 'value-description-changed', valueName: 'RED', classification: 'additive', oldDescription: 'Red' },
+        { kind: 'value-description-changed', valueName: 'BLUE', classification: 'additive', oldDescription: 'Blue' },
+      ],
+      deprecatedChanged: false,
+      classification: 'additive',
+    });
   });
 });
 

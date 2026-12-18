@@ -43,10 +43,12 @@ import {
   classifyResponseHeaderChange,
   deprecationDetails,
   deprecationFlip,
+  descriptionShift,
   extensionsShift,
   parameterNameShift,
   requestBodyEncodingShift,
   requestBodyRequiredCompared,
+  summaryShift,
   tagsShift,
 } from './classify.js';
 import {
@@ -217,6 +219,12 @@ export function diffOperations(
     // it. The flag is present only when they differ (`extensionsShift`).
     const extensions = extensionsShift(oldOp, newOp);
     const extensionsChanged = extensions !== undefined;
+    // Additive always too: the summary and the description are the text an
+    // emitter writes beside the method. No signature moves, but the
+    // generated code does, so each is a change by itself (`summaryShift`,
+    // `descriptionShift`).
+    const summary = summaryShift(oldOp, newOp);
+    const description = descriptionShift(oldOp, newOp);
     // The list envelope's fields, matched by name while both specs paginate,
     // compared as a model's fields are: they sit on no model `diffModels`
     // reads, and the envelope an emitter types from them gains, loses or
@@ -260,6 +268,8 @@ export function diffOperations(
       securityChanged ||
       tagsChanged ||
       extensionsChanged ||
+      summary !== undefined ||
+      description !== undefined ||
       envelopeFieldsChanged;
 
     if (hasChanges) {
@@ -430,6 +440,8 @@ export function diffOperations(
             tagsChanged,
             ...tags,
             ...(extensions ? { extensionsChanged: true, ...extensions } : {}),
+            ...(summary ? { summaryChanged: true, ...summary } : {}),
+            ...(description ? { descriptionChanged: true, ...description } : {}),
             ...(envelopeFieldsChanged ? { envelopeFieldChanges } : {}),
           },
           parts,
@@ -727,7 +739,8 @@ function entryLocation(entry: ContentEntry): Pick<ResponseHeaderChange, 'statusC
  * What changed about one header both specs declare, in the order
  * `diffParams` reports a parameter's: its spelling, its type, the limits
  * its type carries at every level (`constraintsShift`; a `ResponseHeader`
- * carries none of its own), its requiredness, its `deprecated` flag. Each
+ * carries none of its own), its requiredness, its `deprecated` flag, its
+ * description. Each
  * kind is classified from the reader's side by
  * `classifyResponseHeaderChange`; the name is the new spec's spelling.
  *
@@ -787,6 +800,11 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
       ...deprecation,
       details: deprecationDetails(deprecation.newDeprecated),
     });
+  }
+  // The text an emitter writes beside the header (`descriptionShift`).
+  const description = descriptionShift(before, after);
+  if (description) {
+    changes.push({ ...classifyResponseHeaderChange('header-description-changed', name), ...description });
   }
   return changes;
 }
@@ -1172,6 +1190,12 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
         ...deprecation,
         details: deprecationDetails(deprecation.newDeprecated),
       });
+    }
+
+    // The text an emitter writes beside the parameter (`descriptionShift`).
+    const description = descriptionShift(oldEntry.p, newEntry.p);
+    if (description) {
+      changes.push({ ...at(classifyParamChange('param-description-changed', name), loc), ...description });
     }
   }
 

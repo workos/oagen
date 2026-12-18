@@ -8,6 +8,7 @@ import {
   constraintsDetails,
   deprecationDetails,
   deprecationFlip,
+  descriptionShift,
   extensionsShift,
 } from './classify.js';
 import { constraintsShift, constraintsSides, pairVariants } from './constraints.js';
@@ -73,13 +74,16 @@ export function diffModels(
     // So is a change to the model's own extensions, which are not shape
     // either; the flag is present only when they differ (`extensionsShift`).
     const extensions = extensionsShift(oldModel, newModel);
+    // And to the model's own description: the text an emitter writes beside
+    // the type (`descriptionShift`).
+    const description = descriptionShift(oldModel, newModel);
     // And so is one to the model's own limits — an object schema's
     // `minProperties`, `maxProperties` and `dependentRequired`, a named
     // union's keywords — judged by direction as a field's are (#599).
     const limits = constraintsShift(oldModel, newModel);
     const limitsBreaking =
       limits !== undefined && classifyConstraintsChange(limits.tightened, direction) === 'breaking';
-    if (fieldChanges.length > 0 || variantChanges.length > 0 || deprecation || extensions || limits) {
+    if (fieldChanges.length > 0 || variantChanges.length > 0 || deprecation || extensions || description || limits) {
       // What makes the model breaking, part by part: its own limits, each
       // field change and each variant change that breaks. The
       // classification is read from this list (`classified`), and an
@@ -99,6 +103,7 @@ export function diffModels(
             deprecatedChanged: deprecation !== undefined,
             ...deprecation,
             ...(extensions ? { extensionsChanged: true, ...extensions } : {}),
+            ...(description ? { descriptionChanged: true, ...description } : {}),
             ...(limits
               ? {
                   constraintsChanged: true,
@@ -509,7 +514,7 @@ function variantLabel(ref: TypeRef): string {
  * (`constraintsShift`; #599), reported as a `field-constraints-changed`
  * entry beside whatever else changed and judged by `direction`
  * (`classifyConstraintsChange`) — its requiredness, access flags,
- * `deprecated` flag and extensions.
+ * `deprecated` flag, extensions and description.
  *
  * With `shapes`, a type that `typeRefsEqual` finds different is also read
  * through to its shape (`renamedFieldType`, #867). A type that has the
@@ -624,6 +629,13 @@ export function diffFields(
     const extensions = extensionsShift(oldField, newField);
     if (extensions) {
       changes.push({ ...classifyFieldChange('field-extensions-changed', name), ...extensions });
+    }
+
+    // Nor is its description, the text an emitter writes beside the field;
+    // reported beside whatever else changed, likewise.
+    const description = descriptionShift(oldField, newField);
+    if (description) {
+      changes.push({ ...classifyFieldChange('field-description-changed', name), ...description });
     }
   }
 
