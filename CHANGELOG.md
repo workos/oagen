@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.46.0](https://github.com/workos/oagen/compare/v0.45.0...v0.46.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **differ:** report a summary or a description that changed ([#935](https://github.com/workos/oagen/issues/935))
+
+### Features
+
+* **differ:** report a summary or a description that changed ([#935](https://github.com/workos/oagen/issues/935)) ([3180732](https://github.com/workos/oagen/commit/318073248f2613558ba0f96a4b1e6f82baaa2dc5))
+
 ## [0.45.0](https://github.com/workos/oagen/compare/v0.44.0...v0.45.0) (2026-12-18)
 
 
