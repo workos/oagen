@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.45.0](https://github.com/workos/oagen/compare/v0.44.0...v0.45.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **parser:** preserve catch-all fields in allOf merges ([#932](https://github.com/workos/oagen/issues/932))
+* **differ:** read a renamed parameter or header type as additive ([#927](https://github.com/workos/oagen/issues/927))
+* **parser:** read a list of one type as that type ([#926](https://github.com/workos/oagen/issues/926))
+* **parser:** give inline objects and aliases the catch-all field ([#925](https://github.com/workos/oagen/issues/925))
+* **parser:** read a $ref to a null schema as a null variant ([#924](https://github.com/workos/oagen/issues/924))
+* **parser:** read an allOf of $refs to components that are no object as the first $ref ([#915](https://github.com/workos/oagen/issues/915))
+* **parser:** keep an example written as a $ref as the document writes it ([#914](https://github.com/workos/oagen/issues/914))
+* **parser:** keep data that is the Media Type Object of a body as written ([#913](https://github.com/workos/oagen/issues/913))
+* **differ:** report a model or an enum that only changed its name as one renamed change ([#912](https://github.com/workos/oagen/issues/912))
+* **compat:** report a new model constructor parameter without a default as breaking ([#911](https://github.com/workos/oagen/issues/911))
+* **parser:** read an array schema without items as an array of any value ([#910](https://github.com/workos/oagen/issues/910))
+* **compat:** record a symbol-keyed TypeScript member with a name that has no symbol id ([#909](https://github.com/workos/oagen/issues/909))
+* **parser:** build the models behind the values of a catch-all field ([#908](https://github.com/workos/oagen/issues/908))
+* **parser:** read a union variant that writes type null beside a $ref as the reference ([#907](https://github.com/workos/oagen/issues/907))
+
+### Features
+
+* **differ:** report a model or an enum that only changed its name as one renamed change ([#912](https://github.com/workos/oagen/issues/912)) ([f09df04](https://github.com/workos/oagen/commit/f09df04533b64da2386ced1fac33f4ec2c4202b3))
+
+
+### Bug Fixes
+
+* **compat:** record a symbol-keyed TypeScript member with a name that has no symbol id ([#909](https://github.com/workos/oagen/issues/909)) ([82fac44](https://github.com/workos/oagen/commit/82fac442f1b0cfaf814fdb52a6e8fbbfa8c1ede7))
+* **compat:** report a new model constructor parameter without a default as breaking ([#911](https://github.com/workos/oagen/issues/911)) ([a685c76](https://github.com/workos/oagen/commit/a685c76a7364c5b1027355751344252f36cd3699))
+* **differ:** read a renamed parameter or header type as additive ([#927](https://github.com/workos/oagen/issues/927)) ([587ebb0](https://github.com/workos/oagen/commit/587ebb0e8aa22b20d86ec59ffba19eb3053d72f6))
+* **examples:** write an array of a union as (A | B)[] ([#923](https://github.com/workos/oagen/issues/923)) ([1b62b37](https://github.com/workos/oagen/commit/1b62b37824590f554d4dfec634420eb0e6614ca2))
+* Include models for individually mounted SDK operations ([#930](https://github.com/workos/oagen/issues/930)) ([f108708](https://github.com/workos/oagen/commit/f1087085871771c1417fefe177c16dea07d36b83))
+* **node:** Preserve complete TypeScript signatures during extraction ([#928](https://github.com/workos/oagen/issues/928)) ([9926249](https://github.com/workos/oagen/commit/99262497a972eaa206dadf5120af014582543622))
+* **parser:** build the models behind the values of a catch-all field ([#908](https://github.com/workos/oagen/issues/908)) ([bdb1a2b](https://github.com/workos/oagen/commit/bdb1a2b1f79e7e30b3a087b4569570470b77451c))
+* **parser:** give inline objects and aliases the catch-all field ([#925](https://github.com/workos/oagen/issues/925)) ([dd83245](https://github.com/workos/oagen/commit/dd83245b1fc3049d909e9f96acf991decf2b8cdd))
+* **parser:** keep an example written as a $ref as the document writes it ([#914](https://github.com/workos/oagen/issues/914)) ([1905365](https://github.com/workos/oagen/commit/190536567b0c446e98f760c8ffd03cda6586a8c6))
+* **parser:** keep data that is the Media Type Object of a body as written ([#913](https://github.com/workos/oagen/issues/913)) ([8d511b4](https://github.com/workos/oagen/commit/8d511b44c06d0924a7bbe6bf1d71f1ce541f2c18))
+* **parser:** preserve catch-all fields in allOf merges ([#932](https://github.com/workos/oagen/issues/932)) ([789d6d0](https://github.com/workos/oagen/commit/789d6d04e346f7ababbe409aa9f473a7bd0e6f17))
+* **parser:** read a $ref to a null schema as a null variant ([#924](https://github.com/workos/oagen/issues/924)) ([d1585cb](https://github.com/workos/oagen/commit/d1585cb7ef8a5b07edbdaf64a943edef3bfb4a98))
+* **parser:** read a list of one type as that type ([#926](https://github.com/workos/oagen/issues/926)) ([4253576](https://github.com/workos/oagen/commit/4253576b5dc4f8df7b15237975140ec061e25910))
+* **parser:** read a union variant that writes type null beside a $ref as the reference ([#907](https://github.com/workos/oagen/issues/907)) ([b7408be](https://github.com/workos/oagen/commit/b7408be48b7ad95675aaf8a371604b9d27edd18f))
+* **parser:** read an allOf of $refs to components that are no object as the first $ref ([#915](https://github.com/workos/oagen/issues/915)) ([c0babe4](https://github.com/workos/oagen/commit/c0babe487e1718350104682d544e8bc14b02febf))
+* **parser:** read an array schema without items as an array of any value ([#910](https://github.com/workos/oagen/issues/910)) ([d44ac18](https://github.com/workos/oagen/commit/d44ac1861e3cce188ebf44cd2a728c05f86a3797))
+
+
+### Performance Improvements
+
+* **compat:** keep the parsed TypeScript library files between extracts of one process ([#900](https://github.com/workos/oagen/issues/900)) ([8dd0797](https://github.com/workos/oagen/commit/8dd07972b9d8a46da5b927d559930b15d70789fd))
+* **parser:** build the Redocly config one time for each process ([#899](https://github.com/workos/oagen/issues/899)) ([db5f625](https://github.com/workos/oagen/commit/db5f62599e4e557d92e43ff8ec9b7ea45262a7c9))
+
 ## [0.44.0](https://github.com/workos/oagen/compare/v0.43.0...v0.44.0) (2026-12-09)
 
 
