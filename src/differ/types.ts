@@ -219,6 +219,7 @@ export type Change =
   | EnumModified
   | ServiceAdded
   | ServiceRemoved
+  | ServiceModified
   | OperationAdded
   | OperationRemoved
   | OperationModified
@@ -296,6 +297,18 @@ export interface ModelModified {
   /** Present exactly when `extensionsChanged`, each when the model had extensions on that side: old → new. */
   oldExtensions?: Extensions;
   newExtensions?: Extensions;
+  /**
+   * Present, and `true`, only when the model's own `description` differs
+   * (see `descriptionShift`). Additive: the model and its fields are
+   * unchanged, and only the text an emitter writes beside the type moved. A
+   * model whose only change is this is still reported, with an empty
+   * `fieldChanges`. A field's description is a `field-description-changed`
+   * entry in `fieldChanges` instead. Not mirrored into `behaviorChanges`.
+   */
+  descriptionChanged?: true;
+  /** Present exactly when `descriptionChanged`, each when the model had a description on that side: old → new. */
+  oldDescription?: string;
+  newDescription?: string;
   /**
    * Present, and `true`, only when the model's own `constraints` differ —
    * for an object schema `minProperties`, `maxProperties` and
@@ -386,6 +399,7 @@ export interface FieldChange {
     | 'field-access-changed'
     | 'field-deprecated-changed'
     | 'field-extensions-changed'
+    | 'field-description-changed'
     | 'field-constraints-changed';
   fieldName: string;
   classification: 'additive' | 'breaking';
@@ -395,6 +409,13 @@ export interface FieldChange {
   /** For `field-extensions-changed` (additive, see `ExtensionsChanged`): the field's `extensions` on each side, each when it had any there. */
   oldExtensions?: Extensions;
   newExtensions?: Extensions;
+  /**
+   * For `field-description-changed` (additive, see `descriptionShift`): the
+   * field's `description` on each side, each when it had one there. Reported
+   * beside, not instead of, whatever else changed about the field.
+   */
+  oldDescription?: string;
+  newDescription?: string;
   /**
    * For `field-constraints-changed` (#599): the field's own `constraints`
    * on each side, each present when it declared any there. The field's own
@@ -473,15 +494,27 @@ export interface EnumModified {
   /** Present exactly when `extensionsChanged`, each when the enum had extensions on that side: old → new. */
   oldExtensions?: Extensions;
   newExtensions?: Extensions;
+  /**
+   * Present, and `true`, only when the enum's own `description` differs
+   * (see `descriptionShift`). Additive: the values are unchanged. An enum
+   * whose only change is this is still reported, with an empty
+   * `valueChanges`. A value's description is a `value-description-changed`
+   * entry in `valueChanges` instead. Not mirrored into `behaviorChanges`.
+   */
+  descriptionChanged?: true;
+  /** Present exactly when `descriptionChanged`, each when the enum had a description on that side: old → new. */
+  oldDescription?: string;
+  newDescription?: string;
   classification: 'additive' | 'breaking';
 }
 
 export interface EnumValueChange {
-  kind: 'value-added' | 'value-removed' | 'value-changed' | 'value-deprecated-changed';
+  kind: 'value-added' | 'value-removed' | 'value-changed' | 'value-deprecated-changed' | 'value-description-changed';
   valueName: string;
   /**
-   * `value-removed` and `value-changed` are breaking and
-   * `value-deprecated-changed` additive, wherever the enum is used.
+   * `value-removed` and `value-changed` are breaking, and
+   * `value-deprecated-changed` and `value-description-changed` additive,
+   * wherever the enum is used.
    * `value-added` is judged by who has to take the value in (#762): breaking
    * where the SDK reads the enum closed to it in the old document — a
    * success, error, `default` or range body, a response header, a paginated
@@ -503,6 +536,9 @@ export interface EnumValueChange {
   /** For `value-deprecated-changed`: the flag's two sides, old → new. */
   oldDeprecated?: boolean;
   newDeprecated?: boolean;
+  /** For `value-description-changed` (see `descriptionShift`): the value's `description` on each side, each when it had one there. */
+  oldDescription?: string;
+  newDescription?: string;
   /**
    * For `value-deprecated-changed`: `live → deprecated` or `deprecated →
    * live`. For `value-changed`: `value changed from 'a' to 'b'`. For a
@@ -522,6 +558,27 @@ export interface ServiceRemoved {
   kind: 'service-removed';
   name: string;
   classification: 'breaking';
+}
+
+/**
+ * A service both specs have whose own `description` differs — the
+ * description of the tag the parser names the service from (see
+ * `descriptionShift`). Additive always: the service and its operations are
+ * unchanged, and only the text an emitter writes beside the service moved.
+ * The service's operations are compared on their own, as
+ * `operation-added`, `operation-removed` and `operation-modified` changes,
+ * so a service whose operations changed and whose description did not has
+ * no change of this kind. Not mirrored into `behaviorChanges`.
+ */
+export interface ServiceModified {
+  kind: 'service-modified';
+  name: string;
+  /** Always `true`: the description is all that this change compares. */
+  descriptionChanged: true;
+  /** Each present when the service had a description on that side: old → new. */
+  oldDescription?: string;
+  newDescription?: string;
+  classification: 'additive';
 }
 
 export interface OperationAdded {
@@ -765,6 +822,28 @@ export interface OperationModified {
   oldExtensions?: Extensions;
   newExtensions?: Extensions;
   /**
+   * Present, and `true`, only when the operation's `summary` differs (see
+   * `summaryShift`). Additive: the operation's signature is unchanged, and
+   * only the text an emitter writes beside the method moved. A change whose
+   * only content is this is still reported. Not mirrored into
+   * `behaviorChanges`.
+   */
+  summaryChanged?: true;
+  /** Present exactly when `summaryChanged`, each when the operation had a summary on that side: old → new. */
+  oldSummary?: string;
+  newSummary?: string;
+  /**
+   * Present, and `true`, only when the operation's `description` differs
+   * (see `descriptionShift`). Additive, and reported, as `summaryChanged`
+   * is. A parameter's description is a `param-description-changed` entry in
+   * `paramChanges` instead, and a response header's a
+   * `header-description-changed` entry in `responseHeaderChanges`.
+   */
+  descriptionChanged?: true;
+  /** Present exactly when `descriptionChanged`, each when the operation had a description on that side: old → new. */
+  oldDescription?: string;
+  newDescription?: string;
+  /**
    * What changed about the list envelope's fields
    * (`Operation.pagination.envelopeFields`, which an emitter types the
    * envelope from), matched by field name while both specs paginate and
@@ -894,6 +973,7 @@ export interface ResponseHeaderChange {
     | 'header-required-changed'
     | 'header-name-changed'
     | 'header-deprecated-changed'
+    | 'header-description-changed'
     | 'header-constraints-changed';
   /** The header's name as written in the spec that declares it: the new spec's for a header both declare. */
   headerName: string;
@@ -916,6 +996,9 @@ export interface ResponseHeaderChange {
   /** For `header-deprecated-changed`: the flag's two sides, old → new. */
   oldDeprecated?: boolean;
   newDeprecated?: boolean;
+  /** For `header-description-changed` (additive, see `descriptionShift`): the header's `description` on each side, each when it had one there. */
+  oldDescription?: string;
+  newDescription?: string;
   /**
    * For `header-constraints-changed` (#599): the limits the header's type
    * carries on each side, each present when it carries any there (a
@@ -1267,6 +1350,27 @@ export interface ReceivedRequestModified {
   /** Present exactly when `tagsChanged`: the lists on each side, old → new, `[]` for none. */
   oldTags?: string[];
   newTags?: string[];
+  /**
+   * Present, and `true`, only when the webhook's `summary` differs (see
+   * `summaryShift`). Additive always, as on an operation: the handler's
+   * signature is unchanged. A webhook whose only change is this is still
+   * reported, with an empty `paramChanges`. Not mirrored into
+   * `behaviorChanges`.
+   */
+  summaryChanged?: true;
+  /** Present exactly when `summaryChanged`, each when the webhook had a summary on that side: old → new. */
+  oldSummary?: string;
+  newSummary?: string;
+  /**
+   * Present, and `true`, only when the webhook's `description` differs (see
+   * `descriptionShift`). Additive, and reported, as `summaryChanged` is. A
+   * parameter's description is a `param-description-changed` entry in
+   * `paramChanges` instead.
+   */
+  descriptionChanged?: true;
+  /** Present exactly when `descriptionChanged`, each when the webhook had a description on that side: old → new. */
+  oldDescription?: string;
+  newDescription?: string;
   /** What changed about the body or the accepted responses, e.g. `payload type changed; accepted response 200 removed`. */
   details?: string;
   classification: 'additive' | 'breaking';
@@ -1308,6 +1412,7 @@ export interface ParamChange {
     | 'param-required-changed'
     | 'param-default-changed'
     | 'param-deprecated-changed'
+    | 'param-description-changed'
     | 'param-name-changed'
     | 'param-content-type-changed'
     | 'param-constraints-changed';
@@ -1339,6 +1444,13 @@ export interface ParamChange {
   /** For `param-deprecated-changed`: the flag's two sides, old → new. */
   oldDeprecated?: boolean;
   newDeprecated?: boolean;
+  /**
+   * For `param-description-changed` (additive on an operation, a webhook
+   * and a callback alike, see `descriptionShift`): the parameter's
+   * `description` on each side, each when it had one there.
+   */
+  oldDescription?: string;
+  newDescription?: string;
   /**
    * For `param-content-type-changed`: `Parameter.contentType` on each side as
    * written — for a `content` map none of whose media types is read, the
@@ -1870,7 +1982,10 @@ export interface ServerModifiedParts {
  * break, so an entry for one has nothing to approve and is refused.
  */
 export type FieldChangeApproval = DiffApprovalCount & {
-  kind: Exclude<FieldChange['kind'], 'field-format-changed' | 'field-deprecated-changed' | 'field-extensions-changed'>;
+  kind: Exclude<
+    FieldChange['kind'],
+    'field-format-changed' | 'field-deprecated-changed' | 'field-extensions-changed' | 'field-description-changed'
+  >;
   fieldName: string;
 };
 /**
@@ -1884,12 +1999,15 @@ export type VariantChangeApproval = DiffApprovalCount & {
 };
 /** A `valueChanges` entry, named by its kind and value name. */
 export type EnumValueChangeApproval = DiffApprovalCount & {
-  kind: Exclude<EnumValueChange['kind'], 'value-deprecated-changed'>;
+  kind: Exclude<EnumValueChange['kind'], 'value-deprecated-changed' | 'value-description-changed'>;
   valueName: string;
 };
 /** A `paramChanges` entry of an operation, named by its kind, name and location together. */
 export type ParamChangeApproval = DiffApprovalCount & {
-  kind: Exclude<ParamChange['kind'], 'param-format-changed' | 'param-deprecated-changed' | 'param-name-changed'>;
+  kind: Exclude<
+    ParamChange['kind'],
+    'param-format-changed' | 'param-deprecated-changed' | 'param-description-changed' | 'param-name-changed'
+  >;
   paramName: string;
   paramLocation: ParamLocation;
 };

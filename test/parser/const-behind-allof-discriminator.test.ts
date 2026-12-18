@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
-import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges } from '../differ/without-text.js';
 import type { ApiSpec, Model, TypeRef } from '../../src/ir/types.js';
 
 /**
@@ -162,7 +162,8 @@ describe('#607', () => {
 
   /** `oagen diff` between two parsed documents, one line per change, and the exit code the CLI would give. */
   function diffOf(before: ApiSpec, after: ApiSpec): { changes: string[]; exit: number } {
-    const changes = diffSpecs(before, after).changes.map((change) => {
+    // The text a member writes is put aside: the claims here are of the types.
+    const changes = contractChanges(before, after).map((change) => {
       const { classification, kind, name, operationName } = change as typeof change & {
         name?: string;
         operationName?: string;

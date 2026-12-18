@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
 import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges, textOnlyExit } from '../differ/without-text.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import type { ApiSpec, Model, Operation, TypeRef } from '../../src/ir/types.js';
 
@@ -334,7 +335,7 @@ describe.each(['3.1.0', '3.0.3'])('#613 (OAS %s)', (openapi) => {
   });
   const enumOf = (spec: ApiSpec, name: string) => spec.enums.find((e) => e.name === name);
 
-  it("a union of string consts beside the annotating `allOf` is the enum `Kind`, as inline and as the plain spelling, and `oagen diff` between the spellings exits 0 (Michael's review)", async () => {
+  it("a union of string consts beside the annotating `allOf` is the enum `Kind`, as inline and as the plain spelling, and `oagen diff` between the spellings reports no more than a text (Michael's review)", async () => {
     const plainDoc = kindDoc({ description: 'A kind.', oneOf: consts });
     const besideDoc = kindDoc({ allOf: [{ description: 'A kind.' }], oneOf: consts });
     const plain = await parse(plainDoc);
@@ -348,16 +349,18 @@ describe.each(['3.1.0', '3.0.3'])('#613 (OAS %s)', (openapi) => {
     expect(model(beside, 'Holder').fields[0].type).toEqual({ kind: 'enum', name: 'Kind' });
     expect(kind).toEqual(enumOf(plain, 'Kind'));
     expect(beside.models).toEqual(plain.models);
-    expect(diffSpecs(plain, beside).changes).toEqual([]);
-    expect(diffSpecs(beside, plain).changes).toEqual([]);
+    // The enum lifted from the request body carries the text in the plain spelling alone; that
+    // text is all that differs.
+    expect(contractChanges(plain, beside)).toEqual([]);
+    expect(contractChanges(beside, plain)).toEqual([]);
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const [plainFile, besideFile] = [await write(plainDoc), await write(besideDoc)];
-    for (const [from, to] of [
-      [plainFile, besideFile],
-      [besideFile, plainFile],
-    ]) {
+    for (const [from, to, exit] of [
+      [plainFile, besideFile, textOnlyExit(plain, beside)],
+      [besideFile, plainFile, textOnlyExit(beside, plain)],
+    ] as const) {
       const error = (await diffCommand({ old: from, new: to }).catch((e: unknown) => e)) as { exitCode: number };
-      expect(error.exitCode).toBe(0);
+      expect(error.exitCode).toBe(exit);
     }
   });
 

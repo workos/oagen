@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges } from '../differ/without-text.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { classifyAndExtractResponse } from '../../src/parser/responses.js';
 import {
@@ -3012,7 +3013,7 @@ describe('an allOf of one typing member beside members that only annotate or lim
       expect(shown(fieldOf(ir, 'names'))).toEqual({ type: { kind: 'array', items: str }, description: 'The names.' });
       expectSound(ir, ['Kind', 'Owner', 'Pet']);
 
-      // `oagen diff` against the wrapper spelling reports nothing.
+      // `oagen diff` against the wrapper spelling reports nothing but the items' text.
       const beside = await parseWithoutWarnings(
         petDoc(openapi, {
           owners: { allOf: [owners], ...itemsDoc },
@@ -3023,7 +3024,7 @@ describe('an allOf of one typing member beside members that only annotate or lim
           },
         }),
       );
-      expect(diffSpecs(beside, ir).changes).toEqual([]);
+      expect(contractChanges(beside, ir)).toEqual([]);
     },
   );
 

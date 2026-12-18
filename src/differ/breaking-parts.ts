@@ -193,6 +193,7 @@ const FIELD_CHANGES = kinds<FieldChange>()({
   'field-access-changed': FIELD,
   'field-deprecated-changed': never(FIELD),
   'field-extensions-changed': never(FIELD),
+  'field-description-changed': never(FIELD),
   'field-constraints-changed': FIELD,
 });
 
@@ -211,6 +212,7 @@ const VALUE_CHANGES = kinds<EnumValueChange>()({
   'value-removed': ENUM_VALUE,
   'value-changed': ENUM_VALUE,
   'value-deprecated-changed': never(ENUM_VALUE),
+  'value-description-changed': never(ENUM_VALUE),
 });
 
 /** A parameter is named by its location and name together: a path `id` can sit beside a query `id`. */
@@ -224,6 +226,7 @@ const PARAM_CHANGES = kinds<ParamChange>()({
   'param-required-changed': PARAM,
   'param-default-changed': PARAM,
   'param-deprecated-changed': never(PARAM),
+  'param-description-changed': never(PARAM),
   'param-name-changed': never(PARAM),
   'param-content-type-changed': PARAM,
   'param-constraints-changed': PARAM,
@@ -241,6 +244,7 @@ const RECEIVED_PARAM_CHANGES = kinds<ParamChange>()({
   'param-required-changed': PARAM,
   'param-default-changed': never(PARAM),
   'param-deprecated-changed': never(PARAM),
+  'param-description-changed': never(PARAM),
   'param-name-changed': never(PARAM),
   'param-content-type-changed': PARAM,
   'param-constraints-changed': never(PARAM),
@@ -258,6 +262,7 @@ const RESPONSE_HEADER_CHANGES = kinds<ResponseHeaderChange>()({
   'header-required-changed': HEADER,
   'header-name-changed': never(HEADER),
   'header-deprecated-changed': never(HEADER),
+  'header-description-changed': never(HEADER),
   'header-constraints-changed': never(HEADER),
 });
 
@@ -422,6 +427,7 @@ export const CHANGE_SCHEMA: { readonly [K in Change['kind']]: NodeSchema & { rea
   'enum-modified': ENUM_MODIFIED,
   'service-added': ADDITIVE,
   'service-removed': NAMED,
+  'service-modified': ADDITIVE,
   'operation-added': ADDITIVE,
   'operation-removed': OPERATION,
   'operation-modified': OPERATION_MODIFIED,

@@ -1204,7 +1204,7 @@ describe('diffOperations – requestBodyRequired (issue #213)', () => {
 });
 
 describe('diffOperations response descriptions', () => {
-  it('ignores a changed response description, the way a changed operation description is ignored', () => {
+  it('ignores a changed response description, and reports a changed operation description as text alone', () => {
     const old: Operation = {
       ...getUser,
       description: 'Get a user.',
@@ -1218,7 +1218,24 @@ describe('diffOperations response descriptions', () => {
       errors: [{ statusCode: 404, description: 'No user has that id.' }],
     };
 
-    expect(diffOperations('Users', [old], [modified])).toEqual([]);
+    // The descriptions of the responses alone: nothing.
+    expect(diffOperations('Users', [old], [{ ...modified, description: old.description }])).toEqual([]);
+    // With the operation's own: one additive change that carries its two
+    // sides and no word of a response's text.
+    const changes = diffOperations('Users', [old], [modified]);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({
+      kind: 'operation-modified',
+      operationName: 'getUser',
+      descriptionChanged: true,
+      oldDescription: 'Get a user.',
+      newDescription: 'Fetch a user.',
+      errorsChanged: false,
+      responseChanged: false,
+      classification: 'additive',
+    });
+    expect(JSON.stringify(changes)).not.toContain('organization');
+    expect(JSON.stringify(changes)).not.toContain('No user has that id.');
   });
 
   it('ignores a response description appearing or disappearing', () => {

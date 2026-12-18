@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
 import { diffSpecs } from '../../src/differ/diff.js';
+import { contractChanges, textOnlyExit } from '../differ/without-text.js';
 import { diffCommand } from '../../src/cli/diff.js';
 import { takeModelDocumentation } from '../../src/parser/inline-models.js';
 import { enumValuesOf, inlineEnumDescriptionOf, inlineEnumRef } from '../../src/parser/enum-members.js';
@@ -820,7 +821,7 @@ describe('#673 a model a fold makes live takes the live copy’s field documenta
       });
     });
 
-    it('`oagen diff` reports nothing (exit 0) for deprecating the `200` body, in either direction: documentation is not shape', async () => {
+    it('`oagen diff` reports no more than the field’s text (exit 1, or 0 without it) for deprecating the `200` body, in either direction: documentation is not shape', async () => {
       vi.spyOn(console, 'log').mockImplementation(() => {});
       const files = {
         // Both bodies live, each with its own text; then the issue's `repro.json`; then the `202` flagged instead.
@@ -847,11 +848,18 @@ describe('#673 a model a fold makes live takes the live copy’s field documenta
           [a, b],
           [b, a],
         ] as const) {
-          expect(
-            diffSpecs(await parseSpec(files[from]), await parseSpec(files[to])).changes,
-            `${from} → ${to}`,
-          ).toEqual([]);
-          expect(await exitCodeOf(files[from], files[to]), `${from} → ${to}`).toBe(0);
+          const [before, after] = [await parseSpec(files[from]), await parseSpec(files[to])];
+          expect(contractChanges(before, after), `${from} → ${to}`).toEqual([]);
+          // The live copy's description of `name` is the one thing that can differ, and it is additive.
+          for (const change of diffSpecs(before, after).changes) {
+            expect(change, `${from} → ${to}`).toMatchObject({
+              kind: 'model-modified',
+              name: 'Pet',
+              fieldChanges: [{ kind: 'field-description-changed', fieldName: 'name', classification: 'additive' }],
+              classification: 'additive',
+            });
+          }
+          expect(await exitCodeOf(files[from], files[to]), `${from} → ${to}`).toBe(textOnlyExit(before, after));
         }
       }
     });
