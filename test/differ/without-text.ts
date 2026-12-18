@@ -1,44 +1,65 @@
 import { diffSpecs } from '../../src/differ/diff.js';
 import type { Change } from '../../src/differ/types.js';
-import type { ApiSpec } from '../../src/ir/types.js';
+import type { ApiSpec, Operation, Webhook } from '../../src/ir/types.js';
 
-/**
- * The subtrees of the IR that hold values a document wrote, not IR nodes:
- * a `description` key in one of them is data. `auth` and `servers` hold
- * nodes whose text `oagen diff` does not compare, and are left as they
- * are too.
- */
-const DATA_KEYS: ReadonlySet<string> = new Set([
-  'extensions',
-  'example',
-  'examples',
-  'default',
-  'externalDocs',
-  'auth',
-  'servers',
-  'sdk',
-]);
+/** Takes the `description` off each node of a list. */
+function undescribe(nodes: ReadonlyArray<{ description?: string }> | undefined): void {
+  for (const node of nodes ?? []) delete node.description;
+}
 
-function strip(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(strip);
-  if (value === null || typeof value !== 'object') return value;
-  const out: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (key === 'description' || key === 'summary') continue;
-    out[key] = DATA_KEYS.has(key) ? entry : strip(entry);
+/** A webhook or a callback: its own text, that of its parameters, and its callbacks. */
+function stripReceived(node: Webhook): void {
+  delete node.summary;
+  delete node.description;
+  for (const params of [node.headerParams, node.queryParams, node.cookieParams]) undescribe(params);
+  for (const callback of node.callbacks ?? []) stripReceived(callback);
+}
+
+/** An operation: its own text, and that of its parameters, response headers, list envelope fields and callbacks. */
+function stripOperation(op: Operation): void {
+  delete op.summary;
+  delete op.description;
+  for (const params of [op.pathParams, op.queryParams, op.headerParams, op.cookieParams]) undescribe(params);
+  // A header of each response entry that `oagen diff` pairs.
+  undescribe(op.responseHeaders);
+  for (const entry of [...(op.successResponses ?? []), ...op.errors, ...(op.rangeResponses ?? [])]) {
+    undescribe(entry.headers);
   }
-  return out;
+  undescribe(op.defaultResponse?.headers);
+  undescribe(op.pagination?.envelopeFields);
+  for (const callback of op.callbacks ?? []) stripReceived(callback);
 }
 
 /**
  * A copy of `spec` with the text that `oagen diff` compares taken out:
  * the `summary` and the `description` of each service, operation,
- * parameter, response header, model, field, enum, enum value, webhook and
- * callback. The diff of two such copies is what the two documents differ
- * in, text aside.
+ * parameter, response header, model, field, list envelope field, enum,
+ * enum value, webhook and callback. The diff of two such copies is what
+ * the two documents differ in, text aside.
+ *
+ * The text is taken off those nodes by name, and off nothing else. A key
+ * that a document wrote stays where it is, whatever it is called: a
+ * property named `description` in `dependentRequired`, a discriminator
+ * value named `summary` in `mapping`. A node that is not in this list
+ * keeps its text too, so a text that `oagen diff` starts to compare on
+ * such a node shows in `contractChanges` and fails the test that reads it.
  */
 export function withoutText(spec: ApiSpec): ApiSpec {
-  return strip(spec) as ApiSpec;
+  const copy = structuredClone(spec);
+  for (const model of copy.models) {
+    delete model.description;
+    undescribe(model.fields);
+  }
+  for (const entry of copy.enums) {
+    delete entry.description;
+    undescribe(entry.values);
+  }
+  for (const service of copy.services) {
+    delete service.description;
+    for (const op of service.operations) stripOperation(op);
+  }
+  for (const webhook of copy.webhooks ?? []) stripReceived(webhook);
+  return copy;
 }
 
 /**

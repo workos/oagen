@@ -171,6 +171,7 @@ export type {
   EnumValueChange,
   ServiceAdded,
   ServiceRemoved,
+  ServiceModified,
   OperationAdded,
   OperationRemoved,
   OperationModified,

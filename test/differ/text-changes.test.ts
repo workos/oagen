@@ -19,7 +19,7 @@ import { descriptionShift, summaryShift } from '../../src/differ/classify.js';
 import { defaultSdkBehavior } from '../../src/ir/sdk-behavior.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import type { ApiSpec, Callback, Enum, Model, Operation, Service, Webhook } from '../../src/ir/types.js';
-import { contractChanges } from './without-text.js';
+import { contractChanges, withoutText } from './without-text.js';
 
 const string = { kind: 'primitive', type: 'string' } as const;
 
@@ -558,6 +558,63 @@ describe('approvals', () => {
     expect(report.approvals.invalid[0]!.errors[0]).toContain(
       'a `param-description-changed` entry is never breaking, so there is nothing to approve.',
     );
+  });
+});
+
+describe('the comparison that puts the text aside (`without-text.ts`)', () => {
+  it('takes the text off each node that `oagen diff` compares', () => {
+    const described = spec({
+      model: pet({ description: 'A pet.' }, 'Its name.'),
+      enum: petStatus('Sold.'),
+      service: { description: 'Manage pets.' },
+      operation: getPet({
+        summary: 'Get',
+        description: 'Get a pet.',
+        queryParams: [{ name: 'expand', type: string, required: false, description: 'What to expand.' }],
+        responseHeaders: [{ name: 'X-Rate-Limit', type: string, required: false, description: 'Requests left.' }],
+      }),
+    });
+    expect(withoutText(described)).toEqual(
+      spec({
+        operation: getPet({ responseHeaders: [{ name: 'X-Rate-Limit', type: string, required: false }] }),
+      }),
+    );
+    // The spec that the caller holds is not changed.
+    expect(described.services[0]!.operations[0]!.summary).toBe('Get');
+    expect(contractChanges(spec(), described)).toMatchObject([{ responseHeaderChanges: [{ kind: 'header-added' }] }]);
+  });
+
+  it('leaves a key that a document wrote, whatever its name: a difference under it is still reported', () => {
+    // A property named `description`: the key says which property the rule
+    // is about, so a change under it is a change of the contract.
+    const limited = (needs: string[]): Model => pet({ constraints: { dependentRequired: { description: needs } } });
+    const [before, after] = [spec({ model: limited(['name']) }), spec({ model: limited(['name', 'status']) })];
+    expect(withoutText(after).models[0]!.constraints).toEqual({
+      dependentRequired: { description: ['name', 'status'] },
+    });
+    const changes = contractChanges(before, after);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ kind: 'model-modified', name: 'Pet', constraintsChanged: true });
+
+    // A discriminator value named `summary`, and an extension that holds a `description`.
+    const union: Model = pet({
+      extensions: { 'x-docs': { description: 'Kept.' } },
+      fields: [
+        {
+          name: 'owner',
+          required: true,
+          type: {
+            kind: 'union',
+            variants: [
+              { kind: 'model', name: 'Person' },
+              { kind: 'model', name: 'Shelter' },
+            ],
+            discriminator: { property: 'kind', mapping: { summary: 'Person', description: 'Shelter' } },
+          },
+        },
+      ],
+    });
+    expect(withoutText(spec({ model: union })).models[0]).toEqual(union);
   });
 });
 
