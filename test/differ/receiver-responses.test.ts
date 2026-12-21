@@ -66,6 +66,24 @@ describe.each(['webhook', 'callback'])('%s receiver responses (#947)', (kind) =>
     );
   });
 
+  it('judges field visibility as a response even though the handler writes it', async () => {
+    const hidden = await parseAck(ack(true, { ...boolean, writeOnly: true }));
+    const required = await parseAck(ack(true, boolean));
+    const readOnly = await parseAck(ack(true, { ...boolean, readOnly: true }));
+    expect(diffSpecs(hidden, required).summary.breaking).toBe(1);
+    expect(diffSpecs(required, hidden).summary.additive).toBe(1);
+    expect(diffSpecs(required, readOnly).changes).toEqual([]);
+  });
+  it('retains all patterns across allOf members without depending on their order', async () => {
+    const prefix = { type: 'string', pattern: '^a' };
+    const extra = { type: 'string', pattern: '^ab' };
+    const before = await parseAck(prefix);
+    const after = await parseAck({ allOf: [extra, prefix] });
+    const swapped = await parseAck({ allOf: [prefix, extra] });
+    expect(diffSpecs(before, after).summary.breaking).toBe(1);
+    expect(diffSpecs(after, before).summary.additive).toBe(1);
+    expect(diffSpecs(after, swapped).changes).toEqual([]);
+  });
   it('flags a field type or media type that excludes the old reply', async () => {
     const base = await parseAck(ack(true));
     expect(diffSpecs(base, await parseAck(ack(true, string))).summary.breaking).toBe(1);

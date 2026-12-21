@@ -3,7 +3,7 @@ import type { RequestBodyContent } from '../ir/types.js';
 import { mediaTypeEssence, mediaTypeParameters } from '../utils/media-type.js';
 import { formEncodingChanges } from './form-encoding.js';
 import { styleShift } from './params.js';
-import { object, resolve, schemaVerdict, type WireObject } from './wire-schema.js';
+import { clientWrites, object, resolve, schemaVerdict, type BodySite, type WireObject } from './wire-schema.js';
 
 export type Side = 'request' | 'response';
 export type Verdict = 'breaking' | 'additive' | undefined;
@@ -57,14 +57,14 @@ export function contentVerdict(
   oldContent: unknown,
   newDoc: WireObject,
   newContent: unknown,
-  side: Side,
+  side: BodySite,
   oldEntries?: RequestBodyContent[],
   newEntries?: RequestBodyContent[],
 ): Verdict {
   const before = representations(oldContent, oldEntries);
   const after = representations(newContent, newEntries);
-  const sending = side === 'request' ? before : after;
-  const reading = side === 'request' ? after : before;
+  const sending = clientWrites(side) ? before : after;
+  const reading = clientWrites(side) ? after : before;
   let changed = false;
   for (const item of [...sending, ...reading]) {
     const sent = bestMatch(sending, item);
@@ -74,11 +74,11 @@ export function contentVerdict(
     }
     const read = bestMatch(reading, item);
     if (!read) return 'breaking';
-    const [a, b] = side === 'request' ? [sent, read] : [read, sent];
+    const [a, b] = clientWrites(side) ? [sent, read] : [read, sent];
     if (a.essence !== b.essence || !equal(a.parameters, b.parameters)) changed = true;
     // Compare each pair selected by wire range matching with the resolved
     // form headers and defaults that the SDK comparison uses.
-    const encodings = formEncodingChanges(a, b, side === 'request' ? 'caller' : 'receiver');
+    const encodings = formEncodingChanges(a, b, clientWrites(side) ? 'caller' : 'receiver');
     if (encodings.some((change) => change.classification === 'breaking')) return 'breaking';
     if (encodings.length) changed = true;
     const verdict = schemaVerdict(oldDoc, a.media.schema, newDoc, b.media.schema, side);

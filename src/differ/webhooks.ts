@@ -386,7 +386,7 @@ function diffWebhookResponses(oldWebhook: Webhook, newWebhook: Webhook): { chang
     // Only parser output has declarations. An absent declaration on a
     // hand-built IR entry tells us nothing about what bodies it accepts.
     if (!old || !reply) continue;
-    const verdict = contentVerdict(old.document, old.content, reply.document, reply.content, 'request');
+    const verdict = contentVerdict(old.document, old.content, reply.document, reply.content, 'reply');
     if (!verdict) continue;
     changes.push(`accepted response ${code} body changed`);
     if (verdict === 'breaking') breaking = true;

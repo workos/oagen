@@ -59,7 +59,9 @@ export function responseChanges(
       continue;
     }
     const lostBody = Object.keys(object(a.content)).length > 0 && Object.keys(object(b.content)).length === 0;
-    const body = lostBody ? 'breaking' : contentVerdict(oldDoc, a.content, newDoc, b.content, side);
+    const body = lostBody
+      ? 'breaking'
+      : contentVerdict(oldDoc, a.content, newDoc, b.content, side === 'request' ? 'reply' : side);
     if (body) changes.push({ kind: 'response-body-changed', status, classification: body });
 
     const oldHeaders = headers(a);
