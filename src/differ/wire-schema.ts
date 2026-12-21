@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
-import { conjoinSchemaRules, constraintSchema } from '../utils/schema-rules.js';
+import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { constraintsTightened, integerBounds } from './constraints.js';
 
 // Keep additional rules separate from raw allOf members still awaiting resolution.
@@ -111,10 +111,32 @@ function declarations(doc: WireObject) {
     return entry;
   }
   const join = (a: WireObject, b: WireObject) => conjoin(a, b, pair);
+  // Scope each rule before its declaring member is combined with another
+  // schema. Keywords beside a 3.1 reference can see the target's fields.
+  const prepared = new WeakSet<WireObject>();
+  function scoped(schema: WireObject, target?: WireObject): WireObject {
+    if (schema.unevaluatedProperties === undefined || prepared.has(schema)) return schema;
+    const scope = target
+      ? { ...schema, allOf: [target, ...(Array.isArray(schema.allOf) ? schema.allOf : [])] }
+      : schema;
+    return {
+      ...schema,
+      unevaluatedPropertiesScope: evaluatedProperties(
+        scope,
+        (ref) => pointer(doc, ref),
+        String(doc.openapi).startsWith('3.1'),
+      ),
+    };
+  }
   const seen = new Map<unknown, unknown>();
   function read(value: unknown): unknown {
     if (seen.has(value)) return seen.get(value);
-    const resolved = resolve(doc, value, join);
+    const raw = resolve(doc, value, (target, own) => {
+      const merged = join(scoped(target), scoped(own, target));
+      prepared.add(merged);
+      return merged;
+    });
+    const resolved = object(raw).unevaluatedProperties !== undefined ? scoped(object(raw)) : raw;
     const schema = object(resolved);
     if (!Array.isArray(schema.allOf)) {
       seen.set(value, resolved);

@@ -12,7 +12,7 @@ import type {
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
-import { conjoinSchemaRules, constraintSchema } from '../utils/schema-rules.js';
+import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { SCHEMA_CONSUMED_EXTENSIONS, extensionsOf, schemaExtensionsEntry } from './extensions.js';
@@ -1167,6 +1167,17 @@ function ownConstraints(schema: SchemaObject): Constraints | undefined {
   for (const key of ['not', 'if', 'then', 'else', 'propertyNames', 'unevaluatedProperties', 'contains'] as const) {
     const value = readConstraintSchema(schema[key]);
     if (value !== undefined) out[key] = value;
+  }
+  if (out.unevaluatedProperties !== undefined && out.unevaluatedProperties !== true) {
+    const scope =
+      originalScope in schema
+        ? (schema[originalScope] as Constraints['unevaluatedPropertiesScope'])
+        : evaluatedProperties(
+            schema,
+            (ref) => schemaRefValue(ref, activeComponentSchemas),
+            activeRefSiblings === 'override',
+          );
+    if (scope) out.unevaluatedPropertiesScope = scope;
   }
   if (isSchemaObject(schema.dependentSchemas)) {
     const entries: [string, ConstraintSchema][] = [];
@@ -3430,6 +3441,15 @@ export function withWrapperDocs(inner: SchemaObject, wrapper: SchemaObject): Sch
   if (Array.isArray(wrapper.examples) && wrapper.examples.length > 0) carried.examples = wrapper.examples;
   Object.assign(carried, extensionsOf(wrapper, SCHEMA_CONSUMED_EXTENSIONS));
   return Object.keys(carried).length === 0 ? inner : derivedCopy({ ...inner, ...carried }, inner);
+}
+
+// Synthetic schemas can introduce new properties or additionalProperties
+// after their rules have been read. Keep each original scope, even an empty one.
+const originalScope = Symbol('unevaluatedProperties scope');
+export function combinedKeywords(a: Constraints | undefined, b: Constraints | undefined): Constraints | undefined {
+  const limits = combineConstraints(a, b);
+  if (limits?.unevaluatedProperties === undefined) return limits;
+  return Object.assign({}, limits, { [originalScope]: limits.unevaluatedPropertiesScope });
 }
 
 /** Keywords where the stricter of two declarations is the larger value. */
@@ -12341,7 +12361,7 @@ function discriminatedVariantSchemas(
         // The variant's own flag only: the union's wrapper deprecates the
         // dispatcher model, not the variants it dispatches to.
         ...deprecatedEntry(variant),
-        ...combineConstraints(baseConstraints, extractConstraints(variant)),
+        ...combinedKeywords(baseConstraints, extractConstraints(variant)),
         // The variant's own link rides along like its keywords, so the model
         // built from the rebuilt schema carries it; so do its own extensions.
         ...externalDocsEntry(variant.externalDocs),

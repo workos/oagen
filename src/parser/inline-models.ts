@@ -55,7 +55,7 @@ import {
   namedArraySchemaOf,
   mapSchemaOf,
   fieldSettings,
-  combineConstraints,
+  combinedKeywords,
   schemaConstraints,
   declaresNull,
   mergeDeclaresNull,
@@ -4342,7 +4342,7 @@ function conjoinMapDeclarations(first: SchemaObject, second: SchemaObject): Sche
   const settings: SchemaObject = {
     ...held,
     ...fieldSettings(second, componentSchemas),
-    ...combineConstraints(schemaConstraints(first, componentSchemas), schemaConstraints(second, componentSchemas)),
+    ...combinedKeywords(schemaConstraints(first, componentSchemas), schemaConstraints(second, componentSchemas)),
   };
   const nullable = schemaAdmitsNull(first) && schemaAdmitsNull(second);
   const addsNothing =

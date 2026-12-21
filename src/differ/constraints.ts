@@ -551,6 +551,7 @@ const OBJECT_KEYWORDS: ReadonlySet<keyof Constraints> = new Set([
   'dependentSchemas',
   'propertyNames',
   'unevaluatedProperties',
+  'unevaluatedPropertiesScope',
 ]);
 /** A condition or negation can apply to any type, including booleans and null. */
 const UNIVERSAL_KEYWORDS: ReadonlySet<keyof Constraints> = new Set(['not', 'if', 'then', 'else']);

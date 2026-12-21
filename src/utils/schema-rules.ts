@@ -77,12 +77,48 @@ export function constraintSchema(
   return root;
 }
 
+/**
+ * Collect what an unevaluatedProperties rule sees before allOf is
+ * flattened. A parent sees evaluations inside successful children. A
+ * child never sees the properties declared by its parent or siblings.
+ * An explicit additionalProperties evaluates every remaining property,
+ * as does a nested unevaluatedProperties on every accepted object.
+ */
+export function evaluatedProperties(
+  schema: ObjectSchema,
+  lookup: (ref: string) => unknown,
+  siblings: boolean,
+): Constraints['unevaluatedPropertiesScope'] {
+  const names = new Set<string>();
+  const patterns = new Set<string>();
+  const seen = new Set<unknown>();
+  const queue: unknown[] = [schema];
+  for (const member of queue) {
+    if (!object(member) || seen.has(member)) continue;
+    seen.add(member);
+    if (typeof member.$ref === 'string') {
+      queue.push(lookup(member.$ref));
+      if (!siblings) continue;
+    }
+    if (member.additionalProperties !== undefined || (member !== schema && member.unevaluatedProperties !== undefined))
+      return true;
+    if (object(member.properties)) for (const key of Object.keys(member.properties)) names.add(key);
+    if (object(member.patternProperties)) for (const key of Object.keys(member.patternProperties)) patterns.add(key);
+    if (Array.isArray(member.allOf)) queue.push(...member.allOf);
+  }
+  if (!names.size && !patterns.size) return undefined;
+  return {
+    ...(names.size && { names: [...names].sort() }),
+    ...(patterns.size && { patterns: [...patterns].sort() }),
+  };
+}
+
 const GROUPS = [
   ['contains', 'minContains', 'maxContains'],
   ['if', 'then', 'else'],
   ['not'],
   ['propertyNames'],
-  ['unevaluatedProperties'],
+  ['unevaluatedProperties', 'unevaluatedPropertiesScope'],
   ['contentEncoding'],
   ['contentMediaType'],
 ] as const;

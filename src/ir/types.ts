@@ -1157,6 +1157,8 @@ export interface Constraints {
   propertyNames?: ConstraintSchema;
   /** Schema applied to properties left unevaluated by the other keywords. */
   unevaluatedProperties?: ConstraintSchema;
+  /** Property names evaluated in the rule's own schema. True means every property. */
+  unevaluatedPropertiesScope?: true | { names?: string[]; patterns?: string[] };
   /** Schema the value must fail to match. */
   not?: ConstraintSchema;
   /** Condition selecting the `then` or `else` schema. */
