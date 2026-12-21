@@ -5,7 +5,6 @@ import { cleanSchemaName, toPascalCase } from '../utils/naming.js';
 import { contentEntries } from './operations.js';
 import { requestBodyBodies } from './media-types.js';
 import { locatedParams, paramKey } from './params.js';
-import { selectParameterContent } from '../parser/operations.js';
 import { endpoints, headerAt, responseAt } from './endpoint-pointers.js';
 
 /** A location in the bundled document. A missing key has no pointer, even
@@ -149,11 +148,9 @@ export function schemaPointers(
       }
       for (const header of response.headers) {
         const headerSite = headerAt(site, header.name);
-        const content = headerSite?.at('content')?.value;
-        const selected = selectParameterContent(content as Parameters<typeof selectParameterContent>[0]);
         walk(
           header.type,
-          headerSite?.at('schema') ?? (selected && headerSite?.at('content', selected.contentType, 'schema')),
+          header.contentType ? headerSite?.at('content', header.contentType, 'schema') : headerSite?.at('schema'),
         );
       }
     }
