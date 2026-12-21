@@ -166,3 +166,72 @@ describe('required dependency triggers across allOf', () => {
     expect(schemaVerdict(doc, old, doc, next, 'request')).toBe('breaking');
   });
 });
+
+describe('independent allOf declarations', () => {
+  it('intersects type lists in either order', () => {
+    const a = { type: ['string', 'integer'] };
+    const b = { type: ['string', 'boolean'] };
+    for (const allOf of [
+      [a, b],
+      [b, a],
+    ]) {
+      expect(schemaVerdict({}, { allOf }, {}, string, 'response')).toBeUndefined();
+      expect(schemaVerdict({}, { allOf }, {}, b, 'response')).toBe('breaking');
+      expect(schemaVerdict({}, { allOf }, {}, b, 'request')).toBe('additive');
+      expect(schemaVerdict({}, b, {}, { allOf }, 'request')).toBe('breaking');
+    }
+  });
+
+  it('intersects numeric subtypes, null and disjoint declarations', () => {
+    const a = { type: ['number', 'boolean', 'null'] };
+    const b = { type: ['integer', 'string', 'null'] };
+    expect(schemaVerdict({}, { allOf: [a, b] }, {}, { type: ['null', 'integer'] }, 'request')).toBeUndefined();
+    expect(schemaVerdict({}, { allOf: [integer, number] }, {}, integer, 'request')).toBeUndefined();
+    expect(
+      schemaVerdict({}, { allOf: [{ ...string, nullable: true }, string] }, {}, string, 'request'),
+    ).toBeUndefined();
+    const empty = { allOf: [integer, string] };
+    expect(schemaVerdict({}, string, {}, empty, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, empty, {}, false, 'request')).toBeUndefined();
+  });
+
+  it.each([false, string])('applies a sibling catch-all %j to the named field', (additionalProperties) => {
+    const together = { ...object, ...typed, additionalProperties };
+    for (const apart of [
+      { ...object, ...typed, allOf: [{ additionalProperties }] },
+      { ...object, allOf: [{ additionalProperties }, typed] },
+      { ...object, allOf: [typed, { additionalProperties }] },
+    ]) {
+      expect(schemaVerdict({}, together, {}, apart, 'request')).toBe('breaking');
+      expect(schemaVerdict({}, apart, {}, together, 'request')).toBe('additive');
+      expect(schemaVerdict({}, apart, {}, together, 'response')).toBe('breaking');
+    }
+  });
+
+  it('respects properties and patterns local to each catch-all', () => {
+    const catchAll = { patternProperties: { '^c': integer }, additionalProperties: false };
+    const together = { ...object, ...typed, ...catchAll };
+    const apart = { ...object, ...typed, allOf: [catchAll] };
+    expect(schemaVerdict({}, together, {}, apart, 'request')).toBeUndefined();
+    const closed = { ...object, allOf: [catchAll, { additionalProperties: false }, typed] };
+    expect(schemaVerdict({}, together, {}, closed, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, together, {}, { ...object, allOf: [together] }, 'request')).toBeUndefined();
+  });
+});
+
+describe('wire assertions constrained by siblings', () => {
+  it('keeps only enum values allowed by every declared type', () => {
+    const mixed = { type: ['string', 'boolean'], enum: ['ok', true] };
+    const limited = { allOf: [mixed, string] };
+    expect(schemaVerdict({}, limited, {}, { const: 'ok' }, 'request')).toBeUndefined();
+    expect(schemaVerdict({}, { allOf: [{ const: false }, string] }, {}, false, 'request')).toBeUndefined();
+  });
+
+  it('keeps an independent catch-all for keys declared only by pattern', () => {
+    const patterned = { patternProperties: { '^x-': string } };
+    const together = { ...object, ...patterned, additionalProperties: false };
+    const apart = { ...object, allOf: [patterned, { additionalProperties: false }] };
+    expect(schemaVerdict({}, together, {}, apart, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, apart, {}, together, 'request')).toBe('additive');
+  });
+});

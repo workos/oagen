@@ -67,6 +67,67 @@ function assertedPatterns(schema: WireObject & { [patterns]?: string[] }): strin
   return schema[patterns] ?? (typeof schema.pattern === 'string' ? [schema.pattern] : []);
 }
 
+function allowsType(types: unknown[], type: unknown): boolean {
+  return !types.length || types.includes(type) || (type === 'integer' && types.includes('number'));
+}
+
+function intersectTypes(a: WireObject, b: WireObject, combined: WireObject) {
+  const left = types(a, false);
+  const right = types(b, false);
+  if (!left.length || !right.length) return;
+  // Consider both lists so that number intersected with integer keeps integer.
+  const common = [...new Set([...left, ...right])].filter((t) => allowsType(left, t) && allowsType(right, t));
+  delete combined.nullable;
+  combined.type = common.length === 1 ? common[0] : common;
+  if (!common.length) {
+    delete combined.const;
+    combined.enum = [];
+  }
+}
+
+// A catch-all exempts only names and patterns declared in its own member.
+// Keep its patterns for names introduced by later allOf members.
+const catchAlls = Symbol('local catch-alls');
+function localRules(schema: WireObject & { [catchAlls]?: WireObject[] }): WireObject[] {
+  return schema[catchAlls] ?? (schema.additionalProperties === undefined ? [] : [schema]);
+}
+
+function fallbackRules(schema: WireObject, name: string): unknown[] {
+  const rules: unknown[] = [];
+  for (const member of localRules(schema)) {
+    const match = matchingPatterns(member, name);
+    if (!match.rules.length && !match.unknown) rules.push(member.additionalProperties);
+  }
+  return rules;
+}
+
+// For names matched only by a pattern, every member without any patterns
+// imposes its catch-all. Named exceptions are checked as properties.
+function patternRule(schema: WireObject, rule: unknown): unknown {
+  const extra = localRules(schema)
+    .filter((member) => !Object.keys(object(member.patternProperties)).length)
+    .map((member) => member.additionalProperties);
+  return extra.length ? { allOf: [rule, ...extra] } : rule;
+}
+
+function conjoinFields(a: WireObject, b: WireObject, combined: WireObject, pair: typeof conjunction) {
+  const scopes = [...localRules(a), ...localRules(b)];
+  if (scopes.length) Object.assign(combined, { [catchAlls]: scopes });
+  if (!a.properties && !b.properties) return;
+  const left = object(a.properties);
+  const right = object(b.properties);
+  const fields = { ...left, ...right };
+  for (const name of Object.keys(fields)) {
+    if (Object.hasOwn(left, name) && Object.hasOwn(right, name)) {
+      fields[name] = pair(left[name], right[name]);
+    } else {
+      const other = Object.hasOwn(left, name) ? b : a;
+      for (const rule of fallbackRules(other, name)) fields[name] = pair(fields[name], rule);
+    }
+  }
+  combined.properties = fields;
+}
+
 function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
   const combined = { ...a, ...b };
   retainConjunctions(a, b, combined, pair);
@@ -81,10 +142,21 @@ function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
     delete combined.const;
     combined.enum = allowedA.filter((x) => allowedB.some((y) => equal(x, y)));
   }
+  intersectTypes(a, b, combined);
+  const allowed = values(combined, false);
+  if (allowed && combined.type) {
+    const target = types(combined, false);
+    const valid = allowed.filter((v) => allowsType(target, valueType(v)));
+    if (valid.length !== allowed.length) {
+      delete combined.const;
+      combined.enum = valid;
+    }
+  }
+  conjoinFields(a, b, combined, pair);
   for (const key of ['items', 'additionalProperties']) {
     if (a[key] !== undefined && b[key] !== undefined) combined[key] = pair(a[key], b[key]);
   }
-  for (const key of ['properties', 'patternProperties', 'dependentRequired']) {
+  for (const key of ['patternProperties', 'dependentRequired']) {
     if (!a[key] || !b[key]) continue;
     const right = object(b[key]);
     const fields = { ...object(a[key]), ...right };
@@ -110,7 +182,6 @@ function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
       y = b[key];
     if (typeof x === 'number' && typeof y === 'number') combined[key] = Math.min(x, y);
   }
-  if (a.type === 'integer' && b.type === 'number') combined.type = 'integer';
   if (a.additionalProperties === false || b.additionalProperties === false) combined.additionalProperties = false;
   if (a.uniqueItems === true) combined.uniqueItems = true;
   const extra = conjoinSchemaRules(
@@ -160,6 +231,7 @@ export function declarations(doc: WireObject) {
     const raw = resolve(doc, value, (target, own) => join(scoped(target), scoped(own, target)));
     const resolved = object(raw).unevaluatedProperties !== undefined ? scoped(object(raw)) : raw;
     const schema = object(resolved);
+    if (Array.isArray(schema.enum) && !schema.enum.length) return false;
     if (!Array.isArray(schema.allOf)) {
       seen.set(value, resolved);
       return resolved;
@@ -173,7 +245,12 @@ export function declarations(doc: WireObject) {
         result = false;
         break;
       }
-      result = join(object(result), object(part));
+      const combined = join(object(result), object(part));
+      if (Array.isArray(combined.enum) && !combined.enum.length) {
+        result = false;
+        break;
+      }
+      result = combined;
     }
     seen.set(value, result);
     return result;
@@ -210,8 +287,7 @@ function acceptsValues(a: WireObject, b: WireObject, parameter: boolean, namedEn
   const sent = values(a, parameter);
   const allowed = values(b, parameter);
   const target = types(b, parameter);
-  const acceptsType = (type: unknown) =>
-    !target.length || target.includes(type) || (type === 'integer' && target.includes('number'));
+  const acceptsType = (type: unknown) => allowsType(target, type);
 
   if (allowed && !namedEnum) {
     if (!sent) return false;
@@ -317,6 +393,7 @@ function matchingPatterns(schema: WireObject, key: string) {
  * An optional trigger for a different property cannot exempt this one. */
 function unnamedField(schema: WireObject, key: string, read: (value: unknown) => unknown) {
   const { rules, unknown } = matchingPatterns(schema, key);
+  if (rules.length) rules.push(...fallbackRules(schema, key));
   if (!rules.length && schema.additionalProperties === undefined) {
     const queue = [schema];
     const seen = new Set<WireObject>();
@@ -709,7 +786,8 @@ function accepted(
     if (!includes(a.additionalProperties, b.additionalProperties)) return false;
     const aPatterns = object(a.patternProperties);
     for (const [key, schema] of Object.entries(object(b.patternProperties))) {
-      if (!Object.hasOwn(aPatterns, key) || !includes(aPatterns[key], schema)) return false;
+      if (!Object.hasOwn(aPatterns, key) || !includes(patternRule(a, aPatterns[key]), patternRule(b, schema)))
+        return false;
     }
     const tupleA = Array.isArray(a.prefixItems) ? a.prefixItems : [];
     const tupleB = Array.isArray(b.prefixItems) ? b.prefixItems : [];
