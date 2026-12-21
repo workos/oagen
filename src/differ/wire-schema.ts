@@ -388,18 +388,25 @@ function sameAlternatives(sender: WireObject, before: WireObject, receiver: Wire
 /** Recognize literal property patterns without executing a regex from the
  * document. Unknown patterns cannot prove that a new field is redundant. */
 function matchesName(pattern: string, key: string): boolean | undefined {
-  let start = pattern.startsWith('^');
-  let end = pattern.endsWith('$');
-  let text = pattern.slice(start ? 1 : 0, end ? -1 : undefined);
-  if (text.startsWith('.*')) {
-    start = false;
-    text = text.slice(2);
-  }
-  if (text.endsWith('.*')) {
-    end = false;
-    text = text.slice(0, -2);
-  }
+  const anchoredStart = pattern.startsWith('^');
+  const anchoredEnd = pattern.endsWith('$');
+  let text = pattern.slice(anchoredStart ? 1 : 0, anchoredEnd ? -1 : undefined);
+  const leading = text.startsWith('.*');
+  if (leading) text = text.slice(2);
+  const trailing = text.endsWith('.*');
+  if (trailing) text = text.slice(0, -2);
   if (/[.*+?^$(){}|[\]\\]/.test(text)) return undefined;
+  // An anchored wildcard cannot cross an ECMAScript line terminator.
+  // Without the anchor it can match zero characters beside the literal.
+  const lines = /[\n\r\u2028\u2029]/;
+  if (((leading && anchoredStart) || (trailing && anchoredEnd)) && lines.test(key)) {
+    if (lines.test(text)) return undefined;
+    if (anchoredStart && anchoredEnd) return false;
+    const parts = key.split(lines);
+    return (anchoredStart ? parts[0] : parts[parts.length - 1]).includes(text);
+  }
+  const start = anchoredStart && !leading;
+  const end = anchoredEnd && !trailing;
   if (start && end) return key === text;
   if (start) return key.startsWith(text);
   if (end) return key.endsWith(text);
@@ -635,8 +642,9 @@ function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
   included = filterMultiples(result, included);
   const pending: string[] = [];
   for (const pattern of assertedPatterns(schema)) {
-    if (matchesName(pattern, '') === undefined) pending.push(pattern);
-    else included = included.filter((v) => typeof v !== 'string' || matchesName(pattern, v));
+    const matches = included.map((v) => typeof v !== 'string' || matchesName(pattern, v));
+    if (matches.includes(undefined)) pending.push(pattern);
+    else included = included.filter((_, index) => matches[index]);
   }
   delete result.pattern;
   result[patterns] = pending;

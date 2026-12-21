@@ -119,3 +119,28 @@ describe('finite parameter restrictions', () => {
     expect(parameterVerdict({}, query(boolean), {}, query(limited), 'request')).toBe('breaking');
   });
 });
+
+describe('line terminators in finite query values', () => {
+  it.each(['\n', '\r', '\u2028', '\u2029'])('does not let a wildcard cross %j', (separator) => {
+    const both = { type: 'string', enum: ['a' + separator + 'b', 'b'] };
+    const query = (pattern?: string) => ({ in: 'query', schema: { ...both, pattern } });
+    for (const pattern of ['^.*b$', '^a.*$', '^.*$', '^.*b', 'a.*$']) {
+      expect(parameterVerdict({}, query(), {}, query(pattern), 'request')).toBe('breaking');
+    }
+    const first = { ...both, enum: [both.enum[0]] };
+    const from = { in: 'query', schema: first };
+    for (const pattern of ['^a.*$', 'a.*$']) {
+      expect(parameterVerdict({}, from, {}, { ...from, schema: { ...first, pattern } }, 'request')).toBe('breaking');
+    }
+    expect(parameterVerdict({}, query(), {}, query('.*b$'), 'request')).toBeUndefined();
+    expect(parameterVerdict({}, query(), {}, query('b.*$'), 'request')).toBeUndefined();
+  });
+
+  it('keeps an unsupported pattern when checking the receiver', () => {
+    const schema = { type: 'string', enum: ['abc', '123'] };
+    const before = { in: 'query', schema };
+    const after = { in: 'query', schema: { ...schema, pattern: '^[a-z]+$' } };
+    expect(parameterVerdict({}, before, {}, after, 'request')).toBe('breaking');
+    expect(parameterVerdict({}, after, {}, after, 'request')).toBeUndefined();
+  });
+});
