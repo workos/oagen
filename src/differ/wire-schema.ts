@@ -30,22 +30,73 @@ export function resolve(doc: WireObject, value: unknown): unknown {
     value = target;
   }
   if (value === false) return false;
-  for (const sibling of siblings.reverse()) {
-    const target = object(value);
-    // Properties and required names declared beside a schema reference in
-    // 3.1 augment the referenced object.
-    value = {
-      ...target,
-      ...sibling,
-      ...(target.properties && sibling.properties
-        ? { properties: { ...object(target.properties), ...object(sibling.properties) } }
-        : {}),
-      ...(Array.isArray(target.required) && Array.isArray(sibling.required)
-        ? { required: [...target.required, ...sibling.required] }
-        : {}),
-    };
-  }
+  for (const sibling of siblings.reverse()) value = conjoin(object(value), sibling);
   return value;
+}
+
+// Combine the declarations before testing their direction. Comparing each
+// allOf member with a whole object would treat the fields from every other
+// member as missing. Keep nested conjunctions lazy for recursive models.
+function conjoin(a: WireObject, b: WireObject): WireObject {
+  const combined = { ...a, ...b };
+  if (a.properties && b.properties) {
+    const fields = { ...object(a.properties), ...object(b.properties) };
+    for (const [name, field] of Object.entries(object(a.properties))) {
+      if (Object.hasOwn(object(b.properties), name)) fields[name] = { allOf: [field, object(b.properties)[name]] };
+    }
+    combined.properties = fields;
+  }
+  if (Array.isArray(a.required) && Array.isArray(b.required))
+    combined.required = [...new Set([...a.required, ...b.required])];
+  for (const key of ['minimum', 'exclusiveMinimum', 'minLength', 'minItems', 'minProperties', 'minContains']) {
+    const x = a[key],
+      y = b[key];
+    if (typeof x === 'number' && typeof y === 'number') combined[key] = Math.max(x, y);
+  }
+  for (const key of ['maximum', 'exclusiveMaximum', 'maxLength', 'maxItems', 'maxProperties', 'maxContains']) {
+    const x = a[key],
+      y = b[key];
+    if (typeof x === 'number' && typeof y === 'number') combined[key] = Math.min(x, y);
+  }
+  if (a.type === 'integer' && b.type === 'number') combined.type = 'integer';
+  if (a.additionalProperties === false) combined.additionalProperties = false;
+  if (a.uniqueItems === true) combined.uniqueItems = true;
+  return combined;
+}
+
+/** Resolve each declaration once. A recursive allOf contributes its own
+ * keywords once, with the other members still compared on this pass. */
+function declarations(doc: WireObject) {
+  const seen = new Map<unknown, unknown>();
+  function read(value: unknown): unknown {
+    if (seen.has(value)) return seen.get(value);
+    const resolved = resolve(doc, value);
+    const schema = object(resolved);
+    if (!Array.isArray(schema.allOf)) {
+      seen.set(value, resolved);
+      return resolved;
+    }
+    const { allOf, ...own } = schema;
+    seen.set(value, own);
+    let result: unknown = own;
+    for (const member of allOf) {
+      const part = read(member);
+      if (part === false) {
+        result = false;
+        break;
+      }
+      result = conjoin(object(result), object(part));
+    }
+    seen.set(value, result);
+    return result;
+  }
+  return read;
+}
+
+function valueType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return Number.isInteger(value) ? 'integer' : typeof value;
 }
 
 function values(schema: WireObject, parameter: boolean): unknown[] | undefined {
@@ -61,8 +112,22 @@ function values(schema: WireObject, parameter: boolean): unknown[] | undefined {
 
 function types(schema: WireObject, parameter: boolean): unknown[] {
   const types = Array.isArray(schema.type) ? [...schema.type] : schema.type ? [schema.type] : [];
-  if (schema.nullable === true) types.push('null');
+  if (schema.nullable === true && types.length) types.push('null');
   return parameter ? types.map((t) => (t === 'boolean' ? 'string' : t)) : types;
+}
+
+// The 3.0 nullable flag on a union has the same meaning as an explicit
+// null alternative in 3.1. Normalize at each level, including nested unions.
+function branches(schema: WireObject): unknown[] | undefined {
+  const members = schema.oneOf ?? schema.anyOf;
+  if (!Array.isArray(members)) return undefined;
+  const rest = { ...schema };
+  delete rest.oneOf;
+  delete rest.anyOf;
+  delete rest.nullable;
+  // Each alternative must also satisfy the limits on the union itself.
+  const variants = Object.keys(rest).length ? members.map((member) => ({ allOf: [rest, member] })) : members;
+  return schema.nullable === true ? [...variants, { type: 'null' }] : variants;
 }
 
 function limits(schema: WireObject): Constraints | undefined {
@@ -100,15 +165,8 @@ function accepted(
   // recursive result that depends on an in-progress pair is provisional.
   const completed = new Map<unknown, Map<unknown, boolean>>();
   let cycles = 0;
-  const resolved = (doc: WireObject) => {
-    const seen = new Map<unknown, unknown>();
-    return (value: unknown) => {
-      if (!seen.has(value)) seen.set(value, resolve(doc, value));
-      return seen.get(value);
-    };
-  };
-  const fromSender = resolved(sender);
-  const byReceiver = resolved(receiver);
+  const fromSender = declarations(sender);
+  const byReceiver = declarations(receiver);
   function includes(left: unknown, right: unknown, url = false): boolean {
     const cached = !url ? completed.get(left)?.get(right) : undefined;
     if (cached !== undefined) return cached;
@@ -154,8 +212,8 @@ function accepted(
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
-    const branchesA = a.oneOf ?? a.anyOf;
-    const branchesB = b.oneOf ?? b.anyOf;
+    const branchesA = branches(a);
+    const branchesB = branches(b);
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
       if (Array.isArray(branchesA) && Array.isArray(branchesB) && !!a.oneOf !== !!b.oneOf) return false;
       const from = Array.isArray(branchesA) ? branchesA : [a];
@@ -168,18 +226,12 @@ function accepted(
         Array.isArray(b.enum) &&
         from.some((x) => equal(fromSender(x), b)) &&
         from.some((x) => equal(fromSender(x), { type: b.type }));
-      if (!openEnum && !from.every((x) => to.some((y) => includes(x, y, url)))) return false;
-      if (!Array.isArray(branchesA) || !Array.isArray(branchesB)) return true;
-    }
-    if (Array.isArray(a.allOf) || Array.isArray(b.allOf)) {
-      const from = Array.isArray(a.allOf) ? a.allOf : [];
-      const to = Array.isArray(b.allOf) ? b.allOf : [];
-      if (!to.every((y) => from.some((x) => includes(x, y, url)))) return false;
+      return openEnum || from.every((x) => to.some((y) => includes(x, y, url)));
     }
     const av = values(a, url);
     const bv = values(b, url);
     if (!namedEnum && bv && (!av || !av.every((v) => bv.some((w) => equal(v, w))))) return false;
-    const at = types(a, url);
+    const at = av ? av.map(valueType) : types(a, url);
     const bt = types(b, url);
     if (
       bt.length &&

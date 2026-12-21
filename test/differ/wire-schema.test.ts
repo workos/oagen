@@ -93,3 +93,25 @@ describe('wire schema comparison', () => {
     expect(schemaVerdict({}, narrow, {}, wide, 'request')).toBe('additive');
   });
 });
+
+describe('combined response declarations (#950)', () => {
+  const response = (a: unknown, b: unknown) => schemaVerdict({}, a, {}, b, 'string-response');
+  it('compares nested allOf members together with the wrapper', () => {
+    expect(response(string, { allOf: [string] })).toBeUndefined();
+    expect(response(model(string), { allOf: [{ type: 'object' }, { properties: { name: string } }] })).toBeUndefined();
+    expect(
+      response({ ...string, maxLength: 4 }, { allOf: [{ ...string, maxLength: 4 }, { maxLength: 5 }] }),
+    ).toBeUndefined();
+  });
+  it('retains limits beside a union even when the other side has one type', () => {
+    const limited = { anyOf: [string, integer], minLength: 5 };
+    expect(response(limited, { ...string, minLength: 1 })).toBe('breaking');
+    expect(response(limited, { ...string, minLength: 7 })).toBe('additive');
+  });
+  it('checks untyped enum and constant values against the receiving type', () => {
+    expect(response(string, { const: 42 })).toBe('breaking');
+    expect(response(string, { enum: ['x', 42] })).toBe('breaking');
+    expect(response(string, { const: 'x' })).toBe('additive');
+    expect(response({ type: 'number' }, { enum: [2, 3] })).toBe('additive');
+  });
+});
