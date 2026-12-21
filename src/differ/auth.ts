@@ -224,6 +224,12 @@ function definitionShift(
   return undefined;
 }
 
+/** A component key can move without changing what goes on the wire. */
+export function sameCredentials(a: AuthScheme, b: AuthScheme): boolean {
+  const shift = definitionShift(a, b, new Set());
+  return !shift || (a.kind === 'apiKey' && b.kind === 'apiKey' && !shift.breaks);
+}
+
 /**
  * The HTTP authentication scheme a `type: http` definition names, as it is
  * compared, or `undefined` for a scheme of another type: `basic` and
