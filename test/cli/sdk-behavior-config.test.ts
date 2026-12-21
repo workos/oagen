@@ -339,7 +339,8 @@ describe('follow-up of #817: the sdkBehavior key of oagen.config', () => {
     ])('%s', async (_name, args) => {
       mkdirSync(file('snapshot-a'), { recursive: true });
       const result = await run(['--config', notValid, ...args]);
-      expect(result.code).toBe(1);
+      // A failed comparison must be distinct from a completed diff with changes.
+      expect(result.code).toBe(args[0] === 'diff' ? 3 : 1);
       expect(result.stderr).toBe(NOT_VALID_ERROR);
       // No command wrote an SDK, a report or a table.
       expect(existsSync(sdk)).toBe(false);
