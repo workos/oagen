@@ -275,3 +275,35 @@ it('uses the same JSON default equality for wire requests and responses', () => 
   expect(schemaVerdict({}, before, {}, after, 'response')).toBeUndefined();
   expect(schemaVerdict({}, before, {}, { ...after, default: null }, 'request')).toBe('breaking');
 });
+
+describe('oneOf validation beside discriminator dispatch', () => {
+  const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
+  const pet = (kind: object) => ({ ...object, required: ['kind'], properties: { kind } });
+  const tagged = (...names: string[]) => ({
+    oneOf: names.map(ref),
+    discriminator: { propertyName: 'kind' },
+  });
+
+  it('rejects an overlapping variant even when all previous tags are present', () => {
+    const doc = { components: { schemas: { Cat: pet(string), Bird: pet(string) } } };
+    const old = tagged('Cat');
+    const after = tagged('Cat', 'Bird');
+    expect(schemaVerdict(doc, old, doc, after, 'request')).toBe('breaking');
+    expect(schemaVerdict(doc, after, doc, old, 'response')).toBe('breaking');
+    expect(schemaVerdict(doc, after, doc, tagged('Bird', 'Cat'), 'request')).toBeUndefined();
+    const any = (schema: typeof old) => ({ anyOf: schema.oneOf, discriminator: schema.discriminator });
+    expect(schemaVerdict(doc, any(old), doc, any(after), 'request')).toBe('additive');
+  });
+
+  it('distinguishes pinned branches and ignores extra names for a single branch', () => {
+    const doc = { components: { schemas: { Cat: pet({ const: 'cat' }), Bird: pet({ const: 'bird' }) } } };
+    const old = tagged('Cat');
+    const after = tagged('Cat', 'Bird');
+    expect(schemaVerdict(doc, old, doc, after, 'request')).toBe('additive');
+    const aliases = { ...old, discriminator: { propertyName: 'kind', mapping: { cat: 'Cat', kitten: 'Cat' } } };
+    expect(schemaVerdict(doc, old, doc, aliases, 'request')).toBe('additive');
+    expect(schemaVerdict(doc, aliases, doc, aliases, 'request')).toBeUndefined();
+    const loose = { components: { schemas: { ...doc.components.schemas, Bird: pet(string) } } };
+    expect(schemaVerdict(doc, after, loose, after, 'request')).toBe('breaking');
+  });
+});

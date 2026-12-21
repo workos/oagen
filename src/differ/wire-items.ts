@@ -58,11 +58,7 @@ function uncovered({ source, selected }: Scope, lookup: (ref: string) => unknown
   return { start, rule: alternatives.length > 1 ? { anyOf: alternatives } : (alternatives[0] ?? false) };
 }
 
-export function arrayItems(
-  schema: Scoped,
-  lookup: (ref: string) => unknown,
-  pair: (a: unknown, b: unknown) => unknown,
-) {
+function evaluatedItems(schema: Scoped, lookup: (ref: string) => unknown, pair: (a: unknown, b: unknown) => unknown) {
   const declared: unknown[] = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
   let tail = schema.items;
   const rules = schema[scopes];
@@ -79,4 +75,21 @@ export function arrayItems(
     tail = tail === undefined ? rule : pair(tail, rule);
   }
   return { prefix, tail };
+}
+
+export function arrayItems(
+  schema: Scoped,
+  lookup: (ref: string) => unknown,
+  pair: (a: unknown, b: unknown) => unknown,
+  read: (value: unknown) => unknown,
+) {
+  const { prefix, tail } = evaluatedItems(schema, lookup, pair);
+  // An impossible position closes the tuple just like maxItems. No
+  // element can occur after the first position the sender cannot fill.
+  let capacity = typeof schema.maxItems === 'number' ? schema.maxItems : Infinity;
+  for (let i = 0; i < prefix.length && i < capacity; i++) {
+    if (read(prefix[i]) === false) capacity = i;
+  }
+  if (capacity > prefix.length && read(tail) === false) capacity = prefix.length;
+  return { prefix, tail, capacity };
 }

@@ -516,6 +516,7 @@ interface Branch {
   property?: string;
   value?: string;
   pin?: string;
+  aliasOf?: number;
 }
 
 function branches(
@@ -580,7 +581,7 @@ function branches(
       if (!aliases) continue;
       variants[i].property = propertyName;
       variants[i].value = aliases[0];
-      for (const value of aliases.slice(1)) variants.push({ ...variants[i], value });
+      for (const value of aliases.slice(1)) variants.push({ ...variants[i], value, aliasOf: i });
     }
   }
   // The 3.0 nullable flag on a union also allows an untagged null.
@@ -693,6 +694,7 @@ function limits(
   }
   bind(result);
   if (result.allOf) result.allOf = result.allOf.map((rule) => bind({ ...rule }));
+  delete result.maxItems; // Compared with implicit tuple caps below.
   delete result.multipleOf; // Each divisor is checked independently.
   delete result.pattern; // Compared as a set of assertions, below.
   return schema.type === 'integer' ? integerBounds(result, { kind: 'primitive', type: 'integer' }) : result;
@@ -837,19 +839,22 @@ function accepted(
       if (openEnum) return true;
       // When both unions dispatch, an untagged alternative (such as null)
       // must not stand in for a lost tag on an otherwise identical branch.
-      if (branchesA && branchesB && a.discriminator && b.discriminator) {
-        return from.every((x) =>
-          to.some((y) => x.property === y.property && x.value === y.value && includes(x.schema, y.schema, url)),
-        );
-      }
-      const targets = to.map(branchSchema);
+      const dispatch = branchesA && branchesB && a.discriminator && b.discriminator;
+      const targets = to.map((branch) => (dispatch ? branch.schema : branchSchema(branch)));
       let unchanged: boolean | undefined;
-      return from.map(branchSchema).every((x) => {
-        const match = targets.findIndex((y) => includes(x, y, url));
+      return from.every((branch) => {
+        const x = dispatch ? branch.schema : branchSchema(branch);
+        const match = targets.findIndex(
+          (y, i) =>
+            (!dispatch || (branch.property === to[i].property && branch.value === to[i].value)) && includes(x, y, url),
+        );
         if (match < 0) return false;
-        // oneOf rejects a value that matches a second branch. If the
-        // alternatives are unchanged, the sender already excludes it.
-        if (!Array.isArray(b.oneOf) || targets.every((y, i) => i === match || disjoint(x, y, url))) return true;
+        // Dispatch chooses a branch, but oneOf must still match exactly
+        // one declaration. Aliases are extra names for a single member.
+        if (!Array.isArray(b.oneOf)) return true;
+        const index = to[match].aliasOf ?? match;
+        if (index >= b.oneOf.length) return true; // Synthetic nullable alternative.
+        if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, url))) return true;
         return (unchanged ??= sameAlternatives(sender, a, receiver, b));
       });
     }
@@ -872,12 +877,14 @@ function accepted(
     if (b.format && a.format !== b.format) return false;
     if (constraintsTightened(limits(a, sender, applicable), limits(b, receiver, received))) return false;
     if (applicable.array) {
-      const left = arrayItems(a, (ref) => pointer(sender, ref), pair);
-      const right = arrayItems(b, (ref) => pointer(receiver, ref), pair);
-      for (let i = 0; i < Math.max(left.prefix.length, right.prefix.length); i++) {
+      const left = arrayItems(a, (ref) => pointer(sender, ref), pair, fromSender);
+      const right = arrayItems(b, (ref) => pointer(receiver, ref), pair, byReceiver);
+      if (left.capacity > right.capacity) return false;
+      const end = Math.max(left.prefix.length, right.prefix.length);
+      for (let i = 0; i < Math.min(end, left.capacity); i++) {
         if (!includes(left.prefix[i] ?? left.tail, right.prefix[i] ?? right.tail)) return false;
       }
-      if (!includes(left.tail, right.tail)) return false;
+      if (end < left.capacity && !includes(left.tail, right.tail)) return false;
     }
     if (!applicable.object) return true;
     const { properties: ap, required: requiredA, hidden: hiddenA } = visible(a, fromSender);

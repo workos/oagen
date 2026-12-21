@@ -124,3 +124,34 @@ describe('wire assertions apply only to possible value types', () => {
     expect(schemaVerdict({}, integer, {}, { ...integer, ...unrelated }, 'request')).toBe('breaking');
   });
 });
+
+describe('reachable positions in bounded arrays', () => {
+  it.each([0, 1])('ignores positions and tails beyond maxItems %i', (maxItems) => {
+    const a = { ...tuple, items: integer, maxItems };
+    for (const b of [
+      { ...tuple, items: false, maxItems },
+      { ...a, prefixItems: [string, string] },
+      { ...closed, maxItems },
+    ]) {
+      expect(schemaVerdict({}, a, {}, b, 'request')).toBeUndefined();
+      expect(schemaVerdict({}, b, {}, a, 'response')).toBeUndefined();
+    }
+  });
+
+  it('keeps checking the last position and any reachable tail', () => {
+    const a = { ...tuple, items: integer, maxItems: 2 };
+    expect(schemaVerdict({}, a, {}, { ...a, items: false }, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, a, {}, { ...a, prefixItems: [string, string] }, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, a, {}, { ...a, maxItems: 1 }, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, a, {}, { ...a, maxItems: 1 }, 'response')).toBe('additive');
+  });
+
+  it('recognizes equivalent explicit and implicit caps', () => {
+    expect(schemaVerdict({}, closed, {}, { ...tuple, maxItems: 1 }, 'request')).toBeUndefined();
+    const impossible = { ...array, prefixItems: [string, false, integer], items: integer };
+    expect(schemaVerdict({}, impossible, {}, closed, 'request')).toBeUndefined();
+    const viaRef = { ...tuple, items: { $ref: '#/components/schemas/Stop' } };
+    const doc = { components: { schemas: { Stop: false } } };
+    expect(schemaVerdict(doc, viaRef, {}, { ...tuple, maxItems: 1 }, 'response')).toBeUndefined();
+  });
+});
