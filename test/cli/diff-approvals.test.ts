@@ -253,12 +253,19 @@ describe('oagen diff --config — approvals (#754)', () => {
   // One run of the CLI for each test: a run takes seconds on a loaded machine.
   const diff = (configPath: string, oldSpec = oldPath, newSpec = newPath) =>
     cli(['diff', '--old', oldSpec, '--new', newSpec, '--config', configPath]);
-  /** What the base prints for the two documents: the plain report, nothing on stderr, exit 2. */
-  const plain = async () => ({
-    code: 2,
-    stdout: `${JSON.stringify(diffSpecs(await parseSpec(oldPath), await parseSpec(newPath)), null, 2)}\n`,
-    stderr: '',
-  });
+  /** The CLI adds locations to the unapproved IR report (#941). */
+  const plain = async () => {
+    const report = diffSpecs(await parseSpec(oldPath), await parseSpec(newPath));
+    Object.assign(report.changes[0], {
+      oldPointer: '/paths/~1pets/post',
+      newPointer: '/paths/~1pets/post',
+      responsePointers: {
+        oldPointer: '/paths/~1pets/post/responses/200',
+        newPointer: '/paths/~1pets/post/responses/201',
+      },
+    });
+    return { code: 2, stdout: `${JSON.stringify(report, null, 2)}\n`, stderr: '' };
+  };
 
   it('prints the same bytes and exits 2, as before, with a config that has no diff section', async () => {
     expect(await diff(config('none.config.mjs', {}))).toEqual(await plain());

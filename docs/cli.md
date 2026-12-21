@@ -83,6 +83,12 @@ With a [`diff.allow` list](#approvals) in `oagen.config.ts`, approved breaking c
 
 In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons.
 
+### Finding a change in the source
+
+The default SDK report includes [JSON Pointers](https://www.rfc-editor.org/rfc/rfc6901#section-3) on changes, their nested entries and the matching `behaviorChanges`. An addition has `newPointer`, a removal has `oldPointer`, and a modification or rename has both when both documents declare the node. Use `requestBodyPointers` and `responsePointers` on an operation for changes reported by a body or primary response flag. For errors and fallbacks, `responseEntryPointers` lists the changed response entries by status code, range or `default`. The pointers are relative to each bundled document after `transformSpec` runs. A default with no declaration has no pointer.
+
+For example, if the inline JSON request body of `POST /pets` gains a `name` field, its `field-added` entry has `newPointer` set to `/paths/~1pets/post/requestBody/content/application~1json/schema/properties/name`. A slash inside a key becomes `~1`, and a tilde becomes `~0`. A repeated schema points to its component or the first inline declaration found. Array positions such as `/oneOf/2` can move between documents. Approval matching still uses the names and kinds in `diff.allow`.
+
 ### HTTP compatibility with `--wire`
 
 Run `oagen diff --wire --old v1.yml --new v2.yml` to check whether an existing HTTP client can keep sending its requests and reading the responses. The default command keeps its SDK verdicts. Use `compat-diff` for a language-specific comparison.

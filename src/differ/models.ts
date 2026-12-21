@@ -1,3 +1,4 @@
+import { indexed } from './source-indices.js';
 import type { Model, TypeRef, UnionType } from '../ir/types.js';
 import { assertNever, sameArrayPrefix } from '../ir/types.js';
 import type { Change, FieldChange, ModelModified, ModelRemoved, ModelRenamed, VariantChange } from './types.js';
@@ -206,8 +207,8 @@ function diffVariants(
       ? diffMapping(oldDisc.mapping, newDisc.mapping, oldVariants, newVariants)
       : { added: new Map<string, string[]>(), removed: new Map<string, string[]>(), changed: [] };
 
-  changes.push(...variantEntries('added', added, newDisc, mapping.added));
-  changes.push(...variantEntries('removed', removed, oldDisc, mapping.removed));
+  changes.push(...variantEntries('added', added, newVariants, newDisc, mapping.added));
+  changes.push(...variantEntries('removed', removed, oldVariants, oldDisc, mapping.removed));
 
   if (oldDisc || newDisc) {
     if (!oldDisc || !newDisc) {
@@ -239,13 +240,19 @@ function diffVariants(
     const variant = newVariants[i];
     const shift = constraintsShift({ type: old }, { type: variant });
     if (!shift) continue;
-    changes.push({
-      kind: 'variant-constraints-changed',
-      variant: variantLabel(variant),
-      classification: classifyConstraintsChange(shift.tightened, direction, shift.widensResponse),
-      ...constraintsSides(shift),
-      details: constraintsDetails(shift, direction),
-    });
+    changes.push(
+      indexed<VariantChange>(
+        {
+          kind: 'variant-constraints-changed',
+          variant: variantLabel(variant),
+          classification: classifyConstraintsChange(shift.tightened, direction, shift.widensResponse),
+          ...constraintsSides(shift),
+          details: constraintsDetails(shift, direction),
+        },
+        oldVariants.indexOf(old),
+        i,
+      ),
+    );
   }
 
   return changes;
@@ -355,6 +362,7 @@ function diffMapping(
 function variantEntries(
   change: 'added' | 'removed',
   variants: readonly TypeRef[],
+  all: readonly TypeRef[],
   discriminator: Model['discriminator'],
   moved: ReadonlyMap<string, string[]>,
 ): VariantChange[] {
@@ -371,15 +379,20 @@ function variantEntries(
       [...new Set(names.flatMap((name) => index.get(name) ?? []))].sort();
     const values = keys(byModel);
     const changed = keys(moved);
-    return {
-      kind: `variant-${change}`,
-      variant: variantLabel(variant),
-      classification: change === 'added' ? 'additive' : 'breaking',
-      ...(discriminator && values.length > 0
-        ? { discriminator: { property: discriminator.property, value: values.length === 1 ? values[0] : values } }
-        : {}),
-      ...(changed.length > 0 ? { details: `mapping ${change} for ${quoteKeys(changed)}` } : {}),
-    };
+    const index = all.indexOf(variant);
+    return indexed<VariantChange>(
+      {
+        kind: `variant-${change}`,
+        variant: variantLabel(variant),
+        classification: change === 'added' ? 'additive' : 'breaking',
+        ...(discriminator && values.length > 0
+          ? { discriminator: { property: discriminator.property, value: values.length === 1 ? values[0] : values } }
+          : {}),
+        ...(changed.length > 0 ? { details: `mapping ${change} for ${quoteKeys(changed)}` } : {}),
+      },
+      change === 'removed' ? index : undefined,
+      change === 'added' ? index : undefined,
+    );
   });
 }
 

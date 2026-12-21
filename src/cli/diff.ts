@@ -25,6 +25,8 @@ import type { OperationHint } from '../ir/operation-hints.js';
  */
 export async function diffCommand(opts: {
   wire?: boolean;
+  /** Include document locations when printing the CLI report. */
+  sourcePointers?: boolean;
   old: string;
   new: string;
   operationIdTransform?: (id: string) => string;
@@ -61,21 +63,21 @@ export async function diffCommand(opts: {
       ) {
         throw new Error('--wire requires a config without SDK approvals (diff.allow).');
       }
-      const [before, after] = await Promise.all([
-        readWireSpec(opts.old, parseOptions),
-        readWireSpec(opts.new, parseOptions),
-      ]);
+    }
+    const [before, after] = await Promise.all([
+      readDiffSpec(opts.old, parseOptions),
+      readDiffSpec(opts.new, parseOptions),
+    ]);
+    if (opts.wire) {
       diff = diffWire(before, after);
     } else {
-      let [oldSpec, newSpec] = await Promise.all([
-        parseSpec(opts.old, parseOptions),
-        parseSpec(opts.new, parseOptions),
-      ]);
+      let oldSpec = before.spec;
+      let newSpec = after.spec;
       if (opts.docUrl) {
         oldSpec = expandDocUrls(oldSpec, opts.docUrl);
         newSpec = expandDocUrls(newSpec, opts.docUrl);
       }
-      diff = diffSpecs(oldSpec, newSpec, opts.diff);
+      diff = diffSpecs(oldSpec, newSpec, opts.diff, opts.sourcePointers ? { old: before, new: after } : undefined);
     }
     console.log(JSON.stringify(diff, null, 2));
   } catch (err) {
@@ -102,14 +104,25 @@ export async function diffCommand(opts: {
 
 /** Capture the overlaid document at the parser boundary. A wrapper per
  * file keeps concurrent reads independent and runs the user's hook once. */
-async function readWireSpec(file: string, options: ParseOptions) {
+async function readDiffSpec(file: string, options: ParseOptions) {
   let doc!: OpenApiDocument;
+  const componentNames = new Map<string, string>();
+  const transform = options.schemaNameTransform;
   const spec = await parseSpec(file, {
     ...options,
+    // Capture hook results during extraction. Looking them up later must
+    // not invoke project code a second time.
+    schemaNameTransform:
+      transform &&
+      ((name, key) => {
+        const result = transform(name, key);
+        if (key !== undefined) componentNames.set(key, result);
+        return result;
+      }),
     transformSpec(parsed) {
       doc = options.transformSpec ? options.transformSpec(parsed) : parsed;
       return doc;
     },
   });
-  return { doc, spec };
+  return { doc, spec, componentNames };
 }
