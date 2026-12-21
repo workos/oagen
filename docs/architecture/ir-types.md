@@ -1379,7 +1379,7 @@ interface Constraints {
   if?: ConstraintSchema;
   then?: ConstraintSchema;
   else?: ConstraintSchema;
-  allOf?: Omit<Constraints, 'allOf'>[];
+  allOf?: Omit<Constraints, "allOf">[];
 }
 ```
 

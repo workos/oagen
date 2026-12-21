@@ -6,7 +6,11 @@ import { constraintsTightened, integerBounds } from './constraints.js';
 
 // Keep additional rules separate from raw allOf members still awaiting resolution.
 const repeated = Symbol('conjoined rules');
-export type WireObject = Record<string, unknown> & { [repeated]?: Constraints['allOf'] };
+export type WireObject = Record<string, unknown>;
+
+function extraRules(schema: WireObject & { [repeated]?: Constraints['allOf'] }) {
+  return schema[repeated];
+}
 
 export function object(value: unknown): WireObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as WireObject) : {};
@@ -83,8 +87,12 @@ function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
   if (a.type === 'integer' && b.type === 'number') combined.type = 'integer';
   if (a.additionalProperties === false || b.additionalProperties === false) combined.additionalProperties = false;
   if (a.uniqueItems === true) combined.uniqueItems = true;
-  const extra = conjoinSchemaRules({ ...a, allOf: a[repeated] }, { ...b, allOf: b[repeated] }, combined as Constraints);
-  if (extra) combined[repeated] = extra;
+  const extra = conjoinSchemaRules(
+    { ...a, allOf: extraRules(a) },
+    { ...b, allOf: extraRules(b) },
+    combined as Constraints,
+  );
+  if (extra) Object.assign(combined, { [repeated]: extra });
   return combined;
 }
 
@@ -167,7 +175,7 @@ function branches(schema: WireObject): unknown[] | undefined {
 }
 
 function limits(schema: WireObject, doc: WireObject): Constraints | undefined {
-  const result: Constraints = { ...schema, allOf: schema[repeated] };
+  const result: Constraints = { ...schema, allOf: extraRules(schema) };
   const read = (value: unknown) =>
     constraintSchema(value, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'));
   function bind(rules: Constraints) {
