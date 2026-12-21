@@ -63,6 +63,18 @@ describe('wire schema comparison', () => {
     expect(schemaVerdict({}, boolean, {}, words, 'request', true)).toBeUndefined();
     expect(schemaVerdict({}, boolean, {}, words, 'request')).toBe('breaking');
   });
+  it.each([
+    { type: 'integer', enum: [1, 2] },
+    { type: 'number', enum: [0.5, 2] },
+    { type: 'number', const: 0.5 },
+    { type: ['integer', 'null'], enum: [1, null] },
+  ])('keeps parameter types consistent for %j', (schema) => {
+    const broad = { type: schema.type };
+    expect(schemaVerdict({}, schema, {}, schema, 'request', true)).toBeUndefined();
+    expect(schemaVerdict({}, schema, {}, broad, 'request', true)).toBe('additive');
+    expect(schemaVerdict({}, broad, {}, schema, 'request', true)).toBe('breaking');
+  });
+
   it('equates a singleton enum and a const', () => {
     expect(
       schemaVerdict({}, { ...string, const: 'cat' }, {}, { ...string, enum: ['cat'] }, 'response'),

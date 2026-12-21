@@ -185,8 +185,10 @@ function values(schema: WireObject, parameter: boolean): unknown[] | undefined {
       ? schema.enum
       : undefined;
   if (!parameter) return allowed;
-  // A boolean and the strings "true" and "false" have the same URL spelling.
-  return allowed?.map(String) ?? (schema.type === 'boolean' ? ['true', 'false'] : undefined);
+  // Match types() below: only booleans share their type with their wire
+  // spelling. Keep numbers and null typed when checking enum membership.
+  if (allowed) return allowed.map((value) => (typeof value === 'boolean' ? String(value) : value));
+  return schema.type === 'boolean' ? ['true', 'false'] : undefined;
 }
 
 function types(schema: WireObject, parameter: boolean): unknown[] {

@@ -317,6 +317,20 @@ describe('multipart object serialization in SDK and wire comparisons', () => {
     },
   );
 
+  it('accepts unchanged multipart integer headers and detects removed enum values', async () => {
+    const byCode = (codes: number[]) =>
+      multipart({ headers: { 'X-Code': { schema: { type: 'integer', enum: codes } } } });
+    const old = await byCode([1, 2]);
+    const same = await byCode([2, 1]);
+    const next = await byCode([1]);
+    expect(diffSpecs(old.spec, same.spec).changes).toEqual([]);
+    expect(diffWire(old, same).changes).toEqual([]);
+    expect(diffSpecs(old.spec, next.spec).summary.breaking).toBe(1);
+    expect(diffWire(old, next).summary.breaking).toBe(1);
+    expect(diffSpecs(next.spec, old.spec).summary.additive).toBe(1);
+    expect(diffWire(next, old).summary.additive).toBe(1);
+  });
+
   it('checks a header schema even when its media type has no SDK decoder', async () => {
     const xml = (maxLength: number) =>
       multipart({
