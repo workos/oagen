@@ -191,6 +191,7 @@ export type {
   RequestBodyContentTypesChange,
   BehaviorChange,
   ParamDefaultChanged,
+  FieldDefaultChanged,
   DeprecatedChanged,
   DeprecatedNode,
   ExtensionsChanged,

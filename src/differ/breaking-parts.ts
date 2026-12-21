@@ -190,6 +190,7 @@ const FIELD_CHANGES = kinds<FieldChange>()({
   'field-type-changed': FIELD,
   'field-format-changed': never(FIELD),
   'field-required-changed': FIELD,
+  'field-default-changed': FIELD,
   'field-access-changed': FIELD,
   'field-deprecated-changed': never(FIELD),
   'field-extensions-changed': never(FIELD),

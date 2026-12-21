@@ -13,8 +13,8 @@ export interface DiffReport {
   newVersion: string;
   changes: Change[];
   /**
-   * Cross-cutting events that a type signature does not show: a parameter
-   * default changing observable runtime behavior for callers who never set it
+   * Cross-cutting events that a type signature does not show: a parameter or
+   * field default changing observable behavior for callers who never set it
    * explicitly (breaking), an IR node becoming or ceasing to be deprecated
    * (additive), the security requirements a request must satisfy changing
    * (either), or a security scheme definition those requirements name
@@ -44,10 +44,22 @@ export interface DiffReport {
 
 export type BehaviorChange =
   | ParamDefaultChanged
+  | FieldDefaultChanged
   | DeprecatedChanged
   | SecurityChanged
   | SecuritySchemeChanged
   | ExtensionsChanged;
+
+/** A default on a field a caller can omit. Response-only defaults stay in the field changes. */
+export interface FieldDefaultChanged {
+  kind: 'field-default-changed';
+  modelName: string;
+  fieldName: string;
+  /** Serialized values, with null for an absent default and 'null' for an explicit null. */
+  oldDefault: string | null;
+  newDefault: string | null;
+  classification: 'breaking';
+}
 
 export interface ParamDefaultChanged {
   kind: 'param-default-changed';
@@ -396,6 +408,7 @@ export interface FieldChange {
     | 'field-type-changed'
     | 'field-format-changed'
     | 'field-required-changed'
+    | 'field-default-changed'
     | 'field-access-changed'
     | 'field-deprecated-changed'
     | 'field-extensions-changed'
@@ -403,6 +416,13 @@ export interface FieldChange {
     | 'field-constraints-changed';
   fieldName: string;
   classification: 'additive' | 'breaking';
+  /**
+   * For `field-default-changed`, the serialized values with null for an
+   * absent default. Breaking unless the field is on a response-only model
+   * or list envelope.
+   */
+  oldDefault?: string | null;
+  newDefault?: string | null;
   /** For `field-deprecated-changed`: the flag's two sides, old → new. */
   oldDeprecated?: boolean;
   newDeprecated?: boolean;
@@ -432,6 +452,7 @@ export interface FieldChange {
   oldConstraints?: Constraints;
   newConstraints?: Constraints;
   /**
+   * For `field-default-changed`: `default 10 → 20`, with `<unset>` for an absent default.
    * For `field-deprecated-changed`: `live → deprecated` or `deprecated → live`.
    * For `field-type-changed`: `type changed`, breaking, or — additive, for a
    * field typed by an inline union that only gained variants — `variant Bird
@@ -852,7 +873,7 @@ export interface OperationModified {
    * the envelope is only ever read: a field added is additive, required or
    * not; one removed or retyped is breaking, but for an inline union that
    * only gained variants; format, requiredness, access flags, `deprecated`
-   * and extensions are judged as on any model's field, and a limit
+   * and extensions are judged as on any model's field. A default change or a limit
    * tightened or loosened (`field-constraints-changed`) is additive either
    * way, as on a response-only model (#599). The operation is
    * breaking when an entry is. Present only when there is at least one. A

@@ -179,8 +179,9 @@ function diffDocumentSecurity(oldSpec: ApiSpec, newSpec: ApiSpec): Change[] {
 
 /**
  * One entry per flag or nested entry in `changes` that a type signature does
- * not show: a parameter default moving, every `deprecated` flip, every
- * security change, and every security scheme change. Each change carries
+ * not show: a parameter or field default changing for callers, every
+ * `deprecated` flip, every security change, and every security scheme change.
+ * Each change carries
  * `oldDeprecated`/`newDeprecated`, `oldSecurity`/`newSecurity` or the
  * scheme definitions beside its flag, so this is a single pass over
  * `changes` that never looks a node up in the IR; a security entry's own
@@ -259,6 +260,17 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
         const field: ExtensionsNode = { node: 'field', modelName: c.name, fieldName: fc.fieldName };
         if (fc.kind === 'field-deprecated-changed') out.push(flipped(field, fc));
         else if (fc.kind === 'field-extensions-changed') out.push(extended(field, fc));
+        else if (fc.kind === 'field-default-changed' && fc.classification === 'breaking') {
+          // As for received parameters, a response-only default is documentation.
+          out.push({
+            kind: fc.kind,
+            modelName: c.name,
+            fieldName: fc.fieldName,
+            oldDefault: fc.oldDefault ?? null,
+            newDefault: fc.newDefault ?? null,
+            classification: fc.classification,
+          });
+        }
       }
       continue;
     }
@@ -405,8 +417,8 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
  * The changes that `collectBehaviorChanges` mirrors nothing of: a node
  * added, removed or renamed, a server change, and a service whose
  * description changed. They have no `deprecated` flag, no extensions, no
- * security and no parameter default. A summary or a description that
- * changed is mirrored nowhere: the text changes no behavior.
+ * security and no parameter or field default. A summary or a description
+ * that changed is mirrored nowhere: the text changes no behavior.
  */
 type Unmirrored = Extract<
   Change,

@@ -736,6 +736,9 @@ export function matrixPairs(combined = 250): MatrixPair[] {
     pairs.push({ name: `base → ${mutation.name}`, oldSpec: baseSpec(), newSpec: mutated(mutation) });
     pairs.push({ name: `${mutation.name} → base`, oldSpec: mutated(mutation), newSpec: baseSpec() });
   }
+  const withDefault = baseSpec();
+  field(withDefault, 'NewPet', 'tag').default = 'small';
+  pairs.push({ name: 'base → field default added', oldSpec: baseSpec(), newSpec: withDefault });
   // A URL template a document declares twice: two changes of the report then
   // share their kind and their keys, and one entry covers both.
   const byName = (name: string): Mutation => MUTATIONS.find((mutation) => mutation.name === name)!;

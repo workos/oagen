@@ -41,6 +41,7 @@ import { constraintsShift, constraintsSides } from './constraints.js';
 import {
   classifyParamChange,
   classifyResponseHeaderChange,
+  defaultShift,
   deprecationDetails,
   deprecationFlip,
   descriptionShift,
@@ -1173,14 +1174,9 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
       changes.push(at(classifyParamChange('param-required-changed', name, newEntry.p.required), loc));
     }
 
-    const oldDefault = serializeDefault(oldEntry.p.default);
-    const newDefault = serializeDefault(newEntry.p.default);
-    if (oldDefault !== newDefault) {
-      const change = at(classifyParamChange('param-default-changed', name), loc);
-      change.oldDefault = oldDefault;
-      change.newDefault = newDefault;
-      change.details = `default ${oldDefault ?? '<unset>'} → ${newDefault ?? '<unset>'}`;
-      changes.push(change);
+    const defaults = defaultShift(oldEntry.p, newEntry.p);
+    if (defaults) {
+      changes.push({ ...at(classifyParamChange('param-default-changed', name), loc), ...defaults });
     }
 
     const deprecation = deprecationFlip(oldEntry.p, newEntry.p);
@@ -1200,19 +1196,4 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
   }
 
   return changes;
-}
-
-function serializeDefault(value: unknown): string | null {
-  if (value === undefined) return null;
-  if (value === null) return 'null';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  // Objects/arrays: stable JSON. Stringification of equal-valued objects is
-  // deterministic enough for this comparison since callers typically pass
-  // primitives; complex defaults are rare.
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }

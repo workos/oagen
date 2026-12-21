@@ -13,6 +13,7 @@ import type {
 import { RECEIVED_REQUEST, WHOLE, classified, flagParts, listParts, withPartsOf } from './breaking-parts.js';
 import { jsonEncodedOnBothSides, locatedParams, paramKey, parameterContentTypeShift } from './params.js';
 import {
+  defaultShift,
   deprecationDetails,
   deprecationFlip,
   descriptionShift,
@@ -505,17 +506,14 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: Do
       });
     }
 
-    const oldDefault = serializeDefault(oldParam.default);
-    const newDefault = serializeDefault(newParam.default);
-    if (oldDefault !== newDefault) {
+    const defaults = defaultShift(oldParam, newParam);
+    if (defaults) {
       changes.push({
         kind: 'param-default-changed',
         paramName: name,
         classification: 'additive',
-        oldDefault,
-        newDefault,
         paramLocation: loc,
-        details: `default ${oldDefault ?? '<unset>'} → ${newDefault ?? '<unset>'}`,
+        ...defaults,
       });
     }
 
@@ -545,16 +543,4 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: Do
   }
 
   return changes;
-}
-
-function serializeDefault(value: unknown): string | null {
-  if (value === undefined) return null;
-  if (value === null) return 'null';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }

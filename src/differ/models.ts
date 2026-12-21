@@ -6,6 +6,7 @@ import {
   classifyConstraintsChange,
   classifyFieldChange,
   constraintsDetails,
+  defaultShift,
   deprecationDetails,
   deprecationFlip,
   descriptionShift,
@@ -18,7 +19,7 @@ import type { Renames } from './renames.js';
 import { oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 
 /**
- * `directions` (from `buildDirectionIndex`) lets requiredness and limits
+ * `directions` (from `buildDirectionIndex`) lets requiredness, default and limits
  * changes be judged against the side of the wire each model is used on. Omit
  * it and every model is treated as unknown-direction, i.e. the conservative
  * classification.
@@ -513,7 +514,7 @@ function variantLabel(ref: TypeRef): string {
  * array's `items`, a map's `valueType`, a union's variants
  * (`constraintsShift`; #599), reported as a `field-constraints-changed`
  * entry beside whatever else changed and judged by `direction`
- * (`classifyConstraintsChange`) — its requiredness, access flags,
+ * (`classifyConstraintsChange`) — its requiredness, default, access flags,
  * `deprecated` flag, extensions and description.
  *
  * With `shapes`, a type that `typeRefsEqual` finds different is also read
@@ -537,7 +538,7 @@ export function diffFields(
 
   for (const [name, field] of newByName) {
     if (!oldByName.has(name)) {
-      // Only `field-added` consults direction today. `field-required-changed`
+      // For requiredness, only `field-added` consults direction. `field-required-changed`
       // deliberately stays direction-blind: downstream changelog tooling reads
       // its `breaking` classification as "made required", so downgrading it
       // would invert the wording rather than just soften the severity.
@@ -609,6 +610,11 @@ export function diffFields(
 
     if (oldField.required !== newField.required) {
       changes.push(classifyFieldChange('field-required-changed', name, newField.required));
+    }
+
+    const defaults = defaultShift(oldField, newField);
+    if (defaults) {
+      changes.push({ ...classifyFieldChange('field-default-changed', name, undefined, direction), ...defaults });
     }
 
     if (!!oldField.readOnly !== !!newField.readOnly || !!oldField.writeOnly !== !!newField.writeOnly) {

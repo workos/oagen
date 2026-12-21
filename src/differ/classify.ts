@@ -91,6 +91,40 @@ export function deprecationFlip(
   return oldDeprecated === newDeprecated ? undefined : { oldDeprecated, newDeprecated };
 }
 
+/**
+ * Compare a field's or parameter's defaults before rendering them. Object
+ * key order is immaterial, while a JSON number and a string with the same
+ * spelling are distinct. Reserve null for an absent default.
+ */
+export function defaultShift(
+  oldNode: { default?: unknown },
+  newNode: { default?: unknown },
+): { oldDefault: string | null; newDefault: string | null; details: string } | undefined {
+  const before = oldNode.default;
+  const after = newNode.default;
+  if (isDeepStrictEqual(before, after)) return undefined;
+
+  let oldDefault = serializeDefault(before);
+  let newDefault = serializeDefault(after);
+  // Keep ordinary strings unquoted as in paramChanges, but disambiguate
+  // e.g. 10 → "10" and null → "null".
+  if ((oldDefault ?? '<unset>') === (newDefault ?? '<unset>')) {
+    if (typeof before === 'string') oldDefault = JSON.stringify(before);
+    if (typeof after === 'string') newDefault = JSON.stringify(after);
+  }
+  return { oldDefault, newDefault, details: `default ${oldDefault ?? '<unset>'} → ${newDefault ?? '<unset>'}` };
+}
+
+function serializeDefault(value: unknown): string | null {
+  if (value === undefined) return null;
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
 /** The two sides of a parameter's name, carried on the `param-name-changed` entry that reports it. */
 export interface ParameterNameShift {
   /** The name as the old spec wrote it (`X-Pet-Token`). */
@@ -320,10 +354,10 @@ function carriesRequestBody(node: RequestBodyCarrier): boolean {
  * by three kinds: `field-added` and `field-required-changed` take the new
  * side's `required`, and `field-constraints-changed` takes whether a limit
  * was tightened (`constraintsShift(...).tightened`). `direction` — which
- * side of the wire the owning model is used on — softens `field-added` and
- * `field-constraints-changed` on a response-only model; it defaults to
- * `unknown`, which keeps the conservative direction-blind classification
- * for callers that have no model-usage index to hand.
+ * side of the wire the owning model is used on — softens `field-added`,
+ * `field-default-changed` and `field-constraints-changed` on a response-only
+ * model. It defaults to `unknown`, which keeps the conservative direction-blind
+ * classification for callers that have no model-usage index to hand.
  */
 export function classifyFieldChange(
   kind: FieldChange['kind'],
@@ -370,6 +404,10 @@ export function classifyFieldChange(
         classification: flag ? 'breaking' : 'additive',
         details: flag ? 'optional → required' : 'required → optional',
       };
+    case 'field-default-changed':
+      // Omitting the field can now give a caller a different result. A
+      // response-only default just documents a value the caller reads.
+      return { kind, fieldName, classification: direction === 'response' ? 'additive' : 'breaking' };
     case 'field-access-changed':
       return { kind, fieldName, classification: 'breaking' };
     case 'field-deprecated-changed':
