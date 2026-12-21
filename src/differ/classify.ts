@@ -5,18 +5,18 @@ import type { ModelDirection } from './direction.js';
 import type { EnumValueChange, FieldChange, ParamChange, RequestBodyEncoding, ResponseHeaderChange } from './types.js';
 
 /**
- * How a limits change on a model's site — a field, the model's own
- * keywords, a named union's variant — is classified (#599): breaking when
- * a keyword was tightened (`constraintsShift(...).tightened`) and the model
- * is request-facing, both-facing or of unknown direction, since a value a
- * caller sends today can be rejected; additive on a response-only model,
- * where the SDK only reads the value and nothing it compiles against
- * moves, as a required `field-added` is softened there, and additive when
- * every keyword only loosened, from either side, since the wire base type
- * is unchanged, as for `field-format-changed`.
+ * A tightened request can reject existing calls. A widened subschema or
+ * content declaration on a response can produce values a client cannot
+ * read (#942). Existing scalar limits keep their SDK classification (#599).
  */
-export function classifyConstraintsChange(tightened: boolean, direction: ModelDirection): 'additive' | 'breaking' {
-  return tightened && direction !== 'response' ? 'breaking' : 'additive';
+export function classifyConstraintsChange(
+  tightened: boolean,
+  direction: ModelDirection,
+  widensResponse = false,
+): 'additive' | 'breaking' {
+  const breaksRequest = tightened && direction !== 'response';
+  const breaksResponse = widensResponse && (direction === 'response' || direction === 'both');
+  return breaksRequest || breaksResponse ? 'breaking' : 'additive';
 }
 
 /**
@@ -27,10 +27,10 @@ export function classifyConstraintsChange(tightened: boolean, direction: ModelDi
  * `required on a response-only model`.
  */
 export function constraintsDetails(
-  shift: Pick<ConstraintsShift, 'details' | 'tightened'>,
+  shift: Pick<ConstraintsShift, 'details' | 'tightened' | 'widensResponse'>,
   direction: ModelDirection,
 ): string {
-  return shift.tightened && direction === 'response'
+  return shift.tightened && !shift.widensResponse && direction === 'response'
     ? `${shift.details}; tightened on a response-only model`
     : shift.details;
 }
@@ -368,6 +368,7 @@ export function classifyFieldChange(
   fieldName: string,
   flag?: boolean,
   direction: ModelDirection = 'unknown',
+  widensResponse = false,
 ): FieldChange {
   switch (kind) {
     case 'field-added':
@@ -430,16 +431,7 @@ export function classifyFieldChange(
       // (`descriptionShift`).
       return { kind, fieldName, classification: 'additive' };
     case 'field-constraints-changed':
-      // A limit tightened (`flag`) rejects a value the old document
-      // accepted, so it is breaking wherever a caller constructs the value —
-      // a request-facing, both-facing or unknown-direction model — and
-      // additive on a response-only model, where the SDK only reads the
-      // value and nothing it compiles against moves, as a required
-      // `field-added` is softened. A limit loosened is additive from either
-      // side: the wire base type is unchanged, as for
-      // `field-format-changed` (#599; `classifyConstraintsChange`). The
-      // caller attaches the two sides and `details` (`constraintsShift`).
-      return { kind, fieldName, classification: classifyConstraintsChange(flag === true, direction) };
+      return { kind, fieldName, classification: classifyConstraintsChange(flag === true, direction, widensResponse) };
   }
 }
 
@@ -459,22 +451,24 @@ export function classifyFieldChange(
  * - deprecated flipped: additive either way — the header is still sent with
  *   the same type and requiredness.
  * - description changed: additive — only the text beside the header moved.
- * - limits changed: additive either way — the SDK reads the value and never
- *   sends it, so nothing it compiles against moves (#599).
+ * - limits changed: breaking if a schema or content declaration widens the response.
  *
- * `isRequired` is read for `header-required-changed` only: the new side's
- * flag. The caller attaches the `details` and sides the kind carries.
+ * `flag` is the new requiredness for `header-required-changed` and whether a
+ * schema widens for `header-constraints-changed`. For serialization it is
+ * true when both media types use the same JSON decoding.
  */
 export function classifyResponseHeaderChange(
   kind: ResponseHeaderChange['kind'],
   headerName: string,
-  isRequired?: boolean,
+  flag?: boolean,
 ): ResponseHeaderChange {
   switch (kind) {
     case 'header-added':
       return { kind, headerName, classification: 'additive' };
     case 'header-removed':
       return { kind, headerName, classification: 'breaking' };
+    case 'header-serialization-changed':
+      return { kind, headerName, classification: flag ? 'additive' : 'breaking' };
     case 'header-type-changed':
       return { kind, headerName, classification: 'breaking' };
     case 'header-format-changed':
@@ -483,8 +477,8 @@ export function classifyResponseHeaderChange(
       return {
         kind,
         headerName,
-        classification: isRequired ? 'additive' : 'breaking',
-        details: isRequired ? 'optional → required' : 'required → optional',
+        classification: flag ? 'additive' : 'breaking',
+        details: flag ? 'optional → required' : 'required → optional',
       };
     case 'header-name-changed':
       return { kind, headerName, classification: 'additive' };
@@ -495,11 +489,7 @@ export function classifyResponseHeaderChange(
       // moved. The caller spreads the two sides on (`descriptionShift`).
       return { kind, headerName, classification: 'additive' };
     case 'header-constraints-changed':
-      // The SDK reads the header and never sends it, so a limit tightened or
-      // loosened changes nothing it compiles against: additive either way,
-      // as a format change is (#599). The caller attaches the two sides and
-      // `details` (`constraintsShift`).
-      return { kind, headerName, classification: 'additive' };
+      return { kind, headerName, classification: flag ? 'breaking' : 'additive' };
   }
 }
 
@@ -522,6 +512,7 @@ export function classifyParamChange(kind: ParamChange['kind'], paramName: string
       };
     case 'param-removed':
       return { kind, paramName, classification: 'breaking' };
+    case 'param-serialization-changed':
     case 'param-type-changed':
       return { kind, paramName, classification: 'breaking' };
     case 'param-format-changed':

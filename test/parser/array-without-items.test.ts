@@ -589,11 +589,11 @@ describe('#866 an array schema that declares no `items` is an array of any value
           a component: (unknown[] | Tags { a: string }); Tags { a }
           in place: (unknown[] | PetTags { a: string }); PetTags { a }
         prefixItems: unknown[]; (none)
-        contains: unknown[]; (none)
+        contains: unknown[] {"contains":{"type":"string"}}; (none)
         uniqueItems: unknown[] {"uniqueItems":true}; (none)
         minItems and maxItems: unknown[] {"minItems":1,"maxItems":3}; (none)
         a description: unknown[]; (none)
-        a \`not\`: unknown[]; (none)
+        a \`not\`: unknown[] {"not":{"type":"null"}}; (none)
         an \`allOf\` of limits beside the type: unknown[] {"maxItems":3}; (none)
         the one member of an \`allOf\`: unknown[]; (none)
         an \`allOf\` of the type and limits: unknown[] {"maxItems":3}; (none)
@@ -764,7 +764,7 @@ describe('#866 an array schema that declares no `items` is an array of any value
         ),
       ).toMatchInlineSnapshot(`
         "\`prefixItems\` with no \`type\`: unknown; (none)
-        \`contains\` with no \`type\`: unknown; (none)
+        \`contains\` with no \`type\`: unknown {"contains":{"type":"string"}}; (none)
         \`maxItems\` with no \`type\`: unknown {"maxItems":3}; (none)
         \`uniqueItems\` with no \`type\`: unknown {"uniqueItems":true}; (none)
         \`items: false\`:

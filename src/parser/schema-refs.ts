@@ -31,6 +31,7 @@
  * inside its token and never splits one).
  */
 import { unescapePointerFragment } from '@redocly/openapi-core';
+import { discriminatorComponents } from '../ir/declared-schema.js';
 import type { Constraints, ModelRef, TypeRef } from '../ir/types.js';
 import type { SchemaObject } from './schemas.js';
 
@@ -446,6 +447,8 @@ export function carryDeferredMappingEntries(
     const carried = index >= 0 ? to.variants[index] : copy(variant);
     if (carried !== undefined) deferMappingEntry(to.mapping, value, carried);
   }
+  const components = discriminatorComponents.get(from.mapping);
+  if (components) discriminatorComponents.set(to.mapping, { ...components, variants: to.variants });
   const source = derivedMappings.get(from.mapping);
   if (source !== undefined) derivedMappings.set(to.mapping, source);
 }

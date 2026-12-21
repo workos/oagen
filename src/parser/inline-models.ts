@@ -10,6 +10,7 @@ import type {
   UnionType,
 } from '../ir/types.js';
 import { collectModelRefs, collectModelTypeRefs, renameTypeRefModels, walkTypeRef } from '../ir/types.js';
+import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS, schemaShape } from '../utils/schema-shape.js';
 import { isCatchAllField } from '../ir/body-field.js';
 import { toPascalCase, stripListItemMarkers, singularizeTrailingWord } from '../utils/naming.js';
 import type { ComponentCatchAll, ComponentOrigin, ModelProvenance, SchemaObject } from './schemas.js';
@@ -17,6 +18,7 @@ import {
   buildFieldFromSchema,
   buildsComponentModel,
   catchAllFieldOf,
+  catchAllValuesOf,
   classifyInlineSchema,
   componentCatchAll,
   componentPropertyLedger,
@@ -49,15 +51,17 @@ import {
   nullVote,
   schemaAdmitsNull,
   arraySchemaOf,
+  tuplePrefix,
   namedArraySchemaOf,
   mapSchemaOf,
   fieldSettings,
-  combineConstraints,
+  combinedKeywords,
   schemaConstraints,
   declaresNull,
   mergeDeclaresNull,
   derivedCopy,
   isInlineObjectSchema,
+  isArraySchema,
   isNullSchema,
   isReadableSchema,
   isDeclaredProperty,
@@ -284,8 +288,12 @@ export function mintedInlineNameEntries(
   }
   if (kind === 'const') return [];
   if (kind === 'enum') return (s.enum ?? []).filter((v) => v !== null).length >= 2 ? enumName() : [];
-  if (kind === 'array' && s.items) {
-    return mintedInlineNameEntries(contextName, s.items, parentModelName, reserved, deep);
+  if (kind === 'array') {
+    const names = tupleEntries(s, contextName, parentModelName).flatMap(([name, item]) =>
+      mintedInlineNameEntries(name, item, parentModelName, reserved, deep),
+    );
+    if (s.items) names.push(...mintedInlineNameEntries(contextName, s.items, parentModelName, reserved, deep));
+    return names;
   }
   if (kind === 'object') return modelName(s.properties);
   if (kind === 'map') {
@@ -383,94 +391,9 @@ export function reservedInlineNames(
   return reserved;
 }
 
-/**
- * Documentation keywords that do not shape a model; ignored by
- * `schemaShapeKey` at a schema's own level. `deprecated` is not one of them:
- * a deprecated copy never shares a live model's name, and a `const` member
- * deprecated on one side only makes a different enum, so `deprecated: true`
- * is shape at every level (a `false` is dropped, like `nullable: false`).
- */
-const DOC_KEYWORDS = new Set(['description', 'title', 'example', 'examples', 'summary', 'externalDocs']);
-/** Keywords whose value maps NAMES (not keywords) to schemas: names are kept verbatim, values recurse as schemas. */
-const NAMED_SCHEMA_MAPS = new Set(['properties', 'patternProperties', 'dependentSchemas', '$defs', 'definitions']);
-/** Keywords whose value is a single schema. */
-const SCHEMA_KEYWORDS = new Set([
-  'items',
-  'additionalProperties',
-  'additionalItems',
-  'contains',
-  'propertyNames',
-  'not',
-  'if',
-  'then',
-  'else',
-  'unevaluatedProperties',
-  'unevaluatedItems',
-]);
-/** Keywords whose value is an ordered list of schemas. */
-const SCHEMA_LIST_KEYWORDS = new Set(['allOf', 'oneOf', 'anyOf', 'prefixItems']);
-/** Keywords whose list value is a set: compared order-insensitively. */
-const UNORDERED_LIST_KEYWORDS = new Set(['required', 'type']);
-
-/**
- * A canonical rendering of a schema's shape, for deciding whether two inline
- * schemas describe the same model: every structural keyword (`type`,
- * `properties`, `required`, `items`, `additionalProperties`,
- * `patternProperties`, `allOf`/`oneOf`/`anyOf`, `enum`, `const`, `format`,
- * `nullable`, ...) recursively, with keywords sorted and the `required` and
- * `type` lists order-insensitive. Documentation keywords (`description`,
- * `title`, `example`, `examples`, `summary`, `externalDocs`, `deprecated`)
- * and vendor extensions (`x-*`) are ignored, and so is `nullable: false`,
- * which the nullable unwrap leaves behind — but only where they are a
- * schema's own keywords. Inside `properties`, `patternProperties`,
- * `dependentSchemas`, `dependentRequired` and `$defs` the keys are property
- * names, kept verbatim: a field named `description` or `title` is part of the
- * shape. Enum, const and default values are compared as plain data, in
- * order, as the IR keeps them.
- */
+/** The validation shape of a schema, shared with the differ's subschema comparison. */
 export function schemaShapeKey(schema: SchemaObject): string {
-  const isRecord = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' && value !== null && !Array.isArray(value);
-  // Plain data (enum members, const, default): sorted keys, nothing stripped.
-  const dataKey = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(dataKey);
-    if (!isRecord(value)) return value;
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) out[key] = dataKey(value[key]);
-    return out;
-  };
-  const schemaKey = (value: unknown): unknown => {
-    if (!isRecord(value)) return value; // boolean schemas such as `additionalProperties: true`
-    const out: Record<string, unknown> = {};
-    for (const keyword of Object.keys(value).sort()) {
-      const v = value[keyword];
-      if (DOC_KEYWORDS.has(keyword) || keyword.startsWith('x-')) continue;
-      if (keyword === 'nullable' && v === false) continue;
-      if (keyword === 'deprecated' && v !== true) continue;
-      if (NAMED_SCHEMA_MAPS.has(keyword) && isRecord(v)) {
-        const named: Record<string, unknown> = {};
-        for (const name of Object.keys(v).sort()) named[name] = schemaKey(v[name]);
-        out[keyword] = named;
-      } else if (keyword === 'dependentRequired' && isRecord(v)) {
-        const named: Record<string, unknown> = {};
-        for (const name of Object.keys(v).sort()) {
-          const names = v[name];
-          named[name] = Array.isArray(names) ? names.map(String).sort() : dataKey(names);
-        }
-        out[keyword] = named;
-      } else if (SCHEMA_KEYWORDS.has(keyword)) {
-        out[keyword] = schemaKey(v);
-      } else if (SCHEMA_LIST_KEYWORDS.has(keyword) && Array.isArray(v)) {
-        out[keyword] = v.map(schemaKey);
-      } else if (UNORDERED_LIST_KEYWORDS.has(keyword) && Array.isArray(v)) {
-        out[keyword] = v.map(String).sort();
-      } else {
-        out[keyword] = dataKey(v);
-      }
-    }
-    return out;
-  };
-  return JSON.stringify(schemaKey(schema));
+  return JSON.stringify(schemaShape(schema));
 }
 
 /** Field properties that document a field and nothing else — its text, link, examples and extensions — the part of `FIELD_DOC_KEYS` a fold that makes a kept model live reads from the live copy, as it reads the model's own `MODEL_DOC_KEYS` (`takeModelDocumentation`). */
@@ -604,7 +527,13 @@ function takeEnumDocumentation(into: TypeRef, from: TypeRef): void {
       return;
     }
     case 'array':
-      if (from.kind === 'array') takeEnumDocumentation(into.items, from.items);
+      if (from.kind === 'array') {
+        for (const [i, item] of (into.prefixItems ?? []).entries()) {
+          const other = from.prefixItems?.[i];
+          if (other) takeEnumDocumentation(item, other);
+        }
+        takeEnumDocumentation(into.items, from.items);
+      }
       return;
     case 'nullable':
       if (from.kind === 'nullable') takeEnumDocumentation(into.inner, from.inner);
@@ -1173,12 +1102,12 @@ export function isContestedTitle(variant: SchemaObject): boolean {
  *
  * Within a root, the walk follows the keywords the parser types a schema
  * through only — `properties`, `patternProperties`, `additionalProperties`,
- * `items` and `allOf`/`oneOf`/`anyOf` — so a property named `schema` or
+ * `items`, tuple positions and `allOf`/`oneOf`/`anyOf` — so a property named `schema` or
  * `title` is a property, a `$ref` is a reference to a component read under
  * the components root, not descended into (a merged `allOf`'s `$ref` member
  * aside, see above), and a union under `not`, `if`/`then`/`else`,
- * `$defs`/`definitions`, `dependentSchemas`, `contains`, `prefixItems`,
- * `propertyNames` or another keyword the parser never reads never becomes a
+ * `$defs`/`definitions`, `dependentSchemas`, `contains`,
+ * `propertyNames` or another keyword the parser never types never becomes a
  * model, so it contests no title (`schemaShapeKey` still compares them).
  * The roots are the sites the readers type something from, found by the
  * one walk that follows the document as the operation, response, webhook
@@ -1410,6 +1339,9 @@ export function sentOnlyComponentNames(document: unknown): Set<string> {
     }
     schema(value['additionalProperties'], direction);
     schema(value['items'], direction);
+    if (Array.isArray(value['prefixItems']) && isArraySchema(value)) {
+      for (const item of tuplePrefix(value)) schema(item, direction);
+    }
     for (const keyword of ['allOf', 'oneOf', 'anyOf']) {
       const members = value[keyword];
       if (Array.isArray(members)) for (const member of members) schema(member, direction);
@@ -1504,8 +1436,8 @@ function markContestedTitlesUnderRoot(
     // which every later fold's copies are read through (`isContestedTitle`).
     const folded = foldSiblingProperties(schema);
     // An `allOf` merged into one model is read as that model, whatever its
-    // members hold: each property the merge settles on, a group of its own
-    // like any property, and nothing else.
+    // members hold: each named property and the catch-all values start
+    // their own groups.
     const merged = componentSchemas && mergedAllOfProperties(folded, componentSchemas);
     if (merged) {
       ancestors.add(schema);
@@ -1540,6 +1472,8 @@ function markContestedTitlesUnderRoot(
       if ((keyword === 'properties' || keyword === 'patternProperties') && isRecord(value)) {
         const inherited = keyword === 'patternProperties' ? claims : undefined;
         for (const sub of Object.values(value)) if (isSchemaObject(sub)) walk(sub, inherited);
+      } else if (keyword === 'prefixItems' && isArraySchema(schema)) {
+        for (const item of tuplePrefix(schema)) if (isSchemaObject(item)) walk(item);
       } else if ((keyword === 'items' || keyword === 'additionalProperties') && isSchemaObject(value)) {
         walk(value, claims);
       } else if ((keyword === 'allOf' || keyword === 'oneOf' || keyword === 'anyOf') && Array.isArray(value)) {
@@ -1581,7 +1515,12 @@ function mergedAllOfProperties(
   componentSchemas: Record<string, SchemaObject>,
 ): SchemaObject[] | undefined {
   if (!schema.allOf || readInlineAllOf(schema.allOf, schema, componentSchemas) !== 'merged') return undefined;
-  return mergeAllOfMembers(schema, componentSchemas).properties.map((p) => p.schema);
+  const merged = mergeAllOfMembers(schema, componentSchemas);
+  const properties = merged.properties.map((p) => p.schema);
+  if (merged.additionalProperties && isReadableSchema(merged.additionalProperties)) {
+    properties.push(merged.additionalProperties);
+  }
+  return properties;
 }
 
 /**
@@ -1644,6 +1583,24 @@ export function elementContextName(
   catchAll = false,
 ): string {
   return elementContextDecision(fieldName, kind, siblings, parentModelName, elementSchema, catchAll).context;
+}
+
+/** The same position names for model extraction, reservations and typing. */
+export function tupleEntries(
+  schema: SchemaObject,
+  field: string | undefined,
+  parent: string | undefined,
+  siblings?: ReadonlyMap<string, SchemaObject>,
+): Array<[string, SchemaObject]> {
+  const prefix = tuplePrefix(schema);
+  if (prefix.length === 0) return [];
+  const others = siblings && new Map(siblings);
+  if (field !== undefined) others?.delete(field);
+  return prefix.map((position, index) => {
+    const item = isSchemaObject(position) ? position : {};
+    const name = `${field ?? 'Tuple'}_item_${index + 1}`;
+    return [elementContextName(name, 'item', others, parent, item, true), item];
+  });
 }
 
 /** Why `elementContextDecision` settled on a context. */
@@ -1937,16 +1894,19 @@ function extractCatchAllModels(
  * `componentCatchAll` with one sibling set, so each name in the type of
  * the values is the name of a model here, as for a component
  * (`extractComponentFieldModels`). Each site that builds the model of an
- * inline object calls this function for the models below it.
+ * inline object calls this function for the models below it. A merge
+ * supplies the full sibling set, including inherited properties whose
+ * models have already been built under their component.
  */
 export function extractInlineObjectModels(
   name: string,
   schema: SchemaObject,
   results: Model[],
   componentSchemas?: Record<string, SchemaObject>,
+  siblings = collectProperties(schema),
 ): void {
-  extractInlineModelsFromProperties(schema, results, name, componentSchemas);
-  const catchAll = componentCatchAll(name, schema, componentSchemas, collectProperties(schema));
+  extractInlineModelsFromProperties(schema, results, name, componentSchemas, siblings);
+  const catchAll = componentCatchAll(name, schema, componentSchemas, siblings);
   if (catchAll) extractCatchAllModels(name, catchAll, results, componentSchemas);
 }
 
@@ -2184,7 +2144,11 @@ function copiedTypeRef(ref: TypeRef): TypeRef {
       return copy;
     }
     case 'array':
-      return { ...ref, items: cloneTypeRef(ref.items) };
+      return {
+        ...ref,
+        items: cloneTypeRef(ref.items),
+        ...(ref.prefixItems && { prefixItems: ref.prefixItems.map(cloneTypeRef) }),
+      };
     case 'nullable':
       return { ...ref, inner: cloneTypeRef(ref.inner) };
     case 'map':
@@ -2327,6 +2291,18 @@ export function extractInlineModelsFromProperties(
     // field itself, or `<field>_item` when a sibling would take the singular
     // name — so the branches in this function do the extraction with
     // byte-for-byte identical naming.
+    if (kind === 'array') {
+      for (const [name, item] of tupleEntries(fieldSchema, fieldName, parentName, siblings)) {
+        extractInlineModelsFromProperties(
+          { properties: { [name]: item } },
+          results,
+          parentName,
+          componentSchemas,
+          undefined,
+          reservedFor(fieldName),
+        );
+      }
+    }
     const arrayItems = kind === 'array' ? fieldSchema.items : undefined;
     if (arrayItems) {
       const itemContext = elementContextName(fieldName, 'item', siblings, parentName, arrayItems);
@@ -2598,6 +2574,8 @@ export interface MergedProperty {
 export interface MergedAllOf {
   /** Every property the members declare, each name once, in the order first declared. */
   properties: MergedProperty[];
+  /** The catch-all values from the wrapper and its always-applying members, as on a component (#937). */
+  additionalProperties: SchemaObject | undefined;
   /** The wrapper's `required` and every always-applying member's, in order; a variant's is not read. */
   required: string[];
   /** The `$ref` members a component schema answered, each once, in order (a member's component chain included); the bases are `provenance.bases`. */
@@ -4364,7 +4342,7 @@ function conjoinMapDeclarations(first: SchemaObject, second: SchemaObject): Sche
   const settings: SchemaObject = {
     ...held,
     ...fieldSettings(second, componentSchemas),
-    ...combineConstraints(schemaConstraints(first, componentSchemas), schemaConstraints(second, componentSchemas)),
+    ...combinedKeywords(schemaConstraints(first, componentSchemas), schemaConstraints(second, componentSchemas)),
   };
   const nullable = schemaAdmitsNull(first) && schemaAdmitsNull(second);
   const addsNothing =
@@ -5291,6 +5269,21 @@ export function nullRefVariantsInline<T>(document: T, siblings: SiblingDocs): T 
   return copy;
 }
 
+/** Record exactly the branches omitted when typing a union. Use the
+ * normalized document, where references to null have already been read,
+ * while keeping all original indices for the source report. */
+export function nullVariantsOf(document: Record<string, unknown>): WeakSet<object> {
+  const result = new WeakSet<object>();
+  for (const schema of schemasReadIn(document).schemas) {
+    for (const list of unionListsOf(schema)) {
+      for (const variant of list) {
+        if (isSchemaObject(variant) && isNullSchema(variant)) result.add(variant);
+      }
+    }
+  }
+  return result;
+}
+
 /** The `oneOf` and the `anyOf` list that `schema` writes. A value that is no list holds no variant. */
 function unionListsOf(schema: SchemaObject): unknown[][] {
   return [schema.oneOf, schema.anyOf].filter((list): list is SchemaObject[] => Array.isArray(list));
@@ -5622,7 +5615,10 @@ function partsInPlace(
   if (named === undefined) return undefined;
   // What the member writes beside its `$ref` for the value: the keywords a
   // field reads, and the `format` its type takes (`formatKeyword`; #745).
-  const keywords = { ...declarationKeywords(reference), ...formatKeyword(reference) };
+  const keywords: SchemaObject = { ...declarationKeywords(reference), ...formatKeyword(reference) };
+  // A null veto beside a reference does not vote on the containing
+  // allOf (#785). Moving it onto a separate member would change the type.
+  if (isSchemaObject(keywords.not) && isNullSchema(keywords.not)) delete keywords.not;
   return Object.keys(keywords).length > 0 ? [keywords, ...named] : named;
 }
 
@@ -5784,6 +5780,10 @@ function bareAllOfParts(
  */
 function splicesOpen(schema: SchemaObject): boolean {
   if (schema.allOf === undefined) return false;
+  // A negation can veto null and conditionals select branches only in
+  // their own schema. Preserve the wrapper that gives them that scope.
+  if (schema.not !== undefined || schema.if !== undefined || schema.then !== undefined || schema.else !== undefined)
+    return false;
   return Object.entries(schema).every(
     ([key, value]) =>
       value === undefined ||
@@ -7325,6 +7325,7 @@ export function mergeAllOfMembers(
   const layer = allOfWrapperLayer(schema);
   return {
     properties,
+    additionalProperties: catchAllValuesOf(schema, componentSchemas),
     required: [...noted.required],
     resolvedRefs,
     unresolvedRefs,
@@ -7362,6 +7363,16 @@ const LIFTED_LIMIT_KEYWORDS: readonly string[] = [
   'pattern',
   'uniqueItems',
   'dependentRequired',
+  'contentEncoding',
+  'contentMediaType',
+  'contains',
+  'dependentSchemas',
+  'propertyNames',
+  'unevaluatedProperties',
+  'not',
+  'if',
+  'then',
+  'else',
 ];
 
 /**
@@ -7820,13 +7831,21 @@ export function materializeMergedAllOf(
   materializingMergedAllOf.set(declaration, name);
   try {
     const merged = mergeAllOfMembers(schema, componentSchemas);
-    results.push(buildMergedModel(name, merged, componentSchemas));
     // Properties are matched by own name throughout the merge (a `Map` there,
     // `Object.fromEntries` here), so a property named `constructor`,
     // `toString` or `__proto__` is kept and re-entered like any other.
-    const own = Object.fromEntries(merged.properties.filter((p) => p.origin === null).map((p) => [p.name, p.schema]));
-    const mergedSiblings = new Map(merged.properties.map((p) => [p.name, p.schema]));
-    extractInlineModelsFromProperties({ properties: own }, results, name, componentSchemas, mergedSiblings);
+    const own = {
+      properties: Object.fromEntries(merged.properties.filter((p) => p.origin === null).map((p) => [p.name, p.schema])),
+      additionalProperties: merged.additionalProperties,
+    };
+    // The catch-all can combine several members' values. Type and build
+    // them under the merge's name, with every named property as a sibling.
+    const siblings = new Map(merged.properties.map((p) => [p.name, p.schema]));
+    const model = buildMergedModel(name, merged, siblings, componentSchemas);
+    const catchAll = catchAllFieldOf(name, own, componentSchemas, siblings);
+    if (catchAll) model.fields.push(catchAll);
+    results.push(model);
+    extractInlineObjectModels(name, own, results, componentSchemas, siblings);
   } finally {
     materializingMergedAllOf.delete(declaration);
   }
@@ -7905,6 +7924,7 @@ export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
   return {
     type: 'object',
     properties: Object.fromEntries(merged.properties.map((p) => [p.name, p.schema])),
+    ...(merged.additionalProperties ? { additionalProperties: merged.additionalProperties } : {}),
     required: merged.required,
     ...(merged.description !== undefined ? { description: merged.description } : {}),
     ...(merged.deprecated ? { deprecated: true } : {}),
@@ -7924,9 +7944,13 @@ export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
  * from unchanged, as a component's own `allOf` model does
  * (`merged.provenance`, `withProvenance`; #755: it named neither).
  */
-function buildMergedModel(name: string, merged: MergedAllOf, componentSchemas?: Record<string, SchemaObject>): Model {
+function buildMergedModel(
+  name: string,
+  merged: MergedAllOf,
+  mergedSiblings: ReadonlyMap<string, SchemaObject>,
+  componentSchemas?: Record<string, SchemaObject>,
+): Model {
   const requiredSet = new Set(merged.required);
-  const mergedSiblings = new Map(merged.properties.map((p) => [p.name, p.schema]));
   const componentSiblings = new Map<string, Map<string, SchemaObject>>();
   const fields = merged.properties.map((p) => {
     if (p.origin === null) {

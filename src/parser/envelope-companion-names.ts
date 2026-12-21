@@ -1,5 +1,5 @@
 import type { Field, Model, TypeRef } from '../ir/types.js';
-import { assertNever, collectModelRefs, renameModelRefs, renameTypeRefModels } from '../ir/types.js';
+import { assertNever, collectModelRefs, renameModelRefs, renameTypeRefModels, sameArrayPrefix } from '../ir/types.js';
 import {
   deprecatedFoldWarning,
   fieldPropertiesAdmit,
@@ -394,7 +394,11 @@ function typeAdmits(
       return target.name === (copy as typeof target).name;
     }
     case 'array':
-      return typeAdmits(target.items, targetMap, (copy as typeof target).items, copyMap, visiting);
+      return (
+        copy.kind === 'array' &&
+        sameArrayPrefix(target, copy, (x, y) => typeAdmits(x, targetMap, y, copyMap, visiting)) &&
+        typeAdmits(target.items, targetMap, copy.items, copyMap, visiting)
+      );
     case 'enum': {
       const c = copy as typeof target;
       if (target.values && c.values) {
@@ -443,6 +447,12 @@ function fingerprintType(ref: TypeRef, local: Map<string, Model>, visiting: Set<
     case 'nullable':
       return `n<${fingerprintType(ref.inner, local, visiting)}>`;
     case 'array':
+      if (ref.prefixItems)
+        return JSON.stringify([
+          'tuple',
+          ref.prefixItems.map((item) => fingerprintType(item, local, visiting)),
+          ref.closed || fingerprintType(ref.items, local, visiting),
+        ]);
       return `a<${fingerprintType(ref.items, local, visiting)}>`;
     case 'map':
       return `m<${ref.keyType ? `${fingerprintType(ref.keyType, local, visiting)},` : ''}${fingerprintType(ref.valueType, local, visiting)}>`;

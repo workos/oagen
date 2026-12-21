@@ -196,7 +196,11 @@ export function shapeWithEnumFlags(ref: TypeRef): unknown {
       return deprecatedValues.length > 0 ? { ...ref, deprecatedValues } : ref;
     }
     case 'array':
-      return { ...ref, items: shapeWithEnumFlags(ref.items) };
+      return {
+        ...ref,
+        items: shapeWithEnumFlags(ref.items),
+        ...(ref.prefixItems && { prefixItems: ref.prefixItems.map(shapeWithEnumFlags) }),
+      };
     case 'nullable':
       return { ...ref, inner: shapeWithEnumFlags(ref.inner) };
     case 'map':

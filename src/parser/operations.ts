@@ -10,6 +10,7 @@ import type {
   ResponseHeader,
   ResponseContent,
   RequestBodyContent,
+  FormEncoding,
   Enum,
   EnumRef,
   DefaultResponse,
@@ -25,6 +26,7 @@ import type {
   Webhook,
 } from '../ir/types.js';
 import { isParameterSegment, pathSegments, readPath, type OperationHint } from '../ir/operation-hints.js';
+import { formSchemas, responseSchemas } from '../ir/declared-schema.js';
 import { isDefaultServerList, serverListsEqual } from '../ir/server-url.js';
 import { foldHeaderName, foldParameterName, parameterKey } from '../ir/parameter-key.js';
 import { BODY_CARRYING_METHODS, documentQueryParams, queryParamLists } from '../ir/body-owned-query-params.js';
@@ -360,6 +362,7 @@ export interface ParameterObject extends SchemaOrContent {
   examples?: Record<string, ExampleObject>;
   style?: string;
   explode?: boolean;
+  allowReserved?: boolean;
 }
 
 /**
@@ -518,10 +521,15 @@ export function isIgnoredResponseHeader(name: string): boolean {
   return foldHeaderName(name) === IGNORED_RESPONSE_HEADER;
 }
 
+interface RequestMediaType {
+  schema?: SchemaObject;
+  encoding?: Record<string, Omit<FormEncoding, 'headers'> & { headers?: Record<string, RawHeaderObject> }>;
+}
+
 export interface RequestBodyObject {
   description?: string;
   required?: boolean;
-  content?: Record<string, { schema?: SchemaObject }>;
+  content?: Record<string, RequestMediaType>;
 }
 
 /**
@@ -602,6 +610,8 @@ export function resolveRequestBodyRef(
  * (`parameterTyping`).
  */
 interface HeaderObject extends SchemaOrContent {
+  style?: Parameter['style'];
+  explode?: boolean;
   description?: string;
   required?: boolean;
   deprecated?: boolean;
@@ -923,6 +933,12 @@ export function extractOperations(
   documentWebhooks?: unknown,
   /** How a name two operations' bodies both mint is numbered (`BodyNameSettling`). */
   bodyNames?: BodyNameSettling,
+  /** Reference targets for response schemas that have no SDK model. */
+  document: Record<string, unknown> = {
+    openapi: openapiVersion,
+    paths,
+    components: { schemas: componentSchemas, responses: componentResponses, headers: componentHeaders },
+  },
 ): OperationExtractionResult {
   // The component models that carry `x-public-client: true`, for the type of
   // a request body that is one variant beside `null` (`loneVariantBesideNull`).
@@ -1152,6 +1168,7 @@ export function extractOperations(
       pathItem,
       pathModelBaseName,
       plan.operations.get(key)!.initialName,
+      document,
       serviceName,
       componentSchemas,
       componentParameters,
@@ -1317,6 +1334,7 @@ export function extractOperations(
         componentPathItems,
         documentWebhooks,
         { setAside: true },
+        document,
       );
       return [
         ...registry.keys(),
@@ -3781,6 +3799,7 @@ function buildOperation(
   pathModelBaseName: string,
   /** The name the operation starts with (`planOperations`); the naming passes settle the one it ends with. */
   operationName: string,
+  document: Record<string, unknown>,
   serviceName?: string,
   componentSchemas?: Record<string, SchemaObject>,
   componentParameters?: Record<string, Record<string, unknown>>,
@@ -3918,6 +3937,7 @@ function buildOperation(
   // deferred through it is typed once every operation has been read
   // (`resolveDeferredInlineTypes`).
   const typing: ResponseTypingContext = {
+    document,
     componentHeaders,
     componentSchemas,
     componentResponses,
@@ -3991,6 +4011,8 @@ function buildOperation(
     contentTypes: requestBodyContentTypes,
     contents: requestBodyContents,
   } = extractRequestBody(requestBodyObject, namingOp, pathModelBaseName, reqBodyModels, componentSchemas, opLabel, {
+    document,
+    componentHeaders,
     deferred,
     operationQualifier,
     componentSchemas,
@@ -4077,7 +4099,7 @@ function buildOperation(
     unpagedEnvelope,
     componentBodies,
     mounted,
-  } = extractResponses(op.responses, namingOp, pathModelBaseName, opLabel, componentSchemas, typing, {
+  } = extractResponses(op.responses, namingOp, pathModelBaseName, opLabel, typing, {
     disabled: iteratorSource === undefined,
     dataPath: paginationDisabled ? undefined : paginationOverride?.hint.dataPath,
     endOfIteration: paginationDisabled ? undefined : paginationOverride?.hint.endOfIteration,
@@ -4543,6 +4565,18 @@ export function parameterTyping(declaration: SchemaOrContent): ParameterTyping {
     : declared;
 }
 
+/** Response and multipart headers use the same serialization rules. */
+function headerTyping(header: HeaderObject) {
+  const { schema, contentType, contentTypes } = parameterTyping(header);
+  return {
+    schema,
+    ...(contentType !== undefined && { contentType }),
+    ...(contentTypes && { contentTypes }),
+    ...(header.style !== undefined && { style: header.style }),
+    ...(header.explode !== undefined && { explode: header.explode }),
+  };
+}
+
 /** The schema `parameterTyping` resolves, alone. */
 export function parameterSchema(declaration: SchemaOrContent): SchemaObject | undefined {
   return parameterTyping(declaration).schema;
@@ -4729,6 +4763,7 @@ export function extractParams(
         ...(examples ? { examples } : {}),
         style: p.style as Parameter['style'],
         explode: p.explode,
+        ...(location === 'query' && typeof p.allowReserved === 'boolean' && { allowReserved: p.allowReserved }),
         // The media type the value is serialized in, for a parameter read
         // from `content`; a `schema` parameter is serialized by style/explode.
         ...(contentType !== undefined ? { contentType } : {}),
@@ -4887,6 +4922,52 @@ function declaresSchema(media: { schema?: SchemaObject } | undefined): boolean {
   return Boolean(media?.schema);
 }
 
+interface EncodingContext {
+  document: Record<string, unknown>;
+  componentHeaders?: Record<string, Record<string, unknown>>;
+}
+
+/** Read only the wire settings of a part. Header schemas here do not create
+ * models. Keep references to the same components as response headers. */
+function formEncodings(media: RequestMediaType | undefined, essence: string, ctx: EncodingContext) {
+  const multipart = essence.startsWith('multipart/');
+  if (!multipart && essence !== 'application/x-www-form-urlencoded') return undefined;
+  const entries: Array<[string, FormEncoding]> = [];
+  if (!media?.encoding || typeof media.encoding !== 'object' || Array.isArray(media.encoding)) return undefined;
+  for (const [property, value] of Object.entries(media.encoding)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const { contentType, style, explode, allowReserved } = value;
+    const headers: NonNullable<FormEncoding['headers']> = [];
+    if (multipart && value.headers && typeof value.headers === 'object' && !Array.isArray(value.headers)) {
+      for (const [name, raw] of Object.entries(value.headers)) {
+        if (isIgnoredResponseHeader(name) || !isReferenceEntry(raw, 'headers')) continue;
+        const header = followReference<HeaderObject>(raw, 'headers', ctx.componentHeaders, 'ignore');
+        if (header.outcome !== 'resolved') continue;
+        const typing = headerTyping(header.value);
+        // A Header Object declares one content entry. Preserve its schema
+        // for the differ even when the SDK has no decoder for that type.
+        const declared = typing.contentTypes?.[0];
+        if (typing.contentType === undefined && declared !== undefined) {
+          typing.schema = header.value.content?.[declared]?.schema;
+        }
+        headers.push({ name, required: header.value.required === true, ...typing });
+      }
+    }
+    entries.push([
+      property,
+      {
+        ...(typeof contentType === 'string' && { contentType }),
+        ...(typeof style === 'string' && { style }),
+        ...(typeof explode === 'boolean' && { explode }),
+        ...(typeof allowReserved === 'boolean' && { allowReserved }),
+        ...(headers.length && { headers }),
+      },
+    ]);
+  }
+  if (!entries.length) return undefined;
+  return Object.fromEntries(entries);
+}
+
 /**
  * The entries of `requestBodyContents` for a request body: one for each
  * media type that the body declares, in document order, with the key as
@@ -4904,19 +4985,30 @@ function declaresSchema(media: { schema?: SchemaObject } | undefined): boolean {
  * `setRequestBodyContentType`. The result is `undefined` when the body
  * declares no media type (`mediaTypesOf`).
  */
-export function requestBodyContentEntries(body: RequestBodyObject | undefined): RequestBodyContent[] | undefined {
-  const content = mediaTypesOf<{ schema?: SchemaObject }>(body?.content);
+export function requestBodyContentEntries(
+  body: RequestBodyObject | undefined,
+  ctx: EncodingContext = { document: {} },
+): RequestBodyContent[] | undefined {
+  const content = mediaTypesOf<RequestMediaType>(body?.content);
   if (!content) return undefined;
   const contentTypes = Object.keys(content);
   if (contentTypes.length === 0) return undefined;
   return contentTypes.map((contentType): RequestBodyContent => {
     const alone = selectRequestBodyContent({ content: { [contentType]: content[contentType] } });
     const description = requestBodyDescriptionOf(body, alone);
-    return {
+    const essence = mediaTypeEssence(contentType);
+    const media = content[contentType];
+    const encoding = formEncodings(media, essence, ctx);
+    const entry: RequestBodyContent = {
       contentType,
+      ...(encoding && { encoding }),
       type: { kind: 'primitive', type: 'unknown' },
       ...(description !== undefined && { description }),
     };
+    if (essence.startsWith('multipart/') || essence === 'application/x-www-form-urlencoded') {
+      formSchemas.set(entry, { schema: media?.schema, document: ctx.document });
+    }
+    return entry;
   });
 }
 
@@ -5104,7 +5196,7 @@ function collectBodyPropertyNames(
 }
 
 /** What request body typing needs beyond the body: where deferred schemas go and how their names are qualified. */
-interface RequestTypingContext {
+interface RequestTypingContext extends EncodingContext {
   /** Collects every secondary-body schema, named after the operations loop (`resolveDeferredInlineTypes`). */
   deferred: DeferredInlineType[];
   /** Qualifies a name taken across operations (see `headerOperationQualifier`). */
@@ -5207,7 +5299,7 @@ function extractRequestBodyContents(
   fromOperationId: boolean,
   ctx: RequestTypingContext,
 ): { contentTypes: string[]; contents: RequestBodyContent[] } | undefined {
-  const contents = requestBodyContentEntries(body);
+  const contents = requestBodyContentEntries(body, ctx);
   if (!contents) return undefined;
   const content = mediaTypesOf<{ schema?: SchemaObject }>(body?.content) ?? {};
   const contentTypes = contents.map((entry) => entry.contentType);
@@ -6298,6 +6390,8 @@ interface DeferredInlineType {
 
 /** What response header and body typing needs from the operation and the spec. */
 interface ResponseTypingContext {
+  /** The bundled document in which the body declares its schema. */
+  document: Record<string, unknown>;
   componentHeaders?: Record<string, Record<string, unknown>>;
   /** Lets inline models resolve `$ref` siblings and augmentations the way fields do. */
   componentSchemas?: Record<string, SchemaObject>;
@@ -7088,7 +7182,7 @@ function extractResponseHeaders(
     // (`parameterTyping`): `schema`, else the picked `content` entry's. A map
     // none of whose media types is read leaves the header a string, with a
     // warning — once, here, as the header is typed.
-    const schema = parameterSchema(header);
+    const { schema, ...serialization } = headerTyping(header);
     warnUnreadParameterContent(
       header,
       `Response header "${name}" (${statusCode}) in ${operationLabel}`,
@@ -7109,6 +7203,7 @@ function extractResponseHeaders(
       name,
       type: { kind: 'primitive', type: 'string' },
       required: header.required ?? false,
+      ...serialization,
       description: header.description,
       // The Header Object's flag or its schema layer's — so a deprecated
       // schema that folds onto a live component leaves it on the header; the
@@ -7734,6 +7829,7 @@ function collectConstPrefixes(schema: SchemaObject | undefined, out: Set<string>
     ...(schema.anyOf ?? []),
     ...(schema.allOf ?? []),
     schema.items,
+    ...(Array.isArray(schema.prefixItems) ? schema.prefixItems : []),
     ...Object.values(schema.properties ?? {}),
     typeof schema.additionalProperties === 'object' ? schema.additionalProperties : undefined,
   ];
@@ -8860,10 +8956,17 @@ function extractResponseContents(
   // Typed — so deferred, and named — in naming order; listed as written.
   for (const contentType of mediaTypeNamingOrder(contentTypes)) {
     const entry = contents[contentTypes.indexOf(contentType)];
+    const schema = content[contentType]?.schema;
+    // The SDK types these entries by media type. The differ needs their
+    // declarations even for the primary body, and even when only one side
+    // declares a schema. Never mint SDK models from these declarations.
+    if (responseBodyReading(contentType) !== 'schema') {
+      responseSchemas.set(entry, { schema, document: ctx.document });
+    }
     entry.type =
       primaryType !== undefined && contentType === primaryContentType
         ? primaryType
-        : typeSecondaryContent(contentType, content[contentType]?.schema, naming, ctx, entry, contentTypes, kept);
+        : typeSecondaryContent(contentType, schema, naming, ctx, entry, contentTypes, kept);
   }
   return { contentTypes, contents };
 }
@@ -9335,8 +9438,7 @@ function extractResponses(
   pathModelBaseName: string,
   /** The operation as diagnostics name it (`operationLabel`). */
   opLabel: string,
-  componentSchemas?: Record<string, SchemaObject>,
-  ctx: ResponseTypingContext = { operationQualifier: '', deferred: [] },
+  ctx: ResponseTypingContext,
   pagination: PaginationExtractionOptions = {},
 ): {
   response: TypeRef;
@@ -9377,6 +9479,7 @@ function extractResponses(
   /** What those bodies contribute to the reading, told from the operation's own by identity (`MountedComponentBodies`). */
   mounted: MountedComponentBodies;
 } {
+  const { componentSchemas } = ctx;
   const errors: ErrorResponse[] = [];
   const componentBodyTypes: TypeRef[] = [];
   const mounted: MountedComponentBodies = { names: [], models: [], shadowed: [] };
