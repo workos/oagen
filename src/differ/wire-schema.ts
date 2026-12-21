@@ -233,6 +233,19 @@ function accepted(
       if (!seen.size) active.delete(a);
     }
   }
+  function visible(schema: WireObject, resolveField: (value: unknown) => unknown) {
+    const flag = side === 'request' ? 'readOnly' : 'writeOnly';
+    const hidden = new Set<string>();
+    const properties = { ...object(schema.properties) };
+    for (const [name, field] of Object.entries(properties)) {
+      if (object(resolveField(field))[flag] === true) {
+        delete properties[name];
+        hidden.add(name);
+      }
+    }
+    const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
+    return { properties, required, hidden };
+  }
   function compare(a: WireObject, b: WireObject, url: boolean, namedEnum: boolean): boolean {
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
@@ -269,11 +282,12 @@ function accepted(
     if ((side === 'request' || checkReverse) && !equal(a.default, b.default)) return false;
     if (b.format && a.format !== b.format) return false;
     if (constraintsTightened(limits(a), limits(b))) return false;
-    const requiredA = Array.isArray(a.required) ? a.required : [];
-    if (Array.isArray(b.required) && b.required.some((k) => !requiredA.includes(k))) return false;
+    const { properties: ap, required: requiredA } = visible(a, fromSender);
+    const { properties: bp, required: requiredB, hidden } = visible(b, byReceiver);
+    if (requiredB.some((key) => !requiredA.includes(key))) return false;
+    // A formerly writable field marked read-only can no longer be sent.
+    if (side === 'request' && Object.keys(ap).some((key) => hidden.has(key))) return false;
 
-    const ap = object(a.properties);
-    const bp = object(b.properties);
     // Losing even an optional field takes away a value clients could
     // read. A writer may still send a field the receiver stops reading,
     // subject to additionalProperties below.
