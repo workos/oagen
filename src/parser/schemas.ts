@@ -12,6 +12,7 @@ import type {
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
+import { conjoinSchemaRules, constraintSchema } from '../utils/schema-rules.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { SCHEMA_CONSUMED_EXTENSIONS, extensionsOf, schemaExtensionsEntry } from './extensions.js';
@@ -1054,14 +1055,19 @@ export function extractConstraints(schema: SchemaObject): Constraints | undefine
   // model that could keep them, so `{ allOf: [{ $ref: Owner }, { $ref:
   // Limited }] }` over `Limited: { minProperties: 1 }` carries the limit,
   // as `{ minProperties: 1 }` written as the member does.
-  const limits = conjoinedKeywords(schema, ownConstraints, combineConstraints);
-  // A null-only veto in an allOf is already reflected in the nullable
-  // wrapper (#716). Do not report the same rejection as a second change.
-  if (schema.allOf && isSchemaObject(limits?.not) && isNullSchema(limits.not) && !writesNull(schema)) {
-    delete limits.not;
-    if (Object.keys(limits).length === 0) return undefined;
+  return conjoinedKeywords(schema, read, combineConstraints);
+
+  function read(member: SchemaObject): Constraints | undefined {
+    const limits = ownConstraints(member);
+    // A null-only veto in an allOf is already reflected in the nullable
+    // wrapper (#716). Drop it before combining so it cannot displace an
+    // unrelated negation or appear again as a repeated rule.
+    if (schema.allOf && isSchemaObject(limits?.not) && isNullSchema(limits.not) && !writesNull(schema)) {
+      delete limits.not;
+      if (Object.keys(limits).length === 0) return undefined;
+    }
+    return limits;
   }
-  return limits;
 }
 
 /**
@@ -1130,19 +1136,14 @@ function unionReadInPlace(schema: SchemaObject): boolean {
 /** Whether each schema asked so far writes a union that is read in place (`unionReadInPlace`), by the schema. The answer follows a `$ref` to the document's components, so it is forgotten with the folded schemas (`resetFoldedSchemas`). */
 let unionsReadInPlace = new WeakMap<SchemaObject, boolean>();
 
-/** A detached subschema. The parser reads `true` and `{}` alike and
- * interprets a number or a string in a schema position as a boolean (#728). */
+/** A validation rule can refer to a primitive component that has no SDK model of its own. */
 function readConstraintSchema(value: unknown): ConstraintSchema | undefined {
-  if (isSchemaObject(value)) {
-    // A reference to a boolean schema has the same meaning as the literal,
-    // including a JSON Pointer that lands on `true` or `{}` (#788).
-    const target = namedSchema(value);
-    if (typeof target === 'boolean') return target;
-    if (isSchemaObject(target) && Object.keys(target).length === 0) return true;
-    return structuredClone(value);
-  }
-  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') return Boolean(value);
-  return undefined;
+  if (value === undefined) return undefined;
+  return constraintSchema(
+    value,
+    (ref) => schemaRefValue(ref, activeComponentSchemas),
+    activeRefSiblings === 'override',
+  );
 }
 
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
@@ -3466,29 +3467,11 @@ export function combineConstraints(a: Constraints | undefined, b: Constraints | 
     const [x, y] = [a[key], b[key]];
     if (x !== undefined && y !== undefined) out[key] = Math.min(x, y);
   }
-  // Match counts and conditional branches only apply in the same schema
-  // as their controlling keyword. An orphan in a different allOf member
-  // must not gain meaning when the members are flattened.
-  if ((a.contains === undefined) !== (b.contains === undefined)) {
-    const source = a.contains === undefined ? b : a;
-    for (const key of ['minContains', 'maxContains'] as const) {
-      if (source[key] === undefined) delete out[key];
-      else out[key] = source[key];
-    }
-  }
-  if ((a.if === undefined) !== (b.if === undefined)) {
-    const source = a.if === undefined ? b : a;
-    for (const key of ['then', 'else'] as const) {
-      if (source[key] === undefined) delete out[key];
-      else out[key] = source[key];
-    }
-  }
+  const repeated = conjoinSchemaRules(a, b, out);
+  if (repeated) out.allOf = repeated;
   if (a.uniqueItems || b.uniqueItems) out.uniqueItems = true;
   if (a.multipleOf !== undefined && b.multipleOf !== undefined) out.multipleOf = a.multipleOf;
   if (a.pattern !== undefined && b.pattern !== undefined) out.pattern = a.pattern;
-  if (a.dependentSchemas && b.dependentSchemas) {
-    out.dependentSchemas = { ...a.dependentSchemas, ...b.dependentSchemas };
-  }
   if (a.dependentRequired && b.dependentRequired) {
     out.dependentRequired = unionDependentRequired(a.dependentRequired, b.dependentRequired);
   }

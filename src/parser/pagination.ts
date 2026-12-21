@@ -73,6 +73,9 @@ export function detectPagination(
   dataPath?: string,
   options: { pageStartOf?: PageStartResolver } = {},
 ): PaginationMeta | null {
+  // Tuple positions need not share the tail's type. A cursor parameter
+  // alone cannot make a tuple a homogeneous list.
+  if (response.kind === 'array' && (response.prefixItems?.length || response.closed)) return null;
   // Try cursor-based first (preferred). Scan in CURSOR_PARAMS priority order
   // rather than queryParams order so that an endpoint exposing both `before`
   // and `after` reports `after` (forward iteration) — matches the wire

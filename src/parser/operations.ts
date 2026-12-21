@@ -4943,7 +4943,14 @@ function formEncodings(media: RequestMediaType | undefined, essence: string, ctx
         if (isIgnoredResponseHeader(name) || !isReferenceEntry(raw, 'headers')) continue;
         const header = followReference<HeaderObject>(raw, 'headers', ctx.componentHeaders, 'ignore');
         if (header.outcome !== 'resolved') continue;
-        headers.push({ name, required: header.value.required === true, ...headerTyping(header.value) });
+        const typing = headerTyping(header.value);
+        // A Header Object declares one content entry. Preserve its schema
+        // for the differ even when the SDK has no decoder for that type.
+        const declared = typing.contentTypes?.[0];
+        if (typing.contentType === undefined && declared !== undefined) {
+          typing.schema = header.value.content?.[declared]?.schema;
+        }
+        headers.push({ name, required: header.value.required === true, ...typing });
       }
     }
     entries.push([
