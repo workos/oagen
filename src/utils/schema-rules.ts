@@ -105,6 +105,14 @@ export function evaluatedProperties(
     const names = new Set<string>();
     const patterns = new Set<string>();
     const alternatives: PropertyEvaluation[][] = [];
+    const conditional = new Map<string, PropertyEvaluation[]>();
+    function record(trigger: string, value: unknown) {
+      const scope = collect(value);
+      if (scope !== true && !Object.keys(scope).length) return;
+      const list = conditional.get(trigger) ?? [];
+      list.push(scope);
+      conditional.set(trigger, list);
+    }
     const seen = new Set<unknown>();
     const queue: unknown[] = [root];
     for (const member of queue) {
@@ -126,6 +134,19 @@ export function evaluatedProperties(
       if (object(member.properties)) for (const key of Object.keys(member.properties)) names.add(key);
       if (object(member.patternProperties)) for (const key of Object.keys(member.patternProperties)) patterns.add(key);
       if (Array.isArray(member.allOf)) queue.push(...member.allOf);
+      // Only a successful conditional or a present dependency trigger
+      // contributes annotations. Never let one trigger cover another.
+      if (member.if === true || (object(member.if) && !Object.keys(member.if).length)) queue.push(member.then);
+      else if (member.if === false) queue.push(member.else);
+      else if (member.if !== undefined) {
+        record('if', member.if);
+        record('then', member.then);
+        record('else', member.else);
+      }
+      if (object(member.dependentSchemas)) {
+        for (const [property, child] of Object.entries(member.dependentSchemas))
+          record('dependentSchemas/' + property, child);
+      }
       for (const keyword of ['anyOf', 'oneOf']) {
         const children = member[keyword];
         if (!Array.isArray(children) || children.length === 0) continue;
@@ -151,6 +172,7 @@ export function evaluatedProperties(
       ...(names.size && { names: [...names].sort() }),
       ...(patterns.size && { patterns: [...patterns].sort() }),
       ...(alternatives.length && { alternatives }),
+      ...(conditional.size && { conditional: Object.fromEntries(conditional) }),
     };
   }
   const result = collect(schema);

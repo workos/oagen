@@ -1181,6 +1181,8 @@ export type PropertyEvaluation =
       names?: string[];
       patterns?: string[];
       alternatives?: PropertyEvaluation[][];
+      /** Evaluations grouped by the conditional keyword or dependency trigger. */
+      conditional?: Record<string, PropertyEvaluation[]>;
     };
 
 export interface Parameter {

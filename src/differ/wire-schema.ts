@@ -1,8 +1,10 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
+import { schemaShape } from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { constraintsTightened, integerBounds } from './constraints.js';
+import { retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
 import { completeMapping } from './discriminator.js';
 
 // Keep additional rules separate from raw allOf members still awaiting resolution.
@@ -67,6 +69,7 @@ function assertedPatterns(schema: WireObject & { [patterns]?: string[] }): strin
 
 function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
   const combined = { ...a, ...b };
+  retainConjunctions(a, b, combined, pair);
   const allPatterns = [...new Set([...assertedPatterns(a), ...assertedPatterns(b)])];
   if (allPatterns.length > 1) {
     delete combined.pattern;
@@ -81,12 +84,19 @@ function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
   for (const key of ['items', 'additionalProperties']) {
     if (a[key] !== undefined && b[key] !== undefined) combined[key] = pair(a[key], b[key]);
   }
-  if (a.properties && b.properties) {
-    const fields = { ...object(a.properties), ...object(b.properties) };
-    for (const [name, field] of Object.entries(object(a.properties))) {
-      if (Object.hasOwn(object(b.properties), name)) fields[name] = pair(field, object(b.properties)[name]);
+  for (const key of ['properties', 'patternProperties', 'dependentRequired']) {
+    if (!a[key] || !b[key]) continue;
+    const right = object(b[key]);
+    const fields = { ...object(a[key]), ...right };
+    for (const [name, field] of Object.entries(object(a[key]))) {
+      if (!Object.hasOwn(right, name)) continue;
+      const other = right[name];
+      fields[name] =
+        key === 'dependentRequired' && Array.isArray(field) && Array.isArray(other)
+          ? [...new Set([...field, ...other])]
+          : pair(field, other);
     }
-    combined.properties = fields;
+    combined[key] = fields;
   }
   if (Array.isArray(a.required) && Array.isArray(b.required))
     combined.required = [...new Set([...a.required, ...b.required])];
@@ -220,6 +230,55 @@ function acceptsValues(a: WireObject, b: WireObject, parameter: boolean, namedEn
   }
   const source = types(a, parameter);
   return (!target.length || source.length > 0) && source.every(acceptsType);
+}
+
+/** Only prove exclusivity from incompatible types, disjoint finite values
+ * or a shared required property with disjoint values. */
+function distinctValues(a: WireObject, b: WireObject, parameter: boolean): boolean {
+  const av = values(a, parameter);
+  const bv = values(b, parameter);
+  const spelling = (v: unknown) => (parameter && typeof v === 'number' ? String(v) : v);
+  if (av && bv && !av.some((v) => bv.some((w) => equal(spelling(v), spelling(w))))) return true;
+  const left = av ? av.map(valueType) : types(a, parameter);
+  const right = bv ? bv.map(valueType) : types(b, parameter);
+  const family = (type: unknown) => {
+    if (type === 'integer' || type === 'number') return parameter ? 'string' : 'number';
+    return type;
+  };
+  return !!left.length && !!right.length && !left.some((x) => right.some((y) => family(x) === family(y)));
+}
+
+// A required discriminator field can itself be nullable or a union.
+// Every possible value on one side must exclude every value on the other.
+function fieldChoices(value: unknown, read: (input: unknown) => unknown): WireObject[] {
+  const queue = [value];
+  const seen = new Set<unknown>();
+  const result: WireObject[] = [];
+  for (const entry of queue) {
+    const field = object(read(entry));
+    if (seen.has(field)) continue;
+    seen.add(field);
+    const alternatives = field.oneOf ?? field.anyOf;
+    if (!Array.isArray(alternatives)) result.push(field);
+    else {
+      queue.push(...alternatives);
+      if (field.nullable === true) result.push({ type: 'null' });
+    }
+  }
+  return result.length ? result : [{}];
+}
+
+function sameAlternatives(sender: WireObject, before: unknown, receiver: WireObject, after: unknown): boolean {
+  if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return false;
+  const keys = (doc: WireObject, members: unknown[]) =>
+    members
+      .map((member) =>
+        JSON.stringify(
+          schemaShape(constraintSchema(member, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'))),
+        ),
+      )
+      .sort();
+  return equal(keys(sender, before), keys(receiver, after));
 }
 
 function componentKey(ref: unknown): string | undefined {
@@ -387,6 +446,7 @@ function limits(schema: WireObject, doc: WireObject): Constraints | undefined {
   if (typeof schema.exclusiveMaximum === 'boolean') {
     result.exclusiveMaximum = schema.exclusiveMaximum ? result.maximum : undefined;
   }
+  delete result.multipleOf; // Each divisor is checked independently.
   delete result.pattern; // Compared as a set of assertions, below.
   return schema.type === 'integer' ? integerBounds(result, { kind: 'primitive', type: 'integer' }) : result;
 }
@@ -477,10 +537,37 @@ function accepted(
     const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
     return { properties, required, hidden };
   }
+  function disjoint(x: unknown, y: unknown, url: boolean): boolean {
+    const left = fromSender(x);
+    const right = byReceiver(y);
+    if (left === false || right === false) return true;
+    const a = object(left);
+    const b = object(right);
+    if (distinctValues(a, b, url)) return true;
+    const original = visible(a, fromSender);
+    const target = visible(b, byReceiver);
+    return original.required.some(
+      (key) =>
+        typeof key === 'string' &&
+        target.required.includes(key) &&
+        Object.hasOwn(original.properties, key) &&
+        Object.hasOwn(target.properties, key) &&
+        fieldChoices(original.properties[key], fromSender).every((v) =>
+          fieldChoices(target.properties[key], byReceiver).every((w) => distinctValues(v, w, false)),
+        ),
+    );
+  }
   function compare(a: WireObject, b: WireObject, url: boolean, namedEnum: boolean): boolean {
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
+    const groupsA = unionConjuncts(a);
+    const groupsB = unionConjuncts(b);
+    if (groupsA || groupsB) {
+      return (groupsB ?? [b]).every((target) =>
+        (groupsA ?? [a]).some((source) => compare(source, target, url, namedEnum)),
+      );
+    }
     const branchesA = branches(sender, a, fromSender);
     const branchesB = branches(receiver, b, byReceiver);
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
@@ -504,9 +591,18 @@ function accepted(
         );
       }
       const targets = to.map(branchSchema);
-      return from.map(branchSchema).every((x) => targets.some((y) => includes(x, y, url)));
+      let unchanged: boolean | undefined;
+      return from.map(branchSchema).every((x) => {
+        const match = targets.findIndex((y) => includes(x, y, url));
+        if (match < 0) return false;
+        // oneOf rejects a value that matches a second branch. If the
+        // alternatives are unchanged, the sender already excludes it.
+        if (!Array.isArray(b.oneOf) || targets.every((y, i) => i === match || disjoint(x, y, url))) return true;
+        return (unchanged ??= sameAlternatives(sender, a.oneOf, receiver, b.oneOf));
+      });
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
+    if (!retainsMultiples(a, b)) return false;
     const imposed = assertedPatterns(a);
     if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
     // A request can rely on an omitted field's default. A default on a
@@ -515,7 +611,7 @@ function accepted(
     if ((side === 'request' || checkReverse) && !equal(a.default, b.default)) return false;
     if (b.format && a.format !== b.format) return false;
     if (constraintsTightened(limits(a, sender), limits(b, receiver))) return false;
-    const { properties: ap, required: requiredA } = visible(a, fromSender);
+    const { properties: ap, required: requiredA, hidden: hiddenA } = visible(a, fromSender);
     const { properties: bp, required: requiredB, hidden } = visible(b, byReceiver);
     if (requiredB.some((key) => !requiredA.includes(key))) return false;
     // A formerly writable field marked read-only can no longer be sent.
@@ -533,6 +629,14 @@ function accepted(
     for (const key of Object.keys(ap)) {
       const schema = Object.hasOwn(bp, key) ? bp[key] : b.additionalProperties;
       if (!includes(ap[key], schema)) return false;
+    }
+    // A writer could already send the newly named property through the
+    // old catch-all. Check its old values against the new declaration.
+    if (clientWrites(side)) {
+      const prior = a.additionalProperties ?? a.unevaluatedProperties;
+      for (const [key, field] of Object.entries(bp)) {
+        if (!Object.hasOwn(ap, key) && !hiddenA.has(key) && !includes(prior, field)) return false;
+      }
     }
     if (!includes(a.additionalProperties, b.additionalProperties)) return false;
     const aPatterns = object(a.patternProperties);
