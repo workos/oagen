@@ -182,8 +182,11 @@ program
   .description('Compare two OpenAPI specs and output a diff report')
   .requiredOption('--old <path>', 'Path to old spec')
   .requiredOption('--new <path>', 'Path to new spec')
+  .option('--wire', 'Compare HTTP requests and responses from the client’s perspective')
   .action((opts) => {
-    diffCommand({ ...opts, ...parseSettings, docUrl: configDocUrl, diff: configDiff }).catch(handleError);
+    diffCommand({ ...opts, ...parseSettings, docUrl: configDocUrl, diff: configDiff, sourcePointers: true }).catch(
+      handleError,
+    );
   });
 
 program

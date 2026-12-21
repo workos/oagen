@@ -7,10 +7,13 @@ import type {
   Field,
   TypeRef,
   Constraints,
+  ConstraintSchema,
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
+import { discriminatorComponents } from '../ir/declared-schema.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
+import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { SCHEMA_CONSUMED_EXTENSIONS, extensionsOf, schemaExtensionsEntry } from './extensions.js';
@@ -944,6 +947,9 @@ export interface SchemaExtractionOptions {
    * payload repeats with another shape is not seen.
    */
   document?: unknown;
+  /** Capture the actual item references of array roots for source lookup.
+   * A standalone array has no model that retains these references. */
+  arrayTypes?: Map<string, TypeRef>;
 }
 
 export interface SchemaObject {
@@ -1050,7 +1056,19 @@ export function extractConstraints(schema: SchemaObject): Constraints | undefine
   // model that could keep them, so `{ allOf: [{ $ref: Owner }, { $ref:
   // Limited }] }` over `Limited: { minProperties: 1 }` carries the limit,
   // as `{ minProperties: 1 }` written as the member does.
-  return conjoinedKeywords(schema, ownConstraints, combineConstraints);
+  return conjoinedKeywords(schema, read, combineConstraints);
+
+  function read(member: SchemaObject): Constraints | undefined {
+    const limits = ownConstraints(member);
+    // A null-only veto in an allOf is already reflected in the nullable
+    // wrapper (#716). Drop it before combining so it cannot displace an
+    // unrelated negation or appear again as a repeated rule.
+    if (schema.allOf && isSchemaObject(limits?.not) && isNullSchema(limits.not) && !writesNull(schema)) {
+      delete limits.not;
+      if (Object.keys(limits).length === 0) return undefined;
+    }
+    return limits;
+  }
 }
 
 /**
@@ -1119,6 +1137,16 @@ function unionReadInPlace(schema: SchemaObject): boolean {
 /** Whether each schema asked so far writes a union that is read in place (`unionReadInPlace`), by the schema. The answer follows a `$ref` to the document's components, so it is forgotten with the folded schemas (`resetFoldedSchemas`). */
 let unionsReadInPlace = new WeakMap<SchemaObject, boolean>();
 
+/** A validation rule can refer to a primitive component that has no SDK model of its own. */
+function readConstraintSchema(value: unknown): ConstraintSchema | undefined {
+  if (value === undefined) return undefined;
+  return constraintSchema(
+    value,
+    (ref) => schemaRefValue(ref, activeComponentSchemas),
+    activeRefSiblings === 'override',
+  );
+}
+
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
 function ownConstraints(schema: SchemaObject): Constraints | undefined {
   const out: Constraints = {};
@@ -1134,7 +1162,35 @@ function ownConstraints(schema: SchemaObject): Constraints | undefined {
     const value = schema[key];
     if (typeof value === 'number') out[key] = value;
   }
-  if (typeof schema.pattern === 'string') out.pattern = schema.pattern;
+  for (const key of ['pattern', 'contentEncoding', 'contentMediaType'] as const) {
+    const value = schema[key];
+    if (typeof value === 'string') out[key] = value;
+  }
+  // Keep subschemas as data. A reference here describes a validation rule
+  // and must not turn into a new model or an inline variant.
+  for (const key of ['not', 'if', 'then', 'else', 'propertyNames', 'unevaluatedProperties', 'contains'] as const) {
+    const value = readConstraintSchema(schema[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  if (out.unevaluatedProperties !== undefined && out.unevaluatedProperties !== true) {
+    const scope =
+      originalScope in schema
+        ? (schema[originalScope] as Constraints['unevaluatedPropertiesScope'])
+        : evaluatedProperties(
+            schema,
+            (ref) => schemaRefValue(ref, activeComponentSchemas),
+            activeRefSiblings === 'override',
+          );
+    if (scope) out.unevaluatedPropertiesScope = scope;
+  }
+  if (isSchemaObject(schema.dependentSchemas)) {
+    const entries: [string, ConstraintSchema][] = [];
+    for (const [property, value] of Object.entries(schema.dependentSchemas)) {
+      const rule = readConstraintSchema(value);
+      if (rule !== undefined) entries.push([property, rule]);
+    }
+    if (entries.length > 0) out.dependentSchemas = Object.fromEntries(entries);
+  }
   if (schema.uniqueItems === true) out.uniqueItems = true;
 
   const dependentRequired = readDependentRequired(schema.dependentRequired);
@@ -3391,6 +3447,15 @@ export function withWrapperDocs(inner: SchemaObject, wrapper: SchemaObject): Sch
   return Object.keys(carried).length === 0 ? inner : derivedCopy({ ...inner, ...carried }, inner);
 }
 
+// Synthetic schemas can introduce new properties or additionalProperties
+// after their rules have been read. Keep each original scope, even an empty one.
+const originalScope = Symbol('unevaluatedProperties scope');
+export function combinedKeywords(a: Constraints | undefined, b: Constraints | undefined): Constraints | undefined {
+  const limits = combineConstraints(a, b);
+  if (limits?.unevaluatedProperties === undefined) return limits;
+  return Object.assign({}, limits, { [originalScope]: limits.unevaluatedPropertiesScope });
+}
+
 /** Keywords where the stricter of two declarations is the larger value. */
 const MIN_KEYS = ['minimum', 'exclusiveMinimum', 'minLength', 'minItems', 'minContains', 'minProperties'] as const;
 /** Keywords where the stricter of two declarations is the smaller value. */
@@ -3423,6 +3488,8 @@ export function combineConstraints(a: Constraints | undefined, b: Constraints | 
     const [x, y] = [a[key], b[key]];
     if (x !== undefined && y !== undefined) out[key] = Math.min(x, y);
   }
+  const repeated = conjoinSchemaRules(a, b, out);
+  if (repeated) out.allOf = repeated;
   if (a.uniqueItems || b.uniqueItems) out.uniqueItems = true;
   if (a.multipleOf !== undefined && b.multipleOf !== undefined) out.multipleOf = a.multipleOf;
   if (a.pattern !== undefined && b.pattern !== undefined) out.pattern = a.pattern;
@@ -3929,12 +3996,17 @@ export function extractSchemas(
   // variant enum lifts through `variants`.
   for (const name of activeArrayComponentPlans.keys()) {
     const ref = arrayComponentTypeRef(name);
-    if (ref) collectInlineEnumFromRef(ref, enums, new Set(enums.map((e) => e.name)));
+    if (ref) {
+      options?.arrayTypes?.set(name, ref);
+      collectInlineEnumFromRef(ref, enums, new Set(enums.map((e) => e.name)));
+    }
   }
   // ...and from the other types of every model component that admits some
   // beside its object, which no model holds either (#730).
   for (const key of memberOwners.keys()) {
-    collectInlineEnumFromRef(componentTypeRef(key), enums, new Set(enums.map((e) => e.name)));
+    const ref = componentTypeRef(key);
+    options?.arrayTypes?.set(key, ref);
+    collectInlineEnumFromRef(ref, enums, new Set(enums.map((e) => e.name)));
   }
 
   // NOTE: activeSchemaNameTransform is intentionally NOT cleared here.
@@ -7641,6 +7713,9 @@ function namedUnionEntry(
       schema.discriminator ? 'keyword' : 'implicit',
     );
 
+  if (schema.discriminator && discriminator) {
+    recordDiscriminatorComponents(discriminator, plan.members, variants, schemas);
+  }
   return { variants, compositionKind: plan.compositionKind, ...(discriminator ? { discriminator } : {}) };
 }
 
@@ -9558,6 +9633,36 @@ function deferInlineUnionMappingEntries(
       schema.discriminator ? 'keyword' : 'implicit',
     );
   }
+  if (schema.discriminator) recordDiscriminatorComponents(discriminator, members, variants, schemas, written);
+}
+
+/**
+ * Only a direct reference to a component supplies a default wire value.
+ * Titles, names minted for inline variants and pointers into components do
+ * not. A pin can still select one variant when another has no pin, so the
+ * union as a whole has no derived mapping.
+ */
+function recordDiscriminatorComponents(
+  discriminator: NonNullable<Model['discriminator']>,
+  members: readonly UnionMember[],
+  variants: readonly TypeRef[],
+  schemas: Record<string, SchemaObject> | undefined,
+  inlineMapping?: Record<string, string>,
+): void {
+  const names = new Map<string, string>();
+  const defaults = members.map((member, i) => {
+    const key = componentKeyOf(member.raw.$ref);
+    const name = builtVariantModelName(variants[i]);
+    if (key !== undefined && name !== undefined) names.set(key, name);
+    return getEffectiveConstPropertyValue(member.resolved, discriminator.property, schemas) ?? key;
+  });
+  if (defaults.every((value) => value === undefined)) return;
+  const targets = new Map<string, string>();
+  for (const target of Object.values(inlineMapping ?? {})) {
+    const name = names.get(componentKeyOf(target) ?? target);
+    if (name !== undefined) targets.set(inlineMappingTarget(target), name);
+  }
+  discriminatorComponents.set(discriminator.mapping, { variants, defaults, targets });
 }
 
 /** A variant of an inline union as its site built it: the schema of the document, and its type. */
@@ -12298,7 +12403,7 @@ function discriminatedVariantSchemas(
         // The variant's own flag only: the union's wrapper deprecates the
         // dispatcher model, not the variants it dispatches to.
         ...deprecatedEntry(variant),
-        ...combineConstraints(baseConstraints, extractConstraints(variant)),
+        ...combinedKeywords(baseConstraints, extractConstraints(variant)),
         // The variant's own link rides along like its keywords, so the model
         // built from the rebuilt schema carries it; so do its own extensions.
         ...externalDocsEntry(variant.externalDocs),

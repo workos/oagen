@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
-import type { ApiSpec, Callback, Operation, RequestBodyContent, Webhook } from '../../src/ir/types.js';
+import type { ApiSpec, Callback, Operation, RequestBodyContent, TypeRef, Webhook } from '../../src/ir/types.js';
 
 /**
  * Follow-up F10 (of #814): an entry of `requestBodyContents` had a media
@@ -128,7 +128,7 @@ async function textAlone(openapi: string, requestBody: { content: Content }, med
   return operationOf(await parse(document({ openapi, requestBody: alone }))).requestBodyDescription;
 }
 
-const UNKNOWN = { kind: 'primitive', type: 'unknown' };
+const UNKNOWN = { kind: 'primitive', type: 'unknown' } as const;
 
 // ---------------------------------------------------------------------------
 // description
@@ -507,31 +507,36 @@ describe.each(ONE_VERSION)('#f10: untypedSchema of each request body media type,
 
   // Each of these is under a `+json` media type of its own, beside a typed JSON body. So each is
   // an entry that the parser types after the operations (a deferred site).
-  const shapes: Array<{ name: string; schema: unknown; marked: boolean }> = [
+  const shapes: Array<{ name: string; schema: unknown; marked: boolean; expected?: TypeRef }> = [
     { name: 'the schema {}', schema: {}, marked: true },
     { name: 'a schema with a description only', schema: { description: 'Any value.' }, marked: true },
     { name: 'a schema with a type that the parser does not know', schema: { type: 'frob' }, marked: true },
-    { name: 'a schema with `not` only', schema: { not: { type: 'string' } }, marked: true },
+    {
+      name: 'a schema with `not` only',
+      schema: { not: { type: 'string' } },
+      marked: true,
+      expected: { ...UNKNOWN, constraints: { not: { type: 'string' } } },
+    },
     { name: 'the boolean schema true', schema: true, marked: true },
     { name: 'the boolean schema false: the parser reads it as no schema', schema: false, marked: false },
     { name: 'the schema null: the parser reads it as no schema', schema: null, marked: false },
   ];
 
-  it.each(shapes)('reads $name outside the entry of requestBody', async ({ schema, marked }) => {
+  it.each(shapes)('reads $name outside the entry of requestBody', async ({ schema, marked, expected = UNKNOWN }) => {
     const content = { [JSON_TYPE]: { schema: schemaRef('Pet') }, [PLUS_JSON_TYPE]: { schema } };
     const op = operationOf(await parse(document({ openapi, requestBody: { content } })));
-    expect(entriesOf(op)[1].type).toEqual(UNKNOWN);
+    expect(entriesOf(op)[1].type).toEqual(expected);
     expect(untyped(op)).toEqual(marked ? [PLUS_JSON_TYPE] : []);
   });
 
   it.each(shapes)(
     'reads $name as the only media type: the flag says if the parser reads the entry',
-    async ({ schema, marked }) => {
+    async ({ schema, marked, expected = UNKNOWN }) => {
       const content = { [PLUS_JSON_TYPE]: { schema } };
       const op = operationOf(await parse(document({ openapi, requestBody: { content } })));
       expect(untyped(op)).toEqual(marked ? [PLUS_JSON_TYPE] : []);
       // A JSON entry is `requestBody` when it declares a schema, and only then.
-      expect(op.requestBody).toEqual(marked ? UNKNOWN : undefined);
+      expect(op.requestBody).toEqual(marked ? expected : undefined);
       expect(op.requestBodyEncoding).toBe(marked ? 'json' : undefined);
     },
   );

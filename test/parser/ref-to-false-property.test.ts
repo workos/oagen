@@ -1798,7 +1798,15 @@ describe.each(VERSIONS)('#746 a `$ref` to `false` read for a type, OpenAPI %s', 
         await read(withSchemas(build(never), { Never: false })),
         await read(withSchemas(build(never), { Never: true })),
       ];
-      expect(byRef.spec, position).toEqual(toTrue.spec);
+      if (/^`(unevaluatedProperties|propertyNames|contains|not)`/.test(position)) {
+        // The type stays the same but these constraints now distinguish
+        // true from false (#942). Each matches its own inline spelling.
+        expect(byRef.spec, position).toEqual(inline.spec);
+        expect(toTrue.spec, position).toEqual((await read(build(true))).spec);
+        expect(render(byRef.spec), position).toEqual(render(toTrue.spec));
+      } else {
+        expect(byRef.spec, position).toEqual(toTrue.spec);
+      }
       if (position === 'the `additionalProperties` of a map a pointer names from a response body') {
         // #767: `additionalProperties` written as a `$ref` to `true` is the `true` it names, so a JSON Pointer
         // to it ends where one to `true` written there ends. #788: that is on `true`, typed `unknown` with

@@ -1,5 +1,6 @@
 import type { Constraints, TypeRef } from '../ir/types.js';
 import { assertNever, typeRefConstraints } from '../ir/types.js';
+import { SCHEMA_CONSTRAINTS, renderSchema, schemaConstraintsTightened } from './schema-constraints.js';
 import { addedUnionVariants, typeRefsEqual } from './models.js';
 
 /**
@@ -39,6 +40,8 @@ export interface ConstraintsShift {
   details: string;
   /** Whether the limits tightened at some level (`levelTightened`): a value the old limits admitted can now be rejected. */
   tightened: boolean;
+  /** A response can now include a value excluded by the old schema or content declarations. */
+  widensResponse?: true;
 }
 
 /**
@@ -78,7 +81,7 @@ export function constraintsSides(shift: ConstraintsShift): Pick<ConstraintsShift
 }
 
 /** The keywords in one fixed order, so `details` never depends on the order a document wrote them in. */
-const KEYWORDS: ReadonlyArray<keyof Constraints> = [
+const SIMPLE_KEYWORDS: ReadonlyArray<keyof Constraints> = [
   'minimum',
   'maximum',
   'exclusiveMinimum',
@@ -90,12 +93,11 @@ const KEYWORDS: ReadonlyArray<keyof Constraints> = [
   'minItems',
   'maxItems',
   'uniqueItems',
-  'minContains',
-  'maxContains',
   'minProperties',
   'maxProperties',
   'dependentRequired',
 ];
+const KEYWORDS = [...SIMPLE_KEYWORDS, ...SCHEMA_CONSTRAINTS];
 
 /** The four numeric bounds, judged as two pairs (`lowerBound`, `upperBound`): a value is admitted by the stricter of each pair. */
 const NUMERIC_BOUNDS: ReadonlySet<keyof Constraints> = new Set([
@@ -104,17 +106,6 @@ const NUMERIC_BOUNDS: ReadonlySet<keyof Constraints> = new Set([
   'maximum',
   'exclusiveMaximum',
 ]);
-
-/**
- * The two keywords that only bound what `contains` matches, which the IR
- * does not carry (an emitter has nothing to type from it), so the differ
- * cannot tell whether they apply: without `contains` they constrain
- * nothing, and the parser keeps them either way. A change to one is
- * reported in `details` but never tightened or loosened (Greptile, #659
- * review round 4); an IR that carries `contains` could judge them as
- * `minItems` / `maxItems` are.
- */
-const CONTAINS_BOUNDS: ReadonlySet<keyof Constraints> = new Set(['minContains', 'maxContains']);
 
 /** Keywords that bound a value from above on their own: lowered is tighter, raised looser. */
 const UPPER_BOUNDS: ReadonlySet<keyof Constraints> = new Set(['maxLength', 'maxItems', 'maxProperties']);
@@ -126,8 +117,7 @@ const UPPER_BOUNDS: ReadonlySet<keyof Constraints> = new Set(['maxLength', 'maxI
  * tighter and lowered looser, so one added at its default — `minLength:
  * 0`, which the parser keeps as written — rejects nothing (Greptile, #659
  * review round 2) and one removed from below its default would require
- * more again (round 3; only `minContains` has a default above `0`, and it
- * is `CONTAINS_BOUNDS`).
+ * more again (round 3). The default of `minContains` is read with `contains`.
  */
 const LOWER_BOUNDS: ReadonlyMap<keyof Constraints, number> = new Map([
   ['minLength', 0],
@@ -202,6 +192,7 @@ function levelTightened(
 ): boolean {
   const listed = admittedValues(newType);
   if (listed === undefined) return constraintsTightened(readBefore, readAfter);
+  if (schemaConstraintsTightened(readBefore, readAfter)) return true;
   const before = admittedValues(oldType);
   const values = before === undefined ? listed : listed.filter((value) => before.includes(value));
   if (values.some((value) => admits(readBefore, value) && !admits(readAfter, value))) return true;
@@ -326,6 +317,9 @@ export function constraintsShift(
     ...(newConstraints ? { newConstraints } : {}),
     details: levels.flatMap(renderLevel).join('; '),
     tightened: levels.some((level) => level.tightened),
+    ...(levels.some(({ readBefore, readAfter }) => schemaConstraintsTightened(readAfter, readBefore))
+      ? { widensResponse: true }
+      : {}),
   };
 }
 
@@ -420,7 +414,8 @@ function renderLevel({ path, before, after }: LevelShift): string[] {
 export function constraintsTightened(before: Constraints | undefined, after: Constraints | undefined): boolean {
   if (boundTightened(lowerBound(before), lowerBound(after), 'lower')) return true;
   if (boundTightened(upperBound(before), upperBound(after), 'upper')) return true;
-  return KEYWORDS.some((keyword) => {
+  if (schemaConstraintsTightened(before, after)) return true;
+  return SIMPLE_KEYWORDS.some((keyword) => {
     if (NUMERIC_BOUNDS.has(keyword)) return false;
     const [x, y] = [before?.[keyword], after?.[keyword]];
     return !sameKeyword(keyword, x, y) && keywordTightened(keyword, x, y);
@@ -429,11 +424,9 @@ export function constraintsTightened(before: Constraints | undefined, after: Con
 
 /**
  * Whether a keyword's move from `oldValue` to `newValue` rejects a value the
- * old declaration admitted. `minContains` and `maxContains` never do, as
- * far as the IR can tell (`CONTAINS_BOUNDS`): they bound what `contains`
- * matches, which the IR does not carry, and constrain nothing without it,
- * so a change to them is reported but never tightened (Greptile, #659
- * review round 4). A lower bound (`minLength`, `minItems`,
+ * old declaration admitted. A `minContains` or `maxContains` on its own
+ * has no effect. `constraintsTightened` judges each alongside `contains`.
+ * A lower bound (`minLength`, `minItems`,
  * `minProperties`; `LOWER_BOUNDS`) is read on each side as the value its
  * absence means when it is absent — JSON Schema's default, `0` — and is
  * tightened when the new reading is above the old: raised, added above its
@@ -454,8 +447,7 @@ export function constraintsTightened(before: Constraints | undefined, after: Con
  * `constraintsTightened`.
  */
 export function keywordTightened(keyword: keyof Constraints, oldValue: unknown, newValue: unknown): boolean {
-  if (CONTAINS_BOUNDS.has(keyword)) return false;
-  if (NUMERIC_BOUNDS.has(keyword)) {
+  if (NUMERIC_BOUNDS.has(keyword) || !SIMPLE_KEYWORDS.includes(keyword)) {
     return constraintsTightened({ [keyword]: oldValue } as Constraints, { [keyword]: newValue } as Constraints);
   }
   const floor = LOWER_BOUNDS.get(keyword);
@@ -527,7 +519,13 @@ function defined(values: Array<number | undefined>): number[] {
 }
 
 /** The keywords that constrain a string. */
-const STRING_KEYWORDS: ReadonlySet<keyof Constraints> = new Set(['minLength', 'maxLength', 'pattern']);
+const STRING_KEYWORDS: ReadonlySet<keyof Constraints> = new Set([
+  'minLength',
+  'maxLength',
+  'pattern',
+  'contentEncoding',
+  'contentMediaType',
+]);
 /** The keywords that constrain an integer or a number. */
 const NUMERIC_KEYWORDS: ReadonlySet<keyof Constraints> = new Set([
   'minimum',
@@ -541,6 +539,7 @@ const ARRAY_KEYWORDS: ReadonlySet<keyof Constraints> = new Set([
   'minItems',
   'maxItems',
   'uniqueItems',
+  'contains',
   'minContains',
   'maxContains',
 ]);
@@ -549,9 +548,13 @@ const OBJECT_KEYWORDS: ReadonlySet<keyof Constraints> = new Set([
   'minProperties',
   'maxProperties',
   'dependentRequired',
+  'dependentSchemas',
+  'propertyNames',
+  'unevaluatedProperties',
+  'unevaluatedPropertiesScope',
 ]);
-/** No keyword constrains a boolean or a `null`. */
-const NO_KEYWORDS: ReadonlySet<keyof Constraints> = new Set();
+/** A condition or negation can apply to any type, including booleans and null. */
+const UNIVERSAL_KEYWORDS: ReadonlySet<keyof Constraints> = new Set(['not', 'if', 'then', 'else']);
 
 /**
  * The keywords that can constrain a value of `type`, by what the type is
@@ -570,12 +573,12 @@ function applicableKeywords(type: TypeRef | undefined): ReadonlySet<keyof Constr
     case 'primitive':
       if (value.type === 'string') return STRING_KEYWORDS;
       if (value.type === 'integer' || value.type === 'number') return NUMERIC_KEYWORDS;
-      if (value.type === 'boolean') return NO_KEYWORDS;
+      if (value.type === 'boolean') return UNIVERSAL_KEYWORDS;
       return undefined;
     case 'literal':
       if (typeof value.value === 'string') return STRING_KEYWORDS;
       if (typeof value.value === 'number') return NUMERIC_KEYWORDS;
-      return NO_KEYWORDS;
+      return UNIVERSAL_KEYWORDS;
     case 'array':
       return ARRAY_KEYWORDS;
     case 'map':
@@ -608,9 +611,14 @@ export function readLimits(limits: Constraints | undefined, type: TypeRef | unde
   const keep = applicableKeywords(type);
   const applicable = keep
     ? (Object.fromEntries(
-        Object.entries(limits).filter(([keyword]) => keep.has(keyword as keyof Constraints)),
+        Object.entries(limits).filter(
+          ([keyword]) => keep.has(keyword as keyof Constraints) || UNIVERSAL_KEYWORDS.has(keyword as keyof Constraints),
+        ),
       ) as Constraints)
     : limits;
+  if (keep && limits.allOf) {
+    applicable.allOf = limits.allOf.map((rule) => readLimits(rule, type)!);
+  }
   return integerBounds(applicable, type);
 }
 
@@ -668,8 +676,11 @@ function sameConstraints(a: Constraints | undefined, b: Constraints | undefined)
 
 /** Whether a keyword reads the same on both sides: by value, or for `dependentRequired` as a map of sets. */
 function sameKeyword(keyword: keyof Constraints, x: unknown, y: unknown): boolean {
-  if (keyword !== 'dependentRequired') return x === y;
-  if (x === undefined || y === undefined) return x === y;
+  if (x === y) return true;
+  if (x === undefined || y === undefined) return false;
+  if (keyword !== 'dependentRequired') {
+    return typeof x === 'object' && typeof y === 'object' && renderSchema(keyword, x) === renderSchema(keyword, y);
+  }
   const [a, b] = [x as DependentRequired, y as DependentRequired];
   const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])];
   return keys.every((property) => {
@@ -693,7 +704,7 @@ function own(map: DependentRequired, key: string): string[] | undefined {
  */
 function renderKeyword(keyword: keyof Constraints, value: unknown): string {
   if (value === undefined) return '<unset>';
-  if (keyword === 'pattern') return `'${String(value)}'`;
+  if (typeof value === 'string') return `'${value}'`;
   if (keyword === 'dependentRequired') {
     const map = value as DependentRequired;
     const sorted = Object.keys(map)
@@ -701,7 +712,7 @@ function renderKeyword(keyword: keyof Constraints, value: unknown): string {
       .map((property) => [property, [...(own(map, property) ?? [])].sort()]);
     return JSON.stringify(Object.fromEntries(sorted));
   }
-  return String(value);
+  return typeof value === 'object' ? renderSchema(keyword, value) : String(value);
 }
 
 /** The site's own limits: a field's, parameter's or model's `constraints`, else its type's (a response header's, a variant's). */

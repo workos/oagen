@@ -1,3 +1,5 @@
+import { isCatchAllField } from '../ir/body-field.js';
+import { catchAllFields, indexed } from './source-indices.js';
 import type { Model, TypeRef, UnionType } from '../ir/types.js';
 import { assertNever, sameArrayPrefix } from '../ir/types.js';
 import type { Change, FieldChange, ModelModified, ModelRemoved, ModelRenamed, VariantChange } from './types.js';
@@ -13,6 +15,7 @@ import {
   extensionsShift,
 } from './classify.js';
 import { constraintsShift, constraintsSides, pairVariants } from './constraints.js';
+import { effectiveDiscriminator, matchingDiscriminators } from './discriminator.js';
 import type { DirectionIndex, ModelDirection } from './direction.js';
 import { directionOf } from './direction.js';
 import type { Renames } from './renames.js';
@@ -83,7 +86,8 @@ export function diffModels(
     // union's keywords — judged by direction as a field's are (#599).
     const limits = constraintsShift(oldModel, newModel);
     const limitsBreaking =
-      limits !== undefined && classifyConstraintsChange(limits.tightened, direction) === 'breaking';
+      limits !== undefined &&
+      classifyConstraintsChange(limits.tightened, direction, limits.widensResponse) === 'breaking';
     if (fieldChanges.length > 0 || variantChanges.length > 0 || deprecation || extensions || description || limits) {
       // What makes the model breaking, part by part: its own limits, each
       // field change and each variant change that breaks. The
@@ -196,8 +200,8 @@ function diffVariants(
   const added = newVariants.filter((variant) => !oldVariants.some((v) => typeRefsEqual(v, variant)));
   const removed = oldVariants.filter((variant) => !newVariants.some((v) => typeRefsEqual(v, variant)));
 
-  const oldDisc = oldModel.discriminator;
-  const newDisc = newModel.discriminator;
+  const oldDisc = effectiveDiscriminator(oldModel.discriminator);
+  const newDisc = effectiveDiscriminator(newModel.discriminator);
   // The mapping is compared entry by entry only while both sides dispatch on
   // the same property; a discriminator added, removed or moved is one change.
   const mapping =
@@ -205,8 +209,8 @@ function diffVariants(
       ? diffMapping(oldDisc.mapping, newDisc.mapping, oldVariants, newVariants)
       : { added: new Map<string, string[]>(), removed: new Map<string, string[]>(), changed: [] };
 
-  changes.push(...variantEntries('added', added, newDisc, mapping.added));
-  changes.push(...variantEntries('removed', removed, oldDisc, mapping.removed));
+  changes.push(...variantEntries('added', added, newVariants, newDisc, mapping.added));
+  changes.push(...variantEntries('removed', removed, oldVariants, oldDisc, mapping.removed));
 
   if (oldDisc || newDisc) {
     if (!oldDisc || !newDisc) {
@@ -238,13 +242,19 @@ function diffVariants(
     const variant = newVariants[i];
     const shift = constraintsShift({ type: old }, { type: variant });
     if (!shift) continue;
-    changes.push({
-      kind: 'variant-constraints-changed',
-      variant: variantLabel(variant),
-      classification: classifyConstraintsChange(shift.tightened, direction),
-      ...constraintsSides(shift),
-      details: constraintsDetails(shift, direction),
-    });
+    changes.push(
+      indexed<VariantChange>(
+        {
+          kind: 'variant-constraints-changed',
+          variant: variantLabel(variant),
+          classification: classifyConstraintsChange(shift.tightened, direction, shift.widensResponse),
+          ...constraintsSides(shift),
+          details: constraintsDetails(shift, direction),
+        },
+        oldVariants.indexOf(old),
+        i,
+      ),
+    );
   }
 
   return changes;
@@ -354,6 +364,7 @@ function diffMapping(
 function variantEntries(
   change: 'added' | 'removed',
   variants: readonly TypeRef[],
+  all: readonly TypeRef[],
   discriminator: Model['discriminator'],
   moved: ReadonlyMap<string, string[]>,
 ): VariantChange[] {
@@ -370,15 +381,20 @@ function variantEntries(
       [...new Set(names.flatMap((name) => index.get(name) ?? []))].sort();
     const values = keys(byModel);
     const changed = keys(moved);
-    return {
-      kind: `variant-${change}`,
-      variant: variantLabel(variant),
-      classification: change === 'added' ? 'additive' : 'breaking',
-      ...(discriminator && values.length > 0
-        ? { discriminator: { property: discriminator.property, value: values.length === 1 ? values[0] : values } }
-        : {}),
-      ...(changed.length > 0 ? { details: `mapping ${change} for ${quoteKeys(changed)}` } : {}),
-    };
+    const index = all.indexOf(variant);
+    return indexed<VariantChange>(
+      {
+        kind: `variant-${change}`,
+        variant: variantLabel(variant),
+        classification: change === 'added' ? 'additive' : 'breaking',
+        ...(discriminator && values.length > 0
+          ? { discriminator: { property: discriminator.property, value: values.length === 1 ? values[0] : values } }
+          : {}),
+        ...(changed.length > 0 ? { details: `mapping ${change} for ${quoteKeys(changed)}` } : {}),
+      },
+      change === 'removed' ? index : undefined,
+      change === 'added' ? index : undefined,
+    );
   });
 }
 
@@ -625,7 +641,7 @@ export function diffFields(
     );
     if (limits) {
       changes.push({
-        ...classifyFieldChange('field-constraints-changed', name, limits.tightened, direction),
+        ...classifyFieldChange('field-constraints-changed', name, limits.tightened, direction, limits.widensResponse),
         ...constraintsSides(limits),
         details: constraintsDetails(limits, direction),
       });
@@ -668,6 +684,12 @@ export function diffFields(
     }
   }
 
+  for (const change of changes) {
+    if (change.fieldName !== 'additionalProperties') continue;
+    const before = oldByName.get(change.fieldName);
+    const after = newByName.get(change.fieldName);
+    catchAllFields.set(change, { old: !!before && isCatchAllField(before), new: !!after && isCatchAllField(after) });
+  }
   return changes;
 }
 
@@ -725,14 +747,7 @@ export function typeRefsEqual(a: TypeRef, b: TypeRef): boolean {
       if (b.kind !== 'union') return false;
       if (a.variants.length !== b.variants.length) return false;
       if (!a.variants.every((v, i) => typeRefsEqual(v, b.variants[i]))) return false;
-      // Compare discriminator
-      if (!a.discriminator && !b.discriminator) return true;
-      if (!a.discriminator || !b.discriminator) return false;
-      if (a.discriminator.property !== b.discriminator.property) return false;
-      const aKeys = Object.keys(a.discriminator.mapping).sort();
-      const bKeys = Object.keys(b.discriminator.mapping).sort();
-      if (aKeys.length !== bKeys.length) return false;
-      return aKeys.every((k, i) => k === bKeys[i] && a.discriminator!.mapping[k] === b.discriminator!.mapping[k]);
+      return matchingDiscriminators(a.discriminator, b.discriminator, (x, y) => x.name === y.name);
     }
     case 'map':
       return b.kind === 'map' && typeRefsEqual(a.valueType, b.valueType);

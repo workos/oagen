@@ -798,6 +798,10 @@ describe('#729 a response `headers` that is not an object declares no header', (
               },
             },
             {
+              "contentType": "text/plain",
+              "contentTypes": [
+                "text/plain",
+              ],
               "name": "X-Plain",
               "required": false,
               "type": {

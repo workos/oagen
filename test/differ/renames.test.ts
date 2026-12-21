@@ -123,10 +123,12 @@ describe('#868 the documents of the issue', () => {
     // The additive `field-type-changed` of #867 stays beside the rename:
     // an emitter writes another type name at the field.
     expect(report.changes).toEqual([
-      { kind: 'model-renamed', oldName, newName, classification: 'breaking' },
+      { kind: 'model-renamed', oldName, newName, classification: 'breaking', approval: null },
       {
         kind: 'model-modified',
         name: 'Pet',
+        approval: null,
+        variantChanges: [],
         fieldChanges: [
           {
             kind: 'field-type-changed',
@@ -147,6 +149,8 @@ describe('#868 the documents of the issue', () => {
       breaking: 1,
       additive: 1,
       behaviorChanges: 0,
+      approvedBreaking: 0,
+      unapprovedBreaking: 1,
     });
   });
 
@@ -991,9 +995,8 @@ describe('#868 approvals, the summary and the exit code', () => {
     const open = await run(based('Animal'), based('Creature'));
     expect(open.exit).toBe(2);
     expect(open.report.changes).toEqual([
-      { kind: 'model-renamed', oldName: 'Animal', newName: 'Creature', classification: 'breaking' },
+      { kind: 'model-renamed', oldName: 'Animal', newName: 'Creature', classification: 'breaking', approval: null },
     ]);
-    // `renamed` is the only count above 0.
     expect(open.report.summary).toEqual({
       added: 0,
       removed: 0,
@@ -1002,6 +1005,8 @@ describe('#868 approvals, the summary and the exit code', () => {
       breaking: 1,
       additive: 0,
       behaviorChanges: 0,
+      approvedBreaking: 0,
+      unapprovedBreaking: 1,
     });
     const approved = await run(based('Animal'), based('Creature'), {
       allow: [{ kind: 'model-renamed', oldName: 'Animal', newName: 'Creature', reason }],
@@ -1011,7 +1016,7 @@ describe('#868 approvals, the summary and the exit code', () => {
     expect((await run(based('Animal'), based('Animal'))).exit).toBe(0);
   });
 
-  it('leaves `renamed` out of the summary of a report that has no rename', async () => {
+  it('prints zero renames in CLI JSON and omits the empty count in the library', async () => {
     const withEmail = document({
       Pet: pet({ owner: ref('Owner') }),
       Owner: object({ name: string, email: string }, ['name']),
@@ -1024,8 +1029,12 @@ describe('#868 approvals, the summary and the exit code', () => {
       breaking: 0,
       additive: 1,
       behaviorChanges: 0,
+      renamed: 0,
+      approvedBreaking: 0,
+      unapprovedBreaking: 0,
     });
-    expect(Object.keys(report.summary)).not.toContain('renamed');
+    const library = await diffDocuments(component, withEmail);
+    expect(Object.keys(library.summary)).not.toContain('renamed');
   });
 
   it('puts each change in one count of the summary', async () => {

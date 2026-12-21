@@ -293,9 +293,8 @@ export interface Webhook {
    * webhooks.petAdopted.post) is not a Response Object ([]); skipping it.`),
    * and a `responses` that is not an object at all is read as declaring
    * none, with a warning (#617); a callback's are read the same way.
-   * Body schemas on these responses are not carried either: a webhook
-   * response is an acknowledgement, and typing it would mint models no
-   * handler needs.
+   * The parser keeps each reply's content for the differ separately from
+   * this public type, so response bodies don't mint SDK models (#947).
    */
   responses: WebhookResponse[];
   /**
@@ -1129,12 +1128,18 @@ export interface Constraints {
   maxLength?: number;
   /** ECMA-262 regular expression the string must match (`pattern`), verbatim from the document. */
   pattern?: string;
+  /** Encoding declared for the contents of a string. */
+  contentEncoding?: string;
+  /** Media type declared for the contents of a string. */
+  contentMediaType?: string;
   /** Minimum number of array items (`minItems`). */
   minItems?: number;
   /** Maximum number of array items (`maxItems`). */
   maxItems?: number;
   /** Present, and `true`, when array items must be unique; `uniqueItems: false` restates the default and is dropped. */
   uniqueItems?: boolean;
+  /** Schema that array items must match in the numbers specified by `minContains` and `maxContains`. */
+  contains?: ConstraintSchema;
   /** Minimum number of items matching the schema's `contains` (`minContains`). */
   minContains?: number;
   /** Maximum number of items matching the schema's `contains` (`maxContains`). */
@@ -1145,7 +1150,28 @@ export interface Constraints {
   maxProperties?: number;
   /** Property name → properties that must also be present when it is (`dependentRequired`). */
   dependentRequired?: Record<string, string[]>;
+  /** Property name → schema applied to the object when that property is present. */
+  dependentSchemas?: Record<string, ConstraintSchema>;
+  /** Schema applied to every property name. */
+  propertyNames?: ConstraintSchema;
+  /** Schema applied to properties left unevaluated by the other keywords. */
+  unevaluatedProperties?: ConstraintSchema;
+  /** Property names evaluated in the rule's own schema. True means every property. */
+  unevaluatedPropertiesScope?: true | { names?: string[]; patterns?: string[] };
+  /** Schema the value must fail to match. */
+  not?: ConstraintSchema;
+  /** Condition selecting the `then` or `else` schema. */
+  if?: ConstraintSchema;
+  /** Applied when the value matches `if`. */
+  then?: ConstraintSchema;
+  /** Applied when the value fails to match `if`. */
+  else?: ConstraintSchema;
+  /** Further rules that share a keyword but have their own match counts, branches or dependencies. */
+  allOf?: Omit<Constraints, 'allOf'>[];
 }
+
+/** A JSON Schema used as a constraint. Its nested schemas do not declare SDK types. */
+export type ConstraintSchema = boolean | Record<string, unknown>;
 
 export interface Parameter {
   /**
@@ -1252,8 +1278,10 @@ export interface Parameter {
    * type (see `description`). Present only when at least one value exists.
    */
   examples?: unknown[];
-  style?: 'form' | 'simple' | 'label' | 'matrix';
+  style?: 'form' | 'simple' | 'label' | 'matrix' | 'spaceDelimited' | 'pipeDelimited' | 'deepObject';
   explode?: boolean;
+  /** Whether reserved characters may be sent unescaped in a query value. Defaults to false. */
+  allowReserved?: boolean;
   /**
    * The media type the parameter's value is serialized in: the `content`
    * key its schema was read from, as written (`application/json;
@@ -2889,7 +2917,7 @@ export function collectOperationTypeRefs(op: Operation): TypeRef[] {
  * alone, the parser keeps the later (`foldHeaderName` in
  * `ir/parameter-key.ts` decides which keys are one header).
  */
-export interface ResponseHeader {
+export interface ResponseHeader extends Pick<Parameter, 'style' | 'explode' | 'contentType' | 'contentTypes'> {
   name: string;
   /**
    * The header schema's type. The header's schema is resolved as a
@@ -2996,6 +3024,18 @@ export interface ResponseContent {
 }
 
 /**
+ * How a form property is sent. Part headers keep their declared schemas for
+ * comparison without minting SDK models from them.
+ */
+export interface FormEncoding extends Pick<Parameter, 'style' | 'explode' | 'allowReserved' | 'contentType'> {
+  headers?: Array<
+    Pick<ResponseHeader, 'name' | 'required' | 'style' | 'explode' | 'contentType' | 'contentTypes'> & {
+      schema?: unknown;
+    }
+  >;
+}
+
+/**
  * One media type a request body declares under `content`, with the type it
  * resolves to. `contentType` is kept exactly as written in the spec,
  * parameters and all, so it can be sent verbatim as a `Content-Type`.
@@ -3003,6 +3043,8 @@ export interface ResponseContent {
 export interface RequestBodyContent {
   contentType: string;
   type: TypeRef;
+  /** The encoding of each declared form property, keyed by its wire name. */
+  encoding?: Record<string, FormEncoding>;
   /**
    * Doc text for the body in this media type. It is the value that
    * `requestBodyDescription` has for a document that declares this media

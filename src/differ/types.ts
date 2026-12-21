@@ -42,6 +42,14 @@ export interface DiffReport {
   };
 }
 
+/** RFC 6901 locations in the bundled, overlaid documents. The CLI
+ * supplies the side(s) that declare the changed node. IR-only comparisons
+ * have no source documents. */
+export interface SourcePointers {
+  oldPointer?: string;
+  newPointer?: string;
+}
+
 export type BehaviorChange =
   | ParamDefaultChanged
   | FieldDefaultChanged
@@ -51,7 +59,7 @@ export type BehaviorChange =
   | ExtensionsChanged;
 
 /** A default on a field a caller can omit. Response-only defaults stay in the field changes. */
-export interface FieldDefaultChanged {
+export interface FieldDefaultChanged extends SourcePointers {
   kind: 'field-default-changed';
   modelName: string;
   fieldName: string;
@@ -61,7 +69,7 @@ export interface FieldDefaultChanged {
   classification: 'breaking';
 }
 
-export interface ParamDefaultChanged {
+export interface ParamDefaultChanged extends SourcePointers {
   kind: 'param-default-changed';
   /** Service name (e.g. 'authorization', 'accounts'). */
   serviceName: string;
@@ -87,7 +95,7 @@ export interface ParamDefaultChanged {
  * which carries them beside its flag. `undefined` and `false` both read as
  * not deprecated, as the parser only ever writes `true`.
  */
-export type DeprecatedChanged = {
+export type DeprecatedChanged = SourcePointers & {
   kind: 'deprecated-changed';
   /** Whether the node was deprecated in the old spec. Always the opposite of `newDeprecated`. */
   oldDeprecated: boolean;
@@ -153,7 +161,7 @@ export type DeprecatedNode =
  * `DocumentSecurityChanged` says — not the owning change's, which may be
  * breaking for another reason.
  */
-export type SecurityChanged = {
+export type SecurityChanged = SourcePointers & {
   kind: 'security-changed';
   oldSecurity: SecurityRequirementSet[];
   newSecurity: SecurityRequirementSet[];
@@ -177,7 +185,7 @@ export type SecurityNode =
  * scheme carries `newScheme` alone, a removed one `oldScheme` alone and a
  * modified one both. The classification is copied from the change.
  */
-export interface SecuritySchemeChanged {
+export interface SecuritySchemeChanged extends SourcePointers {
   kind: 'security-scheme-changed';
   /** The key under `components.securitySchemes`, as the requirements name it. */
   schemeName: string;
@@ -200,7 +208,7 @@ export interface SecuritySchemeChanged {
  * `oldExtensions`/`newExtensions` are copied from that change: each is the
  * node's `extensions` on that side, absent when the node had none there.
  */
-export type ExtensionsChanged = {
+export type ExtensionsChanged = SourcePointers & {
   kind: 'extensions-changed';
   oldExtensions?: Extensions;
   newExtensions?: Extensions;
@@ -250,13 +258,13 @@ export type Change =
   | CallbackRemoved
   | CallbackModified;
 
-export interface ModelAdded {
+export interface ModelAdded extends SourcePointers {
   kind: 'model-added';
   name: string;
   classification: 'additive';
 }
 
-export interface ModelRemoved {
+export interface ModelRemoved extends SourcePointers {
   kind: 'model-removed';
   name: string;
   classification: 'breaking';
@@ -274,14 +282,14 @@ export interface ModelRemoved {
  * also when the parser derived the old name from an inline schema. A model
  * that also changed stays a `model-removed` and a `model-added`.
  */
-export interface ModelRenamed {
+export interface ModelRenamed extends SourcePointers {
   kind: 'model-renamed';
   oldName: string;
   newName: string;
   classification: 'breaking';
 }
 
-export interface ModelModified {
+export interface ModelModified extends SourcePointers {
   kind: 'model-modified';
   name: string;
   fieldChanges: FieldChange[];
@@ -328,8 +336,8 @@ export interface ModelModified {
    * `oneOf`/`anyOf` — compared keyword by keyword (`constraintsShift`;
    * #599). Breaking when a keyword was tightened and the model is
    * request-facing, both-facing or of unknown direction, since a value a
-   * caller sends today can be rejected; additive on a response-only model,
-   * or when every keyword only loosened (`classifyConstraintsChange`). A
+   * caller sends today can be rejected. Also breaking when a subschema
+   * or content declaration widens responses (`classifyConstraintsChange`). A
    * model whose only change is this is still reported, with an empty
    * `fieldChanges`. A field's limits are a `field-constraints-changed`
    * entry in `fieldChanges` instead, and a named union's variant's a
@@ -349,7 +357,7 @@ export interface ModelModified {
   classification: 'additive' | 'breaking';
 }
 
-export interface VariantChange {
+export interface VariantChange extends SourcePointers {
   kind:
     | 'variant-added'
     | 'variant-removed'
@@ -377,9 +385,8 @@ export interface VariantChange {
    * removed one is part of that variant's entry (see `details`), not a
    * `discriminator-changed` of its own. `variant-constraints-changed` is
    * breaking when a keyword was tightened and the union is request-facing,
-   * both-facing or of unknown direction, additive on a response-only union
-   * or when every keyword only loosened, as a field's limits are judged
-   * (`classifyConstraintsChange`; #599).
+   * both-facing or of unknown direction, or when a subschema or content
+   * declaration widens responses (`classifyConstraintsChange`).
    */
   classification: 'additive' | 'breaking';
   /**
@@ -408,7 +415,7 @@ export interface VariantChange {
   details?: string;
 }
 
-export interface FieldChange {
+export interface FieldChange extends SourcePointers {
   kind:
     | 'field-added'
     | 'field-removed'
@@ -452,9 +459,9 @@ export interface FieldChange {
    * `details` and read from the type, so such a change alone carries two
    * equal sides, or none. Breaking when a keyword was tightened
    * (`constraintsShift`) and the model is request-facing, both-facing or of
-   * unknown direction; additive on a response-only model, or when every
-   * keyword only loosened (`classifyConstraintsChange`). Reported beside,
-   * not instead of, a type or format change on the same field.
+   * unknown direction, or when a subschema or content declaration widens
+   * responses (`classifyConstraintsChange`). Reported alongside a type or
+   * format change on the same field.
    */
   oldConstraints?: Constraints;
   newConstraints?: Constraints;
@@ -476,13 +483,13 @@ export interface FieldChange {
   details?: string;
 }
 
-export interface EnumAdded {
+export interface EnumAdded extends SourcePointers {
   kind: 'enum-added';
   name: string;
   classification: 'additive';
 }
 
-export interface EnumRemoved {
+export interface EnumRemoved extends SourcePointers {
   kind: 'enum-removed';
   name: string;
   classification: 'breaking';
@@ -493,14 +500,14 @@ export interface EnumRemoved {
  * `deprecated` flag under a new name. The rules are those of
  * `ModelRenamed`.
  */
-export interface EnumRenamed {
+export interface EnumRenamed extends SourcePointers {
   kind: 'enum-renamed';
   oldName: string;
   newName: string;
   classification: 'breaking';
 }
 
-export interface EnumModified {
+export interface EnumModified extends SourcePointers {
   kind: 'enum-modified';
   name: string;
   valueChanges: EnumValueChange[];
@@ -536,7 +543,7 @@ export interface EnumModified {
   classification: 'additive' | 'breaking';
 }
 
-export interface EnumValueChange {
+export interface EnumValueChange extends SourcePointers {
   kind: 'value-added' | 'value-removed' | 'value-changed' | 'value-deprecated-changed' | 'value-description-changed';
   valueName: string;
   /**
@@ -576,13 +583,13 @@ export interface EnumValueChange {
   details?: string;
 }
 
-export interface ServiceAdded {
+export interface ServiceAdded extends SourcePointers {
   kind: 'service-added';
   name: string;
   classification: 'additive';
 }
 
-export interface ServiceRemoved {
+export interface ServiceRemoved extends SourcePointers {
   kind: 'service-removed';
   name: string;
   classification: 'breaking';
@@ -598,7 +605,7 @@ export interface ServiceRemoved {
  * so a service whose operations changed and whose description did not has
  * no change of this kind. Not mirrored into `behaviorChanges`.
  */
-export interface ServiceModified {
+export interface ServiceModified extends SourcePointers {
   kind: 'service-modified';
   name: string;
   /** Always `true`: the description is all that this change compares. */
@@ -609,14 +616,14 @@ export interface ServiceModified {
   classification: 'additive';
 }
 
-export interface OperationAdded {
+export interface OperationAdded extends SourcePointers {
   kind: 'operation-added';
   serviceName: string;
   operationName: string;
   classification: 'additive';
 }
 
-export interface OperationRemoved {
+export interface OperationRemoved extends SourcePointers {
   kind: 'operation-removed';
   serviceName: string;
   operationName: string;
@@ -626,7 +633,7 @@ export interface OperationRemoved {
 /** The wire encodings a request body or webhook payload is serialized as: `Operation.requestBodyEncoding`'s values. */
 export type RequestBodyEncoding = NonNullable<Operation['requestBodyEncoding']>;
 
-export interface OperationModified {
+export interface OperationModified extends SourcePointers {
   kind: 'operation-modified';
   serviceName: string;
   operationName: string;
@@ -646,6 +653,8 @@ export interface OperationModified {
    * move between two models both specs declare, however alike (#390).
    */
   responseChanged: boolean;
+  /** Source of a primary response or status change in the CLI report. */
+  responsePointers?: SourcePointers;
   /**
    * The body appeared, disappeared, or changed type. Breaking, except that a
    * body appearing with `requestBodyRequired` not `true` is additive: callers
@@ -661,6 +670,8 @@ export interface OperationModified {
    * (#390).
    */
   requestBodyChanged: boolean;
+  /** Source of a body, requiredness or encoding change in the CLI report. */
+  requestBodyPointers?: SourcePointers;
   /**
    * The body stayed but its `requestBodyRequired` flipped. Optional → required
    * is breaking (callers must now send a body); required → optional is additive.
@@ -752,6 +763,8 @@ export interface OperationModified {
    * `responseChanged` (#753), which is additive.
    */
   errorsChanged: boolean;
+  /** Error and fallback entries changed, keyed by status code, range or default. */
+  responseEntryPointers?: Record<string, SourcePointers>;
   /**
    * The servers the operation is actually served from changed. Each side is
    * `op.servers ??` that document's servers (`diffSpecs` supplies them),
@@ -880,9 +893,9 @@ export interface OperationModified {
    * the envelope is only ever read: a field added is additive, required or
    * not; one removed or retyped is breaking, but for an inline union that
    * only gained variants; format, requiredness, access flags, `deprecated`
-   * and extensions are judged as on any model's field. A default change or a limit
-   * tightened or loosened (`field-constraints-changed`) is additive either
-   * way, as on a response-only model (#599). The operation is
+   * and extensions are judged as on any model's field. A default change
+   * is additive. A widened subschema or content declaration is breaking
+   * as on a response-only model (#942). The operation is
    * breaking when an entry is. Present only when there is at least one. A
    * scalar companion (`has_more`) sits on no model `diffModels` reads, so
    * this is where its change is reported; a companion object's own fields
@@ -958,9 +971,9 @@ export interface OperationModified {
  * breaking (an accessor the SDK exposed is gone); a type change is breaking,
  * a format-only change additive, as elsewhere; optional → required is
  * additive (the header is now always present) and required → optional
- * breaking (code that assumed it breaks); a `deprecated` flip, a
- * respelling and a limit tightened or loosened on the header's type
- * (`header-constraints-changed`; #599) are additive.
+ * breaking (code that assumed it breaks). A `deprecated` flip or
+ * respelling is additive. A widened subschema or content declaration is
+ * breaking (`header-constraints-changed`; #942).
  *
  * Response entries pair up between the two specs exactly as they do for
  * `responseContentTypeChanges`: by status code — every 2xx entry, the
@@ -992,11 +1005,12 @@ export interface OperationModified {
  * responses (`WebhookResponse`) carry no headers in the IR, so a
  * `webhook-modified` change has no such list.
  */
-export interface ResponseHeaderChange {
+export interface ResponseHeaderChange extends SourcePointers {
   kind:
     | 'header-added'
     | 'header-removed'
     | 'header-type-changed'
+    | 'header-serialization-changed'
     | 'header-format-changed'
     | 'header-required-changed'
     | 'header-name-changed'
@@ -1017,6 +1031,9 @@ export interface ResponseHeaderChange {
   /** Set instead of `statusCode` for the `default` or a `1XX`–`5XX` range response, which carry no code. */
   fallback?: 'default' | StatusRange;
   classification: 'additive' | 'breaking';
+  /** For a change between schema and content or between two media types. */
+  oldContentType?: string | null;
+  newContentType?: string | null;
   /** For `header-name-changed`: the name as written in the old spec. */
   oldName?: string;
   /** For `header-name-changed`: the name as written in the new spec (the same as `headerName`). */
@@ -1036,6 +1053,7 @@ export interface ResponseHeaderChange {
   oldConstraints?: Constraints;
   newConstraints?: Constraints;
   /**
+   * For `header-serialization-changed` the details give the changed settings or media type.
    * What changed, in words: `format <old> → <new>` for `header-format-changed`,
    * `type renamed from Kind to PetKind` for a `header-type-changed` entry
    * whose type has the same shape and a different name, which is additive
@@ -1087,7 +1105,7 @@ export interface ResponseHeaderChange {
  * other side's next unpaired key of its essence; one left over is `added`
  * or `removed`.
  */
-export interface ResponseContentTypesChange {
+export interface ResponseContentTypesChange extends SourcePointers {
   statusCode?: number;
   /** Set instead of `statusCode` for the `default` or a `1XX`–`5XX` range response, which carry no code. */
   fallback?: 'default' | '1XX' | '2XX' | '3XX' | '4XX' | '5XX';
@@ -1133,6 +1151,15 @@ export interface ResponseContentTypesChange {
   classification: 'additive' | 'breaking';
 }
 
+/** A changed setting on one form field or one header of that part. */
+export interface FormEncodingChange extends SourcePointers {
+  mediaType: string;
+  property: string;
+  headerName?: string;
+  details: string;
+  classification: 'additive' | 'breaking';
+}
+
 /**
  * How an operation's or a webhook's request body media types changed: the
  * `content` keys of its Request Body Object, compared the way a response
@@ -1152,7 +1179,9 @@ export interface ResponseContentTypesChange {
  * caller built, as for `OperationModified.requestBodyChanged`, or the
  * handler still finds everything it read in it.
  */
-export interface RequestBodyContentTypesChange {
+export interface RequestBodyContentTypesChange extends SourcePointers {
+  /** Only present for changes to form property encodings or multipart headers. */
+  encodingChanges?: FormEncodingChange[];
   /** Media types the new spec declares and the old did not: a representation the caller can newly send. */
   added: string[];
   /** Media types the old spec declared and the new does not: a representation the caller could send is gone. */
@@ -1195,14 +1224,14 @@ export interface RequestBodyContentTypesChange {
  * `webhooks` key may declare several methods; a method change therefore
  * reports as one webhook removed and another added.
  */
-export interface WebhookAdded {
+export interface WebhookAdded extends SourcePointers {
   kind: 'webhook-added';
   name: string;
   httpMethod: string;
   classification: 'additive';
 }
 
-export interface WebhookRemoved {
+export interface WebhookRemoved extends SourcePointers {
   kind: 'webhook-removed';
   name: string;
   httpMethod: string;
@@ -1269,7 +1298,7 @@ export interface CallbackParent {
  * added or removed reports nothing for its callbacks, since the owner's
  * change already says it (#382).
  */
-export type CallbackAdded = {
+export type CallbackAdded = SourcePointers & {
   kind: 'callback-added';
   name: string;
   expression: string;
@@ -1277,7 +1306,7 @@ export type CallbackAdded = {
   classification: 'additive';
 } & CallbackSite;
 
-export type CallbackRemoved = {
+export type CallbackRemoved = SourcePointers & {
   kind: 'callback-removed';
   name: string;
   expression: string;
@@ -1306,7 +1335,7 @@ export type CallbackModified = {
  * the node's identity: the comparison of a request the SDK user receives,
  * read from the receiver's side (`diffReceivedRequest`).
  */
-export interface ReceivedRequestModified {
+export interface ReceivedRequestModified extends SourcePointers {
   paramChanges: ParamChange[];
   /**
    * True when the payload's type changed, or — both specs declaring a
@@ -1326,6 +1355,8 @@ export interface ReceivedRequestModified {
    * of the old one, each of the same type and required wherever it was.
    */
   requestBodyChanged: boolean;
+  /** Source of a body, requiredness or encoding change in the CLI report. */
+  requestBodyPointers?: SourcePointers;
   /**
    * Set exactly when the payload's encoding changed (`details` reads
    * `encoding json → form-urlencoded`): the encoding on each side, old →
@@ -1350,8 +1381,10 @@ export interface ReceivedRequestModified {
    * `RequestBodyContentTypesChange`).
    */
   requestBodyContentTypeChange?: RequestBodyContentTypesChange;
-  /** True when the set of status codes the sender accepts changed; `details` says which (a code removed is breaking). */
+  /** True when the API changes the status codes or response bodies it accepts. `details` lists the affected codes. */
   responsesChanged: boolean;
+  /** Source of the accepted responses in the CLI report. */
+  responsePointers?: SourcePointers;
   /**
    * The webhook's own `deprecated` flipped. Additive either way: the handler's
    * signature is unchanged. A webhook whose only change is this flag is still
@@ -1434,7 +1467,7 @@ export type ParamLocation = ParameterLocation;
  * spec's name, which the new spec no longer has, and a `param-added` entry
  * the new spec's.
  */
-export interface ParamChange {
+export interface ParamChange extends SourcePointers {
   kind:
     | 'param-added'
     | 'param-removed'
@@ -1446,6 +1479,7 @@ export interface ParamChange {
     | 'param-description-changed'
     | 'param-name-changed'
     | 'param-content-type-changed'
+    | 'param-serialization-changed'
     | 'param-constraints-changed';
   paramName: string;
   classification: 'additive' | 'breaking';
@@ -1458,9 +1492,9 @@ export interface ParamChange {
    * an operation, judged from the caller's side: breaking when a keyword
    * was tightened (`constraintsShift`), since a value a caller sends today
    * can be rejected, additive when every keyword only loosened. On a
-   * webhook or a callback, additive either way: the receiver reads the
-   * value and never supplies it. Reported beside, not instead of, a type or
-   * format change on the same parameter.
+   * webhook or a callback, breaking when a subschema or content
+   * declaration widens the values the receiver can get (#942).
+   * Reported alongside a type or format change on the same parameter.
    */
   oldConstraints?: Constraints;
   newConstraints?: Constraints;
@@ -1503,6 +1537,7 @@ export interface ParamChange {
    * (#920; see `FieldChange.details`).
    * For `param-deprecated-changed`: `live → deprecated` or `deprecated → live`.
    * For `param-name-changed`: `name X-Pet-Token → x-pet-token`.
+   * For `param-serialization-changed`: each changed setting with its effective values.
    * For `param-content-type-changed`: `content type <schema> → application/json`,
    * a side whose map the parser does not read followed by `(unread)`
    * (`content type <schema> → application/xml (unread)`).
@@ -1529,7 +1564,7 @@ export interface ParamChange {
  * server, writes `/` out, or resolves its first server to `/` — so nothing
  * is reported between those (#291).
  */
-export interface BaseUrlChanged {
+export interface BaseUrlChanged extends SourcePointers {
   kind: 'base-url-changed';
   /** As written in the old document; `''` when it declared no server, `/` when its first server resolved to `/`, which means the same. */
   oldBaseUrl: string;
@@ -1552,7 +1587,7 @@ export interface BaseUrlChanged {
  * is only implied to have — its list means OpenAPI's default — is never
  * reported here; `/` listed beside another server is, like any other (#291).
  */
-export interface ServerAdded {
+export interface ServerAdded extends SourcePointers {
   kind: 'server-added';
   /** The URL template as written in the new document, placeholders included. */
   url: string;
@@ -1564,7 +1599,7 @@ export interface ServerAdded {
  * is only implied to have is never reported here; `/` listed beside another
  * server is, like any other (#291).
  */
-export interface ServerRemoved {
+export interface ServerRemoved extends SourcePointers {
   kind: 'server-removed';
   /** The URL template as written in the old document, placeholders included. */
   url: string;
@@ -1579,7 +1614,7 @@ export interface ServerRemoved {
  * multiset, see `diffServers` — whose variables changed. A changed template
  * is a `server-removed` plus a `server-added` instead.
  */
-export interface ServerModified {
+export interface ServerModified extends SourcePointers {
   kind: 'server-modified';
   /** The URL template as written in the new document, placeholders included. */
   url: string;
@@ -1607,7 +1642,7 @@ export interface ServerModified {
  * going from `443` to `''` stays breaking, since a caller who picks `http`
  * moves from port 443 to 80.
  */
-export interface ServerVariableChange {
+export interface ServerVariableChange extends SourcePointers {
   kind:
     | 'variable-added'
     | 'variable-removed'
@@ -1653,7 +1688,7 @@ export type ServerChange = BaseUrlChanged | ServerAdded | ServerRemoved | Server
  * again for it, while one that declares its own list on either side is
  * compared on what it actually requires (`securityChanged`).
  */
-export interface DocumentSecurityChanged {
+export interface DocumentSecurityChanged extends SourcePointers {
   kind: 'security-changed';
   /** The old document's list; `[]` when it declared none. */
   oldSecurity: SecurityRequirementSet[];
@@ -1695,7 +1730,7 @@ export interface DocumentSecurityChanged {
  * after the document's `security-changed` change and before the models,
  * with the removed and modified schemes after it.
  */
-export interface SecuritySchemeAdded {
+export interface SecuritySchemeAdded extends SourcePointers {
   kind: 'security-scheme-added';
   /** The key under `components.securitySchemes`, as the requirements name it. */
   schemeName: string;
@@ -1717,7 +1752,7 @@ export interface SecuritySchemeAdded {
  * (#342): dropping a definition no request carries moves nothing on the
  * wire.
  */
-export interface SecuritySchemeRemoved {
+export interface SecuritySchemeRemoved extends SourcePointers {
   kind: 'security-scheme-removed';
   /** The key under `components.securitySchemes`, as the requirements name it. */
   schemeName: string;
@@ -1766,7 +1801,7 @@ export interface SecuritySchemeRemoved {
  * asks for what its definition no longer offers, as it does for a removed
  * scheme a requirement still names.
  */
-export interface SecuritySchemeModified {
+export interface SecuritySchemeModified extends SourcePointers {
   kind: 'security-scheme-modified';
   /** The key under `components.securitySchemes`, as the requirements name it. */
   schemeName: string;
@@ -2045,17 +2080,28 @@ export type ParamChangeApproval = DiffApprovalCount & {
 /**
  * A `paramChanges` entry of a webhook or a callback. The receiver reads a
  * parameter and never supplies it, so fewer kinds can break there: one
- * added, a default and a limit never do.
+ * added and a default never do.
  */
 export type ReceivedParamChangeApproval = DiffApprovalCount & {
-  kind: 'param-removed' | 'param-type-changed' | 'param-required-changed' | 'param-content-type-changed';
+  kind:
+    | 'param-removed'
+    | 'param-type-changed'
+    | 'param-required-changed'
+    | 'param-content-type-changed'
+    | 'param-serialization-changed'
+    | 'param-constraints-changed';
   paramName: string;
   paramLocation: ParamLocation;
 };
 /** A `responseHeaderChanges` entry, named by its kind, header and response entry (`statusCode` or `fallback`). */
 export type ResponseHeaderChangeApproval = DiffApprovalCount &
   Pick<ResponseHeaderChange, 'statusCode' | 'fallback'> & {
-    kind: 'header-removed' | 'header-type-changed' | 'header-required-changed';
+    kind:
+      | 'header-removed'
+      | 'header-type-changed'
+      | 'header-required-changed'
+      | 'header-serialization-changed'
+      | 'header-constraints-changed';
     headerName: string;
   };
 /** A `responseContentTypeChanges` entry, named by its response entry (`statusCode` or `fallback`). */
