@@ -83,6 +83,12 @@ With a [`diff.allow` list](#approvals) in `oagen.config.ts`, approved breaking c
 
 In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons.
 
+### JSON report version
+
+Both `oagen diff` and `oagen diff --wire` print `"reportVersion": 1`. This integer identifies the CLI JSON format. The documents’ `info.version` values appear separately in `oldVersion` and `newVersion`. A reader that supports version 1 can check `report.reportVersion === 1` before reading any changes. Older, unversioned reports fail that check. Adding, removing or changing a report key or change kind in either mode requires a new report version.
+
+In version 1 the SDK report always includes `changes`, `behaviorChanges`, `summary` and `approvals`. The `summary` object includes every count even when it is zero. Every `model-modified` change includes `variantChanges`, which is `[]` when no variants changed. Every entry in `changes` includes `approval`, which is `null` for additive changes and when approvals are disabled. Details specific to a change, such as a pointer to an existing declaration, remain conditional. These defaults apply to CLI JSON. The library function `diffSpecs` still returns the in-memory report with optional fields.
+
 ### Finding a change in the source
 
 The default SDK report includes [JSON Pointers](https://www.rfc-editor.org/rfc/rfc6901#section-3) on changes, their nested entries and the matching `behaviorChanges`. An addition has `newPointer`, a removal has `oldPointer`, and a modification or rename has both when both documents declare the node. Use `requestBodyPointers` and `responsePointers` on an operation for changes reported by a body or primary response flag. For errors and fallbacks, `responseEntryPointers` lists the changed response entries by status code, range or `default`. The pointers are relative to each bundled document after `transformSpec` runs. A default with no declaration has no pointer.
@@ -99,7 +105,7 @@ For example, adding an email format to a request field can reject existing input
 
 When a server stops returning an error such as `403`, existing clients can keep their error handlers. Wire mode reports the removal of a 4xx or 5xx response as additive. Introducing a new error status is breaking. If a range such as `4XX` or a `default` response still covers the status, wire mode compares the effective responses. The default SDK comparison treats a removed error status as breaking because the SDK can lose an error class.
 
-The JSON report includes `mode: "wire"`, `oldVersion`, `newVersion`, `changes` and `summary`. Each changed site has its own classification. For example, a new redirect produces a `response-added` change with `operation: "POST /pets"`, `status: "303"` and `classification: "breaking"`.
+The JSON report includes `reportVersion: 1`, `mode: "wire"`, `oldVersion`, `newVersion`, `changes` and `summary`. Each changed site has its own classification. For example, a new redirect produces a `response-added` change with `operation: "POST /pets"`, `status: "303"` and `classification: "breaking"`.
 
 - Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations are reported as `documentation` and counted separately in `summary.documentation`.
 - Exit `1` means there are compatible changes (`summary.additive`) and no breaks.
@@ -234,7 +240,7 @@ diff.allow has entries that approve nothing:
 
 **To write an entry.** Set `diff: { allow: [] }` and run `oagen diff`. An empty list accepts nothing, and each breaking change then prints its `approval`. For each part to accept, copy `approval.entry` and the keys of that `part` into `diff.allow`. Add a `reason` to the entry. An entry without parts accepts each part of the change. It also accepts a part that breaks in a later document, such as a required parameter added to the same operation.
 
-Without an `allow` list (no `diff` section, or `diff: {}`), the output and the exit code are the same as before: the report has no `approval`, no `approvals` and no new `summary` key.
+Without an `allow` list (no `diff` section, or `diff: {}`), `approvals` and each change’s `approval` are `null`. The CLI counts all breaking changes in `summary.unapprovedBreaking` and sets `summary.approvedBreaking` to `0`. Any breaking change gives exit code `2`. With `allow: []`, the counts are the same, but `approvals` is an object and each breaking change has an `approval` object listing its uncovered parts.
 
 In code, give the section to `diffSpecs` as its third argument: `diffSpecs(oldSpec, newSpec, { allow })` returns the report with the approvals (`DiffReportWithApprovals`), `diffApprovalsFail(report)` says if the run fails, and `explainDiffApprovals(report)` gives the lines for stderr. `DiffApproval` types an entry.
 
@@ -388,7 +394,7 @@ Thus a rename is one to one, and the result does not depend on the order of a do
 
 In `diff.allow`, an entry names a rename by its two names: `{ kind: "model-renamed", oldName: "Owner", newName: "PetOwner", reason: "…" }`. A `model-removed` or `enum-removed` entry does not match a rename. Such an entry approves nothing (rule 5 of Approvals), and its message gives the entry to write in its place.
 
-`summary.renamed` counts these changes. The key is present only when the report has a rename. Each change is in exactly one of `summary.added`, `summary.removed`, `summary.renamed` and `summary.modified`.
+`summary.renamed` counts these changes. It is `0` when the report has no renames. Each change is in exactly one of `summary.added`, `summary.removed`, `summary.renamed` and `summary.modified`.
 
 The two types must be the same shape, by the rule for a field of a moved body (see Body types above). They must have the same wrappers, the same composition keyword on each inline union, the same variants in order, and the same discriminator. Each model must have the same fields, with the same requiredness, access flags, limits and deprecation, and each enum the same values. Other cases stay a breaking `field-type-changed` with `details` of `type changed`. Examples are a model that also changed, a wrapper added or removed, and a variant added beside the rename. A field moved between two models that both specs declare stays breaking too, because neither model has a new name (#390).
 
