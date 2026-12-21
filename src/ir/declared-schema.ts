@@ -19,6 +19,15 @@ export const responseSchemas = new WeakMap<ResponseContent, DeclaredSchema>();
  * shared when doc URLs are expanded. */
 export const formSchemas = new WeakMap<NonNullable<RequestBodyContent['encoding']>, DeclaredSchema>();
 
+/** Locations use the parser's schema view. Its rewrites retain each
+ * declared property's path and every written union index. */
+export interface SchemaSources {
+  doc: Record<string, unknown>;
+  componentNames: ReadonlyMap<string, string>;
+  arrayTypes: ReadonlyMap<string, TypeRef>;
+  nullVariants: WeakSet<object>;
+}
+
 /**
  * The component keys and pins that select union variants on the wire (#949).
  * Generated names need not match the original keys. Keep this information

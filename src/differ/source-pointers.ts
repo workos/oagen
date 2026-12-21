@@ -1,4 +1,5 @@
 import type { ApiSpec } from '../ir/types.js';
+import type { SchemaSources } from '../ir/declared-schema.js';
 import { parameterKey } from '../ir/parameter-key.js';
 import { toPascalCase } from '../utils/naming.js';
 import { callbackKey, endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
@@ -18,15 +19,10 @@ import type {
   WebhookModified,
 } from './types.js';
 
-export interface SourceDocument {
-  doc: Record<string, unknown>;
-  componentNames?: ReadonlyMap<string, string>;
-}
-
-function index(spec: ApiSpec, { doc, componentNames }: SourceDocument) {
-  const root = new Source(doc);
+function index(spec: ApiSpec, { doc, componentNames, arrayTypes, nullVariants }: SchemaSources) {
+  const root = new Source(doc, nullVariants);
   const sites = endpoints(spec, root);
-  const schemas = schemaPointers(spec, root, componentNames, sites);
+  const schemas = schemaPointers(spec, root, componentNames, sites, arrayTypes);
   const enums = new Map(spec.enums.map((e) => [e.name, new Map(e.values.map((v) => [v.name, v.value]))]));
   const services = new Map<string, Source>();
   for (const [, tag] of root.at('tags')?.entries() ?? []) {
@@ -249,7 +245,7 @@ export function attachSourcePointers(
   changes: Change[],
   oldSpec: ApiSpec,
   newSpec: ApiSpec,
-  documents: { old: SourceDocument; new: SourceDocument },
+  documents: { old: SchemaSources; new: SchemaSources },
 ) {
   if (!changes.length) return;
   const old = index(oldSpec, documents.old);
