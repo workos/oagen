@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { parameterKey } from '../ir/parameter-key.js';
 import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
-import { diffAuthSchemes, schemesInUse } from './auth.js';
+import { diffAuthSchemes, sameCredentials, schemesInUse } from './auth.js';
 import { effectiveServerChanges } from './operations.js';
 import { classifySecurityChange, securityEqual } from './security.js';
 import type { SecuritySchemeChange, ServerChange } from './types.js';
@@ -141,6 +141,8 @@ const maps = new Set([
   'responses',
   'properties',
   'patternProperties',
+  'dependentSchemas',
+  '$defs',
   'schemas',
   'requestBodies',
   'securitySchemes',
@@ -167,7 +169,24 @@ function documentationChanged(before: WireObject, after: WireObject) {
           for (const [name, value] of Object.entries(left)) {
             if (Object.hasOwn(entries, name) && changed(object(value), object(entries[name]))) return true;
           }
-        } else if (['info', 'components', 'schema', 'items', 'requestBody', 'additionalProperties'].includes(key)) {
+        } else if (
+          [
+            'info',
+            'components',
+            'schema',
+            'items',
+            'requestBody',
+            'additionalProperties',
+            'contains',
+            'if',
+            'then',
+            'else',
+            'not',
+            'propertyNames',
+            'unevaluatedProperties',
+            'unevaluatedItems',
+          ].includes(key)
+        ) {
           if (changed(object(left), object(right))) return true;
         }
       }
@@ -177,11 +196,23 @@ function documentationChanged(before: WireObject, after: WireObject) {
   return changed(before, after);
 }
 
-function compare(a: Endpoint, b: Endpoint, changes: WireChange[]) {
+function credentials(endpoint: Endpoint, aliases: Map<string, string>) {
+  return (endpoint.node.security ?? endpoint.spec.security ?? []).map((set) =>
+    set.map(({ schemeName, scopes }) => ({ schemeName: aliases.get(schemeName) ?? schemeName, scopes })),
+  );
+}
+
+function compare(
+  a: Endpoint,
+  b: Endpoint,
+  changes: WireChange[],
+  oldNames: Map<string, string>,
+  newNames: Map<string, string>,
+) {
   const { operation, inbound } = b;
   const side = inbound ? 'response' : 'request';
-  const oldSecurity = a.node.security ?? a.spec.security ?? [];
-  const newSecurity = b.node.security ?? b.spec.security ?? [];
+  const oldSecurity = credentials(a, oldNames);
+  const newSecurity = credentials(b, newNames);
   if (!securityEqual(oldSecurity, newSecurity)) {
     changes.push({
       kind: 'security-changed',
@@ -230,10 +261,25 @@ export function diffWire(before: WireSpec, after: WireSpec) {
   const oldOps = endpoints(before);
   const newOps = endpoints(after);
   const inUse = schemesInUse(after.spec);
-  const changes: WireChange[] = diffAuthSchemes(before.spec, after.spec).filter((c) => inUse.has(c.schemeName));
+  // Match names across the two documents by the credential a caller
+  // presents. Compare scopes and alternatives after resolving those names.
+  const oldSchemes = before.spec.auth ?? [];
+  function names(spec: ApiSpec) {
+    const result = new Map<string, string>();
+    for (const scheme of spec.auth ?? []) {
+      const match = oldSchemes.find((old) => sameCredentials(old, scheme));
+      if (match) result.set(scheme.schemeName, match.schemeName);
+    }
+    return result;
+  }
+  const oldNames = names(before.spec);
+  const newNames = names(after.spec);
+  const changes: WireChange[] = diffAuthSchemes(before.spec, after.spec).filter(
+    (c) => inUse.has(c.schemeName) && !newNames.has(c.schemeName),
+  );
   for (const [key, a] of oldOps) {
     const b = newOps.get(key);
-    if (b) compare(a, b, changes);
+    if (b) compare(a, b, changes, oldNames, newNames);
     else changes.push({ kind: 'operation-removed', operation: a.operation, classification: 'breaking' });
   }
   for (const [key, b] of newOps) {

@@ -362,11 +362,12 @@ function arrayFits(a: ArrayType, b: ArrayType, fit: Fit, fits: (x: TypeRef, y: T
   if (fit !== 'reader' && (after.length < before.length || (!a.closed && b.closed))) return false;
   // A schema on the tail also declares a type at each index it covers. A
   // position moving into or out of that tail must still match that type.
-  const typedTail = (array: ArrayType) =>
-    array.closed || (array.items.kind === 'primitive' && array.items.type === 'unknown') ? undefined : array.items;
+  // A missing tail accepts no further positions. An unconstrained tail
+  // accepts *any* item, so narrowing one of those positions can break a
+  // writer, and widening it can break a reader.
   for (let i = 0; i < Math.max(before.length, after.length); i++) {
-    const oldItem = before[i] ?? typedTail(a);
-    const newItem = after[i] ?? typedTail(b);
+    const oldItem = before[i] ?? (a.closed ? undefined : a.items);
+    const newItem = after[i] ?? (b.closed ? undefined : b.items);
     if (oldItem && newItem && !fits(oldItem, newItem)) return false;
   }
   return !!a.closed || !!b.closed || fits(a.items, b.items);
