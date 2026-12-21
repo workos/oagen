@@ -1,6 +1,9 @@
+import { formSchemas, responseSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
 import type { RequestBodyContent, ResponseContent, TypeRef } from '../ir/types.js';
 import { mediaTypeEssence, mediaTypeParameters } from '../utils/media-type.js';
 import type { RequestBodyContentTypesChange } from './types.js';
+import { formEncodingChanges } from './form-encoding.js';
+import { schemaVerdict } from './wire-schema.js';
 import { compatibleShape, sameShape, type BodySide, type DocumentShapes } from './shapes.js';
 
 // Read in `utils`, where a secondary body's model is named from the same
@@ -25,6 +28,12 @@ export interface MediaTypeBody {
   parameters: Array<[string, string]>;
   /** The body's type, when the entry's contents carry one for this key. */
   type?: TypeRef;
+  /** A declared schema to compare independently of the SDK type. */
+  declaration?: DeclaredSchema;
+  /** Form defaults apply even without per-property settings. */
+  form?: DeclaredSchema;
+  /** Per-property form settings, for a request body. */
+  encoding?: RequestBodyContent['encoding'];
   /**
    * Whether this is the entry's own body — the one its `type` (a response
    * entry's) or `requestBody` was read from: the content entry that shares
@@ -57,8 +66,13 @@ export function mediaTypeBodies(
       (ownEssence ? contents.find((c) => mediaTypeEssence(c.contentType) === ownEssence) : undefined));
   return contentTypes.map((mediaType) => {
     const content = contents.find((c) => c.contentType === mediaType);
+    const declaration = content && responseSchemas.get(content);
+    const form = content && formSchemas.get(content);
     return {
       mediaType,
+      ...(declaration && { declaration }),
+      ...(form && { form }),
+      ...(content && 'encoding' in content && content.encoding && { encoding: content.encoding }),
       essence: mediaTypeEssence(mediaType),
       parameters: mediaTypeParameters(mediaType),
       ...(content ? { type: content.type } : {}),
@@ -170,9 +184,9 @@ export function pairMediaTypeBodies(
     (before, after) => before.essence === after.essence && sameParameters(before, after),
     (before, after) =>
       before.essence === after.essence &&
-      before.type !== undefined &&
-      after.type !== undefined &&
-      sameShape(before.type, after.type, shapes),
+      (before.declaration && after.declaration
+        ? declaredChange(before.declaration, after.declaration, 'reader') === undefined
+        : before.type !== undefined && after.type !== undefined && sameShape(before.type, after.type, shapes)),
     (before, after) => before.essence === after.essence,
   ];
   for (const matches of tiers) {
@@ -199,42 +213,45 @@ function sameParameters(a: MediaTypeBody, b: MediaTypeBody): boolean {
   return JSON.stringify(a.parameters) === JSON.stringify(b.parameters);
 }
 
+/** Compare the declarations of two responses that the SDK reads as strings. */
+function declaredChange(before: DeclaredSchema, after: DeclaredSchema, side: BodySide) {
+  return schemaVerdict(
+    before.document,
+    before.schema,
+    after.document,
+    after.schema,
+    side === 'reader' ? 'string-response' : 'request',
+  );
+}
+
 /**
- * The pairs whose body types are not one shape (`sameShape`, so a model that
- * was only renamed — as the parser does when a parameter edit on a key
- * declared beside another spelling of its essence renames the model it mints
- * — is no retype; by name alone without `shapes`), except the own body on
- * both sides when `ownCoveredElsewhere`: another comparison
- * (`responseChanged`, `errorsChanged`, `requestBodyChanged`) reports that
- * very retype.
+ * Report each changed shape and whether any breaks the reader or writer.
+ * A changed SDK type of the selected body is already reported elsewhere
+ * (responseChanged, errorsChanged, requestBodyChanged). An opaque response
+ * keeps its SDK type regardless of its schema, so a change in its declaration
+ * belongs here even for the primary media type (#950).
  */
 export function retypedBodies(
   pairs: Array<[MediaTypeBody, MediaTypeBody]>,
   ownCoveredElsewhere: boolean,
-  shapes?: DocumentShapes,
-): Array<[MediaTypeBody, MediaTypeBody]> {
-  return pairs.filter(([before, after]) => {
-    if (!before.type || !after.type || sameShape(before.type, after.type, shapes)) return false;
-    return !(before.own && after.own && ownCoveredElsewhere);
-  });
-}
-
-/**
- * Whether any of `retyped` — pairs `retypedBodies` returned — breaks `side`:
- * a body whose new type does not serve the code written against the old one
- * (`compatibleShape`, #753). A body moved to a new model with every old field,
- * each of the same type — required wherever it was for a reader, requiring
- * nothing more for a writer — is still listed as retyped, since the
- * generated SDK types it by another model, without being breaking.
- */
-export function retypesBreak(
-  retyped: Array<[MediaTypeBody, MediaTypeBody]>,
   side: BodySide,
   shapes?: DocumentShapes,
-): boolean {
-  return retyped.some(
-    ([before, after]) => !before.type || !after.type || !compatibleShape(before.type, after.type, side, shapes),
-  );
+): { retyped: string[]; breaking: boolean } {
+  const retyped: string[] = [];
+  let breaking = false;
+  for (const [before, after] of pairs) {
+    if (before.declaration && after.declaration) {
+      const change = declaredChange(before.declaration, after.declaration, side);
+      if (!change) continue;
+      breaking ||= change === 'breaking';
+    } else {
+      if (before.own && after.own && ownCoveredElsewhere) continue;
+      if (!before.type || !after.type || sameShape(before.type, after.type, shapes)) continue;
+      breaking ||= !compatibleShape(before.type, after.type, side, shapes);
+    }
+    retyped.push(after.mediaType);
+  }
+  return { retyped, breaking };
 }
 
 /** The request-body fields a media-type comparison reads, shared by `Operation` and `Webhook`. */
@@ -272,7 +289,7 @@ function bodySideOf(side: RequestBodySide): BodySide {
  * whose shape changed (`sameShape` through `shapes`, the two documents'
  * named types), not one whose model was only renamed; it is listed either
  * way, and breaking unless the new type still serves the side
- * (`retypesBreak`: every body the caller built is accepted, or the receiver
+ * (`retypedBodies`: every body the caller built is accepted, or the receiver
  * finds everything it read; #753). A pair whose parameters other than
  * `charset` differ is `reparameterized`, additive on either side.
  * `undefined` when nothing changed.
@@ -285,18 +302,28 @@ export function diffRequestBodyContentTypes(
 ): RequestBodyContentTypesChange | undefined {
   if (!declaresBody(oldBody) || !declaresBody(newBody)) return undefined;
   const { pairs, added, removed } = pairMediaTypeBodies(requestBodyBodies(oldBody), requestBodyBodies(newBody), shapes);
-  const retyped = retypedBodies(pairs, true, shapes);
+  const { retyped, breaking: incompatible } = retypedBodies(pairs, true, bodySideOf(side), shapes);
   const reparameterized = reparameterizedBodies(pairs);
-  if (added.length === 0 && removed.length === 0 && retyped.length === 0 && reparameterized.length === 0) {
+  const encodingChanges = pairs.flatMap(([before, after]) => formEncodingChanges(before, after, side));
+  if (
+    added.length === 0 &&
+    removed.length === 0 &&
+    retyped.length === 0 &&
+    reparameterized.length === 0 &&
+    encodingChanges.length === 0
+  ) {
     return undefined;
   }
   const breaking =
-    retypesBreak(retyped, bodySideOf(side), shapes) || (side === 'caller' ? removed.length > 0 : added.length > 0);
+    incompatible ||
+    encodingChanges.some((change) => change.classification === 'breaking') ||
+    (side === 'caller' ? removed.length > 0 : added.length > 0);
   return {
     added: added.map((body) => body.mediaType),
     removed: removed.map((body) => body.mediaType),
-    retyped: retyped.map(([, after]) => after.mediaType),
+    retyped,
     reparameterized: reparameterized.map(respelling),
+    ...(encodingChanges.length > 0 && { encodingChanges }),
     classification: breaking ? 'breaking' : 'additive',
   };
 }

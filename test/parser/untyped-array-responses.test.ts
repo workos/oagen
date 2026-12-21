@@ -65,7 +65,7 @@ describe('isArraySchema', () => {
     // A type list naming another type beside `array` is a union.
     expect(isArraySchema({ type: ['array', 'string'], items: { type: 'string' } })).toBe(false);
     expect(isArraySchema({ type: ['null'] })).toBe(false);
-    // No tuple support: `prefixItems` alone is not an array to schemaToTypeRef.
+    // `prefixItems` alone is not an array to schemaToTypeRef.
     expect(isArraySchema({ prefixItems: [{ type: 'string' }] })).toBe(false);
   });
 });
@@ -420,11 +420,11 @@ describe('parseSpec — arrays without type', () => {
     '200': { description: 'ok', content: { 'application/json': { schema } } },
   });
 
-  it('reads a tuple by its `type`: `unknown` with no `type`, `unknown[]` with `type: array` (#866)', async () => {
+  it('reads tuple positions on an array, keeping its `unknown` tail with or without `items: {}` (#866, #944)', async () => {
     // The document-level twin of 'leaves a prefixItems-only tuple as unknown'
     // above. A schema with no `type` and no `items` is no array schema, so
     // `parseSpec` writes no `items` into it and it stays `unknown`. With
-    // `type: 'array'` it is an array that declares no `items`: `unknown[]`.
+    // `type: 'array'` it has an unknown tail after its declared positions.
     const prefixItems = [{ type: 'string' }, { type: 'integer' }];
     const body = async (schema: unknown): Promise<TypeRef> => {
       const ir = await parseJson({
@@ -437,14 +437,16 @@ describe('parseSpec — arrays without type', () => {
       return operation(ir, 'getPair').response;
     };
     expect(await body({ prefixItems })).toEqual({ kind: 'primitive', type: 'unknown' });
-    expect(await body({ type: 'array', prefixItems })).toEqual({
+    const expected = {
       kind: 'array',
+      prefixItems: [
+        { kind: 'primitive', type: 'string' },
+        { kind: 'primitive', type: 'integer' },
+      ],
       items: { kind: 'primitive', type: 'unknown' },
-    });
-    expect(await body({ type: 'array', prefixItems, items: {} })).toEqual({
-      kind: 'array',
-      items: { kind: 'primitive', type: 'unknown' },
-    });
+    };
+    expect(await body({ type: 'array', prefixItems })).toEqual(expected);
+    expect(await body({ type: 'array', prefixItems, items: {} })).toEqual(expected);
     expect(warnings()).toEqual([]);
   });
 

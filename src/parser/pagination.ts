@@ -73,6 +73,9 @@ export function detectPagination(
   dataPath?: string,
   options: { pageStartOf?: PageStartResolver } = {},
 ): PaginationMeta | null {
+  // Tuple positions need not share the tail's type. A cursor parameter
+  // alone cannot make a tuple a homogeneous list.
+  if (isTupleResponse(response)) return null;
   // Try cursor-based first (preferred). Scan in CURSOR_PARAMS priority order
   // rather than queryParams order so that an endpoint exposing both `before`
   // and `after` reports `after` (forward iteration) — matches the wire
@@ -2123,6 +2126,13 @@ function validateEndOfIteration(value: unknown): PaginationEndOfIteration | unde
 
 function warn(message: string): void {
   console.warn(`[oagen] Warning: ${message}`);
+}
+
+/** A tuple does not have a single iterator item type, even under
+ * nullable wrappers that were settled from JSON pointers. */
+export function isTupleResponse(response: TypeRef): boolean {
+  while (response.kind === 'nullable') response = response.inner;
+  return response.kind === 'array' && !!(response.prefixItems?.length || response.closed);
 }
 
 /**

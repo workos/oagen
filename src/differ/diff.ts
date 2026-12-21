@@ -21,6 +21,7 @@ import type {
   SecurityNode,
   SecuritySchemeChange,
   SecuritySchemeChanged,
+  SourcePointers,
 } from './types.js';
 import { applyDiffApprovals } from './approvals.js';
 import { diffAuthSchemes } from './auth.js';
@@ -37,6 +38,8 @@ import { buildDirectionIndex, buildEnumReadIndex, readsClosed, type EnumReadInde
 import { diffModels } from './models.js';
 import { detectRenames, type Renames } from './renames.js';
 import { classifySecurityChange, securityEqual, type DocumentSecurity, type SecuritySide } from './security.js';
+import { attachSourcePointers } from './source-pointers.js';
+import type { SchemaSources } from '../ir/declared-schema.js';
 import { diffServers } from './servers.js';
 import { diffServices } from './services.js';
 import { documentTypes, type DocumentShapes } from './shapes.js';
@@ -60,11 +63,13 @@ export function diffSpecs(
   oldSpec: ApiSpec,
   newSpec: ApiSpec,
   options: DiffConfig | undefined,
+  documents?: { old: SchemaSources; new: SchemaSources },
 ): DiffReport | DiffReportWithApprovals;
 export function diffSpecs(
   oldSpec: ApiSpec,
   newSpec: ApiSpec,
   options?: DiffConfig,
+  documents?: { old: SchemaSources; new: SchemaSources },
 ): DiffReport | DiffReportWithApprovals {
   // Both specs seed the index so a model that was request-facing in either one
   // is still judged as request-facing here.
@@ -107,6 +112,7 @@ export function diffSpecs(
     ...diffWebhooks(oldSpec.webhooks ?? [], newSpec.webhooks ?? [], documentSecurity, shapes),
   ];
 
+  if (documents) attachSourcePointers(changes, oldSpec, newSpec, documents);
   const behaviorChanges = collectBehaviorChanges(changes);
 
   const report: DiffReport = {
@@ -179,8 +185,9 @@ function diffDocumentSecurity(oldSpec: ApiSpec, newSpec: ApiSpec): Change[] {
 
 /**
  * One entry per flag or nested entry in `changes` that a type signature does
- * not show: a parameter default moving, every `deprecated` flip, every
- * security change, and every security scheme change. Each change carries
+ * not show: a parameter or field default changing for callers, every
+ * `deprecated` flip, every security change, and every security scheme change.
+ * Each change carries
  * `oldDeprecated`/`newDeprecated`, `oldSecurity`/`newSecurity` or the
  * scheme definitions beside its flag, so this is a single pass over
  * `changes` that never looks a node up in the IR; a security entry's own
@@ -191,38 +198,45 @@ function diffDocumentSecurity(oldSpec: ApiSpec, newSpec: ApiSpec): Change[] {
  */
 function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
   const out: BehaviorChange[] = [];
+  const source = ({ oldPointer, newPointer }: SourcePointers) => ({
+    ...(oldPointer !== undefined && { oldPointer }),
+    ...(newPointer !== undefined && { newPointer }),
+  });
   const flipped = (
     node: DeprecatedNode,
-    change: { oldDeprecated?: boolean; newDeprecated?: boolean },
+    change: SourcePointers & { oldDeprecated?: boolean; newDeprecated?: boolean },
   ): DeprecatedChanged => ({
     kind: 'deprecated-changed',
     ...node,
+    ...source(change),
     oldDeprecated: change.oldDeprecated === true,
     newDeprecated: change.newDeprecated === true,
     classification: 'additive',
   });
   // An extensions change, the two sides copied from the change as the flip's are.
-  const extended = (node: ExtensionsNode, change: ExtensionsShift): ExtensionsChanged => ({
+  const extended = (node: ExtensionsNode, change: SourcePointers & ExtensionsShift): ExtensionsChanged => ({
     kind: 'extensions-changed',
     ...node,
+    ...source(change),
     ...(change.oldExtensions ? { oldExtensions: change.oldExtensions } : {}),
     ...(change.newExtensions ? { newExtensions: change.newExtensions } : {}),
     classification: 'additive',
   });
   const shifted = (
     node: SecurityNode,
-    change: { oldSecurity?: SecurityRequirementSet[]; newSecurity?: SecurityRequirementSet[] },
+    change: SourcePointers & { oldSecurity?: SecurityRequirementSet[]; newSecurity?: SecurityRequirementSet[] },
     classification: 'additive' | 'breaking',
   ): SecurityChanged => ({
     kind: 'security-changed',
     ...node,
+    ...source(change),
     oldSecurity: change.oldSecurity ?? [],
     newSecurity: change.newSecurity ?? [],
     classification,
   });
   const shiftedOn = (
     node: SecurityNode,
-    change: { oldSecurity?: SecurityRequirementSet[]; newSecurity?: SecurityRequirementSet[] },
+    change: SourcePointers & { oldSecurity?: SecurityRequirementSet[]; newSecurity?: SecurityRequirementSet[] },
     side: SecuritySide,
   ): SecurityChanged =>
     shifted(node, change, classifySecurityChange(change.oldSecurity ?? [], change.newSecurity ?? [], side));
@@ -230,6 +244,7 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
   // declares the scheme; the classification is the change's own.
   const redefined = (change: SecuritySchemeChange): SecuritySchemeChanged => ({
     kind: 'security-scheme-changed',
+    ...source(change),
     schemeName: change.schemeName,
     ...(change.kind === 'security-scheme-removed' ? { oldScheme: change.scheme } : {}),
     ...(change.kind === 'security-scheme-modified' ? { oldScheme: change.oldScheme, newScheme: change.newScheme } : {}),
@@ -259,6 +274,18 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
         const field: ExtensionsNode = { node: 'field', modelName: c.name, fieldName: fc.fieldName };
         if (fc.kind === 'field-deprecated-changed') out.push(flipped(field, fc));
         else if (fc.kind === 'field-extensions-changed') out.push(extended(field, fc));
+        else if (fc.kind === 'field-default-changed' && fc.classification === 'breaking') {
+          // As for received parameters, a response-only default is documentation.
+          out.push({
+            kind: fc.kind,
+            ...source(fc),
+            modelName: c.name,
+            fieldName: fc.fieldName,
+            oldDefault: fc.oldDefault ?? null,
+            newDefault: fc.newDefault ?? null,
+            classification: fc.classification,
+          });
+        }
       }
       continue;
     }
@@ -355,6 +382,7 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
       if (pc.kind === 'param-default-changed') {
         out.push({
           kind: 'param-default-changed',
+          ...source(pc),
           serviceName: c.serviceName,
           operationName: c.operationName,
           paramName: pc.paramName,
@@ -405,8 +433,8 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
  * The changes that `collectBehaviorChanges` mirrors nothing of: a node
  * added, removed or renamed, a server change, and a service whose
  * description changed. They have no `deprecated` flag, no extensions, no
- * security and no parameter default. A summary or a description that
- * changed is mirrored nowhere: the text changes no behavior.
+ * security and no parameter or field default. A summary or a description
+ * that changed is mirrored nowhere: the text changes no behavior.
  */
 type Unmirrored = Extract<
   Change,

@@ -1044,9 +1044,9 @@ describe('#730 a component whose type list names `array` or `object` beside anot
       ]);
     });
 
-    it('leaves what is written beside a bare `$ref`, and a `not` that names a type, unread', async () => {
+    it('leaves the union type intact and carries `not` as a constraint', async () => {
       // As anywhere: nothing that types a schema is read beside a `$ref`, and
-      // a `not` is read for `null` alone.
+      // a `not` limits the union without typing its variants.
       expect(
         await typed({
           besideRef: { ...ref('Owner'), type: 'object' },
@@ -1057,8 +1057,8 @@ describe('#730 a component whose type list names `array` or `object` beside anot
       ).toEqual([
         'besideRef: (Owner | string)',
         'besideTagsRef: (string[] | string)',
-        'notString: (Owner | string)',
-        'notStringBeside: (Owner | string)',
+        'notString: (Owner | string) {"not":{"type":"string"}}',
+        'notStringBeside: (Owner | string) {"not":{"type":"string"}}',
       ]);
     });
 

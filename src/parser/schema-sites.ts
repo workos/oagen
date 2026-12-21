@@ -152,7 +152,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * (`parameterTyping`): its `schema`, else the schema of the `content` entry
  * `selectParameterContent` picks; a `content` map beside a `schema`, or one
  * none of whose media types is read, is no site. An Encoding Object is
- * never entered: no reader reads `encoding`, so its `headers` are no site.
+ * never entered. The differ reads its headers without minting SDK types.
  *
  * **References.** A Reference Object is followed to the component its
  * chain ends on and read there; nothing written beside the `$ref` is read
@@ -238,7 +238,7 @@ export function readSchemaSites(
    * type that declares a schema is typed through it, as the primary pick
    * (`selectRequestBodyContent`) or a secondary entry
    * (`typeSecondaryRequestContent`, `mintPayload`: `requestBodyContents`).
-   * `encoding` is not read. A `content` that is no object is no map and
+   * `encoding` types no model. A `content` that is no object is no map and
    * declares no media type, as to those readers (`mediaTypesOf`, #710).
    */
   const requestContent = (value: unknown, direction: SiteDirection): void => {

@@ -55,7 +55,11 @@ export function planOperation(op: Operation): OperationPlan {
   // Unpaginated `type: array` of models — needs `Model[]` return + elementwise
   // deserialization.  Paginated operations use the pagination wrapper instead.
   // The items may be `nullable<model>` (#615): still that model's list.
-  const isArrayResponse = !isPaginated && op.response.kind === 'array' && bareOf(op.response.items).kind === 'model';
+  const isArrayResponse =
+    !isPaginated &&
+    op.response.kind === 'array' &&
+    !op.response.prefixItems &&
+    bareOf(op.response.items).kind === 'model';
   const isAsync = op.async ?? true;
 
   return {
@@ -100,6 +104,7 @@ function extractModelName(ref: TypeRef): string | null {
     case 'model':
       return ref.name;
     case 'array': {
+      if (ref.prefixItems) return null;
       const items = bareOf(ref.items);
       return items.kind === 'model' ? items.name : null;
     }

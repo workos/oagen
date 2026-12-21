@@ -141,6 +141,10 @@ const withCreatePet = (openapi: string, mediaType: Doc = {}, operation: Doc = {}
   });
 
 interface IgnoredSite {
+  /** Checked by the differ without generating an SDK model. */
+  compared?:
+    | ['operation-modified', 'requestBodyContentTypesChanged' | 'responseContentTypesChanged']
+    | ['webhook-modified' | 'callback-modified', 'responsesChanged'];
   /** The site, in the issue's words. */
   label: string;
   /** The document with `schema` at the ignored site. */
@@ -191,6 +195,7 @@ const ignoredSites: IgnoredSite[] = [
     label: '`webhook-response.json`: a webhook `petAdopted` whose `200` response has that schema',
     ignored: (v, s) => withWebhook(v, { responses: { '200': { ...ok, content: json(s) } } }),
     addsNothingElse: false,
+    compared: ['webhook-modified', 'responsesChanged'],
     neighbor: "the webhook's request body",
     read: (v, s) => withWebhook(v, { requestBody: { content: json(s) } }),
   },
@@ -199,6 +204,7 @@ const ignoredSites: IgnoredSite[] = [
     label: '`xml.json`: a `404` on `getPet` that has that schema under `application/xml` only',
     ignored: (v, s) => withResponses(v, { '404': { description: 'Not found', content: under('application/xml', s) } }),
     addsNothingElse: false,
+    compared: ['operation-modified', 'responseContentTypesChanged'],
     neighbor: 'the `404` under `application/json`',
     read: (v, s) => withResponses(v, { '404': { description: 'Not found', content: json(s) } }),
   },
@@ -216,6 +222,7 @@ const ignoredSites: IgnoredSite[] = [
         },
       }),
     addsNothingElse: false,
+    compared: ['operation-modified', 'responseContentTypesChanged'],
     neighbor: 'the same `200` under `application/yaml`',
     read: (v, s) =>
       petDocument(v, {
@@ -310,6 +317,7 @@ const ignoredSites: IgnoredSite[] = [
   },
   {
     label: 'an encoding header, on a multipart request body',
+    compared: ['operation-modified', 'requestBodyContentTypesChanged'],
     ignored: (v, s) => withCreatePet(v, { encoding: { file: { headers: { 'X-Note': { schema: s } } } } }),
     addsNothingElse: false,
     neighbor: 'a header parameter of the operation',
@@ -319,6 +327,7 @@ const ignoredSites: IgnoredSite[] = [
     label: "a callback's response body",
     ignored: (v, s) => withCallback(v, { responses: { '200': { ...ok, content: json(s) } } }),
     addsNothingElse: false,
+    compared: ['callback-modified', 'responsesChanged'],
     neighbor: "the callback's request body",
     read: (v, s) => withCallback(v, { requestBody: { content: json(s) } }),
   },
@@ -1703,8 +1712,8 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
       before = (await parse(old(openapi))).spec;
     });
 
-    describe.each(ignoredSites)('$label', ({ ignored, addsNothingElse, orderDecides, neighbor, read }) => {
-      it('contests nothing: the models are those of the document with a string there, and `oagen diff` finds no change (exit 0)', async () => {
+    describe.each(ignoredSites)('$label', ({ ignored, addsNothingElse, orderDecides, neighbor, read, compared }) => {
+      it('keeps the models of the document with a string there and checks the wire declaration independently', async () => {
         const { file: plainFile, spec: plain } = await parse(ignored(openapi, str));
         const { file: nextFile, spec: next } = await parse(ignored(openapi, note()));
         // The component's own variants keep their titles, and nothing is typed from the site.
@@ -1713,9 +1722,13 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
         expect(names(next)).not.toContain('Sticker');
         expect(modelsOf(next)).toEqual(modelsOf(plain));
         expect(next.enums.map(({ name }) => name)).toEqual(plain.enums.map(({ name }) => name));
-        expect(diffSpecs(plain, next).changes).toEqual([]);
+        const changes = diffSpecs(plain, next).changes;
+        if (compared) {
+          const [kind, flag] = compared;
+          expect(changes).toMatchObject([{ kind, classification: 'breaking', [flag]: true }]);
+        } else expect(changes).toEqual([]);
         const exit: unknown = await diffCommand({ old: plainFile, new: nextFile }).catch((e: unknown) => e);
-        expect((exit as { exitCode?: number }).exitCode).toBe(0);
+        expect((exit as { exitCode?: number }).exitCode).toBe(compared ? 2 : 0);
         // Against `old.json` itself: nothing breaking, and nothing at all when the document adds only the ignored site.
         const fromOld = diffSpecs(before, next);
         expect(changesOf(fromOld).filter((change) => change.endsWith('(breaking)'))).toEqual([]);
@@ -1964,7 +1977,12 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
     });
     /** The entry declared, and referenced only where the readers type nothing, beside the same document without the reference. */
     const unreturned: Array<
-      [string, (openapi: string, components: Doc) => Doc, (openapi: string, components: Doc) => Doc]
+      [
+        string,
+        (openapi: string, components: Doc) => Doc,
+        (openapi: string, components: Doc) => Doc,
+        ('webhook-modified' | 'callback-modified')?,
+      ]
     > = [
       [
         'a `103`',
@@ -1975,11 +1993,13 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
         "a webhook's response",
         (v, components) => withPet(withWebhook(v, { responses: { '200': hintsRef } }), components),
         (v, components) => withPet(withWebhook(v), components),
+        'webhook-modified',
       ],
       [
         "a callback's response",
         (v, components) => withPet(withCallback(v, { responses: { '200': hintsRef } }), components),
         (v, components) => withPet(withCallback(v), components),
+        'callback-modified',
       ],
     ];
 
@@ -1996,15 +2016,20 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
         expect(console.warn).not.toHaveBeenCalled();
       });
 
-      it.each(unreturned)('%s written as a `$ref` to it adds nothing', async (_site, referenced, unreferenced) => {
-        for (const schema of [str, note()]) {
-          const { spec: without } = await parse(unreferenced(openapi, hints(schema)));
-          const { spec: with_ } = await parse(referenced(openapi, hints(schema)));
-          expect(modelsOf(with_)).toEqual(modelsOf(without));
-          expect(diffSpecs(without, with_).changes).toEqual([]);
-        }
-        expect(console.warn).not.toHaveBeenCalled();
-      });
+      it.each(unreturned)(
+        '%s written as a `$ref` to it adds no model',
+        async (_site, referenced, unreferenced, kind) => {
+          for (const schema of [str, note()]) {
+            const { spec: without } = await parse(unreferenced(openapi, hints(schema)));
+            const { spec: with_ } = await parse(referenced(openapi, hints(schema)));
+            expect(modelsOf(with_)).toEqual(modelsOf(without));
+            const changes = diffSpecs(without, with_).changes;
+            if (kind) expect(changes).toMatchObject([{ kind, classification: 'additive', responsesChanged: true }]);
+            else expect(changes).toEqual([]);
+          }
+          expect(console.warn).not.toHaveBeenCalled();
+        },
+      );
 
       it('reads the names a body nothing returns reserves under its titles as decided, so none moves another body', async () => {
         // `Card`, which `getPet` returns for a `404`, holds a `Circle`. Beside it, a `Hints` nothing returns gives

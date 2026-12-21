@@ -265,6 +265,8 @@ import {
   collectOperationTypeRefs,
   collectWebhookTypeRefs,
   renameTypeRefModels,
+  mapArrayChildren,
+  sameArrayPrefix,
   typeRefConstraints,
   walkTypeRef,
 } from '../ir/types.js';
@@ -1172,6 +1174,10 @@ class ModelKeys {
       case 'model':
         return this.reference(type.name, bases, nested);
       case 'array':
+        if (type.prefixItems) {
+          const child = (item: TypeRef) => this.type(item, false, bases, nested);
+          return JSON.stringify(['tuple', type.prefixItems.map(child), type.closed || child(type.items)]);
+        }
         return `A[${this.type(type.items, false, bases, nested)}]`;
       case 'nullable':
         return `N(${this.type(type.inner, direct, bases, nested)})`;
@@ -1465,7 +1471,11 @@ function typeNoStricter(component: TypeRef, member: TypeRef, keys: ModelKeys): b
     case 'nullable':
       return member.kind === 'nullable' && typeNoStricter(component.inner, member.inner, keys);
     case 'array':
-      return member.kind === 'array' && typeNoStricter(component.items, member.items, keys);
+      return (
+        member.kind === 'array' &&
+        sameArrayPrefix(component, member, (a, b) => typeNoStricter(a, b, keys)) &&
+        typeNoStricter(component.items, member.items, keys)
+      );
     case 'map':
       return (
         member.kind === 'map' &&
@@ -2138,7 +2148,13 @@ function agreedLimits(types: readonly TypeRef[]): TypeRef {
     case 'nullable':
       return { kind: 'nullable', inner: agreedLimits(of('nullable').map((type) => type.inner)) };
     case 'array':
-      return { ...top, items: agreedLimits(of('array').map((type) => type.items)) };
+      return {
+        ...top,
+        items: agreedLimits(of('array').map((type) => type.items)),
+        ...(top.prefixItems && {
+          prefixItems: top.prefixItems.map((_, i) => agreedLimits(of('array').map((type) => type.prefixItems![i]))),
+        }),
+      };
     case 'map': {
       const maps = of('map');
       const keyTypes = maps.flatMap((type) => (type.keyType === undefined ? [] : [type.keyType]));
@@ -2387,7 +2403,7 @@ function normalizeInlineEnums(type: TypeRef, keepNames: boolean): TypeRef {
     case 'nullable':
       return { kind: 'nullable', inner: normalizeInlineEnums(type.inner, keepNames) };
     case 'array':
-      return { ...type, items: normalizeInlineEnums(type.items, keepNames) };
+      return mapArrayChildren(type, (item) => normalizeInlineEnums(item, keepNames));
     case 'map':
       return { ...type, valueType: normalizeInlineEnums(type.valueType, keepNames) };
     case 'union':
@@ -2467,7 +2483,7 @@ function limitlessShape(type: TypeRef): TypeRef {
       return normalizeInlineEnums(type, false);
     case 'array': {
       const { constraints: _constraints, ...rest } = type;
-      return { ...rest, items: limitlessShape(type.items) };
+      return mapArrayChildren(rest, limitlessShape);
     }
     case 'map': {
       const { constraints: _constraints, keyType, ...rest } = type;
@@ -2519,10 +2535,8 @@ function simplifyType(type: TypeRef): TypeRef {
       const inner = simplifyType(type.inner);
       return inner === type.inner ? type : { kind: 'nullable', inner };
     }
-    case 'array': {
-      const items = simplifyType(type.items);
-      return items === type.items ? type : { ...type, items };
-    }
+    case 'array':
+      return mapArrayChildren(type, simplifyType);
     case 'map': {
       const valueType = simplifyType(type.valueType);
       return valueType === type.valueType ? type : { ...type, valueType };

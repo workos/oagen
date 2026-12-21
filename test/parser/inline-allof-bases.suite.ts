@@ -583,13 +583,6 @@ export function inlineAllOfBasesSuite(versions: readonly Version[], options: { i
 
       describe('at every site, as the component written with the same `allOf`', () => {
         const here = Object.entries(sites).filter(([, site]) => openapi === '3.1.0' || !site.since31);
-        // Only the component takes the catch-all field from a member (#931), so only it can keep `Dict` as a base.
-        const catchAllDifferences = [
-          'a map component: bases [] { code? } ≠ bases [Dict] { code?, additionalProperties? }',
-          'a member that only allows more: bases [PetError] { message ← PetError } ≠ bases [PetError] { message ← PetError, additionalProperties? }',
-          'a component without fields and a map component: bases [Empty] {  } ≠ bases [Empty, Dict] { additionalProperties? }',
-        ];
-
         it.each(here)('%s', async (siteName, site) => {
           const differing: string[] = [];
           for (const [variation, schema] of Object.entries(variations(openapi))) {
@@ -599,7 +592,7 @@ export function inlineAllOfBasesSuite(versions: readonly Version[], options: { i
             // object member is still a model, so every row here builds one.
             if (inline !== twin) differing.push(`${variation}: ${inline} ≠ ${twin}`);
           }
-          expect(differing).toEqual(catchAllDifferences);
+          expect(differing).toEqual([]);
         });
 
         it('names the model each site builds, each with the issue’s two bases', async () => {
@@ -651,7 +644,7 @@ export function inlineAllOfBasesSuite(versions: readonly Version[], options: { i
             if (inline !== twin) differing.push(`${variation}: ${inline} ≠ ${twin}`);
             lines.push(`${variation}: ${inline}`);
           }
-          expect(differing).toEqual(catchAllDifferences);
+          expect(differing).toEqual([]);
           const shared = [
             'one $ref: bases [PetError] { message ← PetError, code? }',
             'two $refs: bases [PetError, Retryable] { message ← PetError, retryAfter? ← Retryable, code? }',
@@ -673,7 +666,7 @@ export function inlineAllOfBasesSuite(versions: readonly Version[], options: { i
             'an enum component: bases [] { code? }',
             'an array component: bases [] { code? }',
             'a primitive component: bases [] { code? }',
-            'a map component: bases [] { code? }',
+            'a map component: bases [Dict] { code?, additionalProperties? }',
             'an empty object component: bases [Empty] { code? }',
             'the same $ref twice: bases [PetError] { message ← PetError, code? }',
             // A later typing declaration is set aside: the field stays the base's.
@@ -700,9 +693,9 @@ export function inlineAllOfBasesSuite(versions: readonly Version[], options: { i
             'a $ref with text beside it: bases [PetError] { message ← PetError, code? }',
             'a member that only describes: bases [PetError] { message ← PetError, code? }',
             'a member that only requires: bases [Retryable] { retryAfter }',
-            'a member that only allows more: bases [PetError] { message ← PetError }',
+            'a member that only allows more: bases [PetError] { message ← PetError, additionalProperties? }',
             // A base that declares nothing is still named.
-            'a component without fields and a map component: bases [Empty] {  }',
+            'a component without fields and a map component: bases [Empty, Dict] { additionalProperties? }',
             'a component without fields and an empty object: bases [Empty] {  }',
             'a component without fields and empty properties: bases [Empty] {  }',
             'a merge that admits null: bases [PetError] { message ← PetError, code? }',
