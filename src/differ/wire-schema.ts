@@ -175,7 +175,8 @@ function branches(schema: WireObject, read: (value: unknown) => unknown): Branch
   if (!Array.isArray(members)) return undefined;
   const { oneOf: _one, anyOf: _any, nullable, discriminator, ...rest } = schema;
   // Each alternative must also satisfy the limits on the union itself.
-  const constrained = Object.keys(rest).length > 0;
+  // Conjoined patterns live on a symbol, which Object.keys skips.
+  const constrained = Reflect.ownKeys(rest).length > 0;
   const variants: Branch[] = members.map((member) => ({
     schema: constrained ? { allOf: [rest, member] } : member,
   }));

@@ -154,3 +154,15 @@ describe('intersecting declarations (#950)', () => {
     expect(schemaVerdict(tree(string), ref('Node'), tree(integer), ref('Node'), 'response')).toBe('breaking');
   });
 });
+
+describe('repeated patterns on a union (#947)', () => {
+  it.each(['anyOf', 'oneOf'])('keeps all assertions on each %s branch', (keyword) => {
+    const union = (pattern: string) => ({
+      allOf: [{ [keyword]: [string, integer] }, { pattern: '^a' }, { pattern }],
+    });
+    for (const side of ['request', 'reply', 'response'] as const) {
+      expect(schemaVerdict({}, union('^ab'), {}, union('^ac'), side)).toBe('breaking');
+      expect(schemaVerdict({}, union('^ab'), {}, union('^ab'), side)).toBeUndefined();
+    }
+  });
+});
