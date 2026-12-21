@@ -197,6 +197,32 @@ function types(schema: WireObject, parameter: boolean): unknown[] {
   return parameter ? types.map((t) => (t === 'boolean' ? 'string' : t)) : types;
 }
 
+function acceptsValues(a: WireObject, b: WireObject, parameter: boolean, namedEnum: boolean): boolean {
+  const sent = values(a, parameter);
+  const allowed = values(b, parameter);
+  const target = types(b, parameter);
+  const acceptsType = (type: unknown) =>
+    !target.length || target.includes(type) || (type === 'integer' && target.includes('number'));
+
+  if (allowed && !namedEnum) {
+    if (!sent) return false;
+    if (parameter) {
+      // A finite set of parameter values is a set of HTTP spellings. Check
+      // the matching receiver value against its own declared type.
+      const spelling = (v: unknown) => (typeof v === 'number' ? String(v) : v);
+      return sent.every((v) => allowed.some((w) => acceptsType(valueType(w)) && equal(spelling(v), spelling(w))));
+    }
+    if (!sent.every((v) => allowed.some((w) => equal(v, w)))) return false;
+  }
+  if (sent) {
+    return sent.every(
+      (v) => acceptsType(valueType(v)) || (parameter && typeof v === 'number' && acceptsType('string')),
+    );
+  }
+  const source = types(a, parameter);
+  return (!target.length || source.length > 0) && source.every(acceptsType);
+}
+
 function componentKey(ref: unknown): string | undefined {
   const key = typeof ref === 'string' && /^#\/components\/schemas\/([^/]+)$/.exec(ref)?.[1];
   return key ? unescapePointerFragment(key) : undefined;
@@ -462,18 +488,9 @@ function accepted(
       const targets = to.map(branchSchema);
       return from.map(branchSchema).every((x) => targets.some((y) => includes(x, y, url)));
     }
-    const av = values(a, url);
-    const bv = values(b, url);
-    if (!namedEnum && bv && (!av || !av.every((v) => bv.some((w) => equal(v, w))))) return false;
+    if (!acceptsValues(a, b, url, namedEnum)) return false;
     const imposed = assertedPatterns(a);
     if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
-    const at = av ? av.map(valueType) : types(a, url);
-    const bt = types(b, url);
-    if (
-      bt.length &&
-      ((!at.length && !av) || at.some((t) => !bt.includes(t) && !(t === 'integer' && bt.includes('number'))))
-    )
-      return false;
     // A request can rely on an omitted field's default. A default on a
     // response only documents the value, so it counts on the reverse
     // check for any change, never as a break.

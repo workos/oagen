@@ -75,6 +75,18 @@ describe('wire schema comparison', () => {
     expect(schemaVerdict({}, broad, {}, schema, 'request', true)).toBe('breaking');
   });
 
+  it('compares the canonical text of finite numeric parameters independently of JSON', () => {
+    const number = { type: 'number', const: 0.5 };
+    const text = { type: 'string', enum: ['0.5'] };
+    const whole = { type: 'integer', enum: [1] };
+    expect(schemaVerdict({}, number, {}, text, 'request', true)).toBeUndefined();
+    expect(schemaVerdict({}, text, {}, number, 'request', true)).toBeUndefined();
+    expect(schemaVerdict({}, number, {}, text, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, number, {}, whole, 'request', true)).toBe('breaking');
+    expect(schemaVerdict({}, number, {}, integer, 'request', true)).toBe('breaking');
+    expect(schemaVerdict({}, { type: 'integer', enum: [1, 2] }, {}, whole, 'request', true)).toBe('breaking');
+  });
+
   it('equates a singleton enum and a const', () => {
     expect(
       schemaVerdict({}, { ...string, const: 'cat' }, {}, { ...string, enum: ['cat'] }, 'response'),
