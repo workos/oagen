@@ -1,12 +1,25 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
+import { conjoinSchemaRules, constraintSchema } from '../utils/schema-rules.js';
 import { constraintsTightened, integerBounds } from './constraints.js';
 
-export type WireObject = Record<string, unknown>;
+// Keep additional rules separate from raw allOf members still awaiting resolution.
+const repeated = Symbol('conjoined rules');
+export type WireObject = Record<string, unknown> & { [repeated]?: Constraints['allOf'] };
 
 export function object(value: unknown): WireObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as WireObject) : {};
+}
+
+function pointer(doc: WireObject, ref: string): unknown {
+  if (!ref.startsWith('#/')) return undefined;
+  let target: unknown = doc;
+  for (const token of ref.slice(2).split('/').map(unescapePointerFragment)) {
+    if (!target || typeof target !== 'object' || !Object.hasOwn(target, token)) return undefined;
+    target = (target as WireObject)[token];
+  }
+  return target;
 }
 
 /** Follow a chain in a bundled document. Read only own properties of the target. */
@@ -16,12 +29,8 @@ export function resolve(doc: WireObject, value: unknown, join = conjoin): unknow
   while (typeof object(value).$ref === 'string' && !seen.has(value)) {
     seen.add(value);
     const ref = object(value).$ref as string;
-    if (!ref.startsWith('#/')) break;
-    let target: unknown = doc;
-    for (const token of ref.slice(2).split('/').map(unescapePointerFragment)) {
-      if (!target || typeof target !== 'object' || !Object.hasOwn(target, token)) return value;
-      target = (target as WireObject)[token];
-    }
+    const target = pointer(doc, ref);
+    if (target === undefined) return value;
     if (String(doc.openapi).startsWith('3.1') && Object.keys(object(value)).length > 1) {
       const rest = { ...object(value) };
       delete rest.$ref;
@@ -74,6 +83,8 @@ function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
   if (a.type === 'integer' && b.type === 'number') combined.type = 'integer';
   if (a.additionalProperties === false || b.additionalProperties === false) combined.additionalProperties = false;
   if (a.uniqueItems === true) combined.uniqueItems = true;
+  const extra = conjoinSchemaRules({ ...a, allOf: a[repeated] }, { ...b, allOf: b[repeated] }, combined as Constraints);
+  if (extra) combined[repeated] = extra;
   return combined;
 }
 
@@ -155,8 +166,23 @@ function branches(schema: WireObject): unknown[] | undefined {
   return schema.nullable === true ? [...variants, { type: 'null' }] : variants;
 }
 
-function limits(schema: WireObject): Constraints | undefined {
-  const result = { ...schema } as Constraints;
+function limits(schema: WireObject, doc: WireObject): Constraints | undefined {
+  const result: Constraints = { ...schema, allOf: schema[repeated] };
+  const read = (value: unknown) =>
+    constraintSchema(value, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'));
+  function bind(rules: Constraints) {
+    for (const key of ['not', 'if', 'then', 'else', 'contains', 'propertyNames', 'unevaluatedProperties'] as const) {
+      if (rules[key] !== undefined) rules[key] = read(rules[key]);
+    }
+    if (rules.dependentSchemas) {
+      rules.dependentSchemas = Object.fromEntries(
+        Object.entries(rules.dependentSchemas).map(([property, rule]) => [property, read(rule)!]),
+      );
+    }
+    return rules;
+  }
+  bind(result);
+  if (result.allOf) result.allOf = result.allOf.map((rule) => bind({ ...rule }));
   // In 3.0 an exclusive bound is a flag on its inclusive counterpart.
   if (typeof schema.exclusiveMinimum === 'boolean') {
     result.exclusiveMinimum = schema.exclusiveMinimum ? result.minimum : undefined;
@@ -281,7 +307,7 @@ function accepted(
     // check for any change, never as a break.
     if ((side === 'request' || checkReverse) && !equal(a.default, b.default)) return false;
     if (b.format && a.format !== b.format) return false;
-    if (constraintsTightened(limits(a), limits(b))) return false;
+    if (constraintsTightened(limits(a, sender), limits(b, receiver))) return false;
     const { properties: ap, required: requiredA } = visible(a, fromSender);
     const { properties: bp, required: requiredB, hidden } = visible(b, byReceiver);
     if (requiredB.some((key) => !requiredA.includes(key))) return false;

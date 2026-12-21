@@ -615,6 +615,9 @@ export function readLimits(limits: Constraints | undefined, type: TypeRef | unde
         ),
       ) as Constraints)
     : limits;
+  if (keep && limits.allOf) {
+    applicable.allOf = limits.allOf.map((rule) => readLimits(rule, type)!);
+  }
   return integerBounds(applicable, type);
 }
 
