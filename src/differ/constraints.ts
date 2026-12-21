@@ -702,8 +702,27 @@ function dependentRequiredTightened(before: DependentRequired, after: DependentR
 }
 
 /** Whether two levels carry the same limits, keyword by keyword (`sameKeyword`). */
+// The first conditional is stored at the top level and the rest in
+// allOf. Compare them as a set while keeping each then and else paired
+// with its own if. Keep the declaration order on the report itself.
+function orderedConditions(limits: Constraints | undefined): Constraints | undefined {
+  if (!limits?.allOf?.some((rule) => rule.if !== undefined)) return limits;
+  const { allOf, if: test, then: _yes, else: _no, ...other } = limits;
+  const rules = allOf.filter((rule) => rule.if !== undefined);
+  if (test !== undefined) {
+    const first: Constraints = { if: test };
+    for (const key of ['then', 'else'] as const) if (limits[key] !== undefined) first[key] = limits[key];
+    rules.push(first);
+  }
+  const key = (rule: Constraints) => renderSchema('allOf', [rule]);
+  rules.sort((a, b) => key(a).localeCompare(key(b)));
+  return { ...other, ...rules[0], allOf: [...rules.slice(1), ...allOf.filter((rule) => rule.if === undefined)] };
+}
+
 function sameConstraints(a: Constraints | undefined, b: Constraints | undefined): boolean {
-  return KEYWORDS.every((keyword) => sameKeyword(keyword, a?.[keyword], b?.[keyword]));
+  const left = orderedConditions(a);
+  const right = orderedConditions(b);
+  return KEYWORDS.every((keyword) => sameKeyword(keyword, left?.[keyword], right?.[keyword]));
 }
 
 /** Whether a keyword reads the same on both sides: by value, or for `dependentRequired` as a map of sets. */

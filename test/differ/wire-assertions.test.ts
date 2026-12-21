@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { extractConstraints } from '../../src/parser/schemas.js';
+import { constraintsShift } from '../../src/differ/constraints.js';
 import { schemaVerdict } from '../../src/differ/wire-schema.js';
 
 const string = { type: 'string' };
@@ -81,5 +83,42 @@ describe('wire checks on combined assertions', () => {
     const next = { ...closed, ...b };
     expect(schemaVerdict({}, old, {}, next, 'request')).toBe('breaking');
     expect(schemaVerdict({}, next, {}, old, 'response')).toBe('breaking');
+  });
+});
+
+describe('equivalent wire declarations', () => {
+  it('keeps response annotations out of exclusive overlap checks', () => {
+    const before = { oneOf: [number, integer] };
+    const after = { oneOf: [{ ...number, default: 0.5 }, integer] };
+    expect(schemaVerdict({}, before, {}, after, 'response')).toBe('additive');
+    expect(schemaVerdict({}, after, {}, before, 'response')).toBe('additive');
+    expect(schemaVerdict({}, before, {}, after, 'request')).toBe('breaking');
+  });
+
+  it.each(['^x-', '^x-id$', 'id$', '^x-.*$'])('checks an optional property against pattern %s', (pattern) => {
+    const base = { ...object, patternProperties: { [pattern]: string } };
+    const withField = { ...base, properties: { 'x-id': string } };
+    expect(schemaVerdict({}, base, {}, withField, 'request')).toBeUndefined();
+    expect(schemaVerdict({}, withField, {}, base, 'request')).toBeUndefined();
+    expect(schemaVerdict({}, base, {}, { ...base, properties: { 'x-id': integer } }, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, base, {}, { ...base, properties: { other: string } }, 'request')).toBe('breaking');
+  });
+
+  it('applies pattern rules even when other keys are forbidden', () => {
+    const base = { ...object, patternProperties: { '^x-': string }, additionalProperties: false };
+    const withField = { ...base, properties: { 'x-id': integer } };
+    expect(schemaVerdict({}, base, {}, withField, 'request')).toBe('breaking');
+  });
+
+  it('keeps conditional scopes attached to their triggers when allOf changes order', () => {
+    const x = condition({ required: ['a'] }, { properties: { x: string } });
+    const y = condition({ required: ['b'] }, { properties: { y: integer } });
+    const before = { ...object, allOf: [x, y], unevaluatedProperties: false };
+    const after = { ...before, allOf: [y, x] };
+    expect(
+      constraintsShift({ constraints: extractConstraints(before) }, { constraints: extractConstraints(after) }),
+    ).toBeUndefined();
+    expect(schemaVerdict({}, before, {}, after, 'request')).toBeUndefined();
+    expect(schemaVerdict({}, before, {}, after, 'response')).toBeUndefined();
   });
 });

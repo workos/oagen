@@ -50,6 +50,15 @@ const UNORDERED_LIST_KEYWORDS = new Set(['required', 'type']);
  * order, as the IR keeps them.
  */
 export function schemaShape(schema: unknown): unknown {
+  return shape(schema, false);
+}
+
+/** An annotation cannot affect how many oneOf alternatives match. */
+export function assertionShape(schema: unknown): unknown {
+  return shape(schema, true);
+}
+
+function shape(schema: unknown, assertionsOnly: boolean): unknown {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
   // Plain data (enum members, const, default): sorted keys, nothing stripped.
@@ -66,7 +75,10 @@ export function schemaShape(schema: unknown): unknown {
     for (const keyword of Object.keys(value).sort()) {
       const v = value[keyword];
       if (DOC_KEYWORDS.has(keyword) || keyword.startsWith('x-')) continue;
+      if (assertionsOnly && (keyword === 'default' || keyword === 'deprecated')) continue;
       if (keyword === 'nullable' && v === false) continue;
+      if (assertionsOnly && keyword === 'nullable' && (Array.isArray(value.oneOf) || Array.isArray(value.anyOf)))
+        continue;
       if (keyword === 'deprecated' && v !== true) continue;
       if (NAMED_SCHEMA_MAPS.has(keyword) && isRecord(v)) {
         const named: Record<string, unknown> = Object.create(null);
@@ -82,7 +94,12 @@ export function schemaShape(schema: unknown): unknown {
       } else if (SCHEMA_KEYWORDS.has(keyword)) {
         out[keyword] = schemaKey(v);
       } else if (SCHEMA_LIST_KEYWORDS.has(keyword) && Array.isArray(v)) {
-        out[keyword] = v.map(schemaKey);
+        const members = v.map(schemaKey);
+        if (assertionsOnly && (keyword === 'oneOf' || keyword === 'anyOf')) {
+          if (value.nullable === true) members.push({ type: 'null' });
+          members.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        }
+        out[keyword] = members;
       } else if (UNORDERED_LIST_KEYWORDS.has(keyword) && Array.isArray(v)) {
         out[keyword] = v.map(String).sort();
       } else {

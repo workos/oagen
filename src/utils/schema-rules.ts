@@ -110,7 +110,8 @@ export function evaluatedProperties(
       const scope = collect(value);
       if (scope !== true && !Object.keys(scope).length) return;
       const list = conditional.get(trigger) ?? [];
-      list.push(scope);
+      if (!list.some((entry) => same(entry, scope))) list.push(scope);
+      list.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
       conditional.set(trigger, list);
     }
     const seen = new Set<unknown>();
@@ -139,9 +140,10 @@ export function evaluatedProperties(
       if (member.if === true || (object(member.if) && !Object.keys(member.if).length)) queue.push(member.then);
       else if (member.if === false) queue.push(member.else);
       else if (member.if !== undefined) {
-        record('if', member.if);
-        record('then', member.then);
-        record('else', member.else);
+        const condition = JSON.stringify(schemaShape(constraintSchema(member.if, lookup, siblings)));
+        record('if/' + condition, member.if);
+        record('then/' + condition, member.then);
+        record('else/' + condition, member.else);
       }
       if (object(member.dependentSchemas)) {
         for (const [property, child] of Object.entries(member.dependentSchemas))

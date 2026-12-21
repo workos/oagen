@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
-import { schemaShape } from '../utils/schema-shape.js';
+import { assertionShape } from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { constraintsTightened, integerBounds } from './constraints.js';
 import { retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
@@ -268,17 +268,50 @@ function fieldChoices(value: unknown, read: (input: unknown) => unknown): WireOb
   return result.length ? result : [{}];
 }
 
-function sameAlternatives(sender: WireObject, before: unknown, receiver: WireObject, after: unknown): boolean {
-  if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return false;
-  const keys = (doc: WireObject, members: unknown[]) =>
-    members
+function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
+  if (!Array.isArray(before.oneOf) || !Array.isArray(after.oneOf)) return false;
+  const keys = (doc: WireObject, members: unknown[], nullable: unknown) =>
+    (nullable === true ? [...members, { type: 'null' }] : members)
       .map((member) =>
         JSON.stringify(
-          schemaShape(constraintSchema(member, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'))),
+          assertionShape(constraintSchema(member, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'))),
         ),
       )
       .sort();
-  return equal(keys(sender, before), keys(receiver, after));
+  return equal(keys(sender, before.oneOf, before.nullable), keys(receiver, after.oneOf, after.nullable));
+}
+
+/** Recognize literal property patterns without executing a regex from the
+ * document. Unknown patterns cannot prove that a new field is redundant. */
+function matchesName(pattern: string, key: string): boolean | undefined {
+  let start = pattern.startsWith('^');
+  let end = pattern.endsWith('$');
+  let text = pattern.slice(start ? 1 : 0, end ? -1 : undefined);
+  if (text.startsWith('.*')) {
+    start = false;
+    text = text.slice(2);
+  }
+  if (text.endsWith('.*')) {
+    end = false;
+    text = text.slice(0, -2);
+  }
+  if (/[.*+?^$(){}|[\]\\]/.test(text)) return undefined;
+  if (start && end) return key === text;
+  if (start) return key.startsWith(text);
+  if (end) return key.endsWith(text);
+  return key.includes(text);
+}
+
+function unnamedField(schema: WireObject, key: string) {
+  const rules: unknown[] = [];
+  let unknown = false;
+  for (const [pattern, rule] of Object.entries(object(schema.patternProperties))) {
+    const matched = matchesName(pattern, key);
+    if (matched === undefined) unknown = true;
+    else if (matched) rules.push(rule);
+  }
+  if (rules.length) return { covered: true, rule: rules.length === 1 ? rules[0] : { allOf: rules } };
+  return { covered: false, rule: unknown ? undefined : (schema.additionalProperties ?? schema.unevaluatedProperties) };
 }
 
 function componentKey(ref: unknown): string | undefined {
@@ -598,7 +631,7 @@ function accepted(
         // oneOf rejects a value that matches a second branch. If the
         // alternatives are unchanged, the sender already excludes it.
         if (!Array.isArray(b.oneOf) || targets.every((y, i) => i === match || disjoint(x, y, url))) return true;
-        return (unchanged ??= sameAlternatives(sender, a.oneOf, receiver, b.oneOf));
+        return (unchanged ??= sameAlternatives(sender, a, receiver, b));
       });
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
@@ -621,21 +654,23 @@ function accepted(
     // read. A writer may still send a field the receiver stops reading,
     // subject to additionalProperties below.
     if (!clientWrites(side) && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
-    if (
-      checkReverse &&
-      (Object.keys(ap).length !== Object.keys(bp).length || Object.keys(ap).some((key) => !Object.hasOwn(bp, key)))
-    )
-      return false;
-    for (const key of Object.keys(ap)) {
-      const schema = Object.hasOwn(bp, key) ? bp[key] : b.additionalProperties;
-      if (!includes(ap[key], schema)) return false;
+    for (const [key, field] of Object.entries(ap)) {
+      if (Object.hasOwn(bp, key)) {
+        if (!includes(field, bp[key])) return false;
+      } else {
+        const other = unnamedField(b, key);
+        if (checkReverse && !other.covered) return false;
+        if (!includes(field, other.rule)) return false;
+      }
     }
-    // A writer could already send the newly named property through the
-    // old catch-all. Check its old values against the new declaration.
+    // A matching pattern already constrains a newly named field. The
+    // catch-all only applies if no pattern evaluated the name.
     if (clientWrites(side)) {
-      const prior = a.additionalProperties ?? a.unevaluatedProperties;
       for (const [key, field] of Object.entries(bp)) {
-        if (!Object.hasOwn(ap, key) && !hiddenA.has(key) && !includes(prior, field)) return false;
+        if (Object.hasOwn(ap, key) || hiddenA.has(key)) continue;
+        const prior = unnamedField(a, key);
+        if (checkReverse && !prior.covered) return false;
+        if (!includes(prior.rule, field)) return false;
       }
     }
     if (!includes(a.additionalProperties, b.additionalProperties)) return false;

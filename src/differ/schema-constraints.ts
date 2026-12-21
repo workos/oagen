@@ -106,7 +106,7 @@ function losesEvaluation(prior?: PropertyEvaluation, scope?: PropertyEvaluation)
     (prior.names ?? []).some((key) => !scope?.names?.includes(key)) ||
     (prior.patterns ?? []).some((key) => !scope?.patterns?.includes(key)) ||
     Object.entries(prior.conditional ?? {}).some(([key, group]) =>
-      group.some((branch, i) => losesEvaluation(branch, scope?.conditional?.[key]?.[i])),
+      group.some((branch) => !scope?.conditional?.[key]?.some((candidate) => !losesEvaluation(branch, candidate))),
     ) ||
     (prior.alternatives ?? []).some((group, i) =>
       group.some((branch, j) => losesEvaluation(branch, scope?.alternatives?.[i]?.[j])),
