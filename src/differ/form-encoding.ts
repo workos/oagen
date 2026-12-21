@@ -1,7 +1,8 @@
 import { formSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
 import { foldHeaderName } from '../ir/parameter-key.js';
 import type { FormEncoding } from '../ir/types.js';
-import { mediaTypeEssence, mediaTypeParameters } from '../utils/media-type.js';
+import { mediaTypeEssence } from '../utils/media-type.js';
+import { partFormats } from './media-ranges.js';
 import type { MediaTypeBody, RequestBodySide } from './media-types.js';
 import {
   declaredMediaType,
@@ -58,15 +59,6 @@ function effectivePart(
   return part;
 }
 
-/** A part may accept a list of media types, including wildcards. */
-function contentTypes(list: string): string {
-  return list
-    .split(',')
-    .map((type) => JSON.stringify([mediaTypeEssence(type), mediaTypeParameters(type)]))
-    .sort()
-    .join(',');
-}
-
 function headersOf(part: FormEncoding) {
   return new Map((part.headers ?? []).map((header) => [foldHeaderName(header.name), header]));
 }
@@ -105,8 +97,9 @@ export function formEncodingChanges(
     } else {
       const style = styleShift(left, right, 'query');
       if (style) change(style, true);
-      if (from !== null && to !== null && contentTypes(from) !== contentTypes(to)) {
-        change(`content type ${from} → ${to}`, true);
+      if (from !== null && to !== null) {
+        const formats = partFormats(from, to, caller);
+        if (formats) change(`content type ${from} → ${to}`, formats === 'breaking');
       }
     }
 

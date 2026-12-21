@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { RequestBodyContent } from '../ir/types.js';
-import { mediaTypeEssence, mediaTypeParameters } from '../utils/media-type.js';
+import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
 import { formEncodingChanges } from './form-encoding.js';
 import { styleShift } from './params.js';
 import { clientWrites, object, resolve, schemaVerdict, type BodySite, type WireObject } from './wire-schema.js';
@@ -8,11 +8,9 @@ import { clientWrites, object, resolve, schemaVerdict, type BodySite, type WireO
 export type Side = 'request' | 'response';
 export type Verdict = 'breaking' | 'additive' | undefined;
 
-interface Representation {
+interface Representation extends MediaRange {
   mediaType: string;
   encoding?: RequestBodyContent['encoding'];
-  essence: string;
-  parameters: Array<[string, string]>;
   media: WireObject;
 }
 
@@ -20,28 +18,16 @@ function representations(content: unknown, entries?: RequestBodyContent[]): Repr
   return Object.entries(object(content)).map(([name, media]) => ({
     mediaType: name,
     encoding: entries?.find((entry) => entry.contentType === name)?.encoding,
-    essence: mediaTypeEssence(name),
-    parameters: mediaTypeParameters(name),
+    ...mediaRange(name),
     media: object(media),
   }));
-}
-
-/** Rank an accepted range against a concrete type or another range.
- * A new more specific declaration can change the schema the reader uses
- * even when the old wildcard is still present. */
-function match(read: Representation, sent: Representation): number {
-  if (!read.parameters.every(([key, val]) => sent.parameters.some(([k, v]) => k === key && v === val))) return -1;
-  if (read.essence === sent.essence) return 2;
-  if (read.essence === '*/*') return 0;
-  if (read.essence === sent.essence.split('/')[0] + '/*') return 1;
-  return -1;
 }
 
 function bestMatch(reader: Representation[], item: Representation): Representation | undefined {
   let best: Representation | undefined;
   let score = -1;
   for (const entry of reader) {
-    const rank = match(entry, item);
+    const rank = matchRange(entry, item);
     if (rank > score || (rank === score && best && entry.parameters.length > best.parameters.length)) {
       score = rank;
       best = entry;

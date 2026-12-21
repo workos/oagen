@@ -331,6 +331,44 @@ describe('multipart object serialization in SDK and wire comparisons', () => {
     expect(diffWire(next, old).summary.additive).toBe(1);
   });
 
+  it.each([
+    ['application/json', 'application/json, application/xml'],
+    ['application/json, application/xml', 'application/*'],
+    ['application/*', '*/*'],
+    ['application/json; profile="a,b"', 'application/json'],
+  ])('allows callers to send %s when the server accepts %s', async (from, to) => {
+    const old = await multipart({ contentType: from });
+    const next = await multipart({ contentType: to });
+    expect(diffSpecs(old.spec, next.spec).summary.additive).toBe(1);
+    expect(diffWire(old, next).summary.additive).toBe(1);
+    expect(diffSpecs(next.spec, old.spec).summary.breaking).toBe(1);
+    expect(diffWire(next, old).summary.breaking).toBe(1);
+  });
+
+  it('ignores redundant ranges and preserves quoted commas in multipart media parameters', async () => {
+    const old = await multipart({ contentType: 'application/*' });
+    const same = await multipart({ contentType: 'APPLICATION/json, application/*, application/xml' });
+    expect(diffSpecs(old.spec, same.spec).changes).toEqual([]);
+    expect(diffWire(old, same).changes).toEqual([]);
+    const profile = await multipart({ contentType: 'application/json; profile="a,b"' });
+    const other = await multipart({ contentType: 'application/json; profile="a,c"' });
+    expect(diffWire(profile, other).summary.breaking).toBe(1);
+  });
+
+  it('reverses multipart format coverage for webhook receivers', async () => {
+    const hook = async (contentType: string) => {
+      const { doc } = await multipart({ contentType });
+      const webhook = { ...doc, paths: {}, webhooks: { notice: doc.paths['/pets'] } };
+      return { doc: webhook, spec: await endpoint({}, webhook) };
+    };
+    const old = await hook('application/json');
+    const next = await hook('application/*');
+    expect(diffSpecs(old.spec, next.spec).summary.breaking).toBe(1);
+    expect(diffWire(old, next).summary.breaking).toBe(1);
+    expect(diffSpecs(next.spec, old.spec).summary.additive).toBe(1);
+    expect(diffWire(next, old).summary.additive).toBe(1);
+  });
+
   it('checks a header schema even when its media type has no SDK decoder', async () => {
     const xml = (maxLength: number) =>
       multipart({
