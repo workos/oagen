@@ -14,6 +14,7 @@ import {
   extensionsShift,
 } from './classify.js';
 import { constraintsShift, constraintsSides, pairVariants } from './constraints.js';
+import { effectiveDiscriminator, matchingDiscriminators } from './discriminator.js';
 import type { DirectionIndex, ModelDirection } from './direction.js';
 import { directionOf } from './direction.js';
 import type { Renames } from './renames.js';
@@ -198,8 +199,8 @@ function diffVariants(
   const added = newVariants.filter((variant) => !oldVariants.some((v) => typeRefsEqual(v, variant)));
   const removed = oldVariants.filter((variant) => !newVariants.some((v) => typeRefsEqual(v, variant)));
 
-  const oldDisc = oldModel.discriminator;
-  const newDisc = newModel.discriminator;
+  const oldDisc = effectiveDiscriminator(oldModel.discriminator);
+  const newDisc = effectiveDiscriminator(newModel.discriminator);
   // The mapping is compared entry by entry only while both sides dispatch on
   // the same property; a discriminator added, removed or moved is one change.
   const mapping =
@@ -739,14 +740,7 @@ export function typeRefsEqual(a: TypeRef, b: TypeRef): boolean {
       if (b.kind !== 'union') return false;
       if (a.variants.length !== b.variants.length) return false;
       if (!a.variants.every((v, i) => typeRefsEqual(v, b.variants[i]))) return false;
-      // Compare discriminator
-      if (!a.discriminator && !b.discriminator) return true;
-      if (!a.discriminator || !b.discriminator) return false;
-      if (a.discriminator.property !== b.discriminator.property) return false;
-      const aKeys = Object.keys(a.discriminator.mapping).sort();
-      const bKeys = Object.keys(b.discriminator.mapping).sort();
-      if (aKeys.length !== bKeys.length) return false;
-      return aKeys.every((k, i) => k === bKeys[i] && a.discriminator!.mapping[k] === b.discriminator!.mapping[k]);
+      return matchingDiscriminators(a.discriminator, b.discriminator, (x, y) => x.name === y.name);
     }
     case 'map':
       return b.kind === 'map' && typeRefsEqual(a.valueType, b.valueType);
