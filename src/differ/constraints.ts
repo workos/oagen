@@ -15,6 +15,8 @@ export interface ConstrainedSite {
   constraints?: Constraints;
   /** The site's type, whose nested levels (`items`, `valueType`, `variants[i]`) are read too; a model has none. */
   type?: TypeRef;
+  /** A named union compares its variants by identity, even when they change order. */
+  variants?: TypeRef[];
 }
 
 /**
@@ -307,8 +309,9 @@ export function constraintsShift(
   const levels: LevelShift[] = [];
   const oldConstraints = siteLimits(oldSite);
   const newConstraints = siteLimits(newSite);
-  if (!sameConstraints(oldConstraints, newConstraints)) {
-    levels.push(levelShift('', oldConstraints, newConstraints, oldSite.type, newSite.type));
+  const paired = pairEvaluationScopes(oldConstraints, newConstraints, oldSite.variants, newSite.variants, memo);
+  if (!sameConstraints(paired, newConstraints)) {
+    levels.push(levelShift('', paired, newConstraints, oldSite.type, newSite.type));
   }
   if (oldSite.type && newSite.type) levels.push(...childLevels('', oldSite.type, newSite.type, memo, pairing));
   if (levels.length === 0) return undefined;
@@ -320,6 +323,35 @@ export function constraintsShift(
     ...(levels.some(({ readBefore, readAfter }) => schemaConstraintsTightened(readAfter, readBefore))
       ? { widensResponse: true }
       : {}),
+  };
+}
+
+/**
+ * Align only the comparison view. The report keeps each document's original
+ * order. An added or removed variant has a separate variant change.
+ */
+function pairEvaluationScopes(
+  before: Constraints | undefined,
+  after: Constraints | undefined,
+  oldVariants: TypeRef[] | undefined,
+  newVariants: TypeRef[] | undefined,
+  memo: PairMemo,
+): Constraints | undefined {
+  const prior = before?.unevaluatedPropertiesScope;
+  const next = after?.unevaluatedPropertiesScope;
+  if (!prior || prior === true || !next || next === true || !oldVariants || !newVariants) return before;
+  if (!prior.alternatives || !next.alternatives) return before;
+  const [oldGroup, ...rest] = prior.alternatives;
+  const [newGroup] = next.alternatives;
+  if (!oldGroup || !newGroup || oldGroup.length !== oldVariants.length || newGroup.length !== newVariants.length)
+    return before;
+  const aligned = [...newGroup];
+  for (const [i, old] of pairVariants(oldVariants, newVariants, memo)) {
+    aligned[i] = oldGroup[oldVariants.indexOf(old)];
+  }
+  return {
+    ...before,
+    unevaluatedPropertiesScope: { ...prior, alternatives: [aligned, ...rest] },
   };
 }
 

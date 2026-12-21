@@ -304,7 +304,7 @@ function branches(
             scope,
             (ref) => pointer(doc, ref),
             String(doc.openapi).startsWith('3.1'),
-            { members, member },
+            { selected: { members, member } },
           ),
         }
       : rest;

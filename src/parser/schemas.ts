@@ -1180,6 +1180,7 @@ function ownConstraints(schema: SchemaObject): Constraints | undefined {
             schema,
             (ref) => schemaRefValue(ref, activeComponentSchemas),
             activeRefSiblings === 'override',
+            { isNull: (child) => isSchemaObject(child) && isNullSchema(child) },
           );
     if (scope) out.unevaluatedPropertiesScope = scope;
   }

@@ -88,7 +88,7 @@ export function evaluatedProperties(
   schema: ObjectSchema,
   lookup: (ref: string) => unknown,
   siblings: boolean,
-  selected?: { members: unknown[]; member: unknown },
+  options: { selected?: { members: unknown[]; member: unknown }; isNull?: (schema: unknown) => boolean } = {},
 ): Constraints['unevaluatedPropertiesScope'] {
   // Cache alternative roots separately. A recursive branch contributes
   // its own declarations once, without recursing through its back edge.
@@ -129,12 +129,19 @@ export function evaluatedProperties(
       for (const keyword of ['anyOf', 'oneOf']) {
         const children = member[keyword];
         if (!Array.isArray(children) || children.length === 0) continue;
-        if (selected && selected.members === children) queue.push(selected.member);
-        else if (children.length === 1) queue.push(children[0]);
+        if (options.selected?.members === children) {
+          queue.push(options.selected.member);
+          continue;
+        }
+        // The SDK carries nullability outside the ordered variant list.
+        const { isNull } = options;
+        const variants = isNull ? children.filter((child) => !isNull(child)) : children;
+        if (!variants.length) return true;
+        if (variants.length === 1) queue.push(variants[0]);
         else {
           // In SDK mode no branch has been selected. Only a guarantee
           // shared by every alternative can exempt the entire union.
-          const group = children.map(collect);
+          const group = variants.map(collect);
           if (group.every((branch) => branch === true)) return true;
           if (group.some((branch) => branch === true || Object.keys(branch).length)) alternatives.push(group);
         }

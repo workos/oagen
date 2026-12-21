@@ -146,6 +146,42 @@ describe('unevaluatedProperties scope (#958)', () => {
     expect(schemaVerdict({}, union, {}, narrow, 'request')).toBeUndefined();
   });
 
+  it.each([
+    ['oneOf', false],
+    ['anyOf', false],
+    ['oneOf', true],
+    ['anyOf', true],
+  ] as const)('matches %s scopes by named variant across reordering (nullable %s)', async (keyword, nullable) => {
+    const dir = await mkdtemp(join(tmpdir(), 'oagen-scope-order-'));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
+      const write = async (file: string, variants: string[], openCat: boolean) => {
+        const path = join(dir, file + '.json');
+        const schemas = {
+          Cat: {
+            type: 'object',
+            properties: { whiskers: { type: 'number' } },
+            ...(openCat && { additionalProperties: true }),
+          },
+          Dog: { type: 'object', properties: { bark: { type: 'string' } } },
+          Choice: { ...closed, [keyword]: [...(nullable ? [{ type: 'null' }] : []), ...variants.map(ref)] },
+        };
+        await writeFile(path, JSON.stringify({ ...document('request', ref('Choice')), components: { schemas } }));
+        return path;
+      };
+      const old = await write('old', ['Cat', 'Dog'], false);
+      const same = await write('same', ['Dog', 'Cat'], false);
+      const open = await write('open', ['Dog', 'Cat'], true);
+      await expect(diffCommand({ old, new: same })).rejects.toMatchObject({ exitCode: 0 });
+      await expect(diffCommand({ old: open, new: old })).rejects.toMatchObject({ exitCode: 2 });
+      await expect(diffCommand({ old, new: open })).rejects.toMatchObject({ exitCode: 1 });
+    } finally {
+      log.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps referenced scopes distinct from keywords beside the reference', () => {
     const doc = { openapi: '3.1.0', components: { schemas: { Fields: fields, Closed: closed } } };
     const parent = { type: 'object', $ref: '#/components/schemas/Fields', ...closed };
