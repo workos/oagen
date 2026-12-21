@@ -1,12 +1,30 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
+import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { constraintsTightened, integerBounds } from './constraints.js';
+import { completeMapping } from './discriminator.js';
 
+// Keep additional rules separate from raw allOf members still awaiting resolution.
+const repeated = Symbol('conjoined rules');
 export type WireObject = Record<string, unknown>;
+
+function extraRules(schema: WireObject & { [repeated]?: Constraints['allOf'] }) {
+  return schema[repeated];
+}
 
 export function object(value: unknown): WireObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as WireObject) : {};
+}
+
+function pointer(doc: WireObject, ref: string): unknown {
+  if (!ref.startsWith('#/')) return undefined;
+  let target: unknown = doc;
+  for (const token of ref.slice(2).split('/').map(unescapePointerFragment)) {
+    if (!target || typeof target !== 'object' || !Object.hasOwn(target, token)) return undefined;
+    target = (target as WireObject)[token];
+  }
+  return target;
 }
 
 /** Follow a chain in a bundled document. Read only own properties of the target. */
@@ -16,12 +34,8 @@ export function resolve(doc: WireObject, value: unknown, join = conjoin): unknow
   while (typeof object(value).$ref === 'string' && !seen.has(value)) {
     seen.add(value);
     const ref = object(value).$ref as string;
-    if (!ref.startsWith('#/')) break;
-    let target: unknown = doc;
-    for (const token of ref.slice(2).split('/').map(unescapePointerFragment)) {
-      if (!target || typeof target !== 'object' || !Object.hasOwn(target, token)) return value;
-      target = (target as WireObject)[token];
-    }
+    const target = pointer(doc, ref);
+    if (target === undefined) return value;
     if (String(doc.openapi).startsWith('3.1') && Object.keys(object(value)).length > 1) {
       const rest = { ...object(value) };
       delete rest.$ref;
@@ -41,8 +55,20 @@ function conjunction(a: unknown, b: unknown): unknown {
   return { allOf: [a, b] };
 }
 
+// A conjunction of patterns is a set of separate assertions. Never
+// evaluate a regular expression supplied by the document.
+const patterns = Symbol('patterns');
+function assertedPatterns(schema: WireObject & { [patterns]?: string[] }): string[] {
+  return schema[patterns] ?? (typeof schema.pattern === 'string' ? [schema.pattern] : []);
+}
+
 function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
   const combined = { ...a, ...b };
+  const allPatterns = [...new Set([...assertedPatterns(a), ...assertedPatterns(b)])];
+  if (allPatterns.length > 1) {
+    delete combined.pattern;
+    Object.assign(combined, { [patterns]: allPatterns });
+  }
   const allowedA = values(a, false);
   const allowedB = values(b, false);
   if (allowedA && allowedB) {
@@ -74,12 +100,18 @@ function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
   if (a.type === 'integer' && b.type === 'number') combined.type = 'integer';
   if (a.additionalProperties === false || b.additionalProperties === false) combined.additionalProperties = false;
   if (a.uniqueItems === true) combined.uniqueItems = true;
+  const extra = conjoinSchemaRules(
+    { ...a, allOf: extraRules(a) },
+    { ...b, allOf: extraRules(b) },
+    combined as Constraints,
+  );
+  if (extra) Object.assign(combined, { [repeated]: extra });
   return combined;
 }
 
 /** Resolve each declaration once. A recursive allOf contributes its own
  * keywords once, with the other members still compared on this pass. */
-function declarations(doc: WireObject) {
+export function declarations(doc: WireObject) {
   // Intern lazy conjunctions for this traversal. Re-entering a recursive
   // property must bring us back to the pair already under comparison.
   const pairs = new Map<unknown, Map<unknown, unknown>>();
@@ -92,10 +124,32 @@ function declarations(doc: WireObject) {
     return entry;
   }
   const join = (a: WireObject, b: WireObject) => conjoin(a, b, pair);
+  // Scope each rule before its declaring member is combined with another
+  // schema. Keywords beside a 3.1 reference can see the target's fields.
+  const prepared = new WeakSet<WireObject>();
+  function scoped(schema: WireObject, target?: WireObject): WireObject {
+    if (schema.unevaluatedProperties === undefined || prepared.has(schema)) return schema;
+    const scope = target
+      ? { ...schema, allOf: [target, ...(Array.isArray(schema.allOf) ? schema.allOf : [])] }
+      : schema;
+    return {
+      ...schema,
+      unevaluatedPropertiesScope: evaluatedProperties(
+        scope,
+        (ref) => pointer(doc, ref),
+        String(doc.openapi).startsWith('3.1'),
+      ),
+    };
+  }
   const seen = new Map<unknown, unknown>();
   function read(value: unknown): unknown {
     if (seen.has(value)) return seen.get(value);
-    const resolved = resolve(doc, value, join);
+    const raw = resolve(doc, value, (target, own) => {
+      const merged = join(scoped(target), scoped(own, target));
+      prepared.add(merged);
+      return merged;
+    });
+    const resolved = object(raw).unevaluatedProperties !== undefined ? scoped(object(raw)) : raw;
     const schema = object(resolved);
     if (!Array.isArray(schema.allOf)) {
       seen.set(value, resolved);
@@ -131,8 +185,10 @@ function values(schema: WireObject, parameter: boolean): unknown[] | undefined {
       ? schema.enum
       : undefined;
   if (!parameter) return allowed;
-  // A boolean and the strings "true" and "false" have the same URL spelling.
-  return allowed?.map(String) ?? (schema.type === 'boolean' ? ['true', 'false'] : undefined);
+  // Match types() below: only booleans share their type with their wire
+  // spelling. Keep numbers and null typed when checking enum membership.
+  if (allowed) return allowed.map((value) => (typeof value === 'boolean' ? String(value) : value));
+  return schema.type === 'boolean' ? ['true', 'false'] : undefined;
 }
 
 function types(schema: WireObject, parameter: boolean): unknown[] {
@@ -141,22 +197,171 @@ function types(schema: WireObject, parameter: boolean): unknown[] {
   return parameter ? types.map((t) => (t === 'boolean' ? 'string' : t)) : types;
 }
 
-// The 3.0 nullable flag on a union has the same meaning as an explicit
-// null alternative in 3.1. Normalize at each level, including nested unions.
-function branches(schema: WireObject): unknown[] | undefined {
-  const members = schema.oneOf ?? schema.anyOf;
-  if (!Array.isArray(members)) return undefined;
-  const rest = { ...schema };
-  delete rest.oneOf;
-  delete rest.anyOf;
-  delete rest.nullable;
-  // Each alternative must also satisfy the limits on the union itself.
-  const variants = Object.keys(rest).length ? members.map((member) => ({ allOf: [rest, member] })) : members;
-  return schema.nullable === true ? [...variants, { type: 'null' }] : variants;
+function acceptsValues(a: WireObject, b: WireObject, parameter: boolean, namedEnum: boolean): boolean {
+  const sent = values(a, parameter);
+  const allowed = values(b, parameter);
+  const target = types(b, parameter);
+  const acceptsType = (type: unknown) =>
+    !target.length || target.includes(type) || (type === 'integer' && target.includes('number'));
+
+  if (allowed && !namedEnum) {
+    if (!sent) return false;
+    if (parameter) {
+      // A finite set of parameter values is a set of HTTP spellings. Check
+      // the matching receiver value against its own declared type.
+      const spelling = (v: unknown) => (typeof v === 'number' ? String(v) : v);
+      return sent.every((v) => allowed.some((w) => acceptsType(valueType(w)) && equal(spelling(v), spelling(w))));
+    }
+    if (!sent.every((v) => allowed.some((w) => equal(v, w)))) return false;
+  }
+  if (sent) {
+    return sent.every(
+      (v) => acceptsType(valueType(v)) || (parameter && typeof v === 'number' && acceptsType('string')),
+    );
+  }
+  const source = types(a, parameter);
+  return (!target.length || source.length > 0) && source.every(acceptsType);
 }
 
-function limits(schema: WireObject): Constraints | undefined {
-  const result = { ...schema } as Constraints;
+function componentKey(ref: unknown): string | undefined {
+  const key = typeof ref === 'string' && /^#\/components\/schemas\/([^/]+)$/.exec(ref)?.[1];
+  return key ? unescapePointerFragment(key) : undefined;
+}
+
+/**
+ * A mapping may name a component alias. Stop at the first key in the
+ * union, even when that component itself references another variant.
+ * Leave a missing or cyclic target unmatched.
+ */
+function mappedBranch(doc: WireObject, target: string, keys: ReadonlySet<string | undefined>): string {
+  const schemas = object(object(doc.components).schemas);
+  const first = componentKey(target) ?? target;
+  const seen = new Set<string>();
+  let key: string | undefined = first;
+  while (key !== undefined && !seen.has(key)) {
+    if (keys.has(key)) return key;
+    if (!Object.hasOwn(schemas, key)) break;
+    seen.add(key);
+    key = componentKey(object(schemas[key]).$ref);
+  }
+  return first;
+}
+
+/** Follow a nullable wrapper through its one non-null alternative. The
+ * declaration reader resolves references and allOf at every level. */
+function discriminatorPin(field: unknown, read: (value: unknown) => unknown): string | undefined {
+  const seen = new Set<unknown>();
+  let current = read(field);
+  while (!seen.has(current)) {
+    seen.add(current);
+    const schema = object(current);
+    const pins = values(schema, false)?.filter((v) => v !== null);
+    if (pins?.length === 1 && typeof pins[0] === 'string') return pins[0];
+    const alternatives = schema.oneOf ?? schema.anyOf;
+    if (!Array.isArray(alternatives)) return undefined;
+    const nonNull = alternatives.map(read).filter((member) => {
+      const branch = object(member);
+      const allowed = values(branch, false)?.map(valueType) ?? types(branch, false);
+      return !allowed.length || allowed.some((type) => type !== 'null');
+    });
+    if (nonNull.length !== 1) return undefined;
+    current = nonNull[0];
+  }
+  return undefined;
+}
+
+/**
+ * One branch per discriminator value, so a sender's value must reach a
+ * compatible branch with that value. A shape-identical sibling is no
+ * substitute. Keep the original references for the recursive shape check.
+ */
+interface Branch {
+  schema: unknown;
+  property?: string;
+  value?: string;
+  pin?: string;
+}
+
+function branches(doc: WireObject, schema: WireObject, read: (value: unknown) => unknown): Branch[] | undefined {
+  const members = schema.oneOf ?? schema.anyOf;
+  if (!Array.isArray(members)) return undefined;
+  const { oneOf: _one, anyOf: _any, nullable, discriminator, ...rest } = schema;
+  // Each alternative must also satisfy the limits on the union itself.
+  // Conjoined patterns live on a symbol, which Object.keys skips.
+  const constrained = Reflect.ownKeys(rest).length > 0;
+  const variants: Branch[] = members.map((member) => ({
+    schema: constrained ? { allOf: [rest, member] } : member,
+  }));
+  const { propertyName, mapping } = object(discriminator);
+  if (typeof propertyName === 'string') {
+    const keys = members.map((member) => componentKey(object(member).$ref));
+    const branchKeys = new Set(keys);
+    const explicit = new Map<string, string>();
+    for (const [value, target] of Object.entries(object(mapping))) {
+      if (typeof target === 'string') explicit.set(value, mappedBranch(doc, target, branchKeys));
+    }
+    const defaults: [string, string][] = [];
+    for (const [i, key] of keys.entries()) {
+      const fields = object(object(read(members[i])).properties);
+      const pin = Object.hasOwn(fields, propertyName) ? discriminatorPin(fields[propertyName], read) : undefined;
+      if (pin !== undefined) variants[i].pin = pin;
+      const value = pin ?? key;
+      if (value === undefined) continue;
+      if (key === undefined) {
+        // An inline variant can pin the property, but has no implicit name.
+        variants[i].property = propertyName;
+        variants[i].value = value;
+      } else defaults.push([value, key]);
+    }
+    const byTarget = new Map<string, string[]>();
+    for (const [value, target] of completeMapping(explicit, defaults)) {
+      const aliases = byTarget.get(target) ?? [];
+      aliases.push(value);
+      byTarget.set(target, aliases);
+    }
+    for (const [i, key] of keys.entries()) {
+      if (key === undefined) continue;
+      const aliases = byTarget.get(key);
+      if (!aliases) continue;
+      variants[i].property = propertyName;
+      variants[i].value = aliases[0];
+      for (const value of aliases.slice(1)) variants.push({ ...variants[i], value });
+    }
+  }
+  // The 3.0 nullable flag on a union also allows an untagged null.
+  if (nullable === true) variants.push({ schema: { type: 'null' } });
+  return variants;
+}
+
+/**
+ * A standalone schema has no dispatch table. Compare the other branch's
+ * tag as a constraint on its field, in the same direction as the rest of
+ * the object. This also covers an implicit value on a plain string field.
+ */
+function branchSchema({ schema, property, value, pin }: Branch): unknown {
+  // Reasserting a pin as an unconditional const would exclude a null
+  // alternative the field declares alongside its string.
+  if (property === undefined || pin === value) return schema;
+  return { allOf: [schema, { properties: { [property]: { const: value } } }] };
+}
+
+function limits(schema: WireObject, doc: WireObject): Constraints | undefined {
+  const result: Constraints = { ...schema, allOf: extraRules(schema) };
+  const read = (value: unknown) =>
+    constraintSchema(value, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'));
+  function bind(rules: Constraints) {
+    for (const key of ['not', 'if', 'then', 'else', 'contains', 'propertyNames', 'unevaluatedProperties'] as const) {
+      if (rules[key] !== undefined) rules[key] = read(rules[key]);
+    }
+    if (rules.dependentSchemas) {
+      rules.dependentSchemas = Object.fromEntries(
+        Object.entries(rules.dependentSchemas).map(([property, rule]) => [property, read(rule)!]),
+      );
+    }
+    return rules;
+  }
+  bind(result);
+  if (result.allOf) result.allOf = result.allOf.map((rule) => bind({ ...rule }));
   // In 3.0 an exclusive bound is a flag on its inclusive counterpart.
   if (typeof schema.exclusiveMinimum === 'boolean') {
     result.exclusiveMinimum = schema.exclusiveMinimum ? result.minimum : undefined;
@@ -164,10 +369,19 @@ function limits(schema: WireObject): Constraints | undefined {
   if (typeof schema.exclusiveMaximum === 'boolean') {
     result.exclusiveMaximum = schema.exclusiveMaximum ? result.maximum : undefined;
   }
+  delete result.pattern; // Compared as a set of assertions, below.
   return schema.type === 'integer' ? integerBounds(result, { kind: 'primitive', type: 'integer' }) : result;
 }
 
-type SchemaSide = 'request' | 'response' | 'string-response';
+// For a webhook the handler reads an HTTP request and writes an HTTP
+// response. Field visibility follows the HTTP message, independently of
+// which endpoint writes the body.
+export type BodySite = 'request' | 'response' | 'payload' | 'reply';
+type SchemaSide = BodySite | 'string-response';
+
+export function clientWrites(side: SchemaSide): boolean {
+  return side === 'request' || side === 'reply';
+}
 
 /**
  * Check the declared values a sender can produce against what a reader
@@ -214,8 +428,7 @@ function accepted(
       const ref = object(left).$ref;
       const namedEnum =
         side === 'string-response' &&
-        typeof ref === 'string' &&
-        /^#\/components\/schemas\/[^/]+$/.test(ref) &&
+        componentKey(ref) !== undefined &&
         ref === object(right).$ref &&
         object(left).enum === undefined &&
         object(right).enum === undefined &&
@@ -233,51 +446,67 @@ function accepted(
       if (!seen.size) active.delete(a);
     }
   }
+  function visible(schema: WireObject, resolveField: (value: unknown) => unknown) {
+    const flag = side === 'request' || side === 'payload' ? 'readOnly' : 'writeOnly';
+    const hidden = new Set<string>();
+    const properties = { ...object(schema.properties) };
+    for (const [name, field] of Object.entries(properties)) {
+      if (object(resolveField(field))[flag] === true) {
+        delete properties[name];
+        hidden.add(name);
+      }
+    }
+    const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
+    return { properties, required, hidden };
+  }
   function compare(a: WireObject, b: WireObject, url: boolean, namedEnum: boolean): boolean {
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
-    const branchesA = branches(a);
-    const branchesB = branches(b);
+    const branchesA = branches(sender, a, fromSender);
+    const branchesB = branches(receiver, b, byReceiver);
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
       if (Array.isArray(branchesA) && Array.isArray(branchesB) && !!a.oneOf !== !!b.oneOf) return false;
-      const from = Array.isArray(branchesA) ? branchesA : [a];
-      const to = Array.isArray(branchesB) ? branchesB : [b];
+      const from = branchesA ?? [{ schema: a }];
+      const to = branchesB ?? [{ schema: b }];
       // Keep a closed enum written beside its own primitive in anyOf as the
       // same documented values. An enum member added explicitly still counts.
       const openEnum =
         from.length === 2 &&
         Array.isArray(a.anyOf) &&
         Array.isArray(b.enum) &&
-        from.some((x) => equal(fromSender(x), b)) &&
-        from.some((x) => equal(fromSender(x), { type: b.type }));
-      return openEnum || from.every((x) => to.some((y) => includes(x, y, url)));
+        from.some((x) => equal(fromSender(x.schema), b)) &&
+        from.some((x) => equal(fromSender(x.schema), { type: b.type }));
+      if (openEnum) return true;
+      // When both unions dispatch, an untagged alternative (such as null)
+      // must not stand in for a lost tag on an otherwise identical branch.
+      if (branchesA && branchesB && a.discriminator && b.discriminator) {
+        return from.every((x) =>
+          to.some((y) => x.property === y.property && x.value === y.value && includes(x.schema, y.schema, url)),
+        );
+      }
+      const targets = to.map(branchSchema);
+      return from.map(branchSchema).every((x) => targets.some((y) => includes(x, y, url)));
     }
-    const av = values(a, url);
-    const bv = values(b, url);
-    if (!namedEnum && bv && (!av || !av.every((v) => bv.some((w) => equal(v, w))))) return false;
-    const at = av ? av.map(valueType) : types(a, url);
-    const bt = types(b, url);
-    if (
-      bt.length &&
-      ((!at.length && !av) || at.some((t) => !bt.includes(t) && !(t === 'integer' && bt.includes('number'))))
-    )
-      return false;
+    if (!acceptsValues(a, b, url, namedEnum)) return false;
+    const imposed = assertedPatterns(a);
+    if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
     // A request can rely on an omitted field's default. A default on a
     // response only documents the value, so it counts on the reverse
     // check for any change, never as a break.
     if ((side === 'request' || checkReverse) && !equal(a.default, b.default)) return false;
     if (b.format && a.format !== b.format) return false;
-    if (constraintsTightened(limits(a), limits(b))) return false;
-    const requiredA = Array.isArray(a.required) ? a.required : [];
-    if (Array.isArray(b.required) && b.required.some((k) => !requiredA.includes(k))) return false;
+    if (constraintsTightened(limits(a, sender), limits(b, receiver))) return false;
+    const { properties: ap, required: requiredA } = visible(a, fromSender);
+    const { properties: bp, required: requiredB, hidden } = visible(b, byReceiver);
+    if (requiredB.some((key) => !requiredA.includes(key))) return false;
+    // A formerly writable field marked read-only can no longer be sent.
+    if (side === 'request' && Object.keys(ap).some((key) => hidden.has(key))) return false;
 
-    const ap = object(a.properties);
-    const bp = object(b.properties);
     // Losing even an optional field takes away a value clients could
     // read. A writer may still send a field the receiver stops reading,
     // subject to additionalProperties below.
-    if (side !== 'request' && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
+    if (!clientWrites(side) && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
     if (
       checkReverse &&
       (Object.keys(ap).length !== Object.keys(bp).length || Object.keys(ap).some((key) => !Object.hasOwn(bp, key)))
@@ -315,8 +544,9 @@ export function schemaVerdict(
   side: SchemaSide,
   parameter = false,
 ): 'breaking' | 'additive' | undefined {
-  const [sender, sent, receiver, read] =
-    side === 'request' ? [oldDoc, before, newDoc, after] : [newDoc, after, oldDoc, before];
+  const [sender, sent, receiver, read] = clientWrites(side)
+    ? [oldDoc, before, newDoc, after]
+    : [newDoc, after, oldDoc, before];
   if (!accepted(sender, sent, receiver, read, side, parameter, false)) return 'breaking';
   return accepted(receiver, read, sender, sent, side, parameter, true) ? undefined : 'additive';
 }

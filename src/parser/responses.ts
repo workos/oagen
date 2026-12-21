@@ -13,6 +13,8 @@ import {
 import type { SchemaObject } from './schemas.js';
 import {
   arraySchemaOf,
+  namedArraySchemaOf,
+  tuplePrefix,
   declaresNull,
   schemaToTypeRef,
   buildFieldFromSchema,
@@ -213,33 +215,7 @@ export function isErrorStatusRange(range: StatusRange): boolean {
   return range === '4XX' || range === '5XX';
 }
 
-/**
- * What a Responses Object key names. OpenAPI defines four kinds of key:
- * `default`; an HTTP status code, exactly three digits in 100–599; a range,
- * `1XX`–`5XX` in either case; and an `x-` specification extension. The
- * whole key decides, never a numeric prefix: `6XX`, `4XXX`, `20X`, `600`,
- * `099` and `200 ` are `unrecognized`, like `error` or `Default`.
- */
-export type ResponseKey =
-  | { kind: 'status'; code: number }
-  | { kind: 'range'; range: StatusRange }
-  | { kind: 'default' }
-  | { kind: 'extension' }
-  | { kind: 'unrecognized' };
-
-/**
- * Classify a Responses Object key. Every reader of a Responses Object —
- * an operation's responses, the const prefixes it reserves, a webhook's
- * responses — goes through here, so a key is a status code in one place or
- * in none.
- */
-export function classifyResponseKey(key: string): ResponseKey {
-  if (key === 'default') return { kind: 'default' };
-  if (key.startsWith('x-')) return { kind: 'extension' };
-  if (/^[1-5]\d{2}$/.test(key)) return { kind: 'status', code: Number(key) };
-  if (/^[1-5]XX$/i.test(key)) return { kind: 'range', range: key.toUpperCase() as StatusRange };
-  return { kind: 'unrecognized' };
-}
+export { classifyResponseKey, type ResponseKey } from '../utils/response-key.js';
 
 /**
  * Warn about a Responses Object key OpenAPI does not define, which the
@@ -614,6 +590,9 @@ function detectListEnvelope(schema: SchemaObject, componentSchemas?: Record<stri
     const walked = collectObjectProperties(schema, componentSchemas);
     const walkedArray = walked.onEveryInstance[arrayPropName];
     if (walkedArray === undefined || !isArrayDeclaration(walkedArray)) return { isEnvelope: false, dataPath: null };
+    // An iterator needs a single element type. A tuple's tail cannot stand for its positions.
+    const array = arraySchemaOf(walkedArray) ?? namedArraySchemaOf(walkedArray);
+    if (array && tuplePrefix(array).length) return { isEnvelope: false, dataPath: null };
     const arrayInWalk = (key: string): boolean => {
       const declaration = walked.fields[key];
       return declaration === undefined ? arrayProps.includes(key) : isArrayDeclaration(declaration);
@@ -1173,7 +1152,8 @@ function directResourceReading(
     return { kind: 'merged' };
   }
   const array = arraySchemaOf(schema);
-  if (array?.items) return { kind: 'array', items: array.items };
+  // A tuple needs the whole schema. Let the shared field reader type and extract each position.
+  if (array?.items && !tuplePrefix(array).length) return { kind: 'array', items: array.items };
   return { kind: 'typeRef' };
 }
 

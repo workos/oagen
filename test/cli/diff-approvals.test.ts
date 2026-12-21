@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { diffCommand } from '../../src/cli/diff.js';
 import { diffSpecs } from '../../src/differ/diff.js';
-import type { DiffApproval, DiffConfig } from '../../src/differ/types.js';
+import type { DiffApproval, DiffConfig, DiffReport } from '../../src/differ/types.js';
 import { parseSpec } from '../../src/parser/parse.js';
 
 /**
@@ -76,6 +76,21 @@ beforeAll(() => {
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+/** The CLI's versioned shape for this one unreviewed breaking change (#948). */
+function unreviewed(report: DiffReport) {
+  return JSON.stringify(
+    {
+      reportVersion: 1,
+      ...report,
+      changes: report.changes.map((change) => ({ ...change, approval: null })),
+      summary: { ...report.summary, renamed: 0, approvedBreaking: 0, unapprovedBreaking: 1 },
+      approvals: null,
+    },
+    null,
+    2,
+  );
+}
+
 describe('diffCommand — approvals (#754)', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -103,12 +118,12 @@ describe('diffCommand — approvals (#754)', () => {
 
   it('prints the same report and exits 2, as before, without a diff section', async () => {
     const report = diffSpecs(await parseSpec(oldPath), await parseSpec(newPath));
-    const expected = { stdout: JSON.stringify(report, null, 2), exitCode: 2, stderr: '' };
+    const expected = { stdout: unreviewed(report), exitCode: 2, stderr: '' };
     expect(await run(oldPath, newPath)).toEqual(expected);
     // A section without a list changes nothing.
     expect(await run(oldPath, newPath, {})).toEqual(expected);
     expect(await run(oldPath, newPath, { allow: undefined })).toEqual(expected);
-    expect(expected.stdout).not.toContain('approv');
+    expect(JSON.stringify(report)).not.toContain('approv');
   });
 
   it('exits 1 when the entry of the issue approves the breaking change', async () => {
@@ -119,6 +134,7 @@ describe('diffCommand — approvals (#754)', () => {
     expect(report.summary).toEqual({
       added: 0,
       removed: 0,
+      renamed: 0,
       modified: 1,
       breaking: 1,
       additive: 0,
@@ -253,12 +269,19 @@ describe('oagen diff --config — approvals (#754)', () => {
   // One run of the CLI for each test: a run takes seconds on a loaded machine.
   const diff = (configPath: string, oldSpec = oldPath, newSpec = newPath) =>
     cli(['diff', '--old', oldSpec, '--new', newSpec, '--config', configPath]);
-  /** What the base prints for the two documents: the plain report, nothing on stderr, exit 2. */
-  const plain = async () => ({
-    code: 2,
-    stdout: `${JSON.stringify(diffSpecs(await parseSpec(oldPath), await parseSpec(newPath)), null, 2)}\n`,
-    stderr: '',
-  });
+  /** The CLI adds locations to the unapproved IR report (#941). */
+  const plain = async () => {
+    const report = diffSpecs(await parseSpec(oldPath), await parseSpec(newPath));
+    Object.assign(report.changes[0], {
+      oldPointer: '/paths/~1pets/post',
+      newPointer: '/paths/~1pets/post',
+      responsePointers: {
+        oldPointer: '/paths/~1pets/post/responses/200',
+        newPointer: '/paths/~1pets/post/responses/201',
+      },
+    });
+    return { code: 2, stdout: `${unreviewed(report)}\n`, stderr: '' };
+  };
 
   it('prints the same bytes and exits 2, as before, with a config that has no diff section', async () => {
     expect(await diff(config('none.config.mjs', {}))).toEqual(await plain());

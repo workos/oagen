@@ -63,6 +63,30 @@ describe('wire schema comparison', () => {
     expect(schemaVerdict({}, boolean, {}, words, 'request', true)).toBeUndefined();
     expect(schemaVerdict({}, boolean, {}, words, 'request')).toBe('breaking');
   });
+  it.each([
+    { type: 'integer', enum: [1, 2] },
+    { type: 'number', enum: [0.5, 2] },
+    { type: 'number', const: 0.5 },
+    { type: ['integer', 'null'], enum: [1, null] },
+  ])('keeps parameter types consistent for %j', (schema) => {
+    const broad = { type: schema.type };
+    expect(schemaVerdict({}, schema, {}, schema, 'request', true)).toBeUndefined();
+    expect(schemaVerdict({}, schema, {}, broad, 'request', true)).toBe('additive');
+    expect(schemaVerdict({}, broad, {}, schema, 'request', true)).toBe('breaking');
+  });
+
+  it('compares the canonical text of finite numeric parameters independently of JSON', () => {
+    const number = { type: 'number', const: 0.5 };
+    const text = { type: 'string', enum: ['0.5'] };
+    const whole = { type: 'integer', enum: [1] };
+    expect(schemaVerdict({}, number, {}, text, 'request', true)).toBeUndefined();
+    expect(schemaVerdict({}, text, {}, number, 'request', true)).toBeUndefined();
+    expect(schemaVerdict({}, number, {}, text, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, number, {}, whole, 'request', true)).toBe('breaking');
+    expect(schemaVerdict({}, number, {}, integer, 'request', true)).toBe('breaking');
+    expect(schemaVerdict({}, { type: 'integer', enum: [1, 2] }, {}, whole, 'request', true)).toBe('breaking');
+  });
+
   it('equates a singleton enum and a const', () => {
     expect(
       schemaVerdict({}, { ...string, const: 'cat' }, {}, { ...string, enum: ['cat'] }, 'response'),
@@ -152,5 +176,17 @@ describe('intersecting declarations (#950)', () => {
     });
     expect(schemaVerdict(tree(string), ref('Node'), tree(string), ref('Node'), 'response')).toBeUndefined();
     expect(schemaVerdict(tree(string), ref('Node'), tree(integer), ref('Node'), 'response')).toBe('breaking');
+  });
+});
+
+describe('repeated patterns on a union (#947)', () => {
+  it.each(['anyOf', 'oneOf'])('keeps all assertions on each %s branch', (keyword) => {
+    const union = (pattern: string) => ({
+      allOf: [{ [keyword]: [string, integer] }, { pattern: '^a' }, { pattern }],
+    });
+    for (const side of ['request', 'reply', 'response'] as const) {
+      expect(schemaVerdict({}, union('^ab'), {}, union('^ac'), side)).toBe('breaking');
+      expect(schemaVerdict({}, union('^ab'), {}, union('^ab'), side)).toBeUndefined();
+    }
   });
 });

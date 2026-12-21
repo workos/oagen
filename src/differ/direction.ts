@@ -340,6 +340,7 @@ function reach(seeds: TypeRef[], models: ReadonlyMap<string, Model>, follows?: (
         break;
       }
       case 'array':
+        for (const item of ref.prefixItems ?? []) queue.push({ ref: item, admitted: NO_KIND });
         queue.push({ ref: ref.items, admitted: NO_KIND });
         break;
       case 'nullable':

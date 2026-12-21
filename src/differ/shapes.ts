@@ -1,6 +1,7 @@
-import type { ApiSpec, Enum, Model, TypeRef } from '../ir/types.js';
-import { typeRefConstraints } from '../ir/types.js';
+import type { ApiSpec, ArrayType, Enum, Model, TypeRef } from '../ir/types.js';
+import { sameArrayPrefix, typeRefConstraints } from '../ir/types.js';
 import { constraintsShift, type ConstrainedSite } from './constraints.js';
+import { matchingDiscriminators } from './discriminator.js';
 import { sameCompositionKinds, typeRefsEqual } from './models.js';
 
 /** The named types of one document, so a body's model or enum ref can be read through to its shape. */
@@ -216,7 +217,11 @@ function sameShapeWithin(
       return sameEnumShape(oldEnum, newEnum);
     }
     case 'array':
-      return b.kind === 'array' && sameShapeWithin(a.items, b.items, shapes, seen, reading);
+      return (
+        b.kind === 'array' &&
+        sameArrayPrefix(a, b, (x, y) => sameShapeWithin(x, y, shapes, seen, reading)) &&
+        sameShapeWithin(a.items, b.items, shapes, seen, reading)
+      );
     case 'map':
       return b.kind === 'map' && sameShapeWithin(a.valueType, b.valueType, shapes, seen, reading);
     case 'nullable':
@@ -284,8 +289,8 @@ export type BodySide = 'reader' | 'writer';
  *   (`constraintsShift`), and the model's own — are judged as the differ
  *   judges the same edit to a model of that direction
  *   (`classifyConstraintsChange`): tightened is incompatible for a writer,
- *   since a value it sends can be rejected, and any change is compatible
- *   for a reader. The levels are compared in the pairs the shape
+ *   since a value it sends can be rejected. A widened schema or content
+ *   declaration is incompatible for a reader. The levels are compared in the pairs the shape
  *   comparison made (`limitsFit`), a named union's variants' included;
  * - the model's type parameters are the same, and so are a named union's
  *   composition keyword, variants and discriminator, each variant and
@@ -312,11 +317,11 @@ export type BodySide = 'reader' | 'writer';
  * around it, and compatible here only when those allow it. Two types
  * `typeRefsEqual` reads as one are compatible, since the differ reports no
  * type change for them anywhere. Without `shapes`, or for a name its
- * document lacks, two refs are compatible only when `typeRefsEqual`.
+ * document lacks, the differ still compares tuple positions and tails by side.
  */
 export function compatibleShape(oldType: TypeRef, newType: TypeRef, side: BodySide, shapes?: DocumentShapes): boolean {
   if (typeRefsEqual(oldType, newType)) return true;
-  if (!shapes) return false;
+  if (!shapes) return compatibleWithin(oldType, newType, side);
   return (
     compatibleWithin(oldType, newType, side, shapes) &&
     // The limits the body's own type carries around its models.
@@ -344,10 +349,43 @@ function fitWithin(fit: Fit, compositionKind: 'allOf' | 'oneOf' | 'anyOf' | unde
   return fit === 'writer' && compositionKind !== 'anyOf' ? 'exact' : fit;
 }
 
+/**
+ * Match tuple positions by index. A writer can keep sending a shorter tuple,
+ * and a reader can accept a shorter reply. Closing the tail rules out extra
+ * request items, while opening it allows extra response items. An open tail's
+ * type only participates when both sides have one.
+ */
+function arrayFits(a: ArrayType, b: ArrayType, fit: Fit, fits: (x: TypeRef, y: TypeRef) => boolean): boolean {
+  const before = a.prefixItems ?? [];
+  const after = b.prefixItems ?? [];
+  if (fit !== 'writer' && (after.length > before.length || (a.closed && !b.closed))) return false;
+  if (fit !== 'reader' && (after.length < before.length || (!a.closed && b.closed))) return false;
+  // A schema on the tail also declares a type at each index it covers. A
+  // position moving into or out of that tail must still match that type.
+  // A missing tail accepts no further positions. An unconstrained tail
+  // accepts *any* item, so narrowing one of those positions can break a
+  // writer, and widening it can break a reader.
+  for (let i = 0; i < Math.max(before.length, after.length); i++) {
+    const oldItem = before[i] ?? (a.closed ? undefined : a.items);
+    const newItem = after[i] ?? (b.closed ? undefined : b.items);
+    if (oldItem && newItem && !fits(oldItem, newItem)) return false;
+  }
+  return !!a.closed || !!b.closed || fits(a.items, b.items);
+}
+
+/**
+ * Without a document to follow renames, the only compatible changes to
+ * different types are tuple edits. A field, parameter or header uses this
+ * test after checking for a rename.
+ */
+export function compatibleTupleChange(a: TypeRef, b: TypeRef, side: BodySide): boolean {
+  return !typeRefsEqual(a, b) && compatibleWithin(a, b, side);
+}
+
 /** `compatibleShape`'s walk: one shape, two models that fit, or the same wrapper around a pair that is either. */
-function compatibleWithin(oldType: TypeRef, newType: TypeRef, fit: Fit, shapes: DocumentShapes): boolean {
+function compatibleWithin(oldType: TypeRef, newType: TypeRef, fit: Fit, shapes?: DocumentShapes): boolean {
   if (oneShape(oldType, newType, shapes)) return true;
-  if (oldType.kind === 'model' && newType.kind === 'model') {
+  if (shapes && oldType.kind === 'model' && newType.kind === 'model') {
     const oldModel = shapes.old.models.get(oldType.name);
     const newModel = shapes.new.models.get(newType.name);
     if (!oldModel || !newModel) return false;
@@ -355,7 +393,7 @@ function compatibleWithin(oldType: TypeRef, newType: TypeRef, fit: Fit, shapes: 
     return compatibleModel(oldModel, newModel, fit, shapes);
   }
   if (oldType.kind === 'array' && newType.kind === 'array') {
-    return compatibleWithin(oldType.items, newType.items, fit, shapes);
+    return arrayFits(oldType, newType, fit, (x, y) => compatibleWithin(x, y, fit, shapes));
   }
   if (oldType.kind === 'map' && newType.kind === 'map') {
     return compatibleWithin(oldType.valueType, newType.valueType, fit, shapes);
@@ -369,7 +407,9 @@ function compatibleWithin(oldType: TypeRef, newType: TypeRef, fit: Fit, shapes: 
       oldType.compositionKind === newType.compositionKind &&
       oldType.variants.length === newType.variants.length &&
       oldType.variants.every((variant, i) => compatibleWithin(variant, newType.variants[i], within, shapes)) &&
-      compatibleDiscriminator(oldType.discriminator, newType.discriminator, within, shapes)
+      matchingDiscriminators(oldType.discriminator, newType.discriminator, (a, b) =>
+        compatibleWithin(a, b, within, shapes),
+      )
     );
   }
   return false;
@@ -381,7 +421,12 @@ function compatibleModel(oldModel: Model, newModel: Model, fit: Fit, shapes: Doc
   const oldNames = new Set(oldModel.fields.map((field) => field.name));
   for (const oldField of oldModel.fields) {
     const newField = newFields.get(oldField.name);
-    if (!newField || !oneShape(oldField.type, newField.type, shapes)) return false;
+    if (!newField) return false;
+    if (
+      !oneShape(oldField.type, newField.type, shapes) &&
+      (fit === 'exact' || !compatibleTupleChange(oldField.type, newField.type, fit))
+    )
+      return false;
     const becameOptional = oldField.required && !newField.required;
     const becameRequired = !oldField.required && newField.required;
     if (fit !== 'writer' && becameOptional) return false;
@@ -419,8 +464,8 @@ function compatibleModel(oldModel: Model, newModel: Model, fit: Fit, shapes: Doc
 
 /**
  * Whether the limits two sites carry leave `fit` standing, the two types
- * having been read as one shape. A reader's always do: it is handed the
- * value, as a limit moved on a response-only model is additive either way.
+ * having been read as one shape. A reader accepts the new limits unless
+ * a subschema or content declaration can admit new values (#942).
  * A writer's do while nothing tightened — a value it sends can be rejected
  * (`classifyConstraintsChange` on a request-facing model) — and no limit
  * moved at all on a variant of a union that is not an `anyOf`
@@ -435,13 +480,13 @@ function compatibleModel(oldModel: Model, newModel: Model, fit: Fit, shapes: Doc
  * (Greptile, #758 review round 2).
  */
 function limitsFit(oldSite: ConstrainedSite, newSite: ConstrainedSite, fit: Fit, shapes: DocumentShapes): boolean {
-  if (fit === 'reader') return true;
   const [oldType, newType] = [oldSite.type, newSite.type];
   const readings: ConstrainedSite[] =
     oldType && newType ? [oldSite, { ...oldSite, type: inStep(oldType, newType, shapes, new WeakMap()) }] : [oldSite];
   return readings.some((reading) => {
     const shift = constraintsShift(reading, newSite, 'inOrder');
     if (fit === 'exact') return shift === undefined;
+    if (fit === 'reader') return !shift?.widensResponse;
     return !shift?.tightened && !(reading.type && newType && exclusiveLimitsMoved(reading.type, newType));
   });
 }
@@ -485,7 +530,15 @@ function putInStep(oldType: TypeRef, newType: TypeRef, shapes: DocumentShapes, m
     return { ...oldType, inner: inStep(oldType.inner, newType.inner, shapes, memo) };
   }
   if (oldType.kind === 'array' && newType.kind === 'array') {
-    return { ...oldType, items: inStep(oldType.items, newType.items, shapes, memo) };
+    const prefixItems = oldType.prefixItems?.map((item, i) => {
+      const other = newType.prefixItems?.[i];
+      return other ? inStep(item, other, shapes, memo) : item;
+    });
+    return {
+      ...oldType,
+      items: inStep(oldType.items, newType.items, shapes, memo),
+      ...(prefixItems && { prefixItems }),
+    };
   }
   if (oldType.kind === 'map' && newType.kind === 'map') {
     return { ...oldType, valueType: inStep(oldType.valueType, newType.valueType, shapes, memo) };
@@ -526,7 +579,15 @@ function putInStep(oldType: TypeRef, newType: TypeRef, shapes: DocumentShapes, m
  */
 function exclusiveLimitsMoved(a: TypeRef, b: TypeRef): boolean {
   if (a.kind === 'nullable' && b.kind === 'nullable') return exclusiveLimitsMoved(a.inner, b.inner);
-  if (a.kind === 'array' && b.kind === 'array') return exclusiveLimitsMoved(a.items, b.items);
+  if (a.kind === 'array' && b.kind === 'array') {
+    return (
+      exclusiveLimitsMoved(a.items, b.items) ||
+      !!a.prefixItems?.some((item, i) => {
+        const other = b.prefixItems?.[i];
+        return other && exclusiveLimitsMoved(item, other);
+      })
+    );
+  }
   if (a.kind === 'map' && b.kind === 'map') return exclusiveLimitsMoved(a.valueType, b.valueType);
   if (a.kind !== 'union' || b.kind !== 'union') return false;
   return a.variants.some((variant, i) => {
@@ -534,23 +595,6 @@ function exclusiveLimitsMoved(a: TypeRef, b: TypeRef): boolean {
     if (other === undefined) return false;
     return a.compositionKind === 'anyOf' ? exclusiveLimitsMoved(variant, other) : !sameLimits(variant, other);
   });
-}
-
-/** The same `property` and mapping keys, each key's two targets fitting; absent on both sides fits too. */
-function compatibleDiscriminator(
-  a: { property: string; mapping: Record<string, string> } | undefined,
-  b: { property: string; mapping: Record<string, string> } | undefined,
-  fit: Fit,
-  shapes: DocumentShapes,
-): boolean {
-  if (!a && !b) return true;
-  if (!a || !b || a.property !== b.property) return false;
-  const aKeys = Object.keys(a.mapping).sort();
-  const bKeys = Object.keys(b.mapping).sort();
-  if (aKeys.length !== bKeys.length || !aKeys.every((key, i) => key === bKeys[i])) return false;
-  return aKeys.every((key) =>
-    compatibleWithin({ kind: 'model', name: a.mapping[key] }, { kind: 'model', name: b.mapping[key] }, fit, shapes),
-  );
 }
 
 function sameModelShape(
@@ -608,7 +652,10 @@ function sameLimits(a: TypeRef, b: TypeRef): boolean {
   if (stableStringify(typeRefConstraints(a)) !== stableStringify(typeRefConstraints(b))) return false;
   switch (a.kind) {
     case 'array':
-      return b.kind !== 'array' || sameLimits(a.items, b.items);
+      return (
+        b.kind !== 'array' ||
+        (sameVariantLimits(a.prefixItems ?? [], b.prefixItems ?? []) && sameLimits(a.items, b.items))
+      );
     case 'map':
       return b.kind !== 'map' || sameLimits(a.valueType, b.valueType);
     case 'nullable':
@@ -641,26 +688,13 @@ function sameVariants(
 
 /** The same `property`, the same mapping keys, each mapped to one shape; absent on both sides is the same too. */
 function sameDiscriminator(
-  a: { property: string; mapping: Record<string, string> } | undefined,
-  b: { property: string; mapping: Record<string, string> } | undefined,
+  a: Model['discriminator'],
+  b: Model['discriminator'],
   shapes: DocumentShapes,
   seen: Set<string>,
   reading: Reading,
 ): boolean {
-  if (!a && !b) return true;
-  if (!a || !b || a.property !== b.property) return false;
-  const aKeys = Object.keys(a.mapping).sort();
-  const bKeys = Object.keys(b.mapping).sort();
-  if (aKeys.length !== bKeys.length || !aKeys.every((key, i) => key === bKeys[i])) return false;
-  return aKeys.every((key) =>
-    sameShapeWithin(
-      { kind: 'model', name: a.mapping[key] },
-      { kind: 'model', name: b.mapping[key] },
-      shapes,
-      seen,
-      reading,
-    ),
-  );
+  return matchingDiscriminators(a, b, (x, y) => sameShapeWithin(x, y, shapes, seen, reading));
 }
 
 function sameEnumShape(a: Enum, b: Enum): boolean {

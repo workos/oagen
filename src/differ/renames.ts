@@ -1,5 +1,6 @@
 import type { ApiSpec, Model, Operation, TypeRef, Webhook } from '../ir/types.js';
 import { assertNever } from '../ir/types.js';
+import { effectiveDiscriminator } from './discriminator.js';
 import {
   pairMediaTypeBodies,
   requestBodyBodies,
@@ -168,7 +169,10 @@ export function detectRenames(oldSpec: ApiSpec, newSpec: ApiSpec, shapes: Docume
     if (!a || !b) return;
     if (a.kind === 'model' && b.kind === 'model') return face('model', a.name, b.name);
     if (a.kind === 'enum' && b.kind === 'enum') return face('enum', a.name, b.name);
-    if (a.kind === 'array' && b.kind === 'array') return meet(a.items, b.items);
+    if (a.kind === 'array' && b.kind === 'array') {
+      for (const [i, item] of (a.prefixItems ?? []).entries()) meet(item, b.prefixItems?.[i]);
+      return meet(a.items, b.items);
+    }
     if (a.kind === 'nullable' && b.kind === 'nullable') return meet(a.inner, b.inner);
     if (a.kind === 'map' && b.kind === 'map') {
       meet(a.keyType, b.keyType);
@@ -176,7 +180,10 @@ export function detectRenames(oldSpec: ApiSpec, newSpec: ApiSpec, shapes: Docume
     }
     if (a.kind === 'union' && b.kind === 'union') {
       meetLists(a.variants, b.variants);
-      return meetMappings(a.discriminator?.mapping, b.discriminator?.mapping);
+      return meetMappings(
+        effectiveDiscriminator(a.discriminator)?.mapping,
+        effectiveDiscriminator(b.discriminator)?.mapping,
+      );
     }
     miss(a, 'old');
     miss(b, 'new');
@@ -212,7 +219,7 @@ export function detectRenames(oldSpec: ApiSpec, newSpec: ApiSpec, shapes: Docume
       meet(before.inheritedFrom, after.inheritedFrom);
     }
     meetLists(a.variants, b.variants);
-    meetMappings(a.discriminator?.mapping, b.discriminator?.mapping);
+    meetMappings(effectiveDiscriminator(a.discriminator)?.mapping, effectiveDiscriminator(b.discriminator)?.mapping);
     meetLists(a.bases, b.bases);
   };
 
@@ -393,6 +400,7 @@ function namesUnder(ref: TypeRef, visit: (kind: Named, name: string) => void): v
     case 'enum':
       return visit(ref.kind, ref.name);
     case 'array':
+      for (const item of ref.prefixItems ?? []) namesUnder(item, visit);
       return namesUnder(ref.items, visit);
     case 'nullable':
       return namesUnder(ref.inner, visit);
@@ -401,7 +409,8 @@ function namesUnder(ref: TypeRef, visit: (kind: Named, name: string) => void): v
       return namesUnder(ref.valueType, visit);
     case 'union':
       for (const variant of ref.variants) namesUnder(variant, visit);
-      for (const target of Object.values(ref.discriminator?.mapping ?? {})) visit('model', target);
+      for (const target of Object.values(effectiveDiscriminator(ref.discriminator)?.mapping ?? {}))
+        visit('model', target);
       return;
     case 'primitive':
     case 'literal':

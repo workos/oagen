@@ -1,7 +1,8 @@
-import { responseSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
+import { formSchemas, responseSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
 import type { RequestBodyContent, ResponseContent, TypeRef } from '../ir/types.js';
 import { mediaTypeEssence, mediaTypeParameters } from '../utils/media-type.js';
 import type { RequestBodyContentTypesChange } from './types.js';
+import { formEncodingChanges } from './form-encoding.js';
 import { schemaVerdict } from './wire-schema.js';
 import { compatibleShape, sameShape, type BodySide, type DocumentShapes } from './shapes.js';
 
@@ -29,6 +30,10 @@ export interface MediaTypeBody {
   type?: TypeRef;
   /** A declared schema to compare independently of the SDK type. */
   declaration?: DeclaredSchema;
+  /** Form defaults apply even without per-property settings. */
+  form?: DeclaredSchema;
+  /** Per-property form settings, for a request body. */
+  encoding?: RequestBodyContent['encoding'];
   /**
    * Whether this is the entry's own body — the one its `type` (a response
    * entry's) or `requestBody` was read from: the content entry that shares
@@ -62,9 +67,12 @@ export function mediaTypeBodies(
   return contentTypes.map((mediaType) => {
     const content = contents.find((c) => c.contentType === mediaType);
     const declaration = content && responseSchemas.get(content);
+    const form = content && formSchemas.get(content);
     return {
       mediaType,
       ...(declaration && { declaration }),
+      ...(form && { form }),
+      ...(content && 'encoding' in content && content.encoding && { encoding: content.encoding }),
       essence: mediaTypeEssence(mediaType),
       parameters: mediaTypeParameters(mediaType),
       ...(content ? { type: content.type } : {}),
@@ -296,15 +304,26 @@ export function diffRequestBodyContentTypes(
   const { pairs, added, removed } = pairMediaTypeBodies(requestBodyBodies(oldBody), requestBodyBodies(newBody), shapes);
   const { retyped, breaking: incompatible } = retypedBodies(pairs, true, bodySideOf(side), shapes);
   const reparameterized = reparameterizedBodies(pairs);
-  if (added.length === 0 && removed.length === 0 && retyped.length === 0 && reparameterized.length === 0) {
+  const encodingChanges = pairs.flatMap(([before, after]) => formEncodingChanges(before, after, side));
+  if (
+    added.length === 0 &&
+    removed.length === 0 &&
+    retyped.length === 0 &&
+    reparameterized.length === 0 &&
+    encodingChanges.length === 0
+  ) {
     return undefined;
   }
-  const breaking = incompatible || (side === 'caller' ? removed.length > 0 : added.length > 0);
+  const breaking =
+    incompatible ||
+    encodingChanges.some((change) => change.classification === 'breaking') ||
+    (side === 'caller' ? removed.length > 0 : added.length > 0);
   return {
     added: added.map((body) => body.mediaType),
     removed: removed.map((body) => body.mediaType),
     retyped,
     reparameterized: reparameterized.map(respelling),
+    ...(encodingChanges.length > 0 && { encodingChanges }),
     classification: breaking ? 'breaking' : 'additive',
   };
 }

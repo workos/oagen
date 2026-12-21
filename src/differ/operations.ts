@@ -23,7 +23,7 @@ import {
   retypedBodies,
   type MediaTypeBody,
 } from './media-types.js';
-import { compatibleShape, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
+import { compatibleShape, compatibleTupleChange, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 import type {
   Change,
   OperationModified,
@@ -35,7 +35,13 @@ import type {
   ServerChange,
 } from './types.js';
 import { OPERATION_MODIFIED, WHOLE, classified, flagParts, listParts } from './breaking-parts.js';
-import { jsonEncodedOnBothSides, locatedParams, paramKey, parameterContentTypeShift } from './params.js';
+import {
+  jsonEncodedOnBothSides,
+  locatedParams,
+  paramKey,
+  parameterContentTypeShift,
+  serializationShift,
+} from './params.js';
 import { constraintsShift, constraintsSides } from './constraints.js';
 import {
   classifyParamChange,
@@ -509,7 +515,7 @@ function declaresSuccessCode(op: Operation, code: number | undefined): boolean {
  * there, so an operation served from `/` written out and one served from a
  * document that declares nothing are served from the same place.
  */
-function effectiveServerChanges(oldServers: ServerEntry[], newServers: ServerEntry[]): ServerChange[] {
+export function effectiveServerChanges(oldServers: ServerEntry[], newServers: ServerEntry[]): ServerChange[] {
   return diffServers(asDocument(oldServers), asDocument(newServers));
 }
 
@@ -771,11 +777,13 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
         details: renameDetails(before.type, after.type),
       });
     } else {
-      changes.push(classifyResponseHeaderChange('header-type-changed', name));
+      const change = classifyResponseHeaderChange('header-type-changed', name);
+      if (compatibleTupleChange(before.type, after.type, 'reader')) change.classification = 'additive';
+      changes.push(change);
     }
   }
   // The limits the header's type carries, which `typeRefsEqual` passes
-  // over; additive either way, since the SDK only reads the header (#599).
+  // over. A widened schema can change what a caller receives (#942).
   // For a type with a new name, two variants that are one shape are the
   // same type, as for a field (`SameVariant`).
   const limits = constraintsShift(
@@ -785,11 +793,19 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
   );
   if (limits) {
     changes.push({
-      ...classifyResponseHeaderChange('header-constraints-changed', name),
+      ...classifyResponseHeaderChange('header-constraints-changed', name, limits.widensResponse),
       ...constraintsSides(limits),
       details: limits.details,
     });
   }
+  const serialization = parameterContentTypeShift(before, after) ?? serializationShift(before, after, 'header');
+  if (serialization) {
+    changes.push({
+      ...classifyResponseHeaderChange('header-serialization-changed', name, jsonEncodedOnBothSides(before, after)),
+      ...serialization,
+    });
+  }
+
   if (before.required !== after.required) {
     changes.push(classifyResponseHeaderChange('header-required-changed', name, after.required));
   }
@@ -1139,7 +1155,9 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
         change.details = renameDetails(oldEntry.p.type, newEntry.p.type);
         changes.push(change);
       } else {
-        changes.push(at(classifyParamChange('param-type-changed', name), loc));
+        const change = at(classifyParamChange('param-type-changed', name), loc);
+        if (compatibleTupleChange(oldEntry.p.type, newEntry.p.type, 'writer')) change.classification = 'additive';
+        changes.push(change);
       }
     }
 
@@ -1172,6 +1190,11 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
         ...at(classifyParamChange('param-content-type-changed', name, jsonOnBothSides), loc),
         ...reencoded,
       });
+    }
+
+    const serialization = serializationShift(oldEntry.p, newEntry.p, loc);
+    if (serialization) {
+      changes.push({ ...at(classifyParamChange('param-serialization-changed', name), loc), ...serialization });
     }
 
     if (oldEntry.p.required !== newEntry.p.required) {

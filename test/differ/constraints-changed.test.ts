@@ -454,8 +454,7 @@ describe('#599', () => {
       // Removed from below its default, the default is back (round 3); removed from above it, loosened.
       expect(keywordTightened('minItems', 3, undefined)).toBe(false);
       expect(keywordTightened('minLength', 0, undefined)).toBe(false);
-      // `minContains` / `maxContains` bound what `contains` matches, which the IR does not carry, so a
-      // change to them is reported but never tightened or loosened (round 4).
+      // Without `contains` the two match bounds do not constrain anything (round 4).
       for (const [before, after] of [
         [undefined, 0],
         [undefined, 1],
@@ -2306,8 +2305,8 @@ describe('#599', () => {
     }
 
     for (const openapi of ONE_OPENAPI_VERSION) {
-      it(`reports minContains added, removed or changed as additive either way, with or without contains (OpenAPI ${openapi}; rounds 3 and 4)`, async () => {
-        // The IR carries no `contains`, so the differ cannot tell whether the keyword applies.
+      it(`judges minContains added, removed or changed only with contains (OpenAPI ${openapi}; rounds 3 and 4)`, async () => {
+        // Pet is both sent and received. With contains, removing zero restores the default of one.
         const doc = (minContains: number | undefined, withContains: boolean) =>
           petsDoc(openapi, {
             Pet: petWith({
@@ -2320,24 +2319,28 @@ describe('#599', () => {
             }),
           });
         for (const withContains of [false, true]) {
+          const matching = withContains ? { contains: { type: 'string', pattern: '^featured_' } } : undefined;
+          const classification = withContains ? 'breaking' : 'additive';
+          const code = withContains ? 2 : 1;
           const oldSpec = await parse('old', doc(0, withContains));
           const newSpec = await parse('new', doc(undefined, withContains));
           expect(fieldChangesOf(diffSpecs(oldSpec, newSpec).changes, 'Pet'), `contains: ${withContains}`).toEqual([
             {
               kind: 'field-constraints-changed',
               fieldName: 'tags',
-              classification: 'additive',
-              oldConstraints: { minContains: 0 },
+              classification,
+              oldConstraints: { ...matching, minContains: 0 },
+              ...(matching && { newConstraints: matching }),
               details: 'minContains 0 → <unset>',
             },
           ]);
           expect(fieldChangesOf(diffSpecs(newSpec, oldSpec).changes, 'Pet')).toMatchObject([
-            { classification: 'additive', details: 'minContains <unset> → 0' },
+            { classification, details: 'minContains <unset> → 0' },
           ]);
-          expect(await exitCodeOf(doc(0, withContains), doc(undefined, withContains))).toBe(1);
-          expect(await exitCodeOf(doc(undefined, withContains), doc(0, withContains))).toBe(1);
-          expect(await exitCodeOf(doc(2, withContains), doc(0, withContains))).toBe(1);
-          expect(await exitCodeOf(doc(0, withContains), doc(2, withContains))).toBe(1);
+          expect(await exitCodeOf(doc(0, withContains), doc(undefined, withContains))).toBe(code);
+          expect(await exitCodeOf(doc(undefined, withContains), doc(0, withContains))).toBe(code);
+          expect(await exitCodeOf(doc(2, withContains), doc(0, withContains))).toBe(code);
+          expect(await exitCodeOf(doc(0, withContains), doc(2, withContains))).toBe(code);
         }
         // A real lower bound removed from below its default is still tightened (round 3): `minItems`
         // has no such default above 0, so the rule only ever loosens — `minItems: 3` removed exits 1.
