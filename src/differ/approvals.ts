@@ -778,9 +778,9 @@ export function applyDiffApprovals(report: DiffReport, config: unknown): DiffRep
   };
 }
 
-/** Whether `report` carries approvals: `diffSpecs` was given a `diff.allow` list. */
+/** Without a list, `diffSpecs` omits `approvals` and the CLI prints it as null. */
 export function hasDiffApprovals(report: DiffReport | DiffReportWithApprovals): report is DiffReportWithApprovals {
-  return 'approvals' in report && report.approvals !== undefined;
+  return 'approvals' in report && report.approvals != null;
 }
 
 /**

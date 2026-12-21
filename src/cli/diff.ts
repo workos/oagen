@@ -2,11 +2,40 @@ import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/pa
 import { diffWire } from '../differ/wire.js';
 import { diffSpecs } from '../differ/diff.js';
 import { diffApprovalsFail, explainDiffApprovals, hasDiffApprovals } from '../differ/approvals.js';
-import type { DiffConfig, DiffReport, DiffReportWithApprovals } from '../differ/types.js';
+import type { DiffConfig, DiffReport, DiffReportWithApprovals, ReviewedChange } from '../differ/types.js';
 import { CommandError } from '../errors.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 import type { OperationHint } from '../ir/operation-hints.js';
+
+type Report = DiffReport | DiffReportWithApprovals | ReturnType<typeof diffWire>;
+
+// Bump when either CLI format gains or changes a key or change kind.
+const REPORT_VERSION = 1;
+
+/** Keep the CLI's stable keys separate from the in-memory report used to
+ * evaluate approvals. Without an allow list, every break fails the run. */
+function cliReport(report: Report) {
+  if ('mode' in report) return { reportVersion: REPORT_VERSION, ...report };
+
+  const reviewed = hasDiffApprovals(report) ? report : undefined;
+  return {
+    reportVersion: REPORT_VERSION,
+    ...report,
+    changes: report.changes.map((change: ReviewedChange) => ({
+      ...change,
+      ...(change.kind === 'model-modified' && { variantChanges: change.variantChanges ?? [] }),
+      approval: change.approval ?? null,
+    })),
+    summary: {
+      ...report.summary,
+      renamed: report.summary.renamed ?? 0,
+      approvedBreaking: reviewed?.summary.approvedBreaking ?? 0,
+      unapprovedBreaking: reviewed?.summary.unapprovedBreaking ?? report.summary.breaking,
+    },
+    approvals: reviewed?.approvals ?? null,
+  };
+}
 
 /**
  * Print the diff of two specs as JSON on stdout, and exit `0` for no
@@ -48,7 +77,7 @@ export async function diffCommand(opts: {
     sdkBehavior: opts.sdkBehavior,
     collapseErrorBodies: opts.collapseErrorBodies,
   };
-  let diff: DiffReport | DiffReportWithApprovals | ReturnType<typeof diffWire>;
+  let diff: Report;
   try {
     if (opts.wire) {
       // Approvals name SDK symbols and their breaking parts. Applying them
@@ -79,7 +108,7 @@ export async function diffCommand(opts: {
       }
       diff = diffSpecs(oldSpec, newSpec, opts.diff, opts.sourcePointers ? { old: before, new: after } : undefined);
     }
-    console.log(JSON.stringify(diff, null, 2));
+    console.log(JSON.stringify(cliReport(diff), null, 2));
   } catch (err) {
     // The CLI's default error code (1) would signal a completed comparison.
     throw new CommandError(err instanceof Error ? err.toString() : `Error: ${String(err)}`, '', 3);

@@ -238,6 +238,25 @@ describe('wire report and CLI integration', () => {
     await diff(endpoint({ security: [] }, auth('X-Key')), endpoint({ security: [] }, auth('X-Token')), 0);
   });
 
+  it('uses request visibility for webhook payloads and response visibility for replies', async () => {
+    const hook = (input: Doc, reply: Doc) => ({
+      webhooks: {
+        created: {
+          post: {
+            requestBody: { content: content(input) },
+            responses: { 200: response(reply) },
+          },
+        },
+      },
+    });
+    const visible = model({ id: text });
+    const hiddenInReply = model({ id: { ...text, writeOnly: true } });
+    const hiddenInPayload = model({ id: { ...text, readOnly: true } });
+    await diff(hook(visible, hiddenInReply), hook(visible, visible), 2);
+    await diff(hook(visible, visible), hook(hiddenInPayload, visible), 2);
+    await diff(hook(visible, visible), hook(hiddenInReply, hiddenInPayload), 0);
+  });
+
   it('reads webhook and callback payloads as values received by a client', async () => {
     const received = (schema: Doc) => ({ post: { requestBody: { content: content(schema) }, responses: ok } });
     const hook = (schema: Doc) => ({ webhooks: { created: received(schema) } });

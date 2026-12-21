@@ -1,4 +1,4 @@
-import type { RequestBodyContent, ResponseContent, TypeRef } from './types.js';
+import type { RequestBodyContent, ResponseContent, TypeRef, WebhookResponse } from './types.js';
 
 /** A schema as written and the document context needed to follow its references. */
 export interface DeclaredSchema {
@@ -35,4 +35,14 @@ export const discriminatorComponents = new WeakMap<
     /** Inline mappings spell targets as written, even under schemaNameTransform. */
     targets: Map<string, string>;
   }
+>();
+
+/**
+ * The reply sent by a webhook or callback receiver. Like an opaque
+ * operation response, this declaration is available to the differ without
+ * minting SDK models for data the SDK never decodes.
+ */
+export const receiverReplies = new WeakMap<
+  WebhookResponse,
+  { content?: Record<string, unknown>; document: Record<string, unknown> }
 >();

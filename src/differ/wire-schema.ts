@@ -42,8 +42,20 @@ function conjunction(a: unknown, b: unknown): unknown {
   return { allOf: [a, b] };
 }
 
+// A conjunction of patterns is a set of separate assertions. Never
+// evaluate a regular expression supplied by the document.
+const patterns = Symbol('patterns');
+function assertedPatterns(schema: WireObject & { [patterns]?: string[] }): string[] {
+  return schema[patterns] ?? (typeof schema.pattern === 'string' ? [schema.pattern] : []);
+}
+
 function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
   const combined = { ...a, ...b };
+  const allPatterns = [...new Set([...assertedPatterns(a), ...assertedPatterns(b)])];
+  if (allPatterns.length > 1) {
+    delete combined.pattern;
+    Object.assign(combined, { [patterns]: allPatterns });
+  }
   const allowedA = values(a, false);
   const allowedB = values(b, false);
   if (allowedA && allowedB) {
@@ -163,7 +175,8 @@ function branches(schema: WireObject, read: (value: unknown) => unknown): Branch
   if (!Array.isArray(members)) return undefined;
   const { oneOf: _one, anyOf: _any, nullable, discriminator, ...rest } = schema;
   // Each alternative must also satisfy the limits on the union itself.
-  const constrained = Object.keys(rest).length > 0;
+  // Conjoined patterns live on a symbol, which Object.keys skips.
+  const constrained = Reflect.ownKeys(rest).length > 0;
   const variants: Branch[] = members.map((member) => ({
     schema: constrained ? { allOf: [rest, member] } : member,
   }));
@@ -225,10 +238,19 @@ function limits(schema: WireObject): Constraints | undefined {
   if (typeof schema.exclusiveMaximum === 'boolean') {
     result.exclusiveMaximum = schema.exclusiveMaximum ? result.maximum : undefined;
   }
+  delete result.pattern; // Compared as a set of assertions, below.
   return schema.type === 'integer' ? integerBounds(result, { kind: 'primitive', type: 'integer' }) : result;
 }
 
-type SchemaSide = 'request' | 'response' | 'string-response';
+// For a webhook the handler reads an HTTP request and writes an HTTP
+// response. Field visibility follows the HTTP message, independently of
+// which endpoint writes the body.
+export type BodySite = 'request' | 'response' | 'payload' | 'reply';
+type SchemaSide = BodySite | 'string-response';
+
+export function clientWrites(side: SchemaSide): boolean {
+  return side === 'request' || side === 'reply';
+}
 
 /**
  * Check the declared values a sender can produce against what a reader
@@ -294,7 +316,7 @@ function accepted(
     }
   }
   function visible(schema: WireObject, resolveField: (value: unknown) => unknown) {
-    const flag = side === 'request' ? 'readOnly' : 'writeOnly';
+    const flag = side === 'request' || side === 'payload' ? 'readOnly' : 'writeOnly';
     const hidden = new Set<string>();
     const properties = { ...object(schema.properties) };
     for (const [name, field] of Object.entries(properties)) {
@@ -338,6 +360,8 @@ function accepted(
     const av = values(a, url);
     const bv = values(b, url);
     if (!namedEnum && bv && (!av || !av.every((v) => bv.some((w) => equal(v, w))))) return false;
+    const imposed = assertedPatterns(a);
+    if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
     const at = av ? av.map(valueType) : types(a, url);
     const bt = types(b, url);
     if (
@@ -360,7 +384,7 @@ function accepted(
     // Losing even an optional field takes away a value clients could
     // read. A writer may still send a field the receiver stops reading,
     // subject to additionalProperties below.
-    if (side !== 'request' && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
+    if (!clientWrites(side) && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
     if (
       checkReverse &&
       (Object.keys(ap).length !== Object.keys(bp).length || Object.keys(ap).some((key) => !Object.hasOwn(bp, key)))
@@ -398,8 +422,9 @@ export function schemaVerdict(
   side: SchemaSide,
   parameter = false,
 ): 'breaking' | 'additive' | undefined {
-  const [sender, sent, receiver, read] =
-    side === 'request' ? [oldDoc, before, newDoc, after] : [newDoc, after, oldDoc, before];
+  const [sender, sent, receiver, read] = clientWrites(side)
+    ? [oldDoc, before, newDoc, after]
+    : [newDoc, after, oldDoc, before];
   if (!accepted(sender, sent, receiver, read, side, parameter, false)) return 'breaking';
   return accepted(receiver, read, sender, sent, side, parameter, true) ? undefined : 'additive';
 }
