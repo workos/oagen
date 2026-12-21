@@ -1381,7 +1381,7 @@ export interface ReceivedRequestModified extends SourcePointers {
    * `RequestBodyContentTypesChange`).
    */
   requestBodyContentTypeChange?: RequestBodyContentTypesChange;
-  /** True when the set of status codes the sender accepts changed; `details` says which (a code removed is breaking). */
+  /** True when the API changes the status codes or response bodies it accepts. `details` lists the affected codes. */
   responsesChanged: boolean;
   /** Source of the accepted responses in the CLI report. */
   responsePointers?: SourcePointers;

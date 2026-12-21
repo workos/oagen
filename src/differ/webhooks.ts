@@ -1,3 +1,4 @@
+import { receiverReplies } from '../ir/declared-schema.js';
 import type { Callback, Webhook } from '../ir/types.js';
 import type {
   CallbackModified,
@@ -34,6 +35,7 @@ import {
 import { formatChangeDetails, primitivesDifferOnlyByFormat, renameDetails, typeRefsEqual } from './models.js';
 import { constraintsShift, constraintsSides } from './constraints.js';
 import { classifySecurityChange, securityShift, type DocumentSecurity } from './security.js';
+import { contentVerdict } from './wire-content.js';
 import { diffRequestBodyContentTypes, ownRepresentationKept } from './media-types.js';
 import { compatibleShape, compatibleTupleChange, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 
@@ -365,20 +367,31 @@ function diffWebhookBody(
 }
 
 /**
- * Compare the status codes the sender accepts from the receiver. A code no
- * longer accepted is breaking — a handler that keeps returning it now fails
- * the delivery — and a newly accepted one is additive. Descriptions are not
- * compared, as nowhere else in the differ.
+ * The handler writes the reply and the API reads it. For each status code
+ * that remains accepted, the new API must accept every representation an
+ * old handler could send, just as for an operation's request body (#947).
+ * A description alone still has no effect.
  */
 function diffWebhookResponses(oldWebhook: Webhook, newWebhook: Webhook): { changes: string[]; breaking: boolean } {
-  const oldCodes = new Set(oldWebhook.responses.map((r) => r.statusCode));
-  const newCodes = new Set(newWebhook.responses.map((r) => r.statusCode));
-  const removed = [...oldCodes].filter((code) => !newCodes.has(code));
-  const added = [...newCodes].filter((code) => !oldCodes.has(code));
+  const before = new Map(oldWebhook.responses.map((r) => [r.statusCode, receiverReplies.get(r)]));
+  const after = new Map(newWebhook.responses.map((r) => [r.statusCode, receiverReplies.get(r)]));
+  const removed = [...before.keys()].filter((code) => !after.has(code));
+  const added = [...after.keys()].filter((code) => !before.has(code));
   const changes: string[] = [];
+  let breaking = removed.length > 0;
   if (removed.length > 0) changes.push(`accepted response ${removed.join(', ')} removed`);
   if (added.length > 0) changes.push(`accepted response ${added.join(', ')} added`);
-  return { changes, breaking: removed.length > 0 };
+  for (const [code, reply] of after) {
+    const old = before.get(code);
+    // Only parser output has declarations. An absent declaration on a
+    // hand-built IR entry tells us nothing about what bodies it accepts.
+    if (!old || !reply) continue;
+    const verdict = contentVerdict(old.document, old.content, reply.document, reply.content, 'reply');
+    if (!verdict) continue;
+    changes.push(`accepted response ${code} body changed`);
+    if (verdict === 'breaking') breaking = true;
+  }
+  return { changes, breaking };
 }
 
 /**

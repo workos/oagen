@@ -118,7 +118,7 @@ function bodyVerdict(a: Endpoint, b: Endpoint, side: Side): Verdict {
     oldBody.content,
     b.doc,
     newBody.content,
-    side,
+    side === 'response' ? 'payload' : side,
     a.node.requestBodyContents,
     b.node.requestBodyContents,
   );
