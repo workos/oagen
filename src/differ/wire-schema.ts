@@ -4,7 +4,7 @@ import type { Constraints } from '../ir/types.js';
 import { assertionShape } from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { defaultShift } from './classify.js';
-import { constraintsTightened, integerBounds } from './constraints.js';
+import { constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
 import { retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
 import { arrayItems, retainItemScopes, scopeItems, selectItems } from './wire-items.js';
 import { completeMapping } from './discriminator.js';
@@ -593,11 +593,32 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
   return { allOf: [schema, { properties: { [property]: { const: value } } }] };
 }
 
-function limits(schema: WireObject, doc: WireObject): Constraints | undefined {
+// After value inclusion, only the types the sender can produce can be
+// affected by a restriction. An untyped schema still allows every type.
+function applicableTypes(schema: WireObject) {
+  const declared = types(schema, false);
+  const finite = values(schema, false)?.map(valueType);
+  const possible = (kind: string) => allowsType(declared, kind) && (!finite || finite.includes(kind));
+  return {
+    array: possible('array'),
+    object: possible('object'),
+    string: possible('string'),
+    number: possible('number') || possible('integer'),
+  };
+}
+
+function limits(
+  schema: WireObject,
+  doc: WireObject,
+  applicable: ReturnType<typeof applicableTypes>,
+): Constraints | undefined {
   const result: Constraints = { ...numericBounds(schema), allOf: extraRules(schema) };
   const read = (value: unknown) =>
     constraintSchema(value, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'));
   function bind(rules: Constraints) {
+    for (const key of Object.keys(applicable) as (keyof typeof applicable)[]) {
+      if (!applicable[key]) for (const keyword of KEYWORDS_BY_TYPE[key]) delete rules[keyword];
+    }
     for (const key of ['not', 'if', 'then', 'else', 'contains', 'propertyNames', 'unevaluatedProperties'] as const) {
       if (rules[key] !== undefined) rules[key] = read(rules[key]);
     }
@@ -771,15 +792,27 @@ function accepted(
       });
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
-    if (!retainsMultiples(a, b)) return false;
-    const imposed = assertedPatterns(a);
-    if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
+    const applicable = applicableTypes(a);
+    if (applicable.number && !retainsMultiples(a, b)) return false;
+    if (applicable.string) {
+      const imposed = assertedPatterns(a);
+      if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
+    }
     // A request can rely on an omitted field's default. A default on a
     // response only documents the value, so it counts on the reverse
     // check for any change, never as a break.
     if ((side === 'request' || checkReverse) && defaultShift(a, b)) return false;
     if (b.format && a.format !== b.format) return false;
-    if (constraintsTightened(limits(a, sender), limits(b, receiver))) return false;
+    if (constraintsTightened(limits(a, sender, applicable), limits(b, receiver, applicable))) return false;
+    if (applicable.array) {
+      const left = arrayItems(a, (ref) => pointer(sender, ref), pair);
+      const right = arrayItems(b, (ref) => pointer(receiver, ref), pair);
+      for (let i = 0; i < Math.max(left.prefix.length, right.prefix.length); i++) {
+        if (!includes(left.prefix[i] ?? left.tail, right.prefix[i] ?? right.tail)) return false;
+      }
+      if (!includes(left.tail, right.tail)) return false;
+    }
+    if (!applicable.object) return true;
     const { properties: ap, required: requiredA, hidden: hiddenA } = visible(a, fromSender);
     const { properties: bp, required: requiredB, hidden } = visible(b, byReceiver);
     if (requiredB.some((key) => !requiredA.includes(key))) return false;
@@ -818,12 +851,7 @@ function accepted(
       )
         return false;
     }
-    const left = arrayItems(a, (ref) => pointer(sender, ref), pair);
-    const right = arrayItems(b, (ref) => pointer(receiver, ref), pair);
-    for (let i = 0; i < Math.max(left.prefix.length, right.prefix.length); i++) {
-      if (!includes(left.prefix[i] ?? left.tail, right.prefix[i] ?? right.tail)) return false;
-    }
-    return includes(left.tail, right.tail);
+    return true;
   }
   return includes(sent, read, parameter);
 }

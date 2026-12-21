@@ -585,6 +585,14 @@ const OBJECT_KEYWORDS: ReadonlySet<keyof Constraints> = new Set([
   'unevaluatedProperties',
   'unevaluatedPropertiesScope',
 ]);
+/** Shared by the SDK and wire comparisons. Integer values are numbers. */
+export const KEYWORDS_BY_TYPE = {
+  string: STRING_KEYWORDS,
+  number: NUMERIC_KEYWORDS,
+  array: ARRAY_KEYWORDS,
+  object: OBJECT_KEYWORDS,
+};
+
 /** A condition or negation can apply to any type, including booleans and null. */
 const UNIVERSAL_KEYWORDS: ReadonlySet<keyof Constraints> = new Set(['not', 'if', 'then', 'else']);
 

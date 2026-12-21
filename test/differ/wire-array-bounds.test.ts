@@ -92,3 +92,35 @@ describe('unevaluatedItems coverage on the wire', () => {
     expect(schemaVerdict({}, hasStrings, {}, { ...hasStrings, unevaluatedItems: false }, 'request')).toBe('breaking');
   });
 });
+
+describe('wire assertions apply only to possible value types', () => {
+  it.each([string, { type: ['null', 'integer'] }, { enum: ['x', 'y'] }, { const: false }])(
+    'ignores array rules on %j',
+    (schema) => {
+      for (const rule of [
+        { unevaluatedItems: false },
+        { items: false },
+        { prefixItems: [string] },
+        { minItems: 1 },
+        { contains: integer },
+      ]) {
+        expect(schemaVerdict({}, schema, {}, { ...schema, ...rule }, 'request')).toBeUndefined();
+        expect(schemaVerdict({}, { ...schema, ...rule }, {}, schema, 'response')).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([{}, { type: ['array', 'null'] }, { allOf: [{ type: ['string', 'array'] }, array] }])(
+    'keeps array checks on %j',
+    (schema) => {
+      expect(schemaVerdict({}, schema, {}, { ...schema, unevaluatedItems: false }, 'request')).toBe('breaking');
+    },
+  );
+
+  it('ignores object, string and numeric keywords on other types', () => {
+    const unrelated = { additionalProperties: false, maxProperties: 2, multipleOf: 2, minLength: 3, pattern: '^x' };
+    expect(schemaVerdict({}, array, {}, { ...array, ...unrelated }, 'request')).toBeUndefined();
+    expect(schemaVerdict({}, string, {}, { ...string, ...unrelated }, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, integer, {}, { ...integer, ...unrelated }, 'request')).toBe('breaking');
+  });
+});
