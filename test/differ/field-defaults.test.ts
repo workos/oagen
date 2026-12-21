@@ -85,6 +85,11 @@ describe('field defaults (#943)', () => {
     ]);
   });
 
+  it('treats signed zero as one JSON number at any depth', () => {
+    expect(diffFields(fields(-0), fields(0), 'request')).toEqual([]);
+    expect(diffFields(fields({ sizes: [0] }), fields({ sizes: [-0] }), 'request')).toEqual([]);
+  });
+
   it('ignores object key order and reports a nested value change even without a direction index', () => {
     const old = fields({ settings: { a: 1, b: 2 } });
     expect(diffFields(old, fields({ settings: { b: 2, a: 1 } }))).toEqual([]);

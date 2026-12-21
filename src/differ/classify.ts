@@ -112,6 +112,10 @@ export function defaultShift(
     if (typeof before === 'string') oldDefault = JSON.stringify(before);
     if (typeof after === 'string') newDefault = JSON.stringify(after);
   }
+  // JSON has one spelling for signed zero, including inside arrays and
+  // objects. After disambiguating strings, identical values on the wire
+  // cannot produce an actionable change.
+  if (oldDefault === newDefault) return undefined;
   return { oldDefault, newDefault, details: `default ${oldDefault ?? '<unset>'} → ${newDefault ?? '<unset>'}` };
 }
 
