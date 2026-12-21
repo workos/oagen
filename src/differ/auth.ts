@@ -226,9 +226,9 @@ function definitionShift(
 
 /** A component key can move without changing what goes on the wire. */
 export function sameCredentials(a: AuthScheme, b: AuthScheme, requiredScopes = new Set<string>()): boolean {
-  // A new or reworded scope leaves existing credentials usable. A lost
-  // required scope or a changed flow endpoint still invalidates the match.
-  return !definitionShift(a, b, requiredScopes)?.breaks;
+  // Identity is symmetric. Adding a flow can be compatible without making
+  // two schemes interchangeable. Unused scope metadata changes neither.
+  return !definitionShift(a, b, requiredScopes)?.breaks && !definitionShift(b, a, requiredScopes)?.breaks;
 }
 
 /**

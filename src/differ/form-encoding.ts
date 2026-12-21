@@ -17,7 +17,8 @@ import { declarations, object, schemaVerdict } from './wire-schema.js';
 function formProperties(form: DeclaredSchema) {
   const read = declarations(form.document);
   const properties = new Map(Object.entries(object(object(read(form.schema)).properties)));
-  return { read, properties };
+  const hidden = (name: string) => object(read(properties.get(name))).readOnly === true;
+  return { read, properties, hidden };
 }
 
 /** The default for an array part follows its items. A schema may name
@@ -91,6 +92,9 @@ export function formEncodingChanges(
   const changes: FormEncodingChange[] = [];
   const caller = side === 'caller';
   for (const property of properties) {
+    // Both operation and webhook form parts are request fields. Changes
+    // in visibility itself are handled by the schema comparison.
+    if (prior?.hidden(property) || updated?.hidden(property)) continue;
     const left = effectivePart(a && Object.hasOwn(a, property) ? a[property] : {}, before.mediaType, oldForm);
     const right = effectivePart(b && Object.hasOwn(b, property) ? b[property] : {}, after.mediaType, newForm);
     const change = (details: string, breaking: boolean, headerName?: string) => {

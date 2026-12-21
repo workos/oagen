@@ -277,6 +277,14 @@ export function diffWire(before: WireSpec, after: WireSpec) {
   const changes: WireChange[] = diffAuthSchemes(before.spec, after.spec).filter(
     (c) => inUse.has(c.schemeName) && !newNames.has(c.schemeName),
   );
+  // An unmatched, modified definition already has its own verdict. A
+  // requirement that kept its name still refers to the same scheme, even
+  // if that name used to be an alias of another definition.
+  for (const change of changes) {
+    if (change.kind !== 'security-scheme-modified') continue;
+    const previous = oldNames.get(change.schemeName);
+    if (previous) newNames.set(change.schemeName, previous);
+  }
   for (const [key, a] of oldOps) {
     const b = newOps.get(key);
     if (b) compare(a, b, changes, oldNames, newNames);

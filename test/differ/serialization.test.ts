@@ -423,6 +423,26 @@ describe('multipart object serialization in SDK and wire comparisons', () => {
     expect(diffSpecs(old.spec, visible.spec).changes).toEqual([]);
   });
 
+  it.each([true, false])('checks only request-visible multipart defaults (readOnly %s)', async (readOnly) => {
+    const upload = async (binary: boolean) => {
+      const file = { type: 'string', readOnly, writeOnly: !readOnly, ...(binary && { format: 'binary' }) };
+      const schema = { type: 'object', properties: { file: { $ref: '#/components/schemas/File' } } };
+      const content = { 'multipart/form-data': { schema } };
+      const post = { requestBody: { content }, responses: { 204: { description: 'OK' } } };
+      const doc = {
+        openapi: '3.1.0',
+        info: { title: 'Pets', version: '1' },
+        paths: { '/pets': { post } },
+        components: { schemas: { File: file } },
+      };
+      return { doc, spec: await endpoint({}, doc) };
+    };
+    const old = await upload(true);
+    const next = await upload(false);
+    if (readOnly) expect(diffWire(old, next).changes).toEqual([]);
+    else expect(diffWire(old, next).summary.breaking).toBe(1);
+  });
+
   it('checks a header schema even when its media type has no SDK decoder', async () => {
     const xml = (maxLength: number) =>
       multipart({

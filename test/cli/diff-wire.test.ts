@@ -304,6 +304,26 @@ describe('wire comparison across component names and schema contexts', () => {
     await diff(old, oauth('oauth', { write: 'Create' }), 2);
   });
 
+  it('keeps overlapping OAuth flow sets distinct when matching credentials', async () => {
+    const clientCredentials = { tokenUrl: 'https://auth.example/token', scopes: {} };
+    const authorizationCode = { ...clientCredentials, authorizationUrl: 'https://auth.example/authorize' };
+    const auth = (extra: boolean) =>
+      endpoint(
+        { security: [{ B: [] }] },
+        {
+          components: {
+            securitySchemes: {
+              A: { type: 'oauth2', flows: { clientCredentials } },
+              B: { type: 'oauth2', flows: { clientCredentials, ...(extra && { authorizationCode }) } },
+            },
+          },
+        },
+      );
+    await diff(auth(true), auth(false), 2);
+    await diff(auth(false), auth(true), 1);
+    await diff(auth(true), auth(true), 0);
+  });
+
   it('checks reply headers as responses written by webhook and callback handlers', async () => {
     const received = (schema: Doc, required = false) => ({
       post: {
