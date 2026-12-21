@@ -266,3 +266,15 @@ describe('wire comparison across component names and schema contexts', () => {
     expect((await diff(schema('a'), schema('b'), 0)).summary.documentation).toBe(1);
   });
 });
+
+describe('response ranges in wire mode', () => {
+  it('matches ranges by normalized status and compares the bodies and overrides', async () => {
+    const range = (status: string, schema: Doc, overrides: Doc = {}) =>
+      endpoint({ responses: { [status]: response(schema), ...overrides } });
+    await diff(range('2xx', text), range('2XX', text), 0);
+    const report = await diff(range('2xx', text), range('2xx', integer), 2);
+    expect(report.changes).toMatchObject([{ status: '2XX', kind: 'response-body-changed' }]);
+    await diff(range('2Xx', text), range('2xx', text, { 201: response(integer) }), 2);
+    await diff(range('4xx', text), range('4XX', integer), 2);
+  });
+});

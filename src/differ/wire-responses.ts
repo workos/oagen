@@ -1,3 +1,4 @@
+import { classifyResponseKey } from '../utils/response-key.js';
 import { foldHeaderName } from '../ir/parameter-key.js';
 import { contentVerdict, parameterVerdict, type Side } from './wire-content.js';
 import { object, resolve, type WireObject } from './wire-schema.js';
@@ -23,7 +24,9 @@ function headers(response: WireObject) {
 function responses(doc: WireObject, value: unknown) {
   const entries = new Map<string, WireObject>();
   for (const [key, raw] of Object.entries(object(value))) {
-    if (/^(?:[1-5](?:\d\d|XX)|default)$/.test(key)) entries.set(key, object(resolve(doc, raw)));
+    const status = classifyResponseKey(key);
+    if (status.kind === 'extension' || status.kind === 'unrecognized') continue;
+    entries.set(status.kind === 'range' ? status.range : key, object(resolve(doc, raw)));
   }
   return entries;
 }
