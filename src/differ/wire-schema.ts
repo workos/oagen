@@ -207,6 +207,15 @@ function branches(schema: WireObject, read: (value: unknown) => unknown): Branch
   return variants;
 }
 
+/**
+ * A standalone schema has no dispatch table. Compare the other branch's
+ * tag as a constraint on its field, in the same direction as the rest of
+ * the object. This also covers an implicit value on a plain string field.
+ */
+function branchSchema({ schema, property, value }: Branch): unknown {
+  return property === undefined ? schema : { allOf: [schema, { properties: { [property]: { const: value } } }] };
+}
+
 function limits(schema: WireObject): Constraints | undefined {
   const result = { ...schema } as Constraints;
   // In 3.0 an exclusive bound is a flag on its inclusive counterpart.
@@ -315,12 +324,16 @@ function accepted(
         Array.isArray(b.enum) &&
         from.some((x) => equal(fromSender(x.schema), b)) &&
         from.some((x) => equal(fromSender(x.schema), { type: b.type }));
-      return (
-        openEnum ||
-        from.every((x) =>
+      if (openEnum) return true;
+      // When both unions dispatch, an untagged alternative (such as null)
+      // must not stand in for a lost tag on an otherwise identical branch.
+      if (branchesA && branchesB && a.discriminator && b.discriminator) {
+        return from.every((x) =>
           to.some((y) => x.property === y.property && x.value === y.value && includes(x.schema, y.schema, url)),
-        )
-      );
+        );
+      }
+      const targets = to.map(branchSchema);
+      return from.map(branchSchema).every((x) => targets.some((y) => includes(x, y, url)));
     }
     const av = values(a, url);
     const bv = values(b, url);
