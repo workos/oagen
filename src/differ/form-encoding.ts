@@ -33,15 +33,21 @@ function defaultContentType(form: DeclaredSchema | undefined, property: string):
 }
 
 /** OpenAPI 3.0 only uses style on URL-encoded properties. In 3.1 an
- * explicit query-style setting takes precedence over contentType. */
-function effectivePart(part: FormEncoding, mediaType: string, form: DeclaredSchema | undefined): FormEncoding {
+ * explicit query-style setting takes precedence over contentType. A
+ * multipart value then travels as fields instead of a media-typed part,
+ * even when the explicit setting is the usual query default. */
+function effectivePart(
+  part: FormEncoding,
+  mediaType: string,
+  form: DeclaredSchema | undefined,
+): FormEncoding & { queryFields?: boolean } {
   const essence = mediaTypeEssence(mediaType);
   const legacy = String(form?.document.openapi).startsWith('3.0');
   if (essence !== 'application/x-www-form-urlencoded' && (legacy || essence !== 'multipart/form-data')) {
     return { contentType: part.contentType, headers: part.headers };
   }
   if (!legacy && (part.style !== undefined || part.explode !== undefined || part.allowReserved !== undefined)) {
-    return { ...part, contentType: undefined };
+    return { ...part, contentType: undefined, queryFields: essence === 'multipart/form-data' };
   }
   return part;
 }
@@ -86,11 +92,17 @@ export function formEncodingChanges(
         classification: breaking ? 'breaking' : 'additive',
       });
     };
-    const style = styleShift(left, right, 'query');
-    if (style) change(style, true);
-    const from = left.contentType ?? defaultContentType(oldForm ?? newForm, property);
-    const to = right.contentType ?? defaultContentType(newForm ?? oldForm, property);
-    if (contentTypes(from) !== contentTypes(to)) change(`content type ${from} → ${to}`, true);
+    const from = left.queryFields ? null : (left.contentType ?? defaultContentType(oldForm ?? newForm, property));
+    const to = right.queryFields ? null : (right.contentType ?? defaultContentType(newForm ?? oldForm, property));
+    if ((from === null) !== (to === null)) {
+      change(`serialization ${from ?? 'query fields'} → ${to ?? 'query fields'}`, true);
+    } else {
+      const style = styleShift(left, right, 'query');
+      if (style) change(style, true);
+      if (from !== null && to !== null && contentTypes(from) !== contentTypes(to)) {
+        change(`content type ${from} → ${to}`, true);
+      }
+    }
 
     const oldHeaders = headersOf(left);
     const newHeaders = headersOf(right);

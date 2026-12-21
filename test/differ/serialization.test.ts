@@ -275,3 +275,48 @@ describe('serialization changes (#940)', () => {
     expect(diffSpecs(await form(), expandDocUrls(required, 'https://example.com')).summary.breaking).toBe(1);
   });
 });
+
+describe('multipart object serialization in SDK and wire comparisons', () => {
+  async function multipart(encoding: Options) {
+    const schema = { type: 'object', properties: { meta: { type: 'object', properties: { id: string } } } };
+    const content = { 'multipart/form-data': { schema, encoding: { meta: encoding } } };
+    const post = { requestBody: { content }, responses: { 204: { description: 'OK' } } };
+    const doc = { openapi: '3.1.0', info: { title: 'Pets', version: '1' }, paths: { '/pets': { post } } };
+    return { doc, spec: await endpoint({}, doc) };
+  }
+
+  it('distinguishes a JSON part from query-style fields even with the default style', async () => {
+    const json = await multipart({ contentType: 'application/json' });
+    const fields = await multipart({ style: 'form' });
+    for (const [before, after] of [
+      [json, fields],
+      [fields, json],
+    ]) {
+      expect(diffSpecs(before.spec, after.spec).summary.breaking).toBe(1);
+      expect(diffWire(before, after).summary.breaking).toBe(1);
+    }
+    const same = await multipart({ explode: true, allowReserved: false });
+    expect(diffSpecs(fields.spec, same.spec).changes).toEqual([]);
+    expect(diffWire(fields, same).changes).toEqual([]);
+  });
+
+  it('checks a header schema even when its media type has no SDK decoder', async () => {
+    const xml = (maxLength: number) =>
+      multipart({
+        headers: { 'X-Check': { content: { 'application/xml': { schema: { type: 'string', maxLength } } } } },
+      });
+    const old = await xml(10);
+    const next = await xml(5);
+    expect(diffSpecs(old.spec, next.spec).changes).toMatchObject([
+      {
+        classification: 'breaking',
+        requestBodyContentTypeChange: {
+          encodingChanges: [{ headerName: 'X-Check', details: 'header schema changed' }],
+        },
+      },
+    ]);
+    expect(diffWire(old, next).summary.breaking).toBe(1);
+    expect(diffSpecs(next.spec, old.spec).summary.additive).toBe(1);
+    expect(diffWire(next, old).summary.additive).toBe(1);
+  });
+});
