@@ -38,7 +38,8 @@ import { buildDirectionIndex, buildEnumReadIndex, readsClosed, type EnumReadInde
 import { diffModels } from './models.js';
 import { detectRenames, type Renames } from './renames.js';
 import { classifySecurityChange, securityEqual, type DocumentSecurity, type SecuritySide } from './security.js';
-import { attachSourcePointers, type SourceDocument } from './source-pointers.js';
+import { attachSourcePointers } from './source-pointers.js';
+import type { SchemaSources } from '../ir/declared-schema.js';
 import { diffServers } from './servers.js';
 import { diffServices } from './services.js';
 import { documentTypes, type DocumentShapes } from './shapes.js';
@@ -62,13 +63,13 @@ export function diffSpecs(
   oldSpec: ApiSpec,
   newSpec: ApiSpec,
   options: DiffConfig | undefined,
-  documents?: { old: SourceDocument; new: SourceDocument },
+  documents?: { old: SchemaSources; new: SchemaSources },
 ): DiffReport | DiffReportWithApprovals;
 export function diffSpecs(
   oldSpec: ApiSpec,
   newSpec: ApiSpec,
   options?: DiffConfig,
-  documents?: { old: SourceDocument; new: SourceDocument },
+  documents?: { old: SchemaSources; new: SchemaSources },
 ): DiffReport | DiffReportWithApprovals {
   // Both specs seed the index so a model that was request-facing in either one
   // is still judged as request-facing here.

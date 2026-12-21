@@ -12,6 +12,7 @@ import { endpoints, headerAt, responseAt } from './endpoint-pointers.js';
 export class Source {
   constructor(
     readonly document: Record<string, unknown>,
+    private readonly nullVariants?: WeakSet<object>,
     readonly value: unknown = document,
     readonly pointer = '',
   ) {}
@@ -23,7 +24,7 @@ export class Source {
       value = (value as Record<string, unknown>)[key];
       pointer += '/' + String(key).replaceAll('~', '~0').replaceAll('/', '~1');
     }
-    return new Source(this.document, value, pointer);
+    return new Source(this.document, this.nullVariants, value, pointer);
   }
 
   entries(): [string, Source][] {
@@ -33,12 +34,14 @@ export class Source {
 
   resolve(): Source {
     const seen = new Set<unknown>();
-    let node = new Source(this.document, this.value, this.pointer);
+    let node = new Source(this.document, this.nullVariants, this.value, this.pointer);
     while (!seen.has(node.value)) {
       seen.add(node.value);
       const ref = node.at('$ref')?.value;
       if (typeof ref !== 'string' || !ref.startsWith('#/')) break;
-      const target = new Source(this.document).at(...ref.slice(2).split('/').map(unescapePointerFragment));
+      const target = new Source(this.document, this.nullVariants).at(
+        ...ref.slice(2).split('/').map(unescapePointerFragment),
+      );
       if (!target) break;
       node = target;
     }
@@ -52,8 +55,27 @@ export class Source {
       variants
         ?.entries()
         .map(([, v]) => v)
-        .filter((v) => v.resolve().at('type')?.value !== 'null') ?? []
+        .filter((v) => {
+          if (!this.nullVariants) return v.resolve().at('type')?.value !== 'null';
+          return !v.value || typeof v.value !== 'object' || !this.nullVariants.has(v.value);
+        }) ?? []
     );
+  }
+
+  /** An array component may wrap its declaration in allOf or a
+   * single non-null union branch. Keep those positions in the path. */
+  arraySource(seen = new Set<unknown>()): Source | undefined {
+    const node = this.resolve();
+    if (seen.has(node.value)) return;
+    seen.add(node.value);
+    if (node.at('items') || node.at('prefixItems')) return node;
+    for (const [, member] of node.at('allOf')?.entries() ?? []) {
+      const array = member.arraySource(seen);
+      if (array) return array;
+    }
+    const branches = node.variants();
+    if (branches.length === 1) return branches[0].arraySource(seen);
+    return undefined;
   }
 
   /** Read a property where it was declared, including inherited fields. */
@@ -84,6 +106,7 @@ export function schemaPointers(
   root: Source,
   componentNames?: ReadonlyMap<string, string>,
   sites = endpoints(spec, root),
+  arrayTypes?: ReadonlyMap<string, TypeRef>,
 ) {
   const models = new Map(spec.models.map((m) => [m.name, m]));
   const enums = new Map(spec.enums.map((e) => [e.name, e]));
@@ -112,10 +135,12 @@ export function schemaPointers(
         const branches = node.variants();
         walk(ref.inner, branches.length === 1 ? branches[0] : node);
         break;
-      case 'array':
-        walk(ref.items, node.at('items'));
-        ref.prefixItems?.forEach((type, i) => walk(type, node.at('prefixItems', i)));
+      case 'array': {
+        const array = node.arraySource();
+        walk(ref.items, array?.at('items'));
+        ref.prefixItems?.forEach((type, i) => walk(type, array?.at('prefixItems', i)));
         break;
+      }
       case 'map':
         walk(ref.valueType, node.at('additionalProperties') ?? node.at('patternProperties')?.entries()[0]?.[1]);
         break;
@@ -128,6 +153,8 @@ export function schemaPointers(
     for (const [i, ref] of refs.entries())
       walk(ref, entries[i] ?? (Array.isArray(node.at('type')?.value) ? node : undefined));
   }
+  // Standalone array components have no model to seed the traversal.
+  for (const [key, ref] of arrayTypes ?? []) walk(ref, root.at('components', 'schemas', key));
   for (const { node, method, parameters } of sites.values()) {
     for (const { loc, p } of locatedParams(node)) {
       const site = parameters.get(paramKey(loc, p.name));

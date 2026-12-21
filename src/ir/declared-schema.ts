@@ -1,4 +1,4 @@
-import type { RequestBodyContent, ResponseContent } from './types.js';
+import type { RequestBodyContent, ResponseContent, TypeRef } from './types.js';
 
 /** A schema as written and the document context needed to follow its references. */
 export interface DeclaredSchema {
@@ -18,3 +18,12 @@ export const responseSchemas = new WeakMap<ResponseContent, DeclaredSchema>();
  * also resolves references in part header schemas. The encoding map stays
  * shared when doc URLs are expanded. */
 export const formSchemas = new WeakMap<NonNullable<RequestBodyContent['encoding']>, DeclaredSchema>();
+
+/** Locations use the parser's schema view. Its rewrites retain each
+ * declared property's path and every written union index. */
+export interface SchemaSources {
+  doc: Record<string, unknown>;
+  componentNames: ReadonlyMap<string, string>;
+  arrayTypes: ReadonlyMap<string, TypeRef>;
+  nullVariants: WeakSet<object>;
+}

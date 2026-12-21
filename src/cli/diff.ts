@@ -1,4 +1,5 @@
 import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
+import type { SchemaSources } from '../ir/declared-schema.js';
 import { diffWire } from '../differ/wire.js';
 import { diffSpecs } from '../differ/diff.js';
 import { diffApprovalsFail, explainDiffApprovals, hasDiffApprovals } from '../differ/approvals.js';
@@ -64,9 +65,10 @@ export async function diffCommand(opts: {
         throw new Error('--wire requires a config without SDK approvals (diff.allow).');
       }
     }
+    const capture = opts.sourcePointers && !opts.wire;
     const [before, after] = await Promise.all([
-      readDiffSpec(opts.old, parseOptions),
-      readDiffSpec(opts.new, parseOptions),
+      readDiffSpec(opts.old, parseOptions, capture),
+      readDiffSpec(opts.new, parseOptions, capture),
     ]);
     if (opts.wire) {
       diff = diffWire(before, after);
@@ -77,7 +79,12 @@ export async function diffCommand(opts: {
         oldSpec = expandDocUrls(oldSpec, opts.docUrl);
         newSpec = expandDocUrls(newSpec, opts.docUrl);
       }
-      diff = diffSpecs(oldSpec, newSpec, opts.diff, opts.sourcePointers ? { old: before, new: after } : undefined);
+      diff = diffSpecs(
+        oldSpec,
+        newSpec,
+        opts.diff,
+        before.sources && after.sources ? { old: before.sources, new: after.sources } : undefined,
+      );
     }
     console.log(JSON.stringify(diff, null, 2));
   } catch (err) {
@@ -104,25 +111,20 @@ export async function diffCommand(opts: {
 
 /** Capture the overlaid document at the parser boundary. A wrapper per
  * file keeps concurrent reads independent and runs the user's hook once. */
-async function readDiffSpec(file: string, options: ParseOptions) {
+async function readDiffSpec(file: string, options: ParseOptions, capture = false) {
   let doc!: OpenApiDocument;
-  const componentNames = new Map<string, string>();
-  const transform = options.schemaNameTransform;
+  let sources: SchemaSources | undefined;
   const spec = await parseSpec(file, {
     ...options,
-    // Capture hook results during extraction. Looking them up later must
-    // not invoke project code a second time.
-    schemaNameTransform:
-      transform &&
-      ((name, key) => {
-        const result = transform(name, key);
-        if (key !== undefined) componentNames.set(key, result);
-        return result;
-      }),
+    onSchemaSources: capture
+      ? (input) => {
+          sources = input;
+        }
+      : undefined,
     transformSpec(parsed) {
       doc = options.transformSpec ? options.transformSpec(parsed) : parsed;
       return doc;
     },
   });
-  return { doc, spec, componentNames };
+  return { doc, spec, sources };
 }

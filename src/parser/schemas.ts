@@ -945,6 +945,9 @@ export interface SchemaExtractionOptions {
    * payload repeats with another shape is not seen.
    */
   document?: unknown;
+  /** Capture the actual item references of array roots for source lookup.
+   * A standalone array has no model that retains these references. */
+  arrayTypes?: Map<string, TypeRef>;
 }
 
 export interface SchemaObject {
@@ -3989,12 +3992,17 @@ export function extractSchemas(
   // variant enum lifts through `variants`.
   for (const name of activeArrayComponentPlans.keys()) {
     const ref = arrayComponentTypeRef(name);
-    if (ref) collectInlineEnumFromRef(ref, enums, new Set(enums.map((e) => e.name)));
+    if (ref) {
+      options?.arrayTypes?.set(name, ref);
+      collectInlineEnumFromRef(ref, enums, new Set(enums.map((e) => e.name)));
+    }
   }
   // ...and from the other types of every model component that admits some
   // beside its object, which no model holds either (#730).
   for (const key of memberOwners.keys()) {
-    collectInlineEnumFromRef(componentTypeRef(key), enums, new Set(enums.map((e) => e.name)));
+    const ref = componentTypeRef(key);
+    options?.arrayTypes?.set(key, ref);
+    collectInlineEnumFromRef(ref, enums, new Set(enums.map((e) => e.name)));
   }
 
   // NOTE: activeSchemaNameTransform is intentionally NOT cleared here.
