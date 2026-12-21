@@ -7,7 +7,7 @@ import { contentEntries, pairContentEntries, type ContentEntry } from './operati
 import { typeRefsEqual } from './models.js';
 import { pairMediaTypeBodies, requestBodyBodies } from './media-types.js';
 import { schemaPointers, Source } from './schema-pointers.js';
-import { indices } from './source-indices.js';
+import { catchAllFields, indices } from './source-indices.js';
 import type {
   CallbackModified,
   Change,
@@ -55,7 +55,10 @@ function locate(change: SourcePointers & { kind: string }, before?: Source, afte
 }
 
 function fields(changes: FieldChange[], before?: Source, after?: Source) {
-  for (const field of changes) locate(field, before?.field(field.fieldName), after?.field(field.fieldName));
+  for (const field of changes) {
+    const catchAll = catchAllFields.get(field);
+    locate(field, before?.field(field.fieldName, catchAll?.old), after?.field(field.fieldName, catchAll?.new));
+  }
 }
 
 function variant(site: Source | undefined, change: VariantChange, index?: number) {

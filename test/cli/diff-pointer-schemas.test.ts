@@ -88,6 +88,45 @@ describe('SDK diff pointers use the parser’s schema decisions (#941)', () => {
     ]);
   });
 
+  it('links the catch-all field itself when a same-named property exists', async () => {
+    const result = await changes((after) => ({
+      Pet: {
+        ...object({ additionalProperties: { type: 'string' } }),
+        additionalProperties: { type: after ? 'integer' : 'string' },
+      },
+    }));
+    const keyword = '/components/schemas/Pet/additionalProperties';
+    expect(result).toMatchObject([
+      { fieldChanges: [{ fieldName: 'additionalProperties', oldPointer: keyword, newPointer: keyword }] },
+    ]);
+  });
+
+  it('links a declared additionalProperties property when the keyword is absent', async () => {
+    const result = await changes((after) => ({ Pet: object({ additionalProperties: label(after) }) }));
+    const property = '/components/schemas/Pet/properties/additionalProperties';
+    expect(result).toMatchObject([{ fieldChanges: [{ oldPointer: property, newPointer: property }] }]);
+  });
+
+  it('selects the matching declaration independently on each side of a field change', async () => {
+    const result = await changes((after) => ({
+      Pet: {
+        ...object({ additionalProperties: { type: 'string' } }),
+        ...(after && { additionalProperties: { type: 'integer' } }),
+      },
+    }));
+    expect(result).toMatchObject([
+      {
+        fieldChanges: expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'field-type-changed',
+            oldPointer: '/components/schemas/Pet/properties/additionalProperties',
+            newPointer: '/components/schemas/Pet/additionalProperties',
+          }),
+        ]),
+      },
+    ]);
+  });
+
   it('follows 3.0 references when their siblings are ignored', async () => {
     const result = await changes(
       (after) => ({

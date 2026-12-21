@@ -1,4 +1,5 @@
-import { indexed } from './source-indices.js';
+import { isCatchAllField } from '../ir/body-field.js';
+import { catchAllFields, indexed } from './source-indices.js';
 import type { Model, TypeRef, UnionType } from '../ir/types.js';
 import { assertNever, sameArrayPrefix } from '../ir/types.js';
 import type { Change, FieldChange, ModelModified, ModelRemoved, ModelRenamed, VariantChange } from './types.js';
@@ -683,6 +684,12 @@ export function diffFields(
     }
   }
 
+  for (const change of changes) {
+    if (change.fieldName !== 'additionalProperties') continue;
+    const before = oldByName.get(change.fieldName);
+    const after = newByName.get(change.fieldName);
+    catchAllFields.set(change, { old: !!before && isCatchAllField(before), new: !!after && isCatchAllField(after) });
+  }
   return changes;
 }
 
