@@ -159,6 +159,7 @@ export type {
 
 export type {
   DiffReport,
+  SourcePointers,
   Change,
   ModelAdded,
   ModelRemoved,

@@ -293,9 +293,8 @@ export interface Webhook {
    * webhooks.petAdopted.post) is not a Response Object ([]); skipping it.`),
    * and a `responses` that is not an object at all is read as declaring
    * none, with a warning (#617); a callback's are read the same way.
-   * Body schemas on these responses are not carried either: a webhook
-   * response is an acknowledgement, and typing it would mint models no
-   * handler needs.
+   * The parser keeps each reply's content for the differ separately from
+   * this public type, so response bodies don't mint SDK models (#947).
    */
   responses: WebhookResponse[];
   /**
