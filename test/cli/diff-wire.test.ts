@@ -249,3 +249,38 @@ describe('wire report and CLI integration', () => {
     }
   });
 });
+
+describe('wire comparison across component names and schema contexts', () => {
+  it('pairs renamed schemes by their credentials, preserving scope checks', async () => {
+    const apiKey = (key: string, name: string, scopes: string[] = []) =>
+      endpoint(
+        { security: [{ [key]: scopes }] },
+        { components: { securitySchemes: { [key]: { type: 'apiKey', in: 'header', name } } } },
+      );
+    const old = apiKey('key', 'X-Key');
+    await diff(old, apiKey('token', 'X-Key'), 0);
+    await diff(old, apiKey('token', 'x-key'), 0);
+    await diff(old, apiKey('token', 'X-Token'), 2);
+    await diff(old, apiKey('token', 'X-Key', ['admin']), 2);
+  });
+  it('checks required names only on the side that can see the field', async () => {
+    const regular = model({ id: text });
+    const secret = model({ id: { ...text, writeOnly: true } });
+    const generated = model({ id: { ...text, readOnly: true } });
+    await diff(read(regular), read(secret), 2);
+    await diff(read(secret), read(regular), 1);
+    await diff(write(generated), write(regular), 2);
+    await diff(write(regular), write(generated), 2);
+    await diff(read(regular), read(generated), 0);
+    await diff(write(regular), write(secret), 0);
+    await diff(
+      read(model({ id: ref('Id') }), { Id: text }),
+      read(model({ id: ref('Id') }), { Id: { ...text, writeOnly: true } }),
+      2,
+    );
+  });
+  it.each(['contains', 'if', 'then', 'else', 'not'])('counts edits to descriptions inside %s', async (key) => {
+    const schema = (description: string) => read({ type: 'array', [key]: { ...text, description } });
+    expect((await diff(schema('a'), schema('b'), 0)).summary.documentation).toBe(1);
+  });
+});

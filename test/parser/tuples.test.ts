@@ -20,9 +20,15 @@ const json = (schema: unknown) => ({ content: { 'application/json': { schema } }
 const operation = (spec: ApiSpec) => spec.services[0].operations[0];
 const pet = (pair: unknown) => ({ ...object({ id: string, pair }), required: ['id'] });
 
-async function parse(side: 'request' | 'response', schema: unknown, schemas: Record<string, unknown> = {}) {
+async function parse(
+  side: 'request' | 'response',
+  schema: unknown,
+  schemas: Record<string, unknown> = {},
+  cursor = false,
+) {
   const post = {
     operationId: 'createPet',
+    ...(cursor && { parameters: [{ in: 'query', name: 'cursor', schema: string }] }),
     ...(side === 'request' && { requestBody: json(schema) }),
     responses: { '201': { description: 'ok', ...json(side === 'response' ? schema : string) } },
   };
@@ -186,7 +192,8 @@ describe('#944 tuple positions', () => {
     check(first, pair, after);
     check(open, pair, before);
     check(pair, open, after);
-    check(open, longer, after);
+    check(open, longer, 'breaking');
+    check(longer, open, 'breaking');
     check(open, changed, 'breaking');
     check(open, reversed, 'breaking');
     expect(diffSpecs(open, await parse(side, pet(tuple([string, integer], true)))).changes).toEqual([]);
@@ -214,5 +221,22 @@ describe('#944 tuple positions', () => {
     expect(diffSpecs(after, before).changes).toMatchObject([
       { kind: 'operation-modified', classification: 'breaking' },
     ]);
+  });
+});
+
+describe('tuple limits and iterators (#944)', () => {
+  it('checks the limit at a position that used to be in the tail', async () => {
+    const a = await parse('request', pet(tuple([string], integer)));
+    const b = await parse('request', pet(tuple([string, { ...integer, minimum: 10 }], integer)));
+    expect(diffSpecs(a, b).changes).toMatchObject([{ classification: 'breaking' }]);
+    const c = await parse('request', tuple([string], integer));
+    const d = await parse('request', tuple([string, { ...integer, minimum: 10 }], integer));
+    expect(diffSpecs(c, d).changes).toMatchObject([{ classification: 'breaking' }]);
+  });
+  it('does not treat a tuple as a paginated array of its tail type', async () => {
+    for (const items of [false, integer, undefined]) {
+      const parsed = await parse('response', tuple([string, integer], items), {}, true);
+      expect(operation(parsed).pagination).toBeUndefined();
+    }
   });
 });

@@ -115,3 +115,42 @@ describe('combined response declarations (#950)', () => {
     expect(response({ type: 'number' }, { enum: [2, 3] })).toBe('additive');
   });
 });
+
+describe('intersecting declarations (#950)', () => {
+  it('keeps the intersection of enum and const limits across all members', () => {
+    const wide = { ...string, enum: ['a', 'b'] };
+    for (const limit of [{ enum: ['a'] }, { const: 'a' }]) {
+      for (const allOf of [
+        [limit, wide],
+        [wide, limit],
+      ]) {
+        const narrow = { type: 'string', allOf };
+        expect(schemaVerdict({}, narrow, {}, wide, 'string-response')).toBe('breaking');
+        expect(schemaVerdict({}, wide, {}, narrow, 'string-response')).toBe('additive');
+        expect(schemaVerdict({}, narrow, {}, { const: 'a' }, 'string-response')).toBeUndefined();
+      }
+    }
+  });
+  it('terminates even when two declarations refer to the same recursive field', () => {
+    const tree = (item: unknown) => ({
+      components: {
+        schemas: {
+          Node: {
+            type: 'object',
+            allOf: [
+              { properties: { next: ref('Node') } },
+              {
+                properties: {
+                  next: { ...ref('Node'), description: 'link' },
+                  id: item,
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(schemaVerdict(tree(string), ref('Node'), tree(string), ref('Node'), 'response')).toBeUndefined();
+    expect(schemaVerdict(tree(string), ref('Node'), tree(integer), ref('Node'), 'response')).toBe('breaking');
+  });
+});
