@@ -1339,7 +1339,7 @@ function extractDirectResource(
       };
     }
 
-    if (merged.properties.length > 0) {
+    if (merged.properties.length > 0 || merged.additionalProperties) {
       // The rebuilt schema carries the wrapper's limits, conjoined with its
       // inline members', so it still declares what an instance must satisfy,
       // and the wrapper layer's text, link, `deprecated` flag and `x-*` keys

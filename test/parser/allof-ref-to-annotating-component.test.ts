@@ -977,7 +977,7 @@ describe('#731 an `allOf` member that is a `$ref` to a component that only annot
         a \`const\`: PetOwner { name? }
         \`items\` that declare a type: PetOwner { name? }
         a union that types it: PetOwner { name? }
-        an \`additionalProperties\` map: PetOwner { name? }
+        an \`additionalProperties\` map: PetOwner { name?, additionalProperties? }
         an \`allOf\` reaching \`properties\`: PetOwner { name?, label? }
         an alias of a typing component: nullable<PetOwner> { name?, label? }
         an \`allOf\` that reaches itself: PetOwner { name? }"

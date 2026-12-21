@@ -11327,7 +11327,7 @@ export function componentCatchAll(
  * Before #931, only a member that stood for the whole `allOf` could supply
  * the field, so a merge lost it.
  */
-function catchAllValuesOf(
+export function catchAllValuesOf(
   schema: SchemaObject,
   schemas: Record<string, SchemaObject> | undefined,
 ): SchemaObject | undefined {

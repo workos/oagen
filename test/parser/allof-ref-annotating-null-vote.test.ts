@@ -418,7 +418,7 @@ describe('#715 an `allOf` member that is a `$ref` to a component that only annot
         in a wrapper that closes the object: PetOwner { name, label }
         a \`$ref\` to a string: PetOwner { name, label }
         a \`$ref\` to an object with no \`type\`: PetOwner { name, label, extra }
-        a \`$ref\` to a map: PetOwner { name, label }
+        a \`$ref\` to a map: PetOwner { name, label, additionalProperties }
         a \`$ref\` to an enum: PetOwner { name, label }
         a \`$ref\` to a component typed \`object\` around nothing but a \`description\`: PetOwner { name, label }
         a \`$ref\` to a nullable union: nullable<PetOwner> { name, label, id }

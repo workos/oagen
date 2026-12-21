@@ -17,6 +17,7 @@ import {
   buildFieldFromSchema,
   buildsComponentModel,
   catchAllFieldOf,
+  catchAllValuesOf,
   classifyInlineSchema,
   componentCatchAll,
   componentPropertyLedger,
@@ -1504,8 +1505,8 @@ function markContestedTitlesUnderRoot(
     // which every later fold's copies are read through (`isContestedTitle`).
     const folded = foldSiblingProperties(schema);
     // An `allOf` merged into one model is read as that model, whatever its
-    // members hold: each property the merge settles on, a group of its own
-    // like any property, and nothing else.
+    // members hold: each named property and the catch-all values start
+    // their own groups.
     const merged = componentSchemas && mergedAllOfProperties(folded, componentSchemas);
     if (merged) {
       ancestors.add(schema);
@@ -1581,7 +1582,12 @@ function mergedAllOfProperties(
   componentSchemas: Record<string, SchemaObject>,
 ): SchemaObject[] | undefined {
   if (!schema.allOf || readInlineAllOf(schema.allOf, schema, componentSchemas) !== 'merged') return undefined;
-  return mergeAllOfMembers(schema, componentSchemas).properties.map((p) => p.schema);
+  const merged = mergeAllOfMembers(schema, componentSchemas);
+  const properties = merged.properties.map((p) => p.schema);
+  if (merged.additionalProperties && isReadableSchema(merged.additionalProperties)) {
+    properties.push(merged.additionalProperties);
+  }
+  return properties;
 }
 
 /**
@@ -1937,16 +1943,19 @@ function extractCatchAllModels(
  * `componentCatchAll` with one sibling set, so each name in the type of
  * the values is the name of a model here, as for a component
  * (`extractComponentFieldModels`). Each site that builds the model of an
- * inline object calls this function for the models below it.
+ * inline object calls this function for the models below it. A merge
+ * supplies the full sibling set, including inherited properties whose
+ * models have already been built under their component.
  */
 export function extractInlineObjectModels(
   name: string,
   schema: SchemaObject,
   results: Model[],
   componentSchemas?: Record<string, SchemaObject>,
+  siblings = collectProperties(schema),
 ): void {
-  extractInlineModelsFromProperties(schema, results, name, componentSchemas);
-  const catchAll = componentCatchAll(name, schema, componentSchemas, collectProperties(schema));
+  extractInlineModelsFromProperties(schema, results, name, componentSchemas, siblings);
+  const catchAll = componentCatchAll(name, schema, componentSchemas, siblings);
   if (catchAll) extractCatchAllModels(name, catchAll, results, componentSchemas);
 }
 
@@ -2598,6 +2607,8 @@ export interface MergedProperty {
 export interface MergedAllOf {
   /** Every property the members declare, each name once, in the order first declared. */
   properties: MergedProperty[];
+  /** The catch-all values from the wrapper and its always-applying members, as on a component (#937). */
+  additionalProperties: SchemaObject | undefined;
   /** The wrapper's `required` and every always-applying member's, in order; a variant's is not read. */
   required: string[];
   /** The `$ref` members a component schema answered, each once, in order (a member's component chain included); the bases are `provenance.bases`. */
@@ -7325,6 +7336,7 @@ export function mergeAllOfMembers(
   const layer = allOfWrapperLayer(schema);
   return {
     properties,
+    additionalProperties: catchAllValuesOf(schema, componentSchemas),
     required: [...noted.required],
     resolvedRefs,
     unresolvedRefs,
@@ -7820,13 +7832,21 @@ export function materializeMergedAllOf(
   materializingMergedAllOf.set(declaration, name);
   try {
     const merged = mergeAllOfMembers(schema, componentSchemas);
-    results.push(buildMergedModel(name, merged, componentSchemas));
     // Properties are matched by own name throughout the merge (a `Map` there,
     // `Object.fromEntries` here), so a property named `constructor`,
     // `toString` or `__proto__` is kept and re-entered like any other.
-    const own = Object.fromEntries(merged.properties.filter((p) => p.origin === null).map((p) => [p.name, p.schema]));
-    const mergedSiblings = new Map(merged.properties.map((p) => [p.name, p.schema]));
-    extractInlineModelsFromProperties({ properties: own }, results, name, componentSchemas, mergedSiblings);
+    const own = {
+      properties: Object.fromEntries(merged.properties.filter((p) => p.origin === null).map((p) => [p.name, p.schema])),
+      additionalProperties: merged.additionalProperties,
+    };
+    // The catch-all can combine several members' values. Type and build
+    // them under the merge's name, with every named property as a sibling.
+    const siblings = new Map(merged.properties.map((p) => [p.name, p.schema]));
+    const model = buildMergedModel(name, merged, siblings, componentSchemas);
+    const catchAll = catchAllFieldOf(name, own, componentSchemas, siblings);
+    if (catchAll) model.fields.push(catchAll);
+    results.push(model);
+    extractInlineObjectModels(name, own, results, componentSchemas, siblings);
   } finally {
     materializingMergedAllOf.delete(declaration);
   }
@@ -7905,6 +7925,7 @@ export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
   return {
     type: 'object',
     properties: Object.fromEntries(merged.properties.map((p) => [p.name, p.schema])),
+    ...(merged.additionalProperties ? { additionalProperties: merged.additionalProperties } : {}),
     required: merged.required,
     ...(merged.description !== undefined ? { description: merged.description } : {}),
     ...(merged.deprecated ? { deprecated: true } : {}),
@@ -7924,9 +7945,13 @@ export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
  * from unchanged, as a component's own `allOf` model does
  * (`merged.provenance`, `withProvenance`; #755: it named neither).
  */
-function buildMergedModel(name: string, merged: MergedAllOf, componentSchemas?: Record<string, SchemaObject>): Model {
+function buildMergedModel(
+  name: string,
+  merged: MergedAllOf,
+  mergedSiblings: ReadonlyMap<string, SchemaObject>,
+  componentSchemas?: Record<string, SchemaObject>,
+): Model {
   const requiredSet = new Set(merged.required);
-  const mergedSiblings = new Map(merged.properties.map((p) => [p.name, p.schema]));
   const componentSiblings = new Map<string, Map<string, SchemaObject>>();
   const fields = merged.properties.map((p) => {
     if (p.origin === null) {

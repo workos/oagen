@@ -565,15 +565,15 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
       if (openapi === '3.1.0')
         expect(counts).toMatchInlineSnapshot(`
         {
-          "a model, as before": 49,
-          "one IR with the twin": 120,
+          "a model, as before": 60,
+          "one IR with the twin": 109,
         }
       `);
       else
         expect(counts).toMatchInlineSnapshot(`
         {
-          "a model, as before": 54,
-          "one IR with the twin": 115,
+          "a model, as before": 64,
+          "one IR with the twin": 105,
         }
       `);
       if (openapi === '3.1.0')
@@ -584,35 +584,43 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
         object + enum: PetName + PetName { name: string } bases [Owner] | twin: Owner
         object + arrayOfModel: PetName + PetName { name: string } bases [Owner] | twin: Owner {"maxItems":3}
         object + arrayNoItems: PetName + PetName { name: string } bases [Owner] | twin: Owner {"maxItems":5}
+        object + map: PetName + PetName { name: string, additionalProperties: map<integer> } bases [Owner, Tally] | twin: PetName + PetName { name: string, additionalProperties: map<integer> } bases [Owner]
         object + unionOfModels: PetName + PetName { name: string, id: string, code: integer } bases [Owner, Any] | twin: PetName + PetName { name: string, id: string, code: integer } bases [Owner]
         object + unionOfPrimitives: PetName + PetName { name: string } bases [Owner, Flagged] | twin: Owner
         object + null: PetName + PetName { name: string } bases [Owner, Nil] | twin: Owner
         object + nullableString: PetName + PetName { name: string } bases [Owner] | twin: Owner {"maxLength":9}
         object + refBesideType: PetName + PetName { name: string } bases [Owner] | twin: Owner {"maxLength":7}
         string + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        string + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         string + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         integer + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        integer + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         integer + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         enum + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        enum + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         enum + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         arrayOfModel + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        arrayOfModel + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         arrayOfModel + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         arrayNoItems + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        arrayNoItems + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         arrayNoItems + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
-        map + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
-        map + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
+        map + object: PetName + PetName { label: string, additionalProperties: map<string> } bases [Dict, Tag] | twin: PetName + PetName { label: string, additionalProperties: map<string> } bases [Dict]
+        map + unionOfModels: PetName + PetName { id: string, code: integer, additionalProperties: map<string> } bases [Dict, Any] | twin: PetName + PetName { id: string, code: integer, additionalProperties: map<string> } bases [Dict]
         unionOfModels + object: PetName + PetName { id: string, code: integer, label: string } bases [Either, Tag] | twin: PetName + PetName { id: string, code: integer, label: string } bases [Either]
         unionOfModels + string: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"minLength":2}
         unionOfModels + integer: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"minimum":0}
         unionOfModels + enum: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either
         unionOfModels + arrayOfModel: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"maxItems":3}
         unionOfModels + arrayNoItems: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"maxItems":5}
+        unionOfModels + map: PetName + PetName { id: string, code: integer, additionalProperties: map<integer> } bases [Either, Tally] | twin: PetName + PetName { id: string, code: integer, additionalProperties: map<integer> } bases [Either]
         unionOfModels + unionOfModels: PetName + PetName { id: string, code: integer } bases [Either, Any] | twin: PetName + PetName { id: string, code: integer } bases [Either]
         unionOfModels + unionOfPrimitives: PetName + PetName { id: string, code: integer } bases [Either, Flagged] | twin: Either
         unionOfModels + null: PetName + PetName { id: string, code: integer } bases [Either, Nil] | twin: Either
         unionOfModels + nullableString: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"maxLength":9}
         unionOfModels + refBesideType: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"maxLength":7}
         unionOfPrimitives + object: PetName + PetName { label: string } bases [Scalar, Tag] | twin: PetName + PetName { label: string } bases [Scalar]
+        unionOfPrimitives + map: PetName + PetName { additionalProperties: map<integer> } bases [Scalar, Tally] | twin: PetName + PetName { additionalProperties: map<integer> } bases [Scalar]
         unionOfPrimitives + unionOfModels: PetName + PetName { id: string, code: integer } bases [Scalar, Any] | twin: PetName + PetName { id: string, code: integer } bases [Scalar]
         annotates + object: Tag "A short text." | twin: PetName "A short text." + PetName { label: string }
         annotates + enum: enum Size "A short text." | twin: enum PetName "A short text." + enum PetName
@@ -622,10 +630,13 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
         annotates + annotates: PetName + PetName {  } | twin: unknown {"maxLength":5}
         annotates + null: Nil | null "A short text." | twin: unknown "A short text."
         null + object: PetName + PetName { label: string } bases [Nothing, Tag] | twin: PetName + PetName { label: string } bases [Nothing]
+        null + map: PetName + PetName { additionalProperties: map<integer> } bases [Nothing, Tally] | twin: PetName + PetName { additionalProperties: map<integer> } bases [Nothing]
         null + unionOfModels: PetName + PetName { id: string, code: integer } bases [Nothing, Any] | twin: PetName + PetName { id: string, code: integer } bases [Nothing]
         nullableString + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        nullableString + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         nullableString + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         refBesideType + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        refBesideType + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         refBesideType + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }"
       `);
       else
@@ -636,33 +647,41 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
         object + enum: PetName + PetName { name: string } bases [Owner] | twin: Owner
         object + arrayOfModel: PetName + PetName { name: string } bases [Owner] | twin: Owner {"maxItems":3}
         object + arrayNoItems: PetName + PetName { name: string } bases [Owner] | twin: Owner {"maxItems":5}
+        object + map: PetName + PetName { name: string, additionalProperties: map<integer> } bases [Owner, Tally] | twin: PetName + PetName { name: string, additionalProperties: map<integer> } bases [Owner]
         object + unionOfModels: PetName + PetName { name: string, id: string, code: integer } bases [Owner, Any] | twin: PetName + PetName { name: string, id: string, code: integer } bases [Owner]
         object + unionOfPrimitives: PetName + PetName { name: string } bases [Owner, Flagged] | twin: Owner
         object + null: PetName + PetName { name: string } bases [Owner, Nil] | twin: Owner
         object + nullableString: PetName + PetName { name: string } bases [Owner] | twin: Owner {"maxLength":9}
         string + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        string + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         string + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         integer + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        integer + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         integer + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         enum + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        enum + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         enum + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         arrayOfModel + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        arrayOfModel + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         arrayOfModel + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         arrayNoItems + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        arrayNoItems + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         arrayNoItems + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
-        map + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
-        map + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
+        map + object: PetName + PetName { label: string, additionalProperties: map<string> } bases [Dict, Tag] | twin: PetName + PetName { label: string, additionalProperties: map<string> } bases [Dict]
+        map + unionOfModels: PetName + PetName { id: string, code: integer, additionalProperties: map<string> } bases [Dict, Any] | twin: PetName + PetName { id: string, code: integer, additionalProperties: map<string> } bases [Dict]
         unionOfModels + object: PetName + PetName { id: string, code: integer, label: string } bases [Either, Tag] | twin: PetName + PetName { id: string, code: integer, label: string } bases [Either]
         unionOfModels + string: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"minLength":2}
         unionOfModels + integer: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"minimum":0}
         unionOfModels + enum: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either
         unionOfModels + arrayOfModel: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"maxItems":3}
         unionOfModels + arrayNoItems: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"maxItems":5}
+        unionOfModels + map: PetName + PetName { id: string, code: integer, additionalProperties: map<integer> } bases [Either, Tally] | twin: PetName + PetName { id: string, code: integer, additionalProperties: map<integer> } bases [Either]
         unionOfModels + unionOfModels: PetName + PetName { id: string, code: integer } bases [Either, Any] | twin: PetName + PetName { id: string, code: integer } bases [Either]
         unionOfModels + unionOfPrimitives: PetName + PetName { id: string, code: integer } bases [Either, Flagged] | twin: Either
         unionOfModels + null: PetName + PetName { id: string, code: integer } bases [Either, Nil] | twin: Either
         unionOfModels + nullableString: PetName + PetName { id: string, code: integer } bases [Either] | twin: Either {"maxLength":9}
         unionOfPrimitives + object: PetName + PetName { label: string } bases [Scalar, Tag] | twin: PetName + PetName { label: string } bases [Scalar]
+        unionOfPrimitives + map: PetName + PetName { additionalProperties: map<integer> } bases [Scalar, Tally] | twin: PetName + PetName { additionalProperties: map<integer> } bases [Scalar]
         unionOfPrimitives + unionOfModels: PetName + PetName { id: string, code: integer } bases [Scalar, Any] | twin: PetName + PetName { id: string, code: integer } bases [Scalar]
         annotates + object: Tag "A short text." | twin: PetName "A short text." + PetName { label: string }
         annotates + enum: enum Size "A short text." | twin: enum PetName "A short text." + enum PetName
@@ -673,8 +692,10 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
         annotates + null: Nil | null "A short text." | twin: unknown "A short text."
         annotates + refBesideType: PetName + PetName {  } | twin: PetName {"maxLength":7} + PetName {  }
         null + object: PetName + PetName { label: string } bases [Nothing, Tag] | twin: PetName + PetName { label: string } bases [Nothing]
+        null + map: PetName + PetName { additionalProperties: map<integer> } bases [Nothing, Tally] | twin: PetName + PetName { additionalProperties: map<integer> } bases [Nothing]
         null + unionOfModels: PetName + PetName { id: string, code: integer } bases [Nothing, Any] | twin: PetName + PetName { id: string, code: integer } bases [Nothing]
         nullableString + object: PetName + PetName { label: string } bases [Tag] | twin: PetName + PetName { label: string }
+        nullableString + map: PetName + PetName { additionalProperties: map<integer> } bases [Tally] | twin: PetName + PetName { additionalProperties: map<integer> }
         nullableString + unionOfModels: PetName + PetName { id: string, code: integer } bases [Any] | twin: PetName + PetName { id: string, code: integer }
         refBesideType + object: Tag "A short text." | twin: PetName "A short text." + PetName { label: string }
         refBesideType + enum: enum Size "A short text." | twin: enum PetName "A short text." + enum PetName
@@ -1162,7 +1183,7 @@ describe.each(VERSIONS)('#864 an `allOf` of two `$ref`s to components that are n
         );
       }
       expect(lines.join('\n')).toMatchInlineSnapshot(`
-        "a typed map beside the \`allOf\`: a component: Label + Label { additionalProperties: map<integer> }; a field: PetName + PetName {  }
+        "a typed map beside the \`allOf\`: a component: Label + Label { additionalProperties: map<integer> }; a field: PetName + PetName { additionalProperties: map<integer> }
         \`additionalProperties: true\` beside the \`allOf\`: a component: Label + Label {  }; a field: PetName + PetName {  }
         a map component and a string: a component: Label + Label { additionalProperties: map<string> } bases [Dict]; a field: Dict {"minLength":2}
           the second member inline: a component: Label + Label { additionalProperties: map<string> } bases [Dict]; a field: Dict {"minLength":2}
