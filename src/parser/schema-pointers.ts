@@ -163,6 +163,7 @@ import { cloneTypeRef, mapValueSchema, readInlineAllOf, replaceTypeRef, writtenT
 import {
   collectObjectProperties,
   isDeferredDataPathItemType,
+  isTupleResponse,
   paginatedItemType,
   settleDeferredDataPathItemType,
 } from './pagination.js';
@@ -466,7 +467,9 @@ function visitOperation(
   const responseWasPending = isPendingVariant(op.response);
   visit(op.response, `${context}.response`);
   if (responseWasPending && op.pagination && op.pagination.itemType === op.response) {
-    op.pagination.itemType = paginatedItemType(op.response);
+    // A pointer can hide a tuple from the initial cursor detection.
+    if (isTupleResponse(op.response)) delete op.pagination;
+    else op.pagination.itemType = paginatedItemType(op.response);
   }
   for (const entry of op.successResponses ?? []) visit(entry.type, `${context}.successResponses.${entry.statusCode}`);
   for (const field of op.pagination?.envelopeFields ?? []) visitSite(field, `${context}.pagination.${field.name}`);

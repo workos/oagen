@@ -240,3 +240,20 @@ describe('tuple limits and iterators (#944)', () => {
     }
   });
 });
+
+describe('tuples behind nullable wrappers and pointers (#944)', () => {
+  const pair = { ...tuple([string, integer], false), type: ['array', 'null'] };
+  const pointer = ref('Holder/properties/pair');
+  it.each([pair, pointer, { oneOf: [pointer, { type: 'null' }] }])(
+    'suppresses cursor detection for %j',
+    async (schema) => {
+      const parsed = await parse('response', schema, { Holder: object({ pair }) }, true);
+      expect(operation(parsed).pagination).toBeUndefined();
+    },
+  );
+  it('still paginates a nullable homogeneous array through a pointer', async () => {
+    const list = { type: ['array', 'null'], items: string };
+    const parsed = await parse('response', pointer, { Holder: object({ pair: list }) }, true);
+    expect(operation(parsed).pagination).toMatchObject({ strategy: 'cursor', itemType: str });
+  });
+});
