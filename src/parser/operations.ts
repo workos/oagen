@@ -25,6 +25,7 @@ import type {
   Webhook,
 } from '../ir/types.js';
 import { isParameterSegment, pathSegments, readPath, type OperationHint } from '../ir/operation-hints.js';
+import { responseSchemas } from '../ir/declared-schema.js';
 import { isDefaultServerList, serverListsEqual } from '../ir/server-url.js';
 import { foldHeaderName, foldParameterName, parameterKey } from '../ir/parameter-key.js';
 import { BODY_CARRYING_METHODS, documentQueryParams, queryParamLists } from '../ir/body-owned-query-params.js';
@@ -923,6 +924,12 @@ export function extractOperations(
   documentWebhooks?: unknown,
   /** How a name two operations' bodies both mint is numbered (`BodyNameSettling`). */
   bodyNames?: BodyNameSettling,
+  /** Reference targets for response schemas that have no SDK model. */
+  document: Record<string, unknown> = {
+    openapi: openapiVersion,
+    paths,
+    components: { schemas: componentSchemas, responses: componentResponses },
+  },
 ): OperationExtractionResult {
   // The component models that carry `x-public-client: true`, for the type of
   // a request body that is one variant beside `null` (`loneVariantBesideNull`).
@@ -1152,6 +1159,7 @@ export function extractOperations(
       pathItem,
       pathModelBaseName,
       plan.operations.get(key)!.initialName,
+      document,
       serviceName,
       componentSchemas,
       componentParameters,
@@ -1317,6 +1325,7 @@ export function extractOperations(
         componentPathItems,
         documentWebhooks,
         { setAside: true },
+        document,
       );
       return [
         ...registry.keys(),
@@ -3781,6 +3790,7 @@ function buildOperation(
   pathModelBaseName: string,
   /** The name the operation starts with (`planOperations`); the naming passes settle the one it ends with. */
   operationName: string,
+  document: Record<string, unknown>,
   serviceName?: string,
   componentSchemas?: Record<string, SchemaObject>,
   componentParameters?: Record<string, Record<string, unknown>>,
@@ -3918,6 +3928,7 @@ function buildOperation(
   // deferred through it is typed once every operation has been read
   // (`resolveDeferredInlineTypes`).
   const typing: ResponseTypingContext = {
+    document,
     componentHeaders,
     componentSchemas,
     componentResponses,
@@ -4077,7 +4088,7 @@ function buildOperation(
     unpagedEnvelope,
     componentBodies,
     mounted,
-  } = extractResponses(op.responses, namingOp, pathModelBaseName, opLabel, componentSchemas, typing, {
+  } = extractResponses(op.responses, namingOp, pathModelBaseName, opLabel, typing, {
     disabled: iteratorSource === undefined,
     dataPath: paginationDisabled ? undefined : paginationOverride?.hint.dataPath,
     endOfIteration: paginationDisabled ? undefined : paginationOverride?.hint.endOfIteration,
@@ -6298,6 +6309,8 @@ interface DeferredInlineType {
 
 /** What response header and body typing needs from the operation and the spec. */
 interface ResponseTypingContext {
+  /** The bundled document in which the body declares its schema. */
+  document: Record<string, unknown>;
   componentHeaders?: Record<string, Record<string, unknown>>;
   /** Lets inline models resolve `$ref` siblings and augmentations the way fields do. */
   componentSchemas?: Record<string, SchemaObject>;
@@ -8860,10 +8873,17 @@ function extractResponseContents(
   // Typed — so deferred, and named — in naming order; listed as written.
   for (const contentType of mediaTypeNamingOrder(contentTypes)) {
     const entry = contents[contentTypes.indexOf(contentType)];
+    const schema = content[contentType]?.schema;
+    // The SDK types these entries by media type. The differ needs their
+    // declarations even for the primary body, and even when only one side
+    // declares a schema. Never mint SDK models from these declarations.
+    if (responseBodyReading(contentType) !== 'schema') {
+      responseSchemas.set(entry, { schema, document: ctx.document });
+    }
     entry.type =
       primaryType !== undefined && contentType === primaryContentType
         ? primaryType
-        : typeSecondaryContent(contentType, content[contentType]?.schema, naming, ctx, entry, contentTypes, kept);
+        : typeSecondaryContent(contentType, schema, naming, ctx, entry, contentTypes, kept);
   }
   return { contentTypes, contents };
 }
@@ -9335,8 +9355,7 @@ function extractResponses(
   pathModelBaseName: string,
   /** The operation as diagnostics name it (`operationLabel`). */
   opLabel: string,
-  componentSchemas?: Record<string, SchemaObject>,
-  ctx: ResponseTypingContext = { operationQualifier: '', deferred: [] },
+  ctx: ResponseTypingContext,
   pagination: PaginationExtractionOptions = {},
 ): {
   response: TypeRef;
@@ -9377,6 +9396,7 @@ function extractResponses(
   /** What those bodies contribute to the reading, told from the operation's own by identity (`MountedComponentBodies`). */
   mounted: MountedComponentBodies;
 } {
+  const { componentSchemas } = ctx;
   const errors: ErrorResponse[] = [];
   const componentBodyTypes: TypeRef[] = [];
   const mounted: MountedComponentBodies = { names: [], models: [], shadowed: [] };

@@ -454,6 +454,7 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
           );
         }),
     },
+    transformed,
   );
   const { services, inlineModels, inlineModelBundles, componentSites, declaredCallbacks } = operations;
   // A name an operation mints from its stem is that operation's against a

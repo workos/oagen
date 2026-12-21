@@ -1103,7 +1103,10 @@ export interface ResponseContentTypesChange {
    * renames the model the parser mints for it) is no retype and surfaces as
    * `model-removed` + `model-added` instead — other than the one the entry's
    * own `type` is read from, which `responseChanged` and `errorsChanged`
-   * already report. Two model or enum refs whose names both specs declare
+   * already report. For a response read as text or binary the SDK type
+   * remains a string, so this list also reports a change to its declared
+   * schema, even on the primary media type (#950).
+   * Two model or enum refs whose names both specs declare
    * are compared by name, nested ones included, however alike: neither was
    * renamed, so a body moved from `Note` to an identical `NoteCopy` is
    * retyped. Listed whether or not the retype breaks a reader (see

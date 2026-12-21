@@ -21,7 +21,6 @@ import {
   reparameterizedBodies,
   respelling,
   retypedBodies,
-  retypesBreak,
   type MediaTypeBody,
 } from './media-types.js';
 import { compatibleShape, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
@@ -822,7 +821,7 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
  * for two primaries (`responseChanged`) or two errors of one code
  * (`errorsChanged`) — never for a primary paired with an alternate 2xx. It
  * is breaking unless a reader of the old body still finds what it read in
- * the new one (`retypesBreak`, #753).
+ * the new one (`retypedBodies`, #753).
  * Entries pair by status code (`pairContentEntries`), a lone 2xx by its
  * `responseStatusCode`; two lone primaries of different codes pair with each
  * other, and only a lone 2xx that carries no code (a hand-built IR) pairs by
@@ -848,7 +847,12 @@ function diffResponseContentTypes(
     if (!old) continue;
     paired.add(old);
     const { pairs: bodies, added, removed } = pairMediaTypeBodies(old.bodies, entry.bodies, shapes);
-    const retyped = retypedBodies(bodies, old.ownCoveredElsewhere && entry.ownCoveredElsewhere, shapes);
+    const { retyped, breaking } = retypedBodies(
+      bodies,
+      old.ownCoveredElsewhere && entry.ownCoveredElsewhere,
+      'reader',
+      shapes,
+    );
     const reparameterized = reparameterizedBodies(bodies);
     if (added.length === 0 && removed.length === 0 && retyped.length === 0 && reparameterized.length === 0) continue;
     // Located at the new spec's entry, or — when that entry carries no code
@@ -861,9 +865,9 @@ function diffResponseContentTypes(
       ...entryLocation(onlyRemoves && unlocated ? old : entry),
       added: added.map((body) => body.mediaType),
       removed: removed.map((body) => body.mediaType),
-      retyped: retyped.map(([, after]) => after.mediaType),
+      retyped,
       reparameterized: reparameterized.map(respelling),
-      classification: removed.length > 0 || retypesBreak(retyped, 'reader', shapes) ? 'breaking' : 'additive',
+      classification: removed.length > 0 || breaking ? 'breaking' : 'additive',
     });
   }
   // An error or fallback the old spec alone declares is the errors or
