@@ -324,6 +324,28 @@ describe('wire comparison across component names and schema contexts', () => {
     await diff(auth(true), auth(true), 0);
   });
 
+  it('checks renamed OAuth flows against each operation’s actual alternatives', async () => {
+    const clientCredentials = { tokenUrl: 'https://auth.example/token', scopes: { read: 'Read', write: 'Write' } };
+    const authorizationCode = { ...clientCredentials, authorizationUrl: 'https://auth.example/authorize' };
+    const auth = (name: string, extra: boolean, scopes = ['read']) =>
+      endpoint(
+        { security: [{ [name]: scopes }] },
+        {
+          components: {
+            securitySchemes: {
+              unrelated: { type: 'oauth2', flows: { authorizationCode } },
+              [name]: { type: 'oauth2', flows: { clientCredentials, ...(extra && { authorizationCode }) } },
+            },
+          },
+        },
+      );
+    const original = auth('oauth', false);
+    const renamed = auth('auth', true);
+    await diff(original, renamed, 1);
+    await diff(renamed, original, 2);
+    await diff(original, auth('auth', true, ['read', 'write']), 2);
+  });
+
   it('checks reply headers as responses written by webhook and callback handlers', async () => {
     const received = (schema: Doc, required = false) => ({
       post: {

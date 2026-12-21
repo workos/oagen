@@ -224,11 +224,15 @@ function definitionShift(
   return undefined;
 }
 
+export function compatibleCredentials(presented: AuthScheme, required: AuthScheme, scopes: Set<string>): boolean {
+  return !definitionShift(presented, required, scopes)?.breaks;
+}
+
 /** A component key can move without changing what goes on the wire. */
 export function sameCredentials(a: AuthScheme, b: AuthScheme, requiredScopes = new Set<string>()): boolean {
   // Identity is symmetric. Adding a flow can be compatible without making
   // two schemes interchangeable. Unused scope metadata changes neither.
-  return !definitionShift(a, b, requiredScopes)?.breaks && !definitionShift(b, a, requiredScopes)?.breaks;
+  return compatibleCredentials(a, b, requiredScopes) && compatibleCredentials(b, a, requiredScopes);
 }
 
 /**

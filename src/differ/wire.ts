@@ -1,9 +1,9 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { parameterKey } from '../ir/parameter-key.js';
 import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
-import { diffAuthSchemes, sameCredentials, scopesInUse } from './auth.js';
+import { compatibleCredentials, diffAuthSchemes, sameCredentials, scopesInUse } from './auth.js';
 import { effectiveServerChanges } from './operations.js';
-import { classifySecurityChange, securityEqual } from './security.js';
+import { securityEqual, securitySatisfied } from './security.js';
 import type { SecuritySchemeChange, ServerChange } from './types.js';
 import { contentVerdict, parameterVerdict, type Side, type Verdict } from './wire-content.js';
 import { responseChanges } from './wire-responses.js';
@@ -196,10 +196,24 @@ function documentationChanged(before: WireObject, after: WireObject) {
   return changed(before, after);
 }
 
+function requirements(endpoint: Endpoint) {
+  return endpoint.node.security ?? endpoint.spec.security ?? [];
+}
+
 function credentials(endpoint: Endpoint, aliases: Map<string, string>) {
-  return (endpoint.node.security ?? endpoint.spec.security ?? []).map((set) =>
+  return requirements(endpoint).map((set) =>
     set.map(({ schemeName, scopes }) => ({ schemeName: aliases.get(schemeName) ?? schemeName, scopes })),
   );
+}
+
+/** Check only alternatives the endpoint actually uses. A renamed scheme
+ * can accept every old credential while adding another flow. */
+function credentialsAccepted(presented: Endpoint, required: Endpoint) {
+  return securitySatisfied(requirements(required), requirements(presented), (from, to, scopes) => {
+    const a = presented.spec.auth?.find((scheme) => scheme.schemeName === from);
+    const b = required.spec.auth?.find((scheme) => scheme.schemeName === to);
+    return a && b ? compatibleCredentials(a, b, scopes) : from === to;
+  });
 }
 
 function compare(
@@ -214,11 +228,8 @@ function compare(
   const oldSecurity = credentials(a, oldNames);
   const newSecurity = credentials(b, newNames);
   if (!securityEqual(oldSecurity, newSecurity)) {
-    changes.push({
-      kind: 'security-changed',
-      operation,
-      classification: classifySecurityChange(oldSecurity, newSecurity, inbound ? 'receiver' : 'caller'),
-    });
+    const accepted = inbound ? credentialsAccepted(b, a) : credentialsAccepted(a, b);
+    changes.push({ kind: 'security-changed', operation, classification: accepted ? 'additive' : 'breaking' });
   }
   if ('path' in a.node && 'path' in b.node) {
     const oldServers = a.node.servers ?? a.spec.servers ?? [];
