@@ -7,6 +7,7 @@ import type {
   Field,
   TypeRef,
   Constraints,
+  ConstraintSchema,
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
@@ -1050,7 +1051,14 @@ export function extractConstraints(schema: SchemaObject): Constraints | undefine
   // model that could keep them, so `{ allOf: [{ $ref: Owner }, { $ref:
   // Limited }] }` over `Limited: { minProperties: 1 }` carries the limit,
   // as `{ minProperties: 1 }` written as the member does.
-  return conjoinedKeywords(schema, ownConstraints, combineConstraints);
+  const limits = conjoinedKeywords(schema, ownConstraints, combineConstraints);
+  // A null-only veto in an allOf is already reflected in the nullable
+  // wrapper (#716). Do not report the same rejection as a second change.
+  if (schema.allOf && isSchemaObject(limits?.not) && isNullSchema(limits.not) && !writesNull(schema)) {
+    delete limits.not;
+    if (Object.keys(limits).length === 0) return undefined;
+  }
+  return limits;
 }
 
 /**
@@ -1119,6 +1127,21 @@ function unionReadInPlace(schema: SchemaObject): boolean {
 /** Whether each schema asked so far writes a union that is read in place (`unionReadInPlace`), by the schema. The answer follows a `$ref` to the document's components, so it is forgotten with the folded schemas (`resetFoldedSchemas`). */
 let unionsReadInPlace = new WeakMap<SchemaObject, boolean>();
 
+/** A detached subschema. The parser reads `true` and `{}` alike and
+ * interprets a number or a string in a schema position as a boolean (#728). */
+function readConstraintSchema(value: unknown): ConstraintSchema | undefined {
+  if (isSchemaObject(value)) {
+    // A reference to a boolean schema has the same meaning as the literal,
+    // including a JSON Pointer that lands on `true` or `{}` (#788).
+    const target = namedSchema(value);
+    if (typeof target === 'boolean') return target;
+    if (isSchemaObject(target) && Object.keys(target).length === 0) return true;
+    return structuredClone(value);
+  }
+  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') return Boolean(value);
+  return undefined;
+}
+
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
 function ownConstraints(schema: SchemaObject): Constraints | undefined {
   const out: Constraints = {};
@@ -1134,7 +1157,24 @@ function ownConstraints(schema: SchemaObject): Constraints | undefined {
     const value = schema[key];
     if (typeof value === 'number') out[key] = value;
   }
-  if (typeof schema.pattern === 'string') out.pattern = schema.pattern;
+  for (const key of ['pattern', 'contentEncoding', 'contentMediaType'] as const) {
+    const value = schema[key];
+    if (typeof value === 'string') out[key] = value;
+  }
+  // Keep subschemas as data. A reference here describes a validation rule
+  // and must not turn into a new model or an inline variant.
+  for (const key of ['not', 'if', 'then', 'else', 'propertyNames', 'unevaluatedProperties', 'contains'] as const) {
+    const value = readConstraintSchema(schema[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  if (isSchemaObject(schema.dependentSchemas)) {
+    const entries: [string, ConstraintSchema][] = [];
+    for (const [property, value] of Object.entries(schema.dependentSchemas)) {
+      const rule = readConstraintSchema(value);
+      if (rule !== undefined) entries.push([property, rule]);
+    }
+    if (entries.length > 0) out.dependentSchemas = Object.fromEntries(entries);
+  }
   if (schema.uniqueItems === true) out.uniqueItems = true;
 
   const dependentRequired = readDependentRequired(schema.dependentRequired);
@@ -3423,9 +3463,29 @@ export function combineConstraints(a: Constraints | undefined, b: Constraints | 
     const [x, y] = [a[key], b[key]];
     if (x !== undefined && y !== undefined) out[key] = Math.min(x, y);
   }
+  // Match counts and conditional branches only apply in the same schema
+  // as their controlling keyword. An orphan in a different allOf member
+  // must not gain meaning when the members are flattened.
+  if ((a.contains === undefined) !== (b.contains === undefined)) {
+    const source = a.contains === undefined ? b : a;
+    for (const key of ['minContains', 'maxContains'] as const) {
+      if (source[key] === undefined) delete out[key];
+      else out[key] = source[key];
+    }
+  }
+  if ((a.if === undefined) !== (b.if === undefined)) {
+    const source = a.if === undefined ? b : a;
+    for (const key of ['then', 'else'] as const) {
+      if (source[key] === undefined) delete out[key];
+      else out[key] = source[key];
+    }
+  }
   if (a.uniqueItems || b.uniqueItems) out.uniqueItems = true;
   if (a.multipleOf !== undefined && b.multipleOf !== undefined) out.multipleOf = a.multipleOf;
   if (a.pattern !== undefined && b.pattern !== undefined) out.pattern = a.pattern;
+  if (a.dependentSchemas && b.dependentSchemas) {
+    out.dependentSchemas = { ...a.dependentSchemas, ...b.dependentSchemas };
+  }
   if (a.dependentRequired && b.dependentRequired) {
     out.dependentRequired = unionDependentRequired(a.dependentRequired, b.dependentRequired);
   }

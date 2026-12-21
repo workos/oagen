@@ -1129,12 +1129,18 @@ export interface Constraints {
   maxLength?: number;
   /** ECMA-262 regular expression the string must match (`pattern`), verbatim from the document. */
   pattern?: string;
+  /** Encoding declared for the contents of a string. */
+  contentEncoding?: string;
+  /** Media type declared for the contents of a string. */
+  contentMediaType?: string;
   /** Minimum number of array items (`minItems`). */
   minItems?: number;
   /** Maximum number of array items (`maxItems`). */
   maxItems?: number;
   /** Present, and `true`, when array items must be unique; `uniqueItems: false` restates the default and is dropped. */
   uniqueItems?: boolean;
+  /** Schema that array items must match in the numbers specified by `minContains` and `maxContains`. */
+  contains?: ConstraintSchema;
   /** Minimum number of items matching the schema's `contains` (`minContains`). */
   minContains?: number;
   /** Maximum number of items matching the schema's `contains` (`maxContains`). */
@@ -1145,7 +1151,24 @@ export interface Constraints {
   maxProperties?: number;
   /** Property name → properties that must also be present when it is (`dependentRequired`). */
   dependentRequired?: Record<string, string[]>;
+  /** Property name → schema applied to the object when that property is present. */
+  dependentSchemas?: Record<string, ConstraintSchema>;
+  /** Schema applied to every property name. */
+  propertyNames?: ConstraintSchema;
+  /** Schema applied to properties left unevaluated by the other keywords. */
+  unevaluatedProperties?: ConstraintSchema;
+  /** Schema the value must fail to match. */
+  not?: ConstraintSchema;
+  /** Condition selecting the `then` or `else` schema. */
+  if?: ConstraintSchema;
+  /** Applied when the value matches `if`. */
+  then?: ConstraintSchema;
+  /** Applied when the value fails to match `if`. */
+  else?: ConstraintSchema;
 }
+
+/** A JSON Schema used as a constraint. Its nested schemas do not declare SDK types. */
+export type ConstraintSchema = boolean | Record<string, unknown>;
 
 export interface Parameter {
   /**

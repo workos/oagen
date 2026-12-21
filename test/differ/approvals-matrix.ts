@@ -736,6 +736,15 @@ export function matrixPairs(combined = 250): MatrixPair[] {
     pairs.push({ name: `base → ${mutation.name}`, oldSpec: baseSpec(), newSpec: mutated(mutation) });
     pairs.push({ name: `${mutation.name} → base`, oldSpec: mutated(mutation), newSpec: baseSpec() });
   }
+  const limited = baseSpec();
+  op(limited, 'listPets').responseHeaders![0].type = {
+    kind: 'primitive',
+    type: 'integer',
+    constraints: { not: { const: 0 } },
+  };
+  hook(limited, 'petReturned').headerParams![0].constraints = { contentEncoding: 'base64' };
+  op(limited, 'createPet').callbacks![0].headerParams![0].constraints = { contentEncoding: 'base64' };
+  pairs.push({ name: 'received header, webhook and callback limits loosened', oldSpec: limited, newSpec: baseSpec() });
   const withDefault = baseSpec();
   field(withDefault, 'NewPet', 'tag').default = 'small';
   pairs.push({ name: 'base → field default added', oldSpec: baseSpec(), newSpec: withDefault });

@@ -83,7 +83,8 @@ export function diffModels(
     // union's keywords — judged by direction as a field's are (#599).
     const limits = constraintsShift(oldModel, newModel);
     const limitsBreaking =
-      limits !== undefined && classifyConstraintsChange(limits.tightened, direction) === 'breaking';
+      limits !== undefined &&
+      classifyConstraintsChange(limits.tightened, direction, limits.widensResponse) === 'breaking';
     if (fieldChanges.length > 0 || variantChanges.length > 0 || deprecation || extensions || description || limits) {
       // What makes the model breaking, part by part: its own limits, each
       // field change and each variant change that breaks. The
@@ -241,7 +242,7 @@ function diffVariants(
     changes.push({
       kind: 'variant-constraints-changed',
       variant: variantLabel(variant),
-      classification: classifyConstraintsChange(shift.tightened, direction),
+      classification: classifyConstraintsChange(shift.tightened, direction, shift.widensResponse),
       ...constraintsSides(shift),
       details: constraintsDetails(shift, direction),
     });
@@ -625,7 +626,7 @@ export function diffFields(
     );
     if (limits) {
       changes.push({
-        ...classifyFieldChange('field-constraints-changed', name, limits.tightened, direction),
+        ...classifyFieldChange('field-constraints-changed', name, limits.tightened, direction, limits.widensResponse),
         ...constraintsSides(limits),
         details: constraintsDetails(limits, direction),
       });

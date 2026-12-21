@@ -234,7 +234,7 @@ const PARAM_CHANGES = kinds<ParamChange>()({
 });
 /**
  * The parameters of a webhook or a callback, judged from the receiver's
- * side (`diffWebhookParams`): one added, a default and a limit never break
+ * side (`diffWebhookParams`): one added and a default never break
  * there, since the receiver reads the value and never supplies it.
  */
 const RECEIVED_PARAM_CHANGES = kinds<ParamChange>()({
@@ -248,7 +248,7 @@ const RECEIVED_PARAM_CHANGES = kinds<ParamChange>()({
   'param-description-changed': never(PARAM),
   'param-name-changed': never(PARAM),
   'param-content-type-changed': PARAM,
-  'param-constraints-changed': never(PARAM),
+  'param-constraints-changed': PARAM,
 });
 
 /** A response entry is named by its status code or its fallback key; a lone 2xx of a hand-built IR has neither. */
@@ -264,7 +264,7 @@ const RESPONSE_HEADER_CHANGES = kinds<ResponseHeaderChange>()({
   'header-name-changed': never(HEADER),
   'header-deprecated-changed': never(HEADER),
   'header-description-changed': never(HEADER),
-  'header-constraints-changed': never(HEADER),
+  'header-constraints-changed': HEADER,
 });
 
 const RESPONSE_CONTENT_TYPE_CHANGES: ListSchema = {

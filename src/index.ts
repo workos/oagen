@@ -40,6 +40,7 @@ export type {
   TypeParam,
   Field,
   Constraints,
+  ConstraintSchema,
   Enum,
   EnumValue,
   ErrorResponse,

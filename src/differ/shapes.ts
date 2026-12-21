@@ -288,8 +288,8 @@ export type BodySide = 'reader' | 'writer';
  *   (`constraintsShift`), and the model's own — are judged as the differ
  *   judges the same edit to a model of that direction
  *   (`classifyConstraintsChange`): tightened is incompatible for a writer,
- *   since a value it sends can be rejected, and any change is compatible
- *   for a reader. The levels are compared in the pairs the shape
+ *   since a value it sends can be rejected. A widened schema or content
+ *   declaration is incompatible for a reader. The levels are compared in the pairs the shape
  *   comparison made (`limitsFit`), a named union's variants' included;
  * - the model's type parameters are the same, and so are a named union's
  *   composition keyword, variants and discriminator, each variant and
@@ -460,8 +460,8 @@ function compatibleModel(oldModel: Model, newModel: Model, fit: Fit, shapes: Doc
 
 /**
  * Whether the limits two sites carry leave `fit` standing, the two types
- * having been read as one shape. A reader's always do: it is handed the
- * value, as a limit moved on a response-only model is additive either way.
+ * having been read as one shape. A reader accepts the new limits unless
+ * a subschema or content declaration can admit new values (#942).
  * A writer's do while nothing tightened — a value it sends can be rejected
  * (`classifyConstraintsChange` on a request-facing model) — and no limit
  * moved at all on a variant of a union that is not an `anyOf`
@@ -476,13 +476,13 @@ function compatibleModel(oldModel: Model, newModel: Model, fit: Fit, shapes: Doc
  * (Greptile, #758 review round 2).
  */
 function limitsFit(oldSite: ConstrainedSite, newSite: ConstrainedSite, fit: Fit, shapes: DocumentShapes): boolean {
-  if (fit === 'reader') return true;
   const [oldType, newType] = [oldSite.type, newSite.type];
   const readings: ConstrainedSite[] =
     oldType && newType ? [oldSite, { ...oldSite, type: inStep(oldType, newType, shapes, new WeakMap()) }] : [oldSite];
   return readings.some((reading) => {
     const shift = constraintsShift(reading, newSite, 'inOrder');
     if (fit === 'exact') return shift === undefined;
+    if (fit === 'reader') return !shift?.widensResponse;
     return !shift?.tightened && !(reading.type && newType && exclusiveLimitsMoved(reading.type, newType));
   });
 }

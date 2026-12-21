@@ -777,7 +777,7 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
     }
   }
   // The limits the header's type carries, which `typeRefsEqual` passes
-  // over; additive either way, since the SDK only reads the header (#599).
+  // over. A widened schema can change what a caller receives (#942).
   // For a type with a new name, two variants that are one shape are the
   // same type, as for a field (`SameVariant`).
   const limits = constraintsShift(
@@ -787,7 +787,7 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
   );
   if (limits) {
     changes.push({
-      ...classifyResponseHeaderChange('header-constraints-changed', name),
+      ...classifyResponseHeaderChange('header-constraints-changed', name, limits.widensResponse),
       ...constraintsSides(limits),
       details: limits.details,
     });

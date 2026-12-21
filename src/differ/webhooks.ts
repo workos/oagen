@@ -391,10 +391,8 @@ function diffWebhookResponses(oldWebhook: Webhook, newWebhook: Webhook): { chang
  *   `renamedFieldType`; #920) is additive, with `details` that name the two
  *   types, as on an operation's parameter.
  * - limits changed (the parameter's own `constraints` and its type's at
- *   every level, `constraintsShift`; #599): additive either way — the
- *   receiver reads the value and never supplies it, so a limit tightened
- *   narrows what it receives and one loosened widens it within the same
- *   base type, as a format change does; `details` names every keyword.
+ *   every level, `constraintsShift`): breaking if a subschema or content
+ *   declaration widens what the receiver can get (#942).
  * - optional → required: additive (now always present);
  *   required → optional: breaking (code that assumed presence breaks).
  * - default changed: additive with details, as the receiver sets no defaults;
@@ -466,9 +464,8 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: Do
       }
     }
 
-    // The limits the parameter and its type carry, at every level: additive
-    // either way from the receiver's side, which reads the value and never
-    // supplies it (#599). For a type with a new name, two variants that are
+    // The limits the parameter and its type carry, at every level. For
+    // a type with a new name, two variants that are
     // one shape are the same type, as for a field (`SameVariant`).
     const limits = constraintsShift(
       oldParam,
@@ -479,7 +476,7 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: Do
       changes.push({
         kind: 'param-constraints-changed',
         paramName: name,
-        classification: 'additive',
+        classification: limits.widensResponse ? 'breaking' : 'additive',
         paramLocation: loc,
         ...constraintsSides(limits),
         details: limits.details,

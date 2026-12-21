@@ -328,8 +328,8 @@ export interface ModelModified {
    * `oneOf`/`anyOf` — compared keyword by keyword (`constraintsShift`;
    * #599). Breaking when a keyword was tightened and the model is
    * request-facing, both-facing or of unknown direction, since a value a
-   * caller sends today can be rejected; additive on a response-only model,
-   * or when every keyword only loosened (`classifyConstraintsChange`). A
+   * caller sends today can be rejected. Also breaking when a subschema
+   * or content declaration widens responses (`classifyConstraintsChange`). A
    * model whose only change is this is still reported, with an empty
    * `fieldChanges`. A field's limits are a `field-constraints-changed`
    * entry in `fieldChanges` instead, and a named union's variant's a
@@ -377,9 +377,8 @@ export interface VariantChange {
    * removed one is part of that variant's entry (see `details`), not a
    * `discriminator-changed` of its own. `variant-constraints-changed` is
    * breaking when a keyword was tightened and the union is request-facing,
-   * both-facing or of unknown direction, additive on a response-only union
-   * or when every keyword only loosened, as a field's limits are judged
-   * (`classifyConstraintsChange`; #599).
+   * both-facing or of unknown direction, or when a subschema or content
+   * declaration widens responses (`classifyConstraintsChange`).
    */
   classification: 'additive' | 'breaking';
   /**
@@ -452,9 +451,9 @@ export interface FieldChange {
    * `details` and read from the type, so such a change alone carries two
    * equal sides, or none. Breaking when a keyword was tightened
    * (`constraintsShift`) and the model is request-facing, both-facing or of
-   * unknown direction; additive on a response-only model, or when every
-   * keyword only loosened (`classifyConstraintsChange`). Reported beside,
-   * not instead of, a type or format change on the same field.
+   * unknown direction, or when a subschema or content declaration widens
+   * responses (`classifyConstraintsChange`). Reported alongside a type or
+   * format change on the same field.
    */
   oldConstraints?: Constraints;
   newConstraints?: Constraints;
@@ -880,9 +879,9 @@ export interface OperationModified {
    * the envelope is only ever read: a field added is additive, required or
    * not; one removed or retyped is breaking, but for an inline union that
    * only gained variants; format, requiredness, access flags, `deprecated`
-   * and extensions are judged as on any model's field. A default change or a limit
-   * tightened or loosened (`field-constraints-changed`) is additive either
-   * way, as on a response-only model (#599). The operation is
+   * and extensions are judged as on any model's field. A default change
+   * is additive. A widened subschema or content declaration is breaking
+   * as on a response-only model (#942). The operation is
    * breaking when an entry is. Present only when there is at least one. A
    * scalar companion (`has_more`) sits on no model `diffModels` reads, so
    * this is where its change is reported; a companion object's own fields
@@ -958,9 +957,9 @@ export interface OperationModified {
  * breaking (an accessor the SDK exposed is gone); a type change is breaking,
  * a format-only change additive, as elsewhere; optional → required is
  * additive (the header is now always present) and required → optional
- * breaking (code that assumed it breaks); a `deprecated` flip, a
- * respelling and a limit tightened or loosened on the header's type
- * (`header-constraints-changed`; #599) are additive.
+ * breaking (code that assumed it breaks). A `deprecated` flip or
+ * respelling is additive. A widened subschema or content declaration is
+ * breaking (`header-constraints-changed`; #942).
  *
  * Response entries pair up between the two specs exactly as they do for
  * `responseContentTypeChanges`: by status code — every 2xx entry, the
@@ -1458,9 +1457,9 @@ export interface ParamChange {
    * an operation, judged from the caller's side: breaking when a keyword
    * was tightened (`constraintsShift`), since a value a caller sends today
    * can be rejected, additive when every keyword only loosened. On a
-   * webhook or a callback, additive either way: the receiver reads the
-   * value and never supplies it. Reported beside, not instead of, a type or
-   * format change on the same parameter.
+   * webhook or a callback, breaking when a subschema or content
+   * declaration widens the values the receiver can get (#942).
+   * Reported alongside a type or format change on the same parameter.
    */
   oldConstraints?: Constraints;
   newConstraints?: Constraints;
@@ -2045,17 +2044,22 @@ export type ParamChangeApproval = DiffApprovalCount & {
 /**
  * A `paramChanges` entry of a webhook or a callback. The receiver reads a
  * parameter and never supplies it, so fewer kinds can break there: one
- * added, a default and a limit never do.
+ * added and a default never do.
  */
 export type ReceivedParamChangeApproval = DiffApprovalCount & {
-  kind: 'param-removed' | 'param-type-changed' | 'param-required-changed' | 'param-content-type-changed';
+  kind:
+    | 'param-removed'
+    | 'param-type-changed'
+    | 'param-required-changed'
+    | 'param-content-type-changed'
+    | 'param-constraints-changed';
   paramName: string;
   paramLocation: ParamLocation;
 };
 /** A `responseHeaderChanges` entry, named by its kind, header and response entry (`statusCode` or `fallback`). */
 export type ResponseHeaderChangeApproval = DiffApprovalCount &
   Pick<ResponseHeaderChange, 'statusCode' | 'fallback'> & {
-    kind: 'header-removed' | 'header-type-changed' | 'header-required-changed';
+    kind: 'header-removed' | 'header-type-changed' | 'header-required-changed' | 'header-constraints-changed';
     headerName: string;
   };
 /** A `responseContentTypeChanges` entry, named by its response entry (`statusCode` or `fallback`). */
