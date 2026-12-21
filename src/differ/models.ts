@@ -1,5 +1,5 @@
 import type { Model, TypeRef, UnionType } from '../ir/types.js';
-import { assertNever } from '../ir/types.js';
+import { assertNever, sameArrayPrefix } from '../ir/types.js';
 import type { Change, FieldChange, ModelModified, ModelRemoved, ModelRenamed, VariantChange } from './types.js';
 import { MODEL_MODIFIED, WHOLE, classified, flagParts, listParts } from './breaking-parts.js';
 import {
@@ -16,7 +16,7 @@ import { constraintsShift, constraintsSides, pairVariants } from './constraints.
 import type { DirectionIndex, ModelDirection } from './direction.js';
 import { directionOf } from './direction.js';
 import type { Renames } from './renames.js';
-import { oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
+import { compatibleTupleChange, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 
 /**
  * `directions` (from `buildDirectionIndex`) lets requiredness, default and limits
@@ -421,6 +421,8 @@ export function addedUnionVariants(oldType: TypeRef, newType: TypeRef): string[]
     return addedUnionVariants(oldType.inner, newType.inner);
   }
   if (oldType.kind === 'array' && newType.kind === 'array') {
+    if (!sameArrayPrefix(oldType, newType, (a, b) => typeRefsEqual(a, b) && sameCompositionKinds(a, b)))
+      return undefined;
     return addedUnionVariants(oldType.items, newType.items);
   }
   if (oldType.kind === 'map' && newType.kind === 'map') {
@@ -479,7 +481,9 @@ export function addedUnionVariants(oldType: TypeRef, newType: TypeRef): string[]
  */
 export function sameCompositionKinds(a: TypeRef, b: TypeRef): boolean {
   if (a.kind === 'nullable' && b.kind === 'nullable') return sameCompositionKinds(a.inner, b.inner);
-  if (a.kind === 'array' && b.kind === 'array') return sameCompositionKinds(a.items, b.items);
+  if (a.kind === 'array' && b.kind === 'array') {
+    return sameArrayPrefix(a, b, sameCompositionKinds) && sameCompositionKinds(a.items, b.items);
+  }
   if (a.kind === 'map' && b.kind === 'map') return sameCompositionKinds(a.valueType, b.valueType);
   if (a.kind !== 'union' || b.kind !== 'union') return true;
   if (a.compositionKind !== b.compositionKind) return false;
@@ -502,6 +506,11 @@ function variantLabel(ref: TypeRef): string {
     case 'nullable':
       return `nullable<${variantLabel(ref.inner)}>`;
     case 'array':
+      if (ref.prefixItems) {
+        const items = ref.prefixItems.map(variantLabel);
+        if (!ref.closed) items.push(`...${variantLabel(ref.items)}[]`);
+        return `[${items.join(', ')}]`;
+      }
       return `array<${variantLabel(ref.items)}>`;
     case 'map':
       return `map<${variantLabel(ref.valueType)}>`;
@@ -586,11 +595,19 @@ export function diffFields(
           details: renameDetails(oldField.type, newField.type),
         });
       } else {
+        const side = direction === 'request' ? 'writer' : direction === 'response' ? 'reader' : undefined;
+        const additive = side && compatibleTupleChange(oldField.type, newField.type, side);
+        const tuple =
+          oldField.type.kind === 'array' &&
+          newField.type.kind === 'array' &&
+          (oldField.type.prefixItems || newField.type.prefixItems);
         changes.push({
           kind: 'field-type-changed',
           fieldName: name,
-          classification: 'breaking',
-          details: `type changed`,
+          classification: additive ? 'additive' : 'breaking',
+          details: tuple
+            ? `type changed from ${variantLabel(oldField.type)} to ${variantLabel(newField.type)}`
+            : 'type changed',
         });
       }
     }
@@ -695,7 +712,7 @@ export function typeRefsEqual(a: TypeRef, b: TypeRef): boolean {
     case 'primitive':
       return b.kind === 'primitive' && a.type === b.type && (a.format ?? '') === ((b as typeof a).format ?? '');
     case 'array':
-      return b.kind === 'array' && typeRefsEqual(a.items, b.items);
+      return b.kind === 'array' && sameArrayPrefix(a, b, typeRefsEqual) && typeRefsEqual(a.items, b.items);
     case 'model':
       return b.kind === 'model' && a.name === b.name;
     case 'enum':

@@ -369,7 +369,14 @@ function typeLevels(
  */
 function childLevels(path: string, a: TypeRef, b: TypeRef, memo: PairMemo, pairing: VariantPairing): LevelShift[] {
   const [x, y] = [unwrap(a), unwrap(b)];
-  if (x.kind === 'array' && y.kind === 'array') return typeLevels(`${path}items.`, x.items, y.items, memo, pairing);
+  if (x.kind === 'array' && y.kind === 'array') {
+    const levels = (x.prefixItems ?? []).flatMap((item, i) => {
+      const other = y.prefixItems?.[i];
+      return other ? typeLevels(`${path}prefixItems[${i}].`, item, other, memo, pairing) : [];
+    });
+    if (!x.closed && !y.closed) levels.push(...typeLevels(`${path}items.`, x.items, y.items, memo, pairing));
+    return levels;
+  }
   if (x.kind === 'map' && y.kind === 'map') {
     return typeLevels(`${path}valueType.`, x.valueType, y.valueType, memo, pairing);
   }

@@ -1346,7 +1346,12 @@ export interface PrimitiveType {
 
 export interface ArrayType {
   kind: 'array';
+  /** Type of each item after the prefix, or of every item for an ordinary array. */
   items: TypeRef;
+  /** OAS 3.1 tuple positions, in order. Only minItems requires a position to be present. */
+  prefixItems?: TypeRef[];
+  /** A tuple with items: false admits no items beyond its prefix. Ignore items in this case. */
+  closed?: true;
   /**
    * The validation keywords of the array schema itself — `minItems`,
    * `maxItems`, `uniqueItems`, … — read as a field's are and present only
@@ -1357,6 +1362,21 @@ export interface ArrayType {
    * here, `{ uniqueItems: true }` on `items` and `{ pattern }` on its items.
    */
   constraints?: Constraints;
+}
+
+/** Compare tuple positions in order, leaving the tail and the array's own limits to the caller. */
+export function sameArrayPrefix(a: ArrayType, b: ArrayType, same: (left: TypeRef, right: TypeRef) => boolean): boolean {
+  const left = a.prefixItems ?? [];
+  const right = b.prefixItems ?? [];
+  return a.closed === b.closed && left.length === right.length && left.every((item, i) => same(item, right[i]));
+}
+
+/** Transform each position and the tail, preserving identity when no child changes. */
+export function mapArrayChildren(ref: ArrayType, transform: (child: TypeRef) => TypeRef): ArrayType {
+  const prefixItems = ref.prefixItems?.map((item) => transform(item));
+  const items = transform(ref.items);
+  if (items === ref.items && !prefixItems?.some((item, i) => item !== ref.prefixItems?.[i])) return ref;
+  return { ...ref, items, ...(prefixItems && { prefixItems }) };
 }
 
 export interface ModelRef {
@@ -2245,7 +2265,8 @@ export function walkTypeRef(
       visitor.enum?.(ref);
       break;
     case 'array':
-      walkTypeRef(ref.items, visitor);
+      for (const item of ref.prefixItems ?? []) walkTypeRef(item, visitor);
+      if (!ref.closed) walkTypeRef(ref.items, visitor);
       break;
     case 'nullable':
       walkTypeRef(ref.inner, visitor);
@@ -2278,7 +2299,7 @@ export function mapTypeRef<T>(
   ref: TypeRef,
   mapper: {
     primitive: (ref: PrimitiveType) => T;
-    array: (ref: ArrayType, mappedItems: T) => T;
+    array: (ref: ArrayType, mappedItems: T, mappedPrefixItems?: T[]) => T;
     model: (ref: ModelRef) => T;
     enum: (ref: EnumRef) => T;
     union: (ref: UnionType, mappedVariants: T[]) => T;
@@ -2291,7 +2312,11 @@ export function mapTypeRef<T>(
     case 'primitive':
       return mapper.primitive(ref);
     case 'array':
-      return mapper.array(ref, mapTypeRef(ref.items, mapper));
+      return mapper.array(
+        ref,
+        mapTypeRef(ref.items, mapper),
+        ref.prefixItems?.map((item) => mapTypeRef(item, mapper)),
+      );
     case 'model':
       return mapper.model(ref);
     case 'enum':
@@ -2373,8 +2398,11 @@ export function renameTypeRefModels(
       ref.name = renamed;
       return true;
     }
-    case 'array':
-      return renameTypeRefModels(ref.items, renames, admit);
+    case 'array': {
+      let moved = renameTypeRefModels(ref.items, renames, admit);
+      for (const item of ref.prefixItems ?? []) moved = renameTypeRefModels(item, renames, admit) || moved;
+      return moved;
+    }
     case 'nullable':
       return renameTypeRefModels(ref.inner, renames, admit);
     case 'map': {

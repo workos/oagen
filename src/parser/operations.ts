@@ -7747,6 +7747,7 @@ function collectConstPrefixes(schema: SchemaObject | undefined, out: Set<string>
     ...(schema.anyOf ?? []),
     ...(schema.allOf ?? []),
     schema.items,
+    ...(Array.isArray(schema.prefixItems) ? schema.prefixItems : []),
     ...Object.values(schema.properties ?? {}),
     typeof schema.additionalProperties === 'object' ? schema.additionalProperties : undefined,
   ];

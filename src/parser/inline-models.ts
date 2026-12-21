@@ -50,6 +50,7 @@ import {
   nullVote,
   schemaAdmitsNull,
   arraySchemaOf,
+  tuplePrefix,
   namedArraySchemaOf,
   mapSchemaOf,
   fieldSettings,
@@ -59,6 +60,7 @@ import {
   mergeDeclaresNull,
   derivedCopy,
   isInlineObjectSchema,
+  isArraySchema,
   isNullSchema,
   isReadableSchema,
   isDeclaredProperty,
@@ -285,8 +287,12 @@ export function mintedInlineNameEntries(
   }
   if (kind === 'const') return [];
   if (kind === 'enum') return (s.enum ?? []).filter((v) => v !== null).length >= 2 ? enumName() : [];
-  if (kind === 'array' && s.items) {
-    return mintedInlineNameEntries(contextName, s.items, parentModelName, reserved, deep);
+  if (kind === 'array') {
+    const names = tupleEntries(s, contextName, parentModelName).flatMap(([name, item]) =>
+      mintedInlineNameEntries(name, item, parentModelName, reserved, deep),
+    );
+    if (s.items) names.push(...mintedInlineNameEntries(contextName, s.items, parentModelName, reserved, deep));
+    return names;
   }
   if (kind === 'object') return modelName(s.properties);
   if (kind === 'map') {
@@ -605,7 +611,13 @@ function takeEnumDocumentation(into: TypeRef, from: TypeRef): void {
       return;
     }
     case 'array':
-      if (from.kind === 'array') takeEnumDocumentation(into.items, from.items);
+      if (from.kind === 'array') {
+        for (const [i, item] of (into.prefixItems ?? []).entries()) {
+          const other = from.prefixItems?.[i];
+          if (other) takeEnumDocumentation(item, other);
+        }
+        takeEnumDocumentation(into.items, from.items);
+      }
       return;
     case 'nullable':
       if (from.kind === 'nullable') takeEnumDocumentation(into.inner, from.inner);
@@ -1174,11 +1186,11 @@ export function isContestedTitle(variant: SchemaObject): boolean {
  *
  * Within a root, the walk follows the keywords the parser types a schema
  * through only — `properties`, `patternProperties`, `additionalProperties`,
- * `items` and `allOf`/`oneOf`/`anyOf` — so a property named `schema` or
+ * `items`, tuple positions and `allOf`/`oneOf`/`anyOf` — so a property named `schema` or
  * `title` is a property, a `$ref` is a reference to a component read under
  * the components root, not descended into (a merged `allOf`'s `$ref` member
  * aside, see above), and a union under `not`, `if`/`then`/`else`,
- * `$defs`/`definitions`, `dependentSchemas`, `contains`, `prefixItems`,
+ * `$defs`/`definitions`, `dependentSchemas`, `contains`,
  * `propertyNames` or another keyword the parser never reads never becomes a
  * model, so it contests no title (`schemaShapeKey` still compares them).
  * The roots are the sites the readers type something from, found by the
@@ -1411,6 +1423,9 @@ export function sentOnlyComponentNames(document: unknown): Set<string> {
     }
     schema(value['additionalProperties'], direction);
     schema(value['items'], direction);
+    if (Array.isArray(value['prefixItems']) && isArraySchema(value)) {
+      for (const item of tuplePrefix(value)) schema(item, direction);
+    }
     for (const keyword of ['allOf', 'oneOf', 'anyOf']) {
       const members = value[keyword];
       if (Array.isArray(members)) for (const member of members) schema(member, direction);
@@ -1541,6 +1556,8 @@ function markContestedTitlesUnderRoot(
       if ((keyword === 'properties' || keyword === 'patternProperties') && isRecord(value)) {
         const inherited = keyword === 'patternProperties' ? claims : undefined;
         for (const sub of Object.values(value)) if (isSchemaObject(sub)) walk(sub, inherited);
+      } else if (keyword === 'prefixItems' && isArraySchema(schema)) {
+        for (const item of tuplePrefix(schema)) if (isSchemaObject(item)) walk(item);
       } else if ((keyword === 'items' || keyword === 'additionalProperties') && isSchemaObject(value)) {
         walk(value, claims);
       } else if ((keyword === 'allOf' || keyword === 'oneOf' || keyword === 'anyOf') && Array.isArray(value)) {
@@ -1650,6 +1667,24 @@ export function elementContextName(
   catchAll = false,
 ): string {
   return elementContextDecision(fieldName, kind, siblings, parentModelName, elementSchema, catchAll).context;
+}
+
+/** The same position names for model extraction, reservations and typing. */
+export function tupleEntries(
+  schema: SchemaObject,
+  field: string | undefined,
+  parent: string | undefined,
+  siblings?: ReadonlyMap<string, SchemaObject>,
+): Array<[string, SchemaObject]> {
+  const prefix = tuplePrefix(schema);
+  if (prefix.length === 0) return [];
+  const others = siblings && new Map(siblings);
+  if (field !== undefined) others?.delete(field);
+  return prefix.map((position, index) => {
+    const item = isSchemaObject(position) ? position : {};
+    const name = `${field ?? 'Tuple'}_item_${index + 1}`;
+    return [elementContextName(name, 'item', others, parent, item, true), item];
+  });
 }
 
 /** Why `elementContextDecision` settled on a context. */
@@ -2193,7 +2228,11 @@ function copiedTypeRef(ref: TypeRef): TypeRef {
       return copy;
     }
     case 'array':
-      return { ...ref, items: cloneTypeRef(ref.items) };
+      return {
+        ...ref,
+        items: cloneTypeRef(ref.items),
+        ...(ref.prefixItems && { prefixItems: ref.prefixItems.map(cloneTypeRef) }),
+      };
     case 'nullable':
       return { ...ref, inner: cloneTypeRef(ref.inner) };
     case 'map':
@@ -2336,6 +2375,18 @@ export function extractInlineModelsFromProperties(
     // field itself, or `<field>_item` when a sibling would take the singular
     // name — so the branches in this function do the extraction with
     // byte-for-byte identical naming.
+    if (kind === 'array') {
+      for (const [name, item] of tupleEntries(fieldSchema, fieldName, parentName, siblings)) {
+        extractInlineModelsFromProperties(
+          { properties: { [name]: item } },
+          results,
+          parentName,
+          componentSchemas,
+          undefined,
+          reservedFor(fieldName),
+        );
+      }
+    }
     const arrayItems = kind === 'array' ? fieldSchema.items : undefined;
     if (arrayItems) {
       const itemContext = elementContextName(fieldName, 'item', siblings, parentName, arrayItems);

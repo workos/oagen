@@ -924,7 +924,7 @@ describe.each(VERSIONS)('#728 a boolean where a schema goes, OpenAPI %s', (opena
         false: Pet { name?: string }; getPet(path petId: string, query filter: unknown) -> Pet (as neither)
       a \`prefixItems\` entry
         true:  Pet { name?: string, pair?: unknown[] }
-        false: Pet { name?: string, pair?: unknown[] } (as \`{}\` and as not written)
+        false: Pet { name?: string, pair?: unknown[] } (as \`{}\`)
       \`additionalProperties\`
         true:  Pet { name?: string, extra?: map<unknown> }
         false: Pet { name?: string, extra?: map<unknown> } (as \`{}\` and as not written)

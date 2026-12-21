@@ -23,7 +23,7 @@ import {
   retypedBodies,
   type MediaTypeBody,
 } from './media-types.js';
-import { compatibleShape, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
+import { compatibleShape, compatibleTupleChange, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 import type {
   Change,
   OperationModified,
@@ -771,7 +771,9 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
         details: renameDetails(before.type, after.type),
       });
     } else {
-      changes.push(classifyResponseHeaderChange('header-type-changed', name));
+      const change = classifyResponseHeaderChange('header-type-changed', name);
+      if (compatibleTupleChange(before.type, after.type, 'reader')) change.classification = 'additive';
+      changes.push(change);
     }
   }
   // The limits the header's type carries, which `typeRefsEqual` passes
@@ -1139,7 +1141,9 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
         change.details = renameDetails(oldEntry.p.type, newEntry.p.type);
         changes.push(change);
       } else {
-        changes.push(at(classifyParamChange('param-type-changed', name), loc));
+        const change = at(classifyParamChange('param-type-changed', name), loc);
+        if (compatibleTupleChange(oldEntry.p.type, newEntry.p.type, 'writer')) change.classification = 'additive';
+        changes.push(change);
       }
     }
 

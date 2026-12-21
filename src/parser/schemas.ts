@@ -953,6 +953,7 @@ export interface SchemaObject {
   properties?: Record<string, SchemaObject | undefined>;
   required?: string[];
   items?: SchemaObject;
+  prefixItems?: SchemaObject[];
   /**
    * Any JSON value may be listed, as `const` may hold any: a string, a
    * number, a boolean, an object, an array. OAS 3.1 allows a literal `null`
@@ -2071,7 +2072,7 @@ function arrayNamedBy(schema: SchemaObject): SchemaObject | undefined {
 function returnsToItself(array: SchemaObject): boolean {
   const start = sourceDeclaration(array);
   const seen = new Set<SchemaObject>();
-  const unread: unknown[] = [array.items];
+  const unread: unknown[] = [array.items, ...tuplePrefix(array)];
   while (unread.length > 0) {
     const schema = unread.pop();
     if (!isSchemaObject(schema) || seen.has(schema)) continue;
@@ -2079,7 +2080,7 @@ function returnsToItself(array: SchemaObject): boolean {
     const held = arraySchemaOf(schema) ?? arrayNamedBy(schema);
     if (held !== undefined) {
       if (sourceDeclaration(held) === start) return true;
-      unread.push(held.items);
+      unread.push(held.items, ...tuplePrefix(held));
       continue;
     }
     if (schema.$ref !== undefined) continue;
@@ -5159,6 +5160,11 @@ export interface VariantContext {
   minted: readonly MintedInlineName[];
 }
 
+/** A malformed list contributes no positions. Keep each boolean schema's index. */
+export function tuplePrefix(schema: SchemaObject): SchemaObject[] {
+  return Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
+}
+
 /** Which of its keywords types an inline schema; see `classifyInlineSchema`. */
 export type InlineSchemaKind = 'ref' | 'allOf' | 'union' | 'const' | 'enum' | 'array' | 'object' | 'map' | 'other';
 
@@ -5170,7 +5176,7 @@ export type InlineSchemaKind = 'ref' | 'allOf' | 'union' | 'const' | 'enum' | 'a
  * `type: 'object'`, no `type`, or a type list naming `object`); then a
  * property-less `type: 'object'` as a map. Anything else — a primitive, a
  * type list without `object`, an empty schema — is `other`. A `type:
- * 'array'` that declares no `items` is `other` too, to a caller that hands
+ * 'array'` with neither `items` nor tuple positions is `other` too, to a caller that hands
  * it in. `parseSpec` hands in none since workos/oagen#866: it writes
  * `items: {}` into each array schema that declares no `items` before a
  * reader runs (`arraysWithItems`). Thus a document reads that array as
@@ -5205,6 +5211,7 @@ export function classifyInlineSchema(schema: SchemaObject): InlineSchemaKind {
   if (schema.const !== undefined) return 'const';
   if (schema.enum) return 'enum';
   if (schema.items && (schema.type === 'array' || !schema.type)) return 'array';
+  if (schema.type === 'array' && tuplePrefix(schema).length > 0) return 'array';
   // A plain boolean: the type guard would otherwise narrow `schema` to `never` below.
   const inlineObject: boolean = isInlineObjectSchema(schema);
   if (inlineObject) return 'object';
@@ -6138,8 +6145,10 @@ export function variantMemberKeys(variant: SchemaObject, variantName: string): {
  */
 export function variantMemberSchemas(variant: SchemaObject, variantName: string): Record<string, SchemaObject> {
   const members: Record<string, SchemaObject> = {};
-  if (Array.isArray(variant.type) && variant.type.includes('array') && variant.items) {
-    members[variantMemberKeys(variant, variantName).item] = variant.items;
+  if (Array.isArray(variant.type) && variant.type.includes('array')) {
+    const context = variantMemberKeys(variant, variantName).item;
+    if (variant.items) members[context] = variant.items;
+    for (const [name, schema] of tupleEntries(variant, context, variantName)) members[name] = schema;
   }
   return members;
 }
@@ -14034,16 +14043,26 @@ function buildTypeRef(
   // union among them must still step around the models the field's siblings
   // mint, so that set is handed down (`reservedNamesFor`), exactly as the
   // extractor passes it into its items re-entry.
-  if (inlineKind === 'array' && schema.items) {
+  if (inlineKind === 'array') {
+    const reserved = reservedNamesFor(contextName, siblingProperties, parentModelName, reservedNames);
+    const prefixItems = tupleEntries(schema, contextName, parentModelName, siblingProperties).map(([name, item]) =>
+      schemaToTypeRef(item, name, parentModelName, undefined, reserved),
+    );
+    const closed = prefixItems.length > 0 && namedSchema(schema.items) === false;
     return {
       kind: 'array',
-      items: schemaToTypeRef(
-        schema.items,
-        elementContext(contextName, 'item', siblingProperties, parentModelName, schema.items),
-        parentModelName,
-        undefined,
-        reservedNamesFor(contextName, siblingProperties, parentModelName, reservedNames),
-      ),
+      ...(prefixItems.length > 0 && { prefixItems }),
+      ...(closed && { closed: true }),
+      items:
+        !closed && schema.items
+          ? schemaToTypeRef(
+              schema.items,
+              elementContext(contextName, 'item', siblingProperties, parentModelName, schema.items),
+              parentModelName,
+              undefined,
+              reserved,
+            )
+          : { kind: 'primitive', type: 'unknown' },
     };
   }
 
@@ -14196,6 +14215,7 @@ import {
   declaresInlineProperties,
   declaresType,
   elementContextName,
+  tupleEntries,
   extractInlineModelsFromProperties,
   extractInlineModelsFromSchemas,
   extractInlineObjectModels,

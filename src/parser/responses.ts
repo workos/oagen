@@ -13,6 +13,8 @@ import {
 import type { SchemaObject } from './schemas.js';
 import {
   arraySchemaOf,
+  namedArraySchemaOf,
+  tuplePrefix,
   declaresNull,
   schemaToTypeRef,
   buildFieldFromSchema,
@@ -614,6 +616,9 @@ function detectListEnvelope(schema: SchemaObject, componentSchemas?: Record<stri
     const walked = collectObjectProperties(schema, componentSchemas);
     const walkedArray = walked.onEveryInstance[arrayPropName];
     if (walkedArray === undefined || !isArrayDeclaration(walkedArray)) return { isEnvelope: false, dataPath: null };
+    // An iterator needs a single element type. A tuple's tail cannot stand for its positions.
+    const array = arraySchemaOf(walkedArray) ?? namedArraySchemaOf(walkedArray);
+    if (array && tuplePrefix(array).length) return { isEnvelope: false, dataPath: null };
     const arrayInWalk = (key: string): boolean => {
       const declaration = walked.fields[key];
       return declaration === undefined ? arrayProps.includes(key) : isArrayDeclaration(declaration);
@@ -1173,7 +1178,8 @@ function directResourceReading(
     return { kind: 'merged' };
   }
   const array = arraySchemaOf(schema);
-  if (array?.items) return { kind: 'array', items: array.items };
+  // A tuple needs the whole schema. Let the shared field reader type and extract each position.
+  if (array?.items && !tuplePrefix(array).length) return { kind: 'array', items: array.items };
   return { kind: 'typeRef' };
 }
 

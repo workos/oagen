@@ -168,7 +168,10 @@ export function detectRenames(oldSpec: ApiSpec, newSpec: ApiSpec, shapes: Docume
     if (!a || !b) return;
     if (a.kind === 'model' && b.kind === 'model') return face('model', a.name, b.name);
     if (a.kind === 'enum' && b.kind === 'enum') return face('enum', a.name, b.name);
-    if (a.kind === 'array' && b.kind === 'array') return meet(a.items, b.items);
+    if (a.kind === 'array' && b.kind === 'array') {
+      for (const [i, item] of (a.prefixItems ?? []).entries()) meet(item, b.prefixItems?.[i]);
+      return meet(a.items, b.items);
+    }
     if (a.kind === 'nullable' && b.kind === 'nullable') return meet(a.inner, b.inner);
     if (a.kind === 'map' && b.kind === 'map') {
       meet(a.keyType, b.keyType);
@@ -393,6 +396,7 @@ function namesUnder(ref: TypeRef, visit: (kind: Named, name: string) => void): v
     case 'enum':
       return visit(ref.kind, ref.name);
     case 'array':
+      for (const item of ref.prefixItems ?? []) namesUnder(item, visit);
       return namesUnder(ref.items, visit);
     case 'nullable':
       return namesUnder(ref.inner, visit);

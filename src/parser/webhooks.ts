@@ -2192,6 +2192,7 @@ function repointMintedRefs(ref: TypeRef, from: string, to: string): void {
       if (ref.name === from && !isComponentModelRef(ref)) (ref as { name: string }).name = to;
       return;
     case 'array':
+      for (const item of ref.prefixItems ?? []) repointMintedRefs(item, from, to);
       repointMintedRefs(ref.items, from, to);
       return;
     case 'nullable':

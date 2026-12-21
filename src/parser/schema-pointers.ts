@@ -401,6 +401,7 @@ function collectDiscriminatedUnions(ref: TypeRef, context: string, out: Discrimi
       if (ref.discriminator) out.push({ union: ref, context });
       break;
     case 'array':
+      for (const item of ref.prefixItems ?? []) collectDiscriminatedUnions(item, context, out);
       collectDiscriminatedUnions(ref.items, context, out);
       break;
     case 'nullable':
@@ -541,6 +542,7 @@ function visitCallbacks(
 
 /** The keywords a pointer steps through with a name or index after them; every other keyword the walk reads holds one schema. */
 const KEYED_STEP_KEYWORDS: ReadonlySet<string> = new Set([
+  'prefixItems',
   'properties',
   'patternProperties',
   'allOf',
@@ -628,11 +630,11 @@ function landsOnTrue(
  * IR along the steps) and the primary-response pick reads ahead of the IR
  * (`pointerTypesAsUnknown`), so a pointer counts as typed exactly when the
  * settle types it. Each step goes through a keyword the IR holds a type
- * under — `properties/<name>`, `items`, `additionalProperties`,
+ * under — `properties/<name>`, `items`, `prefixItems/<n>`, `additionalProperties`,
  * `patternProperties/<pattern>`, `oneOf/<n>`, `anyOf/<n>`, `allOf/<n>` —
  * to a schema (`schemaAtPointer`); a `oneOf`/`anyOf` step to the `null`
  * variant leads to no type (the IR carries it as nullability), nor does any
- * other keyword (`not`, `prefixItems`, `$defs`, …: the parser types nothing
+ * other keyword (`not`, `$defs`, …: the parser types nothing
  * under it), nor an `additionalProperties` or `patternProperties/<p>` step
  * to a schema the map's values are not typed from (`mapValueSchema`: a
  * non-empty `additionalProperties` wins, else the first pattern, and
@@ -709,6 +711,7 @@ export function pointerSteps(
         if (!isDeclaredProperty(next, schemas)) return { problem: 'no schema at that pointer' };
         break;
       case 'items':
+      case 'prefixItems':
         break;
       case 'additionalProperties':
       case 'patternProperties': {
@@ -959,9 +962,10 @@ export function pointerReadThrough(
     if (step.keyword === 'properties') {
       if (modelReferenceIdentity(site, schemas) === undefined) return undefined;
       typedFrom = collectObjectProperties(owner, schemas).properties[step.name!];
-    } else if (step.keyword === 'items') {
+    } else if (step.keyword === 'items' || step.keyword === 'prefixItems') {
       if (owner === component && !isArrayComponentRef(site)) return undefined;
-      const items: unknown = arraySchemaOf(owner)?.items;
+      const array = arraySchemaOf(owner);
+      const items: unknown = step.keyword === 'items' ? array?.items : array?.prefixItems?.[Number(step.name)];
       typedFrom = typeof items === 'object' && items !== null ? (items as SchemaObject) : undefined;
     }
     if (typedFrom !== step.next) return undefined;
@@ -1278,7 +1282,12 @@ class PointerResolver {
      */
     const memberCarrying = (bare: TypeRef, node: SchemaObject, keyword: string): TypeRef => {
       if (bare.kind !== 'union' || !Array.isArray(node.type)) return bare;
-      const kinds = keyword === 'properties' ? ['model'] : keyword === 'items' ? ['array'] : ['map', 'model'];
+      const kinds =
+        keyword === 'properties'
+          ? ['model']
+          : keyword === 'items' || keyword === 'prefixItems'
+            ? ['array']
+            : ['map', 'model'];
       for (const kind of kinds) {
         const members = bare.variants.map(bareOf).filter((member) => member.kind === kind);
         if (members.length === 1) return members[0]!;
@@ -1296,6 +1305,12 @@ class PointerResolver {
           const field = model.fields.find((candidate) => candidate.name === name);
           if (!field) return fail(`model "${model.name}" declares no field "${name}"`);
           type = field.type;
+          break;
+        }
+        case 'prefixItems': {
+          const position = bare.kind === 'array' && bare.prefixItems?.[Number(name)];
+          if (!position) return fail(`${describe(bare)} has no "prefixItems/${name}" position`);
+          type = position;
           break;
         }
         case 'items':

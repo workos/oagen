@@ -29,7 +29,7 @@ import { formatChangeDetails, primitivesDifferOnlyByFormat, renameDetails, typeR
 import { constraintsShift, constraintsSides } from './constraints.js';
 import { classifySecurityChange, securityShift, type DocumentSecurity } from './security.js';
 import { diffRequestBodyContentTypes, ownRepresentationKept } from './media-types.js';
-import { compatibleShape, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
+import { compatibleShape, compatibleTupleChange, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 
 /**
  * The key that pairs a webhook of the old document with one of the new
@@ -456,7 +456,13 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: Do
           details: renameDetails(oldParam.type, newParam.type),
         });
       } else {
-        changes.push({ kind: 'param-type-changed', paramName: name, classification: 'breaking', paramLocation: loc });
+        const additive = compatibleTupleChange(oldParam.type, newParam.type, 'reader');
+        changes.push({
+          kind: 'param-type-changed',
+          paramName: name,
+          classification: additive ? 'additive' : 'breaking',
+          paramLocation: loc,
+        });
       }
     }
 
