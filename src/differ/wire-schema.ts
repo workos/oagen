@@ -103,11 +103,11 @@ function fallbackRules(schema: WireObject, name: string): unknown[] {
 
 // For names matched only by a pattern, every member without any patterns
 // imposes its catch-all. Named exceptions are checked as properties.
-function patternRule(schema: WireObject, rule: unknown): unknown {
+function patternRule(schema: WireObject, rule: unknown, pair: typeof conjunction): unknown {
   const extra = localRules(schema)
     .filter((member) => !Object.keys(object(member.patternProperties)).length)
     .map((member) => member.additionalProperties);
-  return extra.length ? { allOf: [rule, ...extra] } : rule;
+  return extra.reduce(pair, rule);
 }
 
 function conjoinFields(a: WireObject, b: WireObject, combined: WireObject, pair: typeof conjunction) {
@@ -193,9 +193,7 @@ function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
   return combined;
 }
 
-/** Resolve each declaration once. A recursive allOf contributes its own
- * keywords once, with the other members still compared on this pass. */
-export function declarations(doc: WireObject) {
+function internConjunctions() {
   // Intern lazy conjunctions for this traversal. Re-entering a recursive
   // property must bring us back to the pair already under comparison.
   const pairs = new Map<unknown, Map<unknown, unknown>>();
@@ -207,6 +205,13 @@ export function declarations(doc: WireObject) {
     if (!entry) row.set(b, (entry = conjunction(a, b)));
     return entry;
   }
+  return pair;
+}
+
+/** Resolve each declaration once. A recursive allOf contributes its own
+ * keywords once, with the other members still compared on this pass. */
+export function declarations(doc: WireObject) {
+  const pair = internConjunctions();
   const join = (a: WireObject, b: WireObject) => conjoin(a, b, pair);
   // Scope each rule before its declaring member is combined with another
   // schema. Keywords beside a 3.1 reference can see the target's fields.
@@ -391,7 +396,7 @@ function matchingPatterns(schema: WireObject, key: string) {
 
 /** Check declarations that necessarily apply when the key is present.
  * An optional trigger for a different property cannot exempt this one. */
-function unnamedField(schema: WireObject, key: string, read: (value: unknown) => unknown) {
+function unnamedField(schema: WireObject, key: string, read: (value: unknown) => unknown, pair: typeof conjunction) {
   const { rules, unknown } = matchingPatterns(schema, key);
   if (rules.length) rules.push(...fallbackRules(schema, key));
   if (!rules.length && schema.additionalProperties === undefined) {
@@ -420,7 +425,7 @@ function unnamedField(schema: WireObject, key: string, read: (value: unknown) =>
       }
     }
   }
-  if (rules.length) return { covered: true, rule: rules.length === 1 ? rules[0] : { allOf: rules } };
+  if (rules.length) return { covered: true, rule: rules.reduce(pair) };
   return { covered: false, rule: unknown ? undefined : (schema.additionalProperties ?? schema.unevaluatedProperties) };
 }
 
@@ -625,6 +630,7 @@ function accepted(
   // recursive result that depends on an in-progress pair is provisional.
   const completed = new Map<unknown, Map<unknown, boolean>>();
   let cycles = 0;
+  const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
   function includes(left: unknown, right: unknown, url = false): boolean {
@@ -675,6 +681,10 @@ function accepted(
       if (object(resolveField(field))[flag] === true) {
         delete properties[name];
         hidden.add(name);
+      } else if (schema.patternProperties) {
+        // Being named exempts a key from a local catch-all, but every
+        // matching pattern still constrains the value at that key.
+        properties[name] = matchingPatterns(schema, name).rules.reduce(pair, field);
       }
     }
     const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
@@ -768,7 +778,7 @@ function accepted(
       if (Object.hasOwn(bp, key)) {
         if (!includes(field, bp[key])) return false;
       } else {
-        const other = unnamedField(b, key, byReceiver);
+        const other = unnamedField(b, key, byReceiver, pair);
         if (checkReverse && !other.covered) return false;
         if (!includes(field, other.rule)) return false;
       }
@@ -778,7 +788,7 @@ function accepted(
     if (clientWrites(side)) {
       for (const [key, field] of Object.entries(bp)) {
         if (Object.hasOwn(ap, key) || hiddenA.has(key)) continue;
-        const prior = unnamedField(a, key, fromSender);
+        const prior = unnamedField(a, key, fromSender, pair);
         if (checkReverse && !prior.covered) return false;
         if (!includes(prior.rule, field)) return false;
       }
@@ -786,7 +796,10 @@ function accepted(
     if (!includes(a.additionalProperties, b.additionalProperties)) return false;
     const aPatterns = object(a.patternProperties);
     for (const [key, schema] of Object.entries(object(b.patternProperties))) {
-      if (!Object.hasOwn(aPatterns, key) || !includes(patternRule(a, aPatterns[key]), patternRule(b, schema)))
+      if (
+        !Object.hasOwn(aPatterns, key) ||
+        !includes(patternRule(a, aPatterns[key], pair), patternRule(b, schema, pair))
+      )
         return false;
     }
     const tupleA = Array.isArray(a.prefixItems) ? a.prefixItems : [];

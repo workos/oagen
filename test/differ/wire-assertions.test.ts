@@ -235,3 +235,35 @@ describe('wire assertions constrained by siblings', () => {
     expect(schemaVerdict({}, apart, {}, together, 'request')).toBe('additive');
   });
 });
+
+describe('named exceptions to a closed object', () => {
+  it.each(['^x$', '^x', 'x$'])('checks the matching %s assertion separately from the catch-all', (pattern) => {
+    const closed = { ...object, properties: { x: string }, additionalProperties: false };
+    const before = { ...closed, allOf: [{ patternProperties: { [pattern]: string } }] };
+    const after = { ...closed, allOf: [{ patternProperties: { [pattern]: integer } }] };
+    expect(schemaVerdict({}, before, {}, after, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, after, {}, before, 'request')).toBe('additive');
+    expect(schemaVerdict({}, after, {}, before, 'response')).toBe('breaking');
+  });
+
+  it('checks all overlapping patterns and leaves unrelated names alone', () => {
+    const closed = { ...object, properties: { x: string }, additionalProperties: false };
+    const before = { ...closed, allOf: [{ patternProperties: { '^x': string, x$: string } }] };
+    const after = { ...closed, allOf: [{ patternProperties: { '^x': string, x$: { minLength: 3 } } }] };
+    expect(schemaVerdict({}, before, {}, after, 'request')).toBe('breaking');
+    const unrelated = { ...closed, properties: { y: string } };
+    expect(schemaVerdict({}, { ...before, ...unrelated }, {}, { ...after, ...unrelated }, 'request')).toBeUndefined();
+  });
+
+  it('terminates when patterns and named fields both refer to a recursive model', () => {
+    const ref = { $ref: '#/components/schemas/Node' };
+    const Node = {
+      ...object,
+      properties: { child: ref },
+      additionalProperties: false,
+      allOf: [{ patternProperties: { '^child$': { ...ref } } }],
+    };
+    const doc = { components: { schemas: { Node } } };
+    expect(schemaVerdict(doc, ref, structuredClone(doc), ref, 'request')).toBeUndefined();
+  });
+});
