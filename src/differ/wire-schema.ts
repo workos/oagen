@@ -167,6 +167,48 @@ function componentKey(ref: unknown): string | undefined {
 }
 
 /**
+ * A mapping may name a component alias. Stop at the first key in the
+ * union, even when that component itself references another variant.
+ * Leave a missing or cyclic target unmatched.
+ */
+function mappedBranch(doc: WireObject, target: string, keys: ReadonlySet<string | undefined>): string {
+  const schemas = object(object(doc.components).schemas);
+  const first = componentKey(target) ?? target;
+  const seen = new Set<string>();
+  let key: string | undefined = first;
+  while (key !== undefined && !seen.has(key)) {
+    if (keys.has(key)) return key;
+    if (!Object.hasOwn(schemas, key)) break;
+    seen.add(key);
+    key = componentKey(object(schemas[key]).$ref);
+  }
+  return first;
+}
+
+/** Follow a nullable wrapper through its one non-null alternative. The
+ * declaration reader resolves references and allOf at every level. */
+function discriminatorPin(field: unknown, read: (value: unknown) => unknown): string | undefined {
+  const seen = new Set<unknown>();
+  let current = read(field);
+  while (!seen.has(current)) {
+    seen.add(current);
+    const schema = object(current);
+    const pins = values(schema, false)?.filter((v) => v !== null);
+    if (pins?.length === 1 && typeof pins[0] === 'string') return pins[0];
+    const alternatives = schema.oneOf ?? schema.anyOf;
+    if (!Array.isArray(alternatives)) return undefined;
+    const nonNull = alternatives.map(read).filter((member) => {
+      const branch = object(member);
+      const allowed = values(branch, false)?.map(valueType) ?? types(branch, false);
+      return !allowed.length || allowed.some((type) => type !== 'null');
+    });
+    if (nonNull.length !== 1) return undefined;
+    current = nonNull[0];
+  }
+  return undefined;
+}
+
+/**
  * One branch per discriminator value, so a sender's value must reach a
  * compatible branch with that value. A shape-identical sibling is no
  * substitute. Keep the original references for the recursive shape check.
@@ -175,9 +217,10 @@ interface Branch {
   schema: unknown;
   property?: string;
   value?: string;
+  pin?: string;
 }
 
-function branches(schema: WireObject, read: (value: unknown) => unknown): Branch[] | undefined {
+function branches(doc: WireObject, schema: WireObject, read: (value: unknown) => unknown): Branch[] | undefined {
   const members = schema.oneOf ?? schema.anyOf;
   if (!Array.isArray(members)) return undefined;
   const { oneOf: _one, anyOf: _any, nullable, discriminator, ...rest } = schema;
@@ -188,17 +231,18 @@ function branches(schema: WireObject, read: (value: unknown) => unknown): Branch
   }));
   const { propertyName, mapping } = object(discriminator);
   if (typeof propertyName === 'string') {
+    const keys = members.map((member) => componentKey(object(member).$ref));
+    const branchKeys = new Set(keys);
     const explicit = new Map<string, string>();
     for (const [value, target] of Object.entries(object(mapping))) {
-      if (typeof target === 'string') explicit.set(value, componentKey(target) ?? target);
+      if (typeof target === 'string') explicit.set(value, mappedBranch(doc, target, branchKeys));
     }
     const defaults: [string, string][] = [];
-    const keys = members.map((member) => componentKey(object(member).$ref));
     for (const [i, key] of keys.entries()) {
       const fields = object(object(read(members[i])).properties);
-      const field = Object.hasOwn(fields, propertyName) ? read(fields[propertyName]) : undefined;
-      const pins = values(object(field), false)?.filter((v) => v !== null);
-      const value = pins?.length === 1 && typeof pins[0] === 'string' ? pins[0] : key;
+      const pin = Object.hasOwn(fields, propertyName) ? discriminatorPin(fields[propertyName], read) : undefined;
+      if (pin !== undefined) variants[i].pin = pin;
+      const value = pin ?? key;
       if (value === undefined) continue;
       if (key === undefined) {
         // An inline variant can pin the property, but has no implicit name.
@@ -231,8 +275,11 @@ function branches(schema: WireObject, read: (value: unknown) => unknown): Branch
  * tag as a constraint on its field, in the same direction as the rest of
  * the object. This also covers an implicit value on a plain string field.
  */
-function branchSchema({ schema, property, value }: Branch): unknown {
-  return property === undefined ? schema : { allOf: [schema, { properties: { [property]: { const: value } } }] };
+function branchSchema({ schema, property, value, pin }: Branch): unknown {
+  // Reasserting a pin as an unconditional const would exclude a null
+  // alternative the field declares alongside its string.
+  if (property === undefined || pin === value) return schema;
+  return { allOf: [schema, { properties: { [property]: { const: value } } }] };
 }
 
 function limits(schema: WireObject, doc: WireObject): Constraints | undefined {
@@ -344,8 +391,8 @@ function accepted(
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
-    const branchesA = branches(a, fromSender);
-    const branchesB = branches(b, byReceiver);
+    const branchesA = branches(sender, a, fromSender);
+    const branchesB = branches(receiver, b, byReceiver);
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
       if (Array.isArray(branchesA) && Array.isArray(branchesB) && !!a.oneOf !== !!b.oneOf) return false;
       const from = branchesA ?? [{ schema: a }];
