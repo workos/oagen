@@ -116,6 +116,18 @@ export function evaluatedProperties(
     }
     const seen = new Set<unknown>();
     const queue: unknown[] = [root];
+    // Every allOf member applies to the same object. A later member can
+    // guarantee the trigger of an earlier dependency, including via $ref.
+    const required = new Set<string>();
+    const waiting = new Map<string, unknown[]>();
+    function whenRequired(property: string, child: unknown) {
+      if (required.has(property)) queue.push(child);
+      else {
+        const children = waiting.get(property) ?? [];
+        children.push(child);
+        waiting.set(property, children);
+      }
+    }
     for (const member of queue) {
       if (member === false) return true;
       if (!object(member) || seen.has(member)) continue;
@@ -145,16 +157,21 @@ export function evaluatedProperties(
         record('then/' + condition, member.then);
         record('else/' + condition, member.else);
       }
-      if (object(member.dependentSchemas)) {
-        for (const [property, child] of Object.entries(member.dependentSchemas)) {
-          if (Array.isArray(member.required) && member.required.includes(property)) {
-            queue.push(child);
-            continue;
-          }
-          const evaluated = collect(child);
-          if (evaluated === true || evaluated.names?.includes(property)) names.add(property);
-          record('dependentSchemas/' + property, child);
+      if (Array.isArray(member.required)) {
+        for (const key of member.required) {
+          if (typeof key !== 'string' || required.has(key)) continue;
+          required.add(key);
+          for (const child of waiting.get(key) ?? []) queue.push(child);
+          waiting.delete(key);
         }
+      }
+      if (object(member.dependentRequired)) {
+        for (const [trigger, keys] of Object.entries(member.dependentRequired)) {
+          if (Array.isArray(keys)) whenRequired(trigger, { required: keys });
+        }
+      }
+      if (object(member.dependentSchemas)) {
+        for (const [trigger, child] of Object.entries(member.dependentSchemas)) whenRequired(trigger, child);
       }
       for (const keyword of ['anyOf', 'oneOf']) {
         const children = member[keyword];
@@ -175,6 +192,13 @@ export function evaluatedProperties(
           if (group.every((branch) => branch === true)) return true;
           if (group.some((branch) => branch === true || Object.keys(branch).length)) alternatives.push(group);
         }
+      }
+    }
+    for (const [property, children] of waiting) {
+      for (const child of children) {
+        const scope = collect(child);
+        if (scope === true || scope.names?.includes(property)) names.add(property);
+        record('dependentSchemas/' + property, child);
       }
     }
     return {

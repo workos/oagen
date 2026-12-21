@@ -143,3 +143,26 @@ describe('properties evaluated before unevaluatedProperties', () => {
     expect(schemaVerdict({}, { ...guarded, ...typed }, {}, guarded, 'request')).toBe('breaking');
   });
 });
+
+describe('required dependency triggers across allOf', () => {
+  const required = { required: ['id'] };
+  const dependent = { dependentSchemas: { id: typed } };
+  const base = { ...object, properties: { id: string }, unevaluatedProperties: false };
+  const old = { ...base, ...dependent, ...required };
+  const doc = { openapi: '3.1.0', components: { schemas: { Required: required } } };
+  it.each([
+    { ...dependent, allOf: [required] },
+    { ...dependent, allOf: [{ $ref: '#/components/schemas/Required' }] },
+    { ...required, allOf: [dependent] },
+    { allOf: [required, dependent] },
+    { allOf: [dependent, required] },
+  ])('sees the same required property in %j', (members) => {
+    const next = { ...base, ...members };
+    expect(schemaVerdict(doc, old, doc, next, 'request')).toBeUndefined();
+    expect(schemaVerdict(doc, next, doc, old, 'request')).toBeUndefined();
+  });
+  it('keeps untriggered dependent names separate', () => {
+    const next = { ...base, ...dependent, allOf: [{ required: ['other'] }] };
+    expect(schemaVerdict(doc, old, doc, next, 'request')).toBe('breaking');
+  });
+});
