@@ -71,7 +71,16 @@ oagen diff --old v1.yml --new v2.yml
 | `--old <path>` | Yes      | Path to the old/previous spec |
 | `--new <path>` | Yes      | Path to the new/current spec  |
 
-**Exit codes:** 0 = no changes, 1 = additive or modified changes, 2 = breaking changes. With a `diff.allow` list in `oagen.config.ts` (see [Approvals](#approvals)), an approved breaking change gives 1, and 2 is for a breaking change that is not approved, for an entry that approves nothing and for an entry that is not valid.
+**Exit codes**
+
+- `0` means the report shows no changes.
+- `1` means the report shows additive or modified changes.
+- `2` means the report shows breaking changes.
+- `3` means the comparison failed, for example because either document was missing or could not be parsed. The command writes the error to stderr and no report to stdout.
+
+With a [`diff.allow` list](#approvals) in `oagen.config.ts`, approved breaking changes alone give `1`. An unapproved breaking change gives `2`. An invalid entry or an active entry that approves nothing also gives `2`, even if the documents are identical.
+
+In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons.
 
 ### Approvals
 

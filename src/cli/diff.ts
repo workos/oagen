@@ -1,7 +1,7 @@
 import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
 import { diffSpecs } from '../differ/diff.js';
 import { diffApprovalsFail, explainDiffApprovals, hasDiffApprovals } from '../differ/approvals.js';
-import type { DiffConfig } from '../differ/types.js';
+import type { DiffConfig, DiffReport, DiffReportWithApprovals } from '../differ/types.js';
 import { CommandError } from '../errors.js';
 import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
@@ -9,7 +9,8 @@ import type { OperationHint } from '../ir/operation-hints.js';
 
 /**
  * Print the diff of two specs as JSON on stdout, and exit `0` for no
- * change, `1` for changes and `2` for a breaking change.
+ * change, `1` for changes and `2` for a breaking change. Exit `3` if the
+ * comparison fails before it can print a report.
  *
  * `diff` is the `diff` section of `oagen.config.ts` (#754). With an `allow`
  * list in it, a breaking change the list approves no longer gives `2`, and
@@ -42,14 +43,21 @@ export async function diffCommand(opts: {
     sdkBehavior: opts.sdkBehavior,
     collapseErrorBodies: opts.collapseErrorBodies,
   };
-  let [oldSpec, newSpec] = await Promise.all([parseSpec(opts.old, parseOptions), parseSpec(opts.new, parseOptions)]);
-  if (opts.docUrl) {
-    oldSpec = expandDocUrls(oldSpec, opts.docUrl);
-    newSpec = expandDocUrls(newSpec, opts.docUrl);
+  let diff: DiffReport | DiffReportWithApprovals;
+  try {
+    let [oldSpec, newSpec] = await Promise.all([parseSpec(opts.old, parseOptions), parseSpec(opts.new, parseOptions)]);
+    if (opts.docUrl) {
+      oldSpec = expandDocUrls(oldSpec, opts.docUrl);
+      newSpec = expandDocUrls(newSpec, opts.docUrl);
+    }
+
+    diff = diffSpecs(oldSpec, newSpec, opts.diff);
+    console.log(JSON.stringify(diff, null, 2));
+  } catch (err) {
+    // The CLI's default error code (1) would signal a completed comparison.
+    throw new CommandError(err instanceof Error ? err.toString() : `Error: ${String(err)}`, '', 3);
   }
 
-  const diff = diffSpecs(oldSpec, newSpec, opts.diff);
-  console.log(JSON.stringify(diff, null, 2));
   // With approvals, `2` is for what they leave open; without, for any
   // breaking change, as before.
   const approvals = hasDiffApprovals(diff) ? diff : undefined;
