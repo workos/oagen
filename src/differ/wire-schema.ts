@@ -607,6 +607,22 @@ function applicableTypes(schema: WireObject) {
   };
 }
 
+// Matching HTTP spellings can have different types at each endpoint.
+// A boolean can arrive as text and a finite numeric value can match its
+// decimal spelling. Only rules on the receiving type constrain that read.
+function parameterTypes(a: WireObject, b: WireObject, sent: ReturnType<typeof applicableTypes>) {
+  const target = applicableTypes(b);
+  const spellings = values(a, true);
+  const text = spellings
+    ? spellings.some((value) => typeof value === 'string' || typeof value === 'number')
+    : allowsType(types(a, true), 'string');
+  return {
+    ...sent,
+    string: target.string && text,
+    number: target.number && (sent.number || (sent.string && values(b, false) !== undefined)),
+  };
+}
+
 function limits(
   schema: WireObject,
   doc: WireObject,
@@ -793,9 +809,10 @@ function accepted(
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
     const applicable = applicableTypes(a);
-    if (applicable.number && !retainsMultiples(a, b)) return false;
-    if (applicable.string) {
-      const imposed = assertedPatterns(a);
+    const received = url ? parameterTypes(a, b, applicable) : applicable;
+    if (received.number && !retainsMultiples(applicable.number ? a : {}, b)) return false;
+    if (received.string) {
+      const imposed = applicable.string ? assertedPatterns(a) : [];
       if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
     }
     // A request can rely on an omitted field's default. A default on a
@@ -803,7 +820,7 @@ function accepted(
     // check for any change, never as a break.
     if ((side === 'request' || checkReverse) && defaultShift(a, b)) return false;
     if (b.format && a.format !== b.format) return false;
-    if (constraintsTightened(limits(a, sender, applicable), limits(b, receiver, applicable))) return false;
+    if (constraintsTightened(limits(a, sender, applicable), limits(b, receiver, received))) return false;
     if (applicable.array) {
       const left = arrayItems(a, (ref) => pointer(sender, ref), pair);
       const right = arrayItems(b, (ref) => pointer(receiver, ref), pair);

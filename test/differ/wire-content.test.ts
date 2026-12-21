@@ -46,3 +46,34 @@ describe('media ranges and parameters on the wire (#938)', () => {
     expect(parameterVerdict({}, a, {}, { ...b, allowReserved: true }, 'request')).toBe('breaking');
   });
 });
+
+describe('constraints on serialized parameter values', () => {
+  const query = (schema: unknown) => ({ in: 'query', schema });
+  const boolean = { type: 'boolean' };
+  const words = { type: 'string', enum: ['true', 'false'] };
+  const numbers = { type: 'integer', enum: [1, 2] };
+  const digits = { type: 'string', enum: ['1', '2'] };
+
+  it.each([
+    [boolean, { ...words, pattern: '^true$' }],
+    [boolean, { ...words, maxLength: 4 }],
+    [numbers, { ...digits, minLength: 2 }],
+    [digits, { ...numbers, minimum: 2 }],
+    [digits, { ...numbers, multipleOf: 2 }],
+  ])('checks the type that reads %j from the wire', (before, after) => {
+    expect(parameterVerdict({}, query(before), {}, query(after), 'request')).toBe('breaking');
+    expect(parameterVerdict({}, query(after), {}, query(before), 'response')).toBe('breaking');
+    expect(parameterVerdict({}, query(after), {}, query(before), 'request')).toBe('additive');
+  });
+
+  it('does not credit a sender with constraints irrelevant to its own type', () => {
+    const pattern = '^true$';
+    expect(parameterVerdict({}, query({ ...boolean, pattern }), {}, query({ ...words, pattern }), 'request')).toBe(
+      'breaking',
+    );
+    expect(parameterVerdict({}, query(words), {}, query({ ...boolean, pattern }), 'request')).toBeUndefined();
+    expect(
+      parameterVerdict({}, query({ ...digits, multipleOf: 2 }), {}, query({ ...numbers, multipleOf: 2 }), 'request'),
+    ).toBe('breaking');
+  });
+});
