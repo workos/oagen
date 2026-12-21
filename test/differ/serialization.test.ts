@@ -369,6 +369,60 @@ describe('multipart object serialization in SDK and wire comparisons', () => {
     expect(diffWire(next, old).summary.additive).toBe(1);
   });
 
+  it.each([undefined, 'text/plain'])(
+    'uses each document for multipart defaults with new encoding %s',
+    async (contentType) => {
+      const upload = async (binary: boolean, explicit?: string) => {
+        const schema = {
+          type: 'object',
+          properties: { file: { type: 'string', ...(binary && { format: 'binary' }) } },
+        };
+        const part = { schema, ...(explicit && { encoding: { file: { contentType: explicit } } }) };
+        const post = {
+          requestBody: { content: { 'multipart/form-data': part } },
+          responses: { 204: { description: 'OK' } },
+        };
+        const doc = { openapi: '3.1.0', info: { title: 'Pets', version: '1' }, paths: { '/pets': { post } } };
+        return { doc, spec: expandDocUrls(await endpoint({}, doc), 'https://example.com') };
+      };
+      const old = await upload(true);
+      const next = await upload(false, contentType);
+      expect(diffWire(old, next).summary.breaking).toBe(1);
+      expect(diffSpecs(old.spec, next.spec).changes).toContainEqual(
+        expect.objectContaining({
+          requestBodyContentTypeChange: expect.objectContaining({
+            encodingChanges: [
+              expect.objectContaining({
+                property: 'file',
+                details: 'content type application/octet-stream → text/plain',
+                classification: 'breaking',
+              }),
+            ],
+          }),
+        }),
+      );
+      const same = await upload(true, 'application/octet-stream');
+      expect(diffWire(old, same).changes).toEqual([]);
+      expect(diffSpecs(old.spec, same.spec).changes).toEqual([]);
+    },
+  );
+
+  it('uses request field visibility for a webhook multipart header', async () => {
+    const hook = async (visibility: Options) => {
+      const schema = { type: 'object', properties: { id: { type: 'string', ...visibility } }, required: ['id'] };
+      const { doc } = await multipart({ headers: { 'X-Meta': { content: { 'application/json': { schema } } } } });
+      const webhook = { ...doc, paths: {}, webhooks: { notice: doc.paths['/pets'] } };
+      return { doc: webhook, spec: await endpoint({}, webhook) };
+    };
+    const old = await hook({});
+    const hidden = await hook({ readOnly: true });
+    const visible = await hook({ writeOnly: true });
+    expect(diffWire(old, hidden).summary.breaking).toBe(1);
+    expect(diffSpecs(old.spec, hidden.spec).summary.breaking).toBe(1);
+    expect(diffWire(old, visible).changes).toEqual([]);
+    expect(diffSpecs(old.spec, visible.spec).changes).toEqual([]);
+  });
+
   it('checks a header schema even when its media type has no SDK decoder', async () => {
     const xml = (maxLength: number) =>
       multipart({

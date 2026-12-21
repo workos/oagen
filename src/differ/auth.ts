@@ -225,9 +225,10 @@ function definitionShift(
 }
 
 /** A component key can move without changing what goes on the wire. */
-export function sameCredentials(a: AuthScheme, b: AuthScheme): boolean {
-  const shift = definitionShift(a, b, new Set());
-  return !shift || (a.kind === 'apiKey' && b.kind === 'apiKey' && !shift.breaks);
+export function sameCredentials(a: AuthScheme, b: AuthScheme, requiredScopes = new Set<string>()): boolean {
+  // A new or reworded scope leaves existing credentials usable. A lost
+  // required scope or a changed flow endpoint still invalidates the match.
+  return !definitionShift(a, b, requiredScopes)?.breaks;
 }
 
 /**

@@ -4965,9 +4965,7 @@ function formEncodings(media: RequestMediaType | undefined, essence: string, ctx
     ]);
   }
   if (!entries.length) return undefined;
-  const encoding = Object.fromEntries(entries);
-  formSchemas.set(encoding, { schema: media.schema, document: ctx.document });
-  return encoding;
+  return Object.fromEntries(entries);
 }
 
 /**
@@ -4998,13 +4996,19 @@ export function requestBodyContentEntries(
   return contentTypes.map((contentType): RequestBodyContent => {
     const alone = selectRequestBodyContent({ content: { [contentType]: content[contentType] } });
     const description = requestBodyDescriptionOf(body, alone);
-    const encoding = formEncodings(content[contentType], mediaTypeEssence(contentType), ctx);
-    return {
+    const essence = mediaTypeEssence(contentType);
+    const media = content[contentType];
+    const encoding = formEncodings(media, essence, ctx);
+    const entry: RequestBodyContent = {
       contentType,
       ...(encoding && { encoding }),
       type: { kind: 'primitive', type: 'unknown' },
       ...(description !== undefined && { description }),
     };
+    if (essence.startsWith('multipart/') || essence === 'application/x-www-form-urlencoded') {
+      formSchemas.set(entry, { schema: media?.schema, document: ctx.document });
+    }
+    return entry;
   });
 }
 

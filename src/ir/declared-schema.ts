@@ -15,9 +15,15 @@ export interface DeclaredSchema {
 export const responseSchemas = new WeakMap<ResponseContent, DeclaredSchema>();
 
 /** The form schema supplies each part's default content type. Its document
- * also resolves references in part header schemas. The encoding map stays
- * shared when doc URLs are expanded. */
-export const formSchemas = new WeakMap<NonNullable<RequestBodyContent['encoding']>, DeclaredSchema>();
+ * also resolves references in part header schemas. A body can declare
+ * these defaults without any explicit encoding map. */
+export const formSchemas = new WeakMap<RequestBodyContent, DeclaredSchema>();
+
+export function copyFormSchema(entry: RequestBodyContent, copy: RequestBodyContent): RequestBodyContent {
+  const declaration = formSchemas.get(entry);
+  if (declaration) formSchemas.set(copy, declaration);
+  return copy;
+}
 
 /** Locations use the parser's schema view. Its rewrites retain each
  * declared property's path and every written union index. */

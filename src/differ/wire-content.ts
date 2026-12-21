@@ -1,4 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util';
+import { formSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
 import type { RequestBodyContent } from '../ir/types.js';
 import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
 import { formEncodingChanges } from './form-encoding.js';
@@ -11,16 +12,21 @@ export type Verdict = 'breaking' | 'additive' | undefined;
 interface Representation extends MediaRange {
   mediaType: string;
   encoding?: RequestBodyContent['encoding'];
+  form?: DeclaredSchema;
   media: WireObject;
 }
 
 function representations(content: unknown, entries?: RequestBodyContent[]): Representation[] {
-  return Object.entries(object(content)).map(([name, media]) => ({
-    mediaType: name,
-    encoding: entries?.find((entry) => entry.contentType === name)?.encoding,
-    ...mediaRange(name),
-    media: object(media),
-  }));
+  return Object.entries(object(content)).map(([name, media]) => {
+    const entry = entries?.find((candidate) => candidate.contentType === name);
+    return {
+      mediaType: name,
+      encoding: entry?.encoding,
+      form: entry && formSchemas.get(entry),
+      ...mediaRange(name),
+      media: object(media),
+    };
+  });
 }
 
 function bestMatch(reader: Representation[], item: Representation): Representation | undefined {
@@ -81,13 +87,13 @@ export function parameterVerdict(
   oldValue: unknown,
   newDoc: WireObject,
   newValue: unknown,
-  side: Side,
+  side: BodySite,
 ): Verdict {
   const a = object(resolve(oldDoc, oldValue));
   const b = object(resolve(newDoc, newValue));
   const requiredA = a.required === true,
     requiredB = b.required === true;
-  if (side === 'request' ? !requiredA && requiredB : requiredA && !requiredB) return 'breaking';
+  if (clientWrites(side) ? !requiredA && requiredB : requiredA && !requiredB) return 'breaking';
   if (Boolean(a.content) !== Boolean(b.content)) return 'breaking';
   const location = a.in === 'query' || a.in === 'cookie' || a.in === 'path' ? a.in : 'header';
   if (!a.content && styleShift(a, b, location)) return 'breaking';

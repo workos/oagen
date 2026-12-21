@@ -282,6 +282,48 @@ describe('wire comparison across component names and schema contexts', () => {
     await diff(old, apiKey('token', 'X-Token'), 2);
     await diff(old, apiKey('token', 'X-Key', ['admin']), 2);
   });
+  it('pairs renamed OAuth credentials independently of optional scope metadata', async () => {
+    const oauth = (name: string, scopes: Doc, required = ['read'], tokenUrl = 'https://auth.example/token') =>
+      endpoint(
+        { security: [{ [name]: required }] },
+        {
+          components: {
+            securitySchemes: {
+              [name]: { type: 'oauth2', flows: { clientCredentials: { tokenUrl, scopes } } },
+            },
+          },
+        },
+      );
+    const old = oauth('oauth', { read: 'Read pets' });
+    const scopes = { read: 'Read', write: 'Create' };
+    await diff(old, oauth('auth', scopes), 0);
+    await diff(old, oauth('auth', { read: 'Read' }), 0);
+    await diff(old, oauth('auth', scopes, ['read', 'write']), 2);
+    await diff(old, oauth('auth', scopes, ['read'], 'https://other.example/token'), 2);
+    await diff(old, oauth('auth', { write: 'Create' }), 2);
+    await diff(old, oauth('oauth', { write: 'Create' }), 2);
+  });
+
+  it('checks reply headers as responses written by webhook and callback handlers', async () => {
+    const received = (schema: Doc, required = false) => ({
+      post: {
+        responses: { 200: { description: 'OK', headers: { 'X-Meta': { required, content: content(schema) } } } },
+      },
+    });
+    const hook = (schema: Doc, required?: boolean) => ({ webhooks: { created: received(schema, required) } });
+    const callback = (schema: Doc, required?: boolean) =>
+      endpoint({ callbacks: { created: { '{$request.query.url}': received(schema, required) } } });
+    for (const site of [hook, callback]) {
+      const old = site(model({ id: text }));
+      const readOnly = site(model({ id: text, token: { ...text, readOnly: true } }));
+      const writeOnly = site(model({ id: text, token: { ...text, writeOnly: true } }));
+      const report = await diff(old, readOnly, 2);
+      expect(report.changes).toMatchObject([{ kind: 'response-header-changed', classification: 'breaking' }]);
+      await diff(old, writeOnly, 0);
+      await diff(old, site(model({ id: text }), true), 2);
+    }
+  });
+
   it('checks required names only on the side that can see the field', async () => {
     const regular = model({ id: text });
     const secret = model({ id: { ...text, writeOnly: true } });

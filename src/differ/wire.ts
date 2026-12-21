@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { parameterKey } from '../ir/parameter-key.js';
 import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
-import { diffAuthSchemes, sameCredentials, schemesInUse } from './auth.js';
+import { diffAuthSchemes, sameCredentials, scopesInUse } from './auth.js';
 import { effectiveServerChanges } from './operations.js';
 import { classifySecurityChange, securityEqual } from './security.js';
 import type { SecuritySchemeChange, ServerChange } from './types.js';
@@ -233,7 +233,7 @@ function compare(
     const after = newParams.get(parameter);
     const classification =
       before && after
-        ? parameterVerdict(a.doc, before, b.doc, after, side)
+        ? parameterVerdict(a.doc, before, b.doc, after, inbound ? 'payload' : 'request')
         : !after || (!inbound && after.required === true)
           ? 'breaking'
           : 'additive';
@@ -260,20 +260,20 @@ function compare(
 export function diffWire(before: WireSpec, after: WireSpec) {
   const oldOps = endpoints(before);
   const newOps = endpoints(after);
-  const inUse = schemesInUse(after.spec);
+  const inUse = scopesInUse(after.spec);
   // Match names across the two documents by the credential a caller
   // presents. Compare scopes and alternatives after resolving those names.
   const oldSchemes = before.spec.auth ?? [];
-  function names(spec: ApiSpec) {
+  function names(spec: ApiSpec, scopes: Map<string, Set<string>>) {
     const result = new Map<string, string>();
     for (const scheme of spec.auth ?? []) {
-      const match = oldSchemes.find((old) => sameCredentials(old, scheme));
+      const match = oldSchemes.find((old) => sameCredentials(old, scheme, scopes.get(scheme.schemeName)));
       if (match) result.set(scheme.schemeName, match.schemeName);
     }
     return result;
   }
-  const oldNames = names(before.spec);
-  const newNames = names(after.spec);
+  const oldNames = names(before.spec, scopesInUse(before.spec));
+  const newNames = names(after.spec, inUse);
   const changes: WireChange[] = diffAuthSchemes(before.spec, after.spec).filter(
     (c) => inUse.has(c.schemeName) && !newNames.has(c.schemeName),
   );

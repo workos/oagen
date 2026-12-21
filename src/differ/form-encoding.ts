@@ -1,4 +1,4 @@
-import { formSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
+import type { DeclaredSchema } from '../ir/declared-schema.js';
 import { foldHeaderName } from '../ir/parameter-key.js';
 import type { FormEncoding } from '../ir/types.js';
 import { mediaTypeEssence } from '../utils/media-type.js';
@@ -14,14 +14,18 @@ import {
 import type { FormEncodingChange } from './types.js';
 import { declarations, object, schemaVerdict } from './wire-schema.js';
 
+function formProperties(form: DeclaredSchema) {
+  const read = declarations(form.document);
+  const properties = new Map(Object.entries(object(object(read(form.schema)).properties)));
+  return { read, properties };
+}
+
 /** The default for an array part follows its items. A schema may name
  * itself, directly or through another component. */
-function defaultContentType(form: DeclaredSchema | undefined, property: string): string {
+function defaultContentType(form: ReturnType<typeof formProperties> | undefined, property: string): string {
   if (!form) return 'text/plain';
-  const { document, schema } = form;
-  const read = declarations(document);
-  const properties = object(object(read(schema)).properties);
-  let part = Object.hasOwn(properties, property) ? properties[property] : undefined;
+  const { read, properties } = form;
+  let part = properties.get(property);
   const seen = new Set<unknown>();
   while (!seen.has(part)) {
     seen.add(part);
@@ -67,18 +71,26 @@ function headersOf(part: FormEncoding) {
  * property belongs to that media type even if another type was selected
  * as the operation's main body. */
 export function formEncodingChanges(
-  before: Pick<MediaTypeBody, 'mediaType' | 'encoding'>,
-  after: Pick<MediaTypeBody, 'mediaType' | 'encoding'>,
+  before: Pick<MediaTypeBody, 'mediaType' | 'encoding' | 'form'>,
+  after: Pick<MediaTypeBody, 'mediaType' | 'encoding' | 'form'>,
   side: RequestBodySide,
 ): FormEncodingChange[] {
   const a = before.encoding;
   const b = after.encoding;
-  if (!a && !b) return [];
-  const oldForm = a && formSchemas.get(a);
-  const newForm = b && formSchemas.get(b);
+  const oldForm = before.form;
+  const newForm = after.form;
+  if (!a && !b && !(oldForm && newForm)) return [];
+  const prior = oldForm && formProperties(oldForm);
+  const updated = newForm && formProperties(newForm);
+  const properties = new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})]);
+  // A format change can alter a multipart default on its own. Only
+  // compare shared properties here. The schema handles additions and removals.
+  if (prior && updated && mediaTypeEssence(before.mediaType).startsWith('multipart/')) {
+    for (const name of prior.properties.keys()) if (updated.properties.has(name)) properties.add(name);
+  }
   const changes: FormEncodingChange[] = [];
   const caller = side === 'caller';
-  for (const property of new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])) {
+  for (const property of properties) {
     const left = effectivePart(a && Object.hasOwn(a, property) ? a[property] : {}, before.mediaType, oldForm);
     const right = effectivePart(b && Object.hasOwn(b, property) ? b[property] : {}, after.mediaType, newForm);
     const change = (details: string, breaking: boolean, headerName?: string) => {
@@ -90,8 +102,8 @@ export function formEncodingChanges(
         classification: breaking ? 'breaking' : 'additive',
       });
     };
-    const from = left.queryFields ? null : (left.contentType ?? defaultContentType(oldForm ?? newForm, property));
-    const to = right.queryFields ? null : (right.contentType ?? defaultContentType(newForm ?? oldForm, property));
+    const from = left.queryFields ? null : (left.contentType ?? defaultContentType(prior, property));
+    const to = right.queryFields ? null : (right.contentType ?? defaultContentType(updated, property));
     if ((from === null) !== (to === null)) {
       change(`serialization ${from ?? 'query fields'} → ${to ?? 'query fields'}`, true);
     } else {
@@ -124,7 +136,7 @@ export function formEncodingChanges(
         old.schema,
         newForm?.document ?? {},
         next.schema,
-        caller ? 'request' : 'response',
+        caller ? 'request' : 'payload',
         !declaredMediaType(old) && !declaredMediaType(next),
       );
       if (verdict) change('header schema changed', verdict === 'breaking', next.name);

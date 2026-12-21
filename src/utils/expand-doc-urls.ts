@@ -1,4 +1,4 @@
-import { receiverReplies } from '../ir/declared-schema.js';
+import { copyFormSchema, receiverReplies } from '../ir/declared-schema.js';
 import type {
   ApiSpec,
   Callback,
@@ -116,7 +116,9 @@ export function expandDocUrls(spec: ApiSpec, docUrl: string): ApiSpec {
   } {
     if (!node.requestBodyContents) return {};
     return {
-      requestBodyContents: node.requestBodyContents.map((entry) => ({ ...entry, ...expandText(entry, 'description') })),
+      requestBodyContents: node.requestBodyContents.map((entry) =>
+        copyFormSchema(entry, { ...entry, ...expandText(entry, 'description') }),
+      ),
     };
   }
 

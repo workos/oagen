@@ -47,6 +47,7 @@ export function responseChanges(
   const before = responses(oldDoc, oldResponses);
   const after = responses(newDoc, newResponses);
   const changes: ResponseChange[] = [];
+  const site = side === 'request' ? 'reply' : 'response';
   for (const status of new Set([...before.keys(), ...after.keys()])) {
     const a = effective(before, status);
     const b = effective(after, status);
@@ -62,9 +63,7 @@ export function responseChanges(
       continue;
     }
     const lostBody = Object.keys(object(a.content)).length > 0 && Object.keys(object(b.content)).length === 0;
-    const body = lostBody
-      ? 'breaking'
-      : contentVerdict(oldDoc, a.content, newDoc, b.content, side === 'request' ? 'reply' : side);
+    const body = lostBody ? 'breaking' : contentVerdict(oldDoc, a.content, newDoc, b.content, site);
     if (body) changes.push({ kind: 'response-body-changed', status, classification: body });
 
     const oldHeaders = headers(a);
@@ -79,7 +78,7 @@ export function responseChanges(
             : 'additive'
           : newValue === undefined
             ? 'breaking'
-            : parameterVerdict(oldDoc, oldValue, newDoc, newValue, side);
+            : parameterVerdict(oldDoc, oldValue, newDoc, newValue, site);
       if (classification) changes.push({ kind: 'response-header-changed', status, header, classification });
     }
   }

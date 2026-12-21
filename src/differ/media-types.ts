@@ -1,4 +1,4 @@
-import { responseSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
+import { formSchemas, responseSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
 import type { RequestBodyContent, ResponseContent, TypeRef } from '../ir/types.js';
 import { mediaTypeEssence, mediaTypeParameters } from '../utils/media-type.js';
 import type { RequestBodyContentTypesChange } from './types.js';
@@ -30,6 +30,8 @@ export interface MediaTypeBody {
   type?: TypeRef;
   /** A declared schema to compare independently of the SDK type. */
   declaration?: DeclaredSchema;
+  /** Form defaults apply even without per-property settings. */
+  form?: DeclaredSchema;
   /** Per-property form settings, for a request body. */
   encoding?: RequestBodyContent['encoding'];
   /**
@@ -65,9 +67,11 @@ export function mediaTypeBodies(
   return contentTypes.map((mediaType) => {
     const content = contents.find((c) => c.contentType === mediaType);
     const declaration = content && responseSchemas.get(content);
+    const form = content && formSchemas.get(content);
     return {
       mediaType,
       ...(declaration && { declaration }),
+      ...(form && { form }),
       ...(content && 'encoding' in content && content.encoding && { encoding: content.encoding }),
       essence: mediaTypeEssence(mediaType),
       parameters: mediaTypeParameters(mediaType),

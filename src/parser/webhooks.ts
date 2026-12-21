@@ -19,7 +19,7 @@ import {
   renameTypeRefModels,
   walkTypeRef,
 } from '../ir/types.js';
-import { formSchemas, receiverReplies } from '../ir/declared-schema.js';
+import { copyFormSchema, receiverReplies } from '../ir/declared-schema.js';
 import { foldParameterName, parameterKey } from '../ir/parameter-key.js';
 import { numberedName, numberedProperty, toPascalCase } from '../utils/naming.js';
 import { mediaTypeNameFragment, mediaTypeNamingOrder } from '../utils/media-type.js';
@@ -1907,11 +1907,9 @@ function cloneMintedShape(shape: MintedShape): MintedShape {
     ...(requestBody ? { requestBody: clone(requestBody) } : {}),
     ...(requestBodyContents
       ? {
-          requestBodyContents: requestBodyContents.map(({ contentType, type, ...entry }) => {
-            const copy = structuredClone(entry);
-            const declared = entry.encoding && formSchemas.get(entry.encoding);
-            if (declared && copy.encoding) formSchemas.set(copy.encoding, declared);
-            return { contentType, type: clone(type), ...copy };
+          requestBodyContents: requestBodyContents.map((entry) => {
+            const { contentType, type, ...rest } = entry;
+            return copyFormSchema(entry, { contentType, type: clone(type), ...structuredClone(rest) });
           }),
         }
       : {}),
