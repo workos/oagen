@@ -113,7 +113,7 @@ interface DeclaredMediaType {
  * whose value is a string sent as written; `null` for a parameter typed by
  * `schema`.
  */
-function declaredMediaType(param: Serialization): DeclaredMediaType | null {
+export function declaredMediaType(param: Serialization): DeclaredMediaType | null {
   if (param.contentType !== undefined) return { contentType: param.contentType, read: true };
   const declared = param.contentTypes?.[0];
   return declared !== undefined ? { contentType: declared, read: false } : null;

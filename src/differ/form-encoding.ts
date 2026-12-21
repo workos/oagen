@@ -3,7 +3,13 @@ import { foldHeaderName } from '../ir/parameter-key.js';
 import type { FormEncoding } from '../ir/types.js';
 import { mediaTypeEssence, mediaTypeParameters } from '../utils/media-type.js';
 import type { MediaTypeBody, RequestBodySide } from './media-types.js';
-import { jsonEncodedOnBothSides, parameterContentTypeShift, serializationShift, styleShift } from './params.js';
+import {
+  declaredMediaType,
+  jsonEncodedOnBothSides,
+  parameterContentTypeShift,
+  serializationShift,
+  styleShift,
+} from './params.js';
 import type { FormEncodingChange } from './types.js';
 import { declarations, object, schemaVerdict } from './wire-schema.js';
 
@@ -126,6 +132,7 @@ export function formEncodingChanges(
         newForm?.document ?? {},
         next.schema,
         caller ? 'request' : 'response',
+        !declaredMediaType(old) && !declaredMediaType(next),
       );
       if (verdict) change('header schema changed', verdict === 'breaking', next.name);
     }

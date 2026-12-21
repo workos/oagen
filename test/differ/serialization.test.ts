@@ -300,6 +300,23 @@ describe('multipart object serialization in SDK and wire comparisons', () => {
     expect(diffWire(fields, same).changes).toEqual([]);
   });
 
+  it.each([undefined, 'application/json', 'application/xml'])(
+    'compares a multipart header as strings only for schema serialization (content %s)',
+    async (mediaType) => {
+      const withHeader = (schema: Options) =>
+        multipart({ headers: { 'X-Check': mediaType ? { content: { [mediaType]: { schema } } } : { schema } } });
+      const flag = await withHeader({ type: 'boolean' });
+      const choices = await withHeader({ type: 'string', enum: ['true', 'false'] });
+      for (const [old, next] of [
+        [flag, choices],
+        [choices, flag],
+      ]) {
+        expect(diffSpecs(old.spec, next.spec).summary.breaking).toBe(mediaType ? 1 : 0);
+        expect(diffWire(old, next).summary.breaking).toBe(mediaType ? 1 : 0);
+      }
+    },
+  );
+
   it('checks a header schema even when its media type has no SDK decoder', async () => {
     const xml = (maxLength: number) =>
       multipart({
