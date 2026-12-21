@@ -1,4 +1,4 @@
-import type { ResponseContent } from './types.js';
+import type { RequestBodyContent, ResponseContent, TypeRef, WebhookResponse } from './types.js';
 
 /** A schema as written and the document context needed to follow its references. */
 export interface DeclaredSchema {
@@ -13,3 +13,45 @@ export interface DeclaredSchema {
  * shared TypeRef, this information is available on the parser's own output.
  */
 export const responseSchemas = new WeakMap<ResponseContent, DeclaredSchema>();
+
+/** The form schema supplies each part's default content type. Its document
+ * also resolves references in part header schemas. The encoding map stays
+ * shared when doc URLs are expanded. */
+export const formSchemas = new WeakMap<NonNullable<RequestBodyContent['encoding']>, DeclaredSchema>();
+
+/** Locations use the parser's schema view. Its rewrites retain each
+ * declared property's path and every written union index. */
+export interface SchemaSources {
+  doc: Record<string, unknown>;
+  componentNames: ReadonlyMap<string, string>;
+  arrayTypes: ReadonlyMap<string, TypeRef>;
+  nullVariants: WeakSet<object>;
+}
+
+/**
+ * The component keys and pins that select union variants on the wire (#949).
+ * Generated names need not match the original keys. Keep this information
+ * with the parser's mapping, including an empty one, so emitters still
+ * see exactly the mapping the parser could resolve for them.
+ */
+export const discriminatorComponents = new WeakMap<
+  Record<string, string>,
+  {
+    /** Read the final names after the parser has settled references and renamed inline models. */
+    variants: readonly TypeRef[];
+    /** Each variant's pin, else its component key if it has one. */
+    defaults: (string | undefined)[];
+    /** Inline mappings spell targets as written, even under schemaNameTransform. */
+    targets: Map<string, string>;
+  }
+>();
+
+/**
+ * The reply sent by a webhook or callback receiver. Like an opaque
+ * operation response, this declaration is available to the differ without
+ * minting SDK models for data the SDK never decodes.
+ */
+export const receiverReplies = new WeakMap<
+  WebhookResponse,
+  { content?: Record<string, unknown>; document: Record<string, unknown> }
+>();

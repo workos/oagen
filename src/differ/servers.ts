@@ -1,3 +1,4 @@
+import { indexed } from './source-indices.js';
 import type { ApiSpec, ServerEntry, ServerVariable } from '../ir/types.js';
 import {
   baseUrlBeyondDefault,
@@ -122,7 +123,13 @@ export function diffServers(
   if (!newImplied) {
     for (const url of newByUrl.keys()) {
       for (const server of pairings.get(url)!.surplusNew) {
-        changes.push({ kind: 'server-added', url: server.url, classification: 'additive' });
+        changes.push(
+          indexed(
+            { kind: 'server-added', url: server.url, classification: 'additive' },
+            undefined,
+            newServers.indexOf(server),
+          ),
+        );
       }
     }
   }
@@ -130,7 +137,12 @@ export function diffServers(
   if (!oldImplied) {
     for (const url of oldByUrl.keys()) {
       for (const server of pairings.get(url)!.surplusOld) {
-        changes.push(classified<ServerRemoved>({ kind: 'server-removed', url: server.url }, WHOLE));
+        changes.push(
+          indexed(
+            classified<ServerRemoved>({ kind: 'server-removed', url: server.url }, WHOLE),
+            oldServers.indexOf(server),
+          ),
+        );
       }
     }
   }
@@ -142,9 +154,13 @@ export function diffServers(
         // The server breaks exactly when a variable change does: each one
         // that breaks is a part (#754).
         changes.push(
-          classified<ServerModified>(
-            { kind: 'server-modified', url: newServer.url, variableChanges },
-            listParts(SERVER_MODIFIED, 'variableChanges', variableChanges),
+          indexed(
+            classified<ServerModified>(
+              { kind: 'server-modified', url: newServer.url, variableChanges },
+              listParts(SERVER_MODIFIED, 'variableChanges', variableChanges),
+            ),
+            oldServers.indexOf(oldServer),
+            newServers.indexOf(newServer),
           ),
         );
       }

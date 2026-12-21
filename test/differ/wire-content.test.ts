@@ -24,6 +24,19 @@ describe('media ranges and parameters on the wire (#938)', () => {
       'breaking',
     );
   });
+  it('matches the HTTP spelling of numeric query values without weakening type checks', () => {
+    const query = (schema: unknown) => ({ in: 'query', schema });
+    const numbers = query({ type: 'integer', enum: [1, 2] });
+    const strings = query({ type: 'string', enum: ['1', '2'] });
+    const other = query({ type: 'string', enum: ['1', '02'] });
+    expect(parameterVerdict({}, numbers, {}, strings, 'request')).toBeUndefined();
+    expect(parameterVerdict({}, strings, {}, numbers, 'request')).toBeUndefined();
+    expect(parameterVerdict({}, numbers, {}, other, 'request')).toBe('breaking');
+    expect(parameterVerdict({}, numbers, {}, query({ type: 'string' }), 'request')).toBe('additive');
+    expect(parameterVerdict({}, query({ type: 'string' }), {}, query({ type: 'integer' }), 'request')).toBe('breaking');
+    expect(parameterVerdict({}, query({ type: 'number' }), {}, query({ type: 'integer' }), 'request')).toBe('breaking');
+  });
+
   it('reads the location defaults for query parameters', () => {
     const a = { in: 'query', schema: { type: 'boolean' } };
     const b = { in: 'query', schema: { type: 'string', enum: ['true', 'false'] }, style: 'form', explode: true };

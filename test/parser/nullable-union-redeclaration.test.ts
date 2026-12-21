@@ -726,18 +726,17 @@ describe('#743 a keyword the type builder reads none of beside the union', () =>
     ];
     for (const beside of unread) {
       const label = JSON.stringify(beside);
+      const expected = beside.not ? 'TagOutput | null <constraints={"not":{"type":"string"}}>' : 'TagOutput | null';
       // The one declaration of the property, and each of two.
-      expect(tagLine(await parse(direct('3.1.0', { ...beside, ...anyOfNull('TagOutput') }))), label).toBe(
-        'TagOutput | null',
-      );
+      expect(tagLine(await parse(direct('3.1.0', { ...beside, ...anyOfNull('TagOutput') }))), label).toBe(expected);
       expect(
         tagLine(await parse(redeclared('3.1.0', { ...beside, ...anyOfNull('Tag') }, anyOfNull('TagOutput')))),
         label,
-      ).toBe('TagOutput | null');
+      ).toBe(expected);
       expect(
         tagLine(await parse(redeclared('3.1.0', anyOfNull('Tag'), { ...beside, ...anyOfNull('TagOutput') }))),
         label,
-      ).toBe('TagOutput | null');
+      ).toBe(expected);
     }
   });
 });

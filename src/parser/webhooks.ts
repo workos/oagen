@@ -19,6 +19,7 @@ import {
   renameTypeRefModels,
   walkTypeRef,
 } from '../ir/types.js';
+import { formSchemas, receiverReplies } from '../ir/declared-schema.js';
 import { foldParameterName, parameterKey } from '../ir/parameter-key.js';
 import { numberedName, numberedProperty, toPascalCase } from '../utils/naming.js';
 import { mediaTypeNameFragment, mediaTypeNamingOrder } from '../utils/media-type.js';
@@ -71,6 +72,9 @@ import { extractSecurityRequirements } from './security.js';
 
 /** The `components` sections webhook extraction resolves references against. */
 export interface WebhookComponents {
+  /** The bundled document for references in form encodings and receiver replies. */
+  document?: Record<string, unknown>;
+  headers?: Record<string, Record<string, unknown>>;
   schemas?: Record<string, SchemaObject>;
   parameters?: Record<string, Record<string, unknown>>;
   requestBodies?: Record<string, Record<string, unknown>>;
@@ -300,7 +304,7 @@ export interface SharedMinting {
  * no path — and is dropped with a warning; an `Accept`, `Content-Type` or
  * `Authorization` header is ignored, as OpenAPI requires and as on an
  * operation (`isIgnoredHeaderParameter`). A response that is a `$ref` into
- * `components/responses` is followed for its description.
+ * `components/responses` is followed for its description and content.
  *
  * The payload schema is typed and materialized as the `payload` property of a
  * synthetic object named by the webhook's stem (see
@@ -1832,7 +1836,7 @@ function mintWebhook(
     names,
   };
 
-  const payload = mintPayload(body, stem, components.schemas, reserved);
+  const payload = mintPayload(body, stem, components, reserved);
   if (payload) {
     minted.requestBody = payload.ref;
     minted.requestBodyEncoding = payload.encoding;
@@ -1903,11 +1907,12 @@ function cloneMintedShape(shape: MintedShape): MintedShape {
     ...(requestBody ? { requestBody: clone(requestBody) } : {}),
     ...(requestBodyContents
       ? {
-          requestBodyContents: requestBodyContents.map(({ contentType, type, ...entry }) => ({
-            contentType,
-            type: clone(type),
-            ...structuredClone(entry),
-          })),
+          requestBodyContents: requestBodyContents.map(({ contentType, type, ...entry }) => {
+            const copy = structuredClone(entry);
+            const declared = entry.encoding && formSchemas.get(entry.encoding);
+            if (declared && copy.encoding) formSchemas.set(copy.encoding, declared);
+            return { contentType, type: clone(type), ...copy };
+          }),
         }
       : {}),
   };
@@ -1953,9 +1958,10 @@ interface MintedPayload {
 function mintPayload(
   body: RequestBodyObject | undefined,
   stem: string,
-  componentSchemas: Record<string, SchemaObject> | undefined,
+  components: WebhookComponents,
   reserved: ReservedNames,
 ): MintedPayload | undefined {
+  const { schemas: componentSchemas, headers: componentHeaders, document = { components } } = components;
   const content = mediaTypesOf<{ schema?: SchemaObject }>(body?.content);
   if (!content) return undefined;
   const contentTypes = Object.keys(content);
@@ -1988,7 +1994,7 @@ function mintPayload(
           : schemalessRequestContentType(contentType);
     types.set(contentType, type);
   }
-  for (const entry of requestBodyContentEntries(body) ?? []) {
+  for (const entry of requestBodyContentEntries(body, { document, componentHeaders }) ?? []) {
     setRequestBodyContentType(entry, types.get(entry.contentType)!, content[entry.contentType]);
     minted.contents.push(entry);
   }
@@ -2265,7 +2271,7 @@ function buildWebhook(
     ...(requestBodyDescription !== undefined ? { requestBodyDescription } : {}),
     // Every media type the body declares, present only when there is one, as on an operation.
     ...(requestBodyContentTypes ? { requestBodyContentTypes, requestBodyContents } : {}),
-    responses: extractWebhookResponses(op.responses, components.responses, label, siblingDocs),
+    responses: extractWebhookResponses(op.responses, components, label, siblingDocs),
     ...(security !== undefined ? { security } : {}),
   };
 }
@@ -2277,8 +2283,8 @@ function buildWebhook(
  * could return, and an `x-` key is a specification extension, so those are
  * skipped silently; a key OpenAPI does not define (`error`, `6XX`, `600`) is
  * warned about and ignored, as on an operation. A response written as a
- * `$ref` into `components/responses` is followed for its description, chains
- * included; a description written beside the `$ref` wins over the
+ * `$ref` into `components/responses` is followed for its description and
+ * content, chains included; a description written beside the `$ref` wins over the
  * component's under `siblingDocs: 'override'` (OpenAPI 3.1) and is ignored
  * under `'ignore'` (3.0), as beside every Reference Object
  * (`followReference`). A ref that leads nowhere, or anywhere else, keeps the
@@ -2292,7 +2298,7 @@ function buildWebhook(
  */
 function extractWebhookResponses(
   responses: OperationObject['responses'],
-  componentResponses: Record<string, Record<string, unknown>> | undefined,
+  components: WebhookComponents,
   label: string,
   siblingDocs: SiblingDocs,
 ): WebhookResponse[] {
@@ -2309,16 +2315,21 @@ function extractWebhookResponses(
     // code, and skipped, as on an operation (#617). Only a status code is
     // checked, since only one is read.
     if (!isResponseEntry(raw, `${code} response of ${label}`)) continue;
-    const read = resolveResponseDescription(raw, componentResponses, code, label, siblingDocs);
+    const read = resolveReceiverReply(raw, components.responses, code, label, siblingDocs);
     if (read.skip) continue;
     const description = presentText(read.description);
-    result.push({ statusCode: responseKey.code, ...(description !== undefined ? { description } : {}) });
+    const entry = { statusCode: responseKey.code, ...(description !== undefined ? { description } : {}) };
+    receiverReplies.set(entry, {
+      content: mediaTypesOf(read.content),
+      document: components.document ?? { openapi: siblingDocs === 'override' ? '3.1.0' : '3.0.3', components },
+    });
+    result.push(entry);
   }
   return result;
 }
 
 /**
- * The description of a response, following a `components/responses` `$ref`
+ * The description and content of a response, following a `components/responses` `$ref`
  * chain through `followReference`, the walk every Reference Object takes:
  * the outermost sibling description with content wins under `'override'`
  * and the component's own is read under `'ignore'`. A chain that loops, a
@@ -2332,14 +2343,19 @@ function extractWebhookResponses(
  * `{ skip: true }` tells the caller to skip the status code, as an
  * operation skips the entry (#617).
  */
-function resolveResponseDescription(
+function resolveReceiverReply(
   raw: Record<string, unknown>,
   componentResponses: Record<string, Record<string, unknown>> | undefined,
   code: string,
   label: string,
   siblingDocs: SiblingDocs,
-): { skip: true } | { skip?: undefined; description?: string } {
-  const followed = followReference<{ description?: unknown }>(raw, 'responses', componentResponses, siblingDocs);
+): { skip: true } | { skip?: undefined; description?: string; content?: unknown } {
+  const followed = followReference<{ description?: unknown; content?: unknown }>(
+    raw,
+    'responses',
+    componentResponses,
+    siblingDocs,
+  );
   if (followed.outcome === 'unresolved' && followed.found !== undefined) {
     const { name, value } = followed.found;
     if (!isResponseEntry(value, `components/responses/${name} (the ${code} response of ${label})`))
@@ -2359,5 +2375,5 @@ function resolveResponseDescription(
         `no matching entry under components/responses. Keeping ${keeping}.`,
     );
   }
-  return { description: text };
+  return { description: text, content: followed.value.content };
 }

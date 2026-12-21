@@ -158,6 +158,24 @@ describe.each(['3.0.3', '3.1.0'])('oagen diff --wire (%s)', (openapi) => {
 });
 
 describe('wire report and CLI integration', () => {
+  it('treats a withdrawn 403 as compatible on the wire while preserving the SDK break', async () => {
+    const withError = endpoint({ responses: { ...ok, 403: response(model({ message: text })) } });
+    const withoutError = endpoint({});
+    const sdk = await diff(withError, withoutError, 2, { wire: false });
+    expect(sdk.changes).toContainEqual(
+      expect.objectContaining({ kind: 'operation-modified', classification: 'breaking', errorsChanged: true }),
+    );
+
+    const removed = await diff(withError, withoutError, 1);
+    expect(removed.changes).toEqual([
+      { kind: 'response-removed', operation: 'POST /pets', status: '403', classification: 'additive' },
+    ]);
+    const added = await diff(withoutError, withError, 2);
+    expect(added.changes).toEqual([
+      { kind: 'response-added', operation: 'POST /pets', status: '403', classification: 'breaking' },
+    ]);
+  });
+
   it('counts documentation separately with and without a wire change', async () => {
     for (const docs of [{ summary: 'New' }, { description: 'New' }, { tags: ['Pets'] }, { 'x-note': true }]) {
       const report = await diff(endpoint({}), endpoint(docs), 0);
@@ -218,6 +236,25 @@ describe('wire report and CLI integration', () => {
     await diff(endpoint({}), endpoint({ operationId: 'savePet' }, auth('X-Key')), 2);
     await diff(endpoint({}, auth('X-Key')), endpoint({}, auth('X-Token')), 2);
     await diff(endpoint({ security: [] }, auth('X-Key')), endpoint({ security: [] }, auth('X-Token')), 0);
+  });
+
+  it('uses request visibility for webhook payloads and response visibility for replies', async () => {
+    const hook = (input: Doc, reply: Doc) => ({
+      webhooks: {
+        created: {
+          post: {
+            requestBody: { content: content(input) },
+            responses: { 200: response(reply) },
+          },
+        },
+      },
+    });
+    const visible = model({ id: text });
+    const hiddenInReply = model({ id: { ...text, writeOnly: true } });
+    const hiddenInPayload = model({ id: { ...text, readOnly: true } });
+    await diff(hook(visible, hiddenInReply), hook(visible, visible), 2);
+    await diff(hook(visible, visible), hook(hiddenInPayload, visible), 2);
+    await diff(hook(visible, visible), hook(hiddenInReply, hiddenInPayload), 0);
   });
 
   it('reads webhook and callback payloads as values received by a client', async () => {

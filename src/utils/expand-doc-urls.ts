@@ -1,3 +1,4 @@
+import { receiverReplies } from '../ir/declared-schema.js';
 import type {
   ApiSpec,
   Callback,
@@ -185,7 +186,12 @@ export function expandDocUrls(spec: ApiSpec, docUrl: string): ApiSpec {
       headerParams: parameters(hook.headerParams),
       queryParams: parameters(hook.queryParams),
       ...(hook.cookieParams ? { cookieParams: parameters(hook.cookieParams) } : {}),
-      responses: hook.responses.map((entry) => ({ ...entry, ...expandText(entry, 'description') })),
+      responses: hook.responses.map((entry) => {
+        const copy = { ...entry, ...expandText(entry, 'description') };
+        const reply = receiverReplies.get(entry);
+        if (reply) receiverReplies.set(copy, reply);
+        return copy;
+      }),
       ...callbacks(hook),
     };
   }

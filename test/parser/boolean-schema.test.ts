@@ -1032,10 +1032,10 @@ describe.each(VERSIONS)('#728 a boolean where a schema goes, OpenAPI %s', (opena
         false: Pet { name?: string } (as \`{}\` and as not written)
       \`not\`
         true:  Pet { name?: string, value?: unknown }
-        false: Pet { name?: string, value?: unknown } (as \`{}\` and as not written)
+        false: Pet { name?: string, value?: unknown } (as neither)
       \`not\` beside a \`type\`
         true:  Pet { name?: string, value?: string }
-        false: Pet { name?: string, value?: string } (as \`{}\` and as not written)
+        false: Pet { name?: string, value?: string } (as neither)
       a component nothing references
         true:  Pet { name?: string }
         false: Pet { name?: string } (as \`{}\` and as not written)

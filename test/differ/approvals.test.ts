@@ -766,7 +766,7 @@ describe('diff approvals — the documents of #754', () => {
       [
         'a nested entry of an unknown kind',
         { paramChanges: [{ kind: 'param-renamed', paramName: 'owner', paramLocation: 'query' }] },
-        'diff.allow[0].paramChanges[0]: `kind` must be one of `param-added`, `param-removed`, `param-type-changed`, `param-format-changed`, `param-required-changed`, `param-default-changed`, `param-deprecated-changed`, `param-description-changed`, `param-name-changed`, `param-content-type-changed`, `param-constraints-changed`, not "param-renamed".',
+        'diff.allow[0].paramChanges[0]: `kind` must be one of `param-added`, `param-removed`, `param-type-changed`, `param-format-changed`, `param-required-changed`, `param-default-changed`, `param-deprecated-changed`, `param-description-changed`, `param-name-changed`, `param-content-type-changed`, `param-serialization-changed`, `param-constraints-changed`, not "param-renamed".',
       ],
       [
         'a nested entry without its location',

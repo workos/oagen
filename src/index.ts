@@ -16,6 +16,7 @@ export type {
   ResponseContent,
   ResponseBodyType,
   RequestBodyContent,
+  FormEncoding,
   RequestBodyType,
   DefaultResponse,
   RangeResponse,
@@ -40,6 +41,7 @@ export type {
   TypeParam,
   Field,
   Constraints,
+  ConstraintSchema,
   Enum,
   EnumValue,
   ErrorResponse,
@@ -157,6 +159,7 @@ export type {
 
 export type {
   DiffReport,
+  SourcePointers,
   Change,
   ModelAdded,
   ModelRemoved,
@@ -189,6 +192,7 @@ export type {
   ResponseContentTypesChange,
   ResponseHeaderChange,
   RequestBodyContentTypesChange,
+  FormEncodingChange,
   BehaviorChange,
   ParamDefaultChanged,
   FieldDefaultChanged,
