@@ -62,6 +62,38 @@ describe('unevaluatedProperties scope (#958)', () => {
     expect(schemaVerdict({}, together, {}, parent, 'request')).toBeUndefined();
   });
 
+  it.each(['anyOf', 'oneOf'])('keeps %s evaluations with the rule that can see them', (keyword) => {
+    const union = { type: 'object', [keyword]: [fields] };
+    const wide = { ...union, ...closed };
+    const narrow = { ...union, allOf: [closed] };
+    const before = { constraints: extractConstraints(wide) };
+    const after = { constraints: extractConstraints(narrow) };
+    expect(constraintsShift(before, after)).toMatchObject({ tightened: true });
+    expect(schemaVerdict({}, wide, {}, narrow, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, narrow, {}, wide, 'request')).toBe('additive');
+    expect(schemaVerdict({}, wide, {}, narrow, 'response')).toBe('additive');
+    expect(schemaVerdict({}, narrow, {}, wide, 'response')).toBe('breaking');
+  });
+
+  it.each(['anyOf', 'oneOf'])('preserves %s annotations through references and nested conjunctions', (keyword) => {
+    const doc = { openapi: '3.1.0', components: { schemas: { Fields: fields } } };
+    const union = { [keyword]: [{ type: 'null' }, { allOf: [{ $ref: '#/components/schemas/Fields' }] }] };
+    const wide = { ...union, ...closed };
+    const narrow = { ...union, allOf: [closed] };
+    expect(schemaVerdict(doc, wide, doc, narrow, 'request')).toBe('breaking');
+    expect(schemaVerdict(doc, narrow, doc, wide, 'request')).toBe('additive');
+    expect(schemaVerdict(doc, wide, doc, wide, 'request')).toBeUndefined();
+  });
+
+  it.each(['anyOf', 'oneOf'])('does not apply an open %s branch to a different tag', (keyword) => {
+    const tagged = (tag: string) => ({ type: 'object', properties: { kind: { const: tag } }, required: ['kind'] });
+    const union = { [keyword]: [{ ...tagged('open'), additionalProperties: true }, tagged('other')] };
+    const wide = { ...union, unevaluatedProperties: true };
+    const narrow = { ...union, ...closed };
+    expect(schemaVerdict({}, wide, {}, narrow, 'request')).toBe('breaking');
+    expect(schemaVerdict({}, narrow, {}, wide, 'request')).toBe('additive');
+  });
+
   it('keeps referenced scopes distinct from keywords beside the reference', () => {
     const doc = { openapi: '3.1.0', components: { schemas: { Fields: fields, Closed: closed } } };
     const parent = { type: 'object', $ref: '#/components/schemas/Fields', ...closed };

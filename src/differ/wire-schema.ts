@@ -7,6 +7,9 @@ import { completeMapping } from './discriminator.js';
 
 // Keep additional rules separate from raw allOf members still awaiting resolution.
 const repeated = Symbol('conjoined rules');
+// Splitting a union copies its sibling rules into each branch. Keep their
+// original scope even when an allOf member supplied the rule.
+const scopedRule = Symbol('scoped unevaluatedProperties');
 export type WireObject = Record<string, unknown>;
 
 function extraRules(schema: WireObject & { [repeated]?: Constraints['allOf'] }) {
@@ -126,14 +129,14 @@ export function declarations(doc: WireObject) {
   const join = (a: WireObject, b: WireObject) => conjoin(a, b, pair);
   // Scope each rule before its declaring member is combined with another
   // schema. Keywords beside a 3.1 reference can see the target's fields.
-  const prepared = new WeakSet<WireObject>();
   function scoped(schema: WireObject, target?: WireObject): WireObject {
-    if (schema.unevaluatedProperties === undefined || prepared.has(schema)) return schema;
+    if (schema.unevaluatedProperties === undefined || scopedRule in schema) return schema;
     const scope = target
       ? { ...schema, allOf: [target, ...(Array.isArray(schema.allOf) ? schema.allOf : [])] }
       : schema;
     return {
       ...schema,
+      [scopedRule]: scope,
       unevaluatedPropertiesScope: evaluatedProperties(
         scope,
         (ref) => pointer(doc, ref),
@@ -144,11 +147,7 @@ export function declarations(doc: WireObject) {
   const seen = new Map<unknown, unknown>();
   function read(value: unknown): unknown {
     if (seen.has(value)) return seen.get(value);
-    const raw = resolve(doc, value, (target, own) => {
-      const merged = join(scoped(target), scoped(own, target));
-      prepared.add(merged);
-      return merged;
-    });
+    const raw = resolve(doc, value, (target, own) => join(scoped(target), scoped(own, target)));
     const resolved = object(raw).unevaluatedProperties !== undefined ? scoped(object(raw)) : raw;
     const schema = object(resolved);
     if (!Array.isArray(schema.allOf)) {
@@ -282,16 +281,35 @@ interface Branch {
   pin?: string;
 }
 
-function branches(doc: WireObject, schema: WireObject, read: (value: unknown) => unknown): Branch[] | undefined {
+function branches(
+  doc: WireObject,
+  schema: WireObject & { [scopedRule]?: WireObject },
+  read: (value: unknown) => unknown,
+): Branch[] | undefined {
   const members = schema.oneOf ?? schema.anyOf;
   if (!Array.isArray(members)) return undefined;
   const { oneOf: _one, anyOf: _any, nullable, discriminator, ...rest } = schema;
   // Each alternative must also satisfy the limits on the union itself.
   // Conjoined patterns live on a symbol, which Object.keys skips.
   const constrained = Reflect.ownKeys(rest).length > 0;
-  const variants: Branch[] = members.map((member) => ({
-    schema: constrained ? { allOf: [rest, member] } : member,
-  }));
+  const scope = schema[scopedRule];
+  const variants: Branch[] = members.map((member) => {
+    if (!constrained) return { schema: member };
+    // The matching branch contributes its annotations only to rules that
+    // originally enclosed this union. A sibling allOf rule cannot see it.
+    const rules = scope
+      ? {
+          ...rest,
+          unevaluatedPropertiesScope: evaluatedProperties(
+            scope,
+            (ref) => pointer(doc, ref),
+            String(doc.openapi).startsWith('3.1'),
+            { members, member },
+          ),
+        }
+      : rest;
+    return { schema: { allOf: [rules, member] } };
+  });
   const { propertyName, mapping } = object(discriminator);
   if (typeof propertyName === 'string') {
     const keys = members.map((member) => componentKey(object(member).$ref));

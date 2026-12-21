@@ -88,6 +88,7 @@ export function evaluatedProperties(
   schema: ObjectSchema,
   lookup: (ref: string) => unknown,
   siblings: boolean,
+  selected?: { members: unknown[]; member: unknown },
 ): Constraints['unevaluatedPropertiesScope'] {
   const names = new Set<string>();
   const patterns = new Set<string>();
@@ -104,7 +105,14 @@ export function evaluatedProperties(
       return true;
     if (object(member.properties)) for (const key of Object.keys(member.properties)) names.add(key);
     if (object(member.patternProperties)) for (const key of Object.keys(member.patternProperties)) patterns.add(key);
-    if (Array.isArray(member.allOf)) queue.push(...member.allOf);
+    // A successful union branch also evaluates its declared properties.
+    // Follow nested applicators with the same cycle guard as references.
+    for (const keyword of ['allOf', 'anyOf', 'oneOf']) {
+      const children = member[keyword];
+      if (!Array.isArray(children)) continue;
+      if (selected && selected.members === children) queue.push(selected.member);
+      else queue.push(...children);
+    }
   }
   if (!names.size && !patterns.size) return undefined;
   return {
