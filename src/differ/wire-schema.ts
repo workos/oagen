@@ -302,13 +302,46 @@ function matchesName(pattern: string, key: string): boolean | undefined {
   return key.includes(text);
 }
 
-function unnamedField(schema: WireObject, key: string) {
+function matchingPatterns(schema: WireObject, key: string) {
   const rules: unknown[] = [];
   let unknown = false;
   for (const [pattern, rule] of Object.entries(object(schema.patternProperties))) {
     const matched = matchesName(pattern, key);
     if (matched === undefined) unknown = true;
     else if (matched) rules.push(rule);
+  }
+  return { rules, unknown };
+}
+
+/** Check declarations that necessarily apply when the key is present.
+ * An optional trigger for a different property cannot exempt this one. */
+function unnamedField(schema: WireObject, key: string, read: (value: unknown) => unknown) {
+  const { rules, unknown } = matchingPatterns(schema, key);
+  if (!rules.length && schema.additionalProperties === undefined) {
+    const queue = [schema];
+    const seen = new Set<WireObject>();
+    for (const current of queue) {
+      if (seen.has(current)) continue;
+      seen.add(current);
+      if (current !== schema) {
+        const fields = object(current.properties);
+        const patterns = matchingPatterns(current, key).rules;
+        if (Object.hasOwn(fields, key)) rules.push(fields[key]);
+        else if (!patterns.length && current.additionalProperties !== undefined)
+          rules.push(current.additionalProperties);
+        rules.push(...patterns);
+      }
+      for (const rule of [current, ...(extraRules(current) ?? [])]) {
+        const test = read(rule.if);
+        if (test === true || (test && typeof test === 'object' && !Object.keys(test).length))
+          queue.push(object(read(rule.then)));
+        else if (test === false) queue.push(object(read(rule.else)));
+        for (const [trigger, child] of Object.entries(object(rule.dependentSchemas))) {
+          if (trigger === key || (Array.isArray(current.required) && current.required.includes(trigger)))
+            queue.push(object(read(child)));
+        }
+      }
+    }
   }
   if (rules.length) return { covered: true, rule: rules.length === 1 ? rules[0] : { allOf: rules } };
   return { covered: false, rule: unknown ? undefined : (schema.additionalProperties ?? schema.unevaluatedProperties) };
@@ -658,7 +691,7 @@ function accepted(
       if (Object.hasOwn(bp, key)) {
         if (!includes(field, bp[key])) return false;
       } else {
-        const other = unnamedField(b, key);
+        const other = unnamedField(b, key, byReceiver);
         if (checkReverse && !other.covered) return false;
         if (!includes(field, other.rule)) return false;
       }
@@ -668,7 +701,7 @@ function accepted(
     if (clientWrites(side)) {
       for (const [key, field] of Object.entries(bp)) {
         if (Object.hasOwn(ap, key) || hiddenA.has(key)) continue;
-        const prior = unnamedField(a, key);
+        const prior = unnamedField(a, key, fromSender);
         if (checkReverse && !prior.covered) return false;
         if (!includes(prior.rule, field)) return false;
       }

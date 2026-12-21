@@ -146,8 +146,15 @@ export function evaluatedProperties(
         record('else/' + condition, member.else);
       }
       if (object(member.dependentSchemas)) {
-        for (const [property, child] of Object.entries(member.dependentSchemas))
+        for (const [property, child] of Object.entries(member.dependentSchemas)) {
+          if (Array.isArray(member.required) && member.required.includes(property)) {
+            queue.push(child);
+            continue;
+          }
+          const evaluated = collect(child);
+          if (evaluated === true || evaluated.names?.includes(property)) names.add(property);
           record('dependentSchemas/' + property, child);
+        }
       }
       for (const keyword of ['anyOf', 'oneOf']) {
         const children = member[keyword];

@@ -122,3 +122,24 @@ describe('equivalent wire declarations', () => {
     expect(schemaVerdict({}, before, {}, after, 'response')).toBeUndefined();
   });
 });
+
+describe('properties evaluated before unevaluatedProperties', () => {
+  it.each([
+    condition(true, typed),
+    condition({}, typed),
+    { if: false, else: typed },
+    { allOf: [condition(true, typed)] },
+    { dependentSchemas: { count: typed } },
+  ])('recognizes a redundant top-level property beside %j', (rules) => {
+    const evaluated = { ...object, ...rules, unevaluatedProperties: false };
+    const both = { ...evaluated, ...typed };
+    expect(schemaVerdict({}, both, {}, evaluated, 'request')).toBeUndefined();
+    expect(schemaVerdict({}, evaluated, {}, both, 'request')).toBeUndefined();
+    expect(schemaVerdict({}, both, {}, { ...object, unevaluatedProperties: false }, 'request')).toBe('breaking');
+  });
+
+  it('does not exempt a field when the condition can fail', () => {
+    const guarded = { ...object, ...condition({ required: ['id'] }, typed), unevaluatedProperties: false };
+    expect(schemaVerdict({}, { ...guarded, ...typed }, {}, guarded, 'request')).toBe('breaking');
+  });
+});
