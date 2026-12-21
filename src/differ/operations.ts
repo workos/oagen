@@ -35,7 +35,13 @@ import type {
   ServerChange,
 } from './types.js';
 import { OPERATION_MODIFIED, WHOLE, classified, flagParts, listParts } from './breaking-parts.js';
-import { jsonEncodedOnBothSides, locatedParams, paramKey, parameterContentTypeShift } from './params.js';
+import {
+  jsonEncodedOnBothSides,
+  locatedParams,
+  paramKey,
+  parameterContentTypeShift,
+  serializationShift,
+} from './params.js';
 import { constraintsShift, constraintsSides } from './constraints.js';
 import {
   classifyParamChange,
@@ -792,6 +798,14 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
       details: limits.details,
     });
   }
+  const serialization = parameterContentTypeShift(before, after) ?? serializationShift(before, after, 'header');
+  if (serialization) {
+    changes.push({
+      ...classifyResponseHeaderChange('header-serialization-changed', name, jsonEncodedOnBothSides(before, after)),
+      ...serialization,
+    });
+  }
+
   if (before.required !== after.required) {
     changes.push(classifyResponseHeaderChange('header-required-changed', name, after.required));
   }
@@ -1176,6 +1190,11 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
         ...at(classifyParamChange('param-content-type-changed', name, jsonOnBothSides), loc),
         ...reencoded,
       });
+    }
+
+    const serialization = serializationShift(oldEntry.p, newEntry.p, loc);
+    if (serialization) {
+      changes.push({ ...at(classifyParamChange('param-serialization-changed', name), loc), ...serialization });
     }
 
     if (oldEntry.p.required !== newEntry.p.required) {

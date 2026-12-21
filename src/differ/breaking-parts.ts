@@ -230,6 +230,7 @@ const PARAM_CHANGES = kinds<ParamChange>()({
   'param-description-changed': never(PARAM),
   'param-name-changed': never(PARAM),
   'param-content-type-changed': PARAM,
+  'param-serialization-changed': PARAM,
   'param-constraints-changed': PARAM,
 });
 /**
@@ -248,6 +249,7 @@ const RECEIVED_PARAM_CHANGES = kinds<ParamChange>()({
   'param-description-changed': never(PARAM),
   'param-name-changed': never(PARAM),
   'param-content-type-changed': PARAM,
+  'param-serialization-changed': PARAM,
   'param-constraints-changed': PARAM,
 });
 
@@ -259,6 +261,7 @@ const RESPONSE_HEADER_CHANGES = kinds<ResponseHeaderChange>()({
   'header-added': never(HEADER),
   'header-removed': HEADER,
   'header-type-changed': HEADER,
+  'header-serialization-changed': HEADER,
   'header-format-changed': never(HEADER),
   'header-required-changed': HEADER,
   'header-name-changed': never(HEADER),

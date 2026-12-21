@@ -11,7 +11,13 @@ import type {
   WebhookRemoved,
 } from './types.js';
 import { RECEIVED_REQUEST, WHOLE, classified, flagParts, listParts, withPartsOf } from './breaking-parts.js';
-import { jsonEncodedOnBothSides, locatedParams, paramKey, parameterContentTypeShift } from './params.js';
+import {
+  jsonEncodedOnBothSides,
+  locatedParams,
+  paramKey,
+  parameterContentTypeShift,
+  serializationShift,
+} from './params.js';
 import {
   defaultShift,
   deprecationDetails,
@@ -348,6 +354,10 @@ function diffWebhookBody(
     changes.push(...said('added', mediaTypes.added), ...said('removed', mediaTypes.removed));
     changes.push(...said('retyped', mediaTypes.retyped));
     changes.push(...mediaTypes.reparameterized.map(({ from, to }) => `payload media type ${from} → ${to}`));
+    for (const { mediaType, property, headerName, details } of mediaTypes.encodingChanges ?? []) {
+      const header = headerName === undefined ? '' : ` header ${headerName}`;
+      changes.push(`payload ${mediaType} part ${property}${header} ${details}`);
+    }
     if (mediaTypes.classification === 'breaking') breaking = true;
   }
 
@@ -496,6 +506,17 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: Do
         classification: jsonEncodedOnBothSides(oldParam, newParam) ? 'additive' : 'breaking',
         paramLocation: loc,
         ...reencoded,
+      });
+    }
+
+    const serialization = serializationShift(oldParam, newParam, loc);
+    if (serialization) {
+      changes.push({
+        kind: 'param-serialization-changed',
+        paramName: name,
+        classification: 'breaking',
+        paramLocation: loc,
+        ...serialization,
       });
     }
 

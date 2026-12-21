@@ -733,6 +733,10 @@ interface ResponseContent {
 
 interface ResponseHeader {
   name: string; // As written in the spec, e.g. "Content-Disposition"
+  style?: Parameter["style"];
+  explode?: boolean;
+  contentType?: string;
+  contentTypes?: string[];
   type: TypeRef;
   required: boolean;
   description?: string;
@@ -750,8 +754,16 @@ interface Parameter {
   default?: unknown;
   example?: unknown; // The document's `example`, else `examples[0]`
   examples?: unknown[]; // Every example value, in document order; only when non-empty
-  style?: "form" | "simple" | "label" | "matrix";
+  style?:
+    | "form"
+    | "simple"
+    | "label"
+    | "matrix"
+    | "pipeDelimited"
+    | "spaceDelimited"
+    | "deepObject";
   explode?: boolean;
+  allowReserved?: boolean; // Query parameters only
   contentType?: string; // The `content` key the value is serialized under, as written; only for a `content` parameter whose map is read
   contentTypes?: string[]; // Every `content` key, in document order and as written, read or not; only for a `content` parameter
   constraints?: Constraints; // Validation keywords; see Constraints below. Equal to the type's (under its nullable wrapper) wherever the type can carry them (see Type constraints)
@@ -864,6 +876,8 @@ The schema's text has a second home when the body is an inline object: the model
 A webhook's `requestBodyDescription` is read by the same rule from its payload (see Webhook below). The differ does not report a changed request body description, on an operation or on a webhook, the same as a changed response or operation description: it is documentation, not shape, and neither an `operation-modified` nor a `webhook-modified` change has a flag for it.
 
 ### Request Body Content Types
+
+Each multipart or URL-encoded entry can carry an `encoding` map keyed by property name. Each `FormEncoding` keeps the declared `contentType`, `style`, `explode` and `allowReserved` settings. Multipart entries also retain part headers, with component header references resolved. The differ checks their declared schemas without adding models to the SDK. A part's `Content-Type` comes from `encoding.contentType` or the property type, so the parser ignores a header of that name.
 
 A request body that offers more than one media type (`application/json` and `text/csv` for a widget replaced from a record or from a spreadsheet row; `application/json` and `multipart/form-data` for an upload) keeps every media type it declares, as a response does (see Response Content Types below). `requestBodyContentTypes: string[]` holds the keys of the body's `content` map, in document order and exactly as written — parameters (`application/json; charset=utf-8`, `multipart/form-data; boundary=x`), vendor suffixes and case included — and `requestBodyContents: RequestBodyContent[]` one entry per media type in the same order, with the type that media type resolves to. Both are present only when the body declares at least one media type, whether or not one of them is read as `requestBody`; an operation without a body, or whose body has an empty `content` map or a `content` that is not a map (`content: "json"`, an array; see A `content` that is not a map above), has neither. A key is never normalised or merged: `application/json` and `application/json; charset=utf-8` declared side by side are two entries.
 

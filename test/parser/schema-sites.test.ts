@@ -142,7 +142,7 @@ const withCreatePet = (openapi: string, mediaType: Doc = {}, operation: Doc = {}
 
 interface IgnoredSite {
   /** Checked by the differ without generating an SDK model. */
-  compared?: true;
+  compared?: 'requestBodyContentTypesChanged' | 'responseContentTypesChanged';
   /** The site, in the issue's words. */
   label: string;
   /** The document with `schema` at the ignored site. */
@@ -201,7 +201,7 @@ const ignoredSites: IgnoredSite[] = [
     label: '`xml.json`: a `404` on `getPet` that has that schema under `application/xml` only',
     ignored: (v, s) => withResponses(v, { '404': { description: 'Not found', content: under('application/xml', s) } }),
     addsNothingElse: false,
-    compared: true,
+    compared: 'responseContentTypesChanged',
     neighbor: 'the `404` under `application/json`',
     read: (v, s) => withResponses(v, { '404': { description: 'Not found', content: json(s) } }),
   },
@@ -219,7 +219,7 @@ const ignoredSites: IgnoredSite[] = [
         },
       }),
     addsNothingElse: false,
-    compared: true,
+    compared: 'responseContentTypesChanged',
     neighbor: 'the same `200` under `application/yaml`',
     read: (v, s) =>
       petDocument(v, {
@@ -314,6 +314,7 @@ const ignoredSites: IgnoredSite[] = [
   },
   {
     label: 'an encoding header, on a multipart request body',
+    compared: 'requestBodyContentTypesChanged',
     ignored: (v, s) => withCreatePet(v, { encoding: { file: { headers: { 'X-Note': { schema: s } } } } }),
     addsNothingElse: false,
     neighbor: 'a header parameter of the operation',
@@ -1708,7 +1709,7 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
     });
 
     describe.each(ignoredSites)('$label', ({ ignored, addsNothingElse, orderDecides, neighbor, read, compared }) => {
-      it('keeps the models of the document with a string there and checks the declared response independently', async () => {
+      it('keeps the models of the document with a string there and checks the wire declaration independently', async () => {
         const { file: plainFile, spec: plain } = await parse(ignored(openapi, str));
         const { file: nextFile, spec: next } = await parse(ignored(openapi, note()));
         // The component's own variants keep their titles, and nothing is typed from the site.
@@ -1719,9 +1720,7 @@ describe('#670 a union at a site the parser ignores contests no title', () => {
         expect(next.enums.map(({ name }) => name)).toEqual(plain.enums.map(({ name }) => name));
         const changes = diffSpecs(plain, next).changes;
         if (compared) {
-          expect(changes).toMatchObject([
-            { kind: 'operation-modified', classification: 'breaking', responseContentTypesChanged: true },
-          ]);
+          expect(changes).toMatchObject([{ kind: 'operation-modified', classification: 'breaking', [compared]: true }]);
         } else expect(changes).toEqual([]);
         const exit: unknown = await diffCommand({ old: plainFile, new: nextFile }).catch((e: unknown) => e);
         expect((exit as { exitCode?: number }).exitCode).toBe(compared ? 2 : 0);

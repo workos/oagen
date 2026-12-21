@@ -996,6 +996,7 @@ export interface ResponseHeaderChange {
     | 'header-added'
     | 'header-removed'
     | 'header-type-changed'
+    | 'header-serialization-changed'
     | 'header-format-changed'
     | 'header-required-changed'
     | 'header-name-changed'
@@ -1016,6 +1017,9 @@ export interface ResponseHeaderChange {
   /** Set instead of `statusCode` for the `default` or a `1XX`–`5XX` range response, which carry no code. */
   fallback?: 'default' | StatusRange;
   classification: 'additive' | 'breaking';
+  /** For a change between schema and content or between two media types. */
+  oldContentType?: string | null;
+  newContentType?: string | null;
   /** For `header-name-changed`: the name as written in the old spec. */
   oldName?: string;
   /** For `header-name-changed`: the name as written in the new spec (the same as `headerName`). */
@@ -1035,6 +1039,7 @@ export interface ResponseHeaderChange {
   oldConstraints?: Constraints;
   newConstraints?: Constraints;
   /**
+   * For `header-serialization-changed` the details give the changed settings or media type.
    * What changed, in words: `format <old> → <new>` for `header-format-changed`,
    * `type renamed from Kind to PetKind` for a `header-type-changed` entry
    * whose type has the same shape and a different name, which is additive
@@ -1132,6 +1137,15 @@ export interface ResponseContentTypesChange {
   classification: 'additive' | 'breaking';
 }
 
+/** A changed setting on one form field or one header of that part. */
+export interface FormEncodingChange {
+  mediaType: string;
+  property: string;
+  headerName?: string;
+  details: string;
+  classification: 'additive' | 'breaking';
+}
+
 /**
  * How an operation's or a webhook's request body media types changed: the
  * `content` keys of its Request Body Object, compared the way a response
@@ -1152,6 +1166,8 @@ export interface ResponseContentTypesChange {
  * handler still finds everything it read in it.
  */
 export interface RequestBodyContentTypesChange {
+  /** Only present for changes to form property encodings or multipart headers. */
+  encodingChanges?: FormEncodingChange[];
   /** Media types the new spec declares and the old did not: a representation the caller can newly send. */
   added: string[];
   /** Media types the old spec declared and the new does not: a representation the caller could send is gone. */
@@ -1445,6 +1461,7 @@ export interface ParamChange {
     | 'param-description-changed'
     | 'param-name-changed'
     | 'param-content-type-changed'
+    | 'param-serialization-changed'
     | 'param-constraints-changed';
   paramName: string;
   classification: 'additive' | 'breaking';
@@ -1502,6 +1519,7 @@ export interface ParamChange {
    * (#920; see `FieldChange.details`).
    * For `param-deprecated-changed`: `live → deprecated` or `deprecated → live`.
    * For `param-name-changed`: `name X-Pet-Token → x-pet-token`.
+   * For `param-serialization-changed`: each changed setting with its effective values.
    * For `param-content-type-changed`: `content type <schema> → application/json`,
    * a side whose map the parser does not read followed by `(unread)`
    * (`content type <schema> → application/xml (unread)`).
@@ -2052,6 +2070,7 @@ export type ReceivedParamChangeApproval = DiffApprovalCount & {
     | 'param-type-changed'
     | 'param-required-changed'
     | 'param-content-type-changed'
+    | 'param-serialization-changed'
     | 'param-constraints-changed';
   paramName: string;
   paramLocation: ParamLocation;
@@ -2059,7 +2078,12 @@ export type ReceivedParamChangeApproval = DiffApprovalCount & {
 /** A `responseHeaderChanges` entry, named by its kind, header and response entry (`statusCode` or `fallback`). */
 export type ResponseHeaderChangeApproval = DiffApprovalCount &
   Pick<ResponseHeaderChange, 'statusCode' | 'fallback'> & {
-    kind: 'header-removed' | 'header-type-changed' | 'header-required-changed' | 'header-constraints-changed';
+    kind:
+      | 'header-removed'
+      | 'header-type-changed'
+      | 'header-required-changed'
+      | 'header-serialization-changed'
+      | 'header-constraints-changed';
     headerName: string;
   };
 /** A `responseContentTypeChanges` entry, named by its response entry (`statusCode` or `fallback`). */

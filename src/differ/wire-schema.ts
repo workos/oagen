@@ -66,7 +66,7 @@ function conjoin(a: WireObject, b: WireObject): WireObject {
 
 /** Resolve each declaration once. A recursive allOf contributes its own
  * keywords once, with the other members still compared on this pass. */
-function declarations(doc: WireObject) {
+export function declarations(doc: WireObject) {
   const seen = new Map<unknown, unknown>();
   function read(value: unknown): unknown {
     if (seen.has(value)) return seen.get(value);

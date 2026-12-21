@@ -113,7 +113,15 @@ function bodyVerdict(a: Endpoint, b: Endpoint, side: Side): Verdict {
   const oldRequired = oldBody.required === true;
   const newRequired = newBody.required === true;
   if (side === 'request' ? !oldRequired && newRequired : oldRequired && !newRequired) return 'breaking';
-  const verdict = contentVerdict(a.doc, oldBody.content, b.doc, newBody.content, side);
+  const verdict = contentVerdict(
+    a.doc,
+    oldBody.content,
+    b.doc,
+    newBody.content,
+    side,
+    a.node.requestBodyContents,
+    b.node.requestBodyContents,
+  );
   return verdict ?? (oldRequired !== newRequired ? 'additive' : undefined);
 }
 

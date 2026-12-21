@@ -10,6 +10,7 @@ import type {
   ResponseHeader,
   ResponseContent,
   RequestBodyContent,
+  FormEncoding,
   Enum,
   EnumRef,
   DefaultResponse,
@@ -25,7 +26,7 @@ import type {
   Webhook,
 } from '../ir/types.js';
 import { isParameterSegment, pathSegments, readPath, type OperationHint } from '../ir/operation-hints.js';
-import { responseSchemas } from '../ir/declared-schema.js';
+import { formSchemas, responseSchemas } from '../ir/declared-schema.js';
 import { isDefaultServerList, serverListsEqual } from '../ir/server-url.js';
 import { foldHeaderName, foldParameterName, parameterKey } from '../ir/parameter-key.js';
 import { BODY_CARRYING_METHODS, documentQueryParams, queryParamLists } from '../ir/body-owned-query-params.js';
@@ -361,6 +362,7 @@ export interface ParameterObject extends SchemaOrContent {
   examples?: Record<string, ExampleObject>;
   style?: string;
   explode?: boolean;
+  allowReserved?: boolean;
 }
 
 /**
@@ -519,10 +521,15 @@ export function isIgnoredResponseHeader(name: string): boolean {
   return foldHeaderName(name) === IGNORED_RESPONSE_HEADER;
 }
 
+interface RequestMediaType {
+  schema?: SchemaObject;
+  encoding?: Record<string, Omit<FormEncoding, 'headers'> & { headers?: Record<string, RawHeaderObject> }>;
+}
+
 export interface RequestBodyObject {
   description?: string;
   required?: boolean;
-  content?: Record<string, { schema?: SchemaObject }>;
+  content?: Record<string, RequestMediaType>;
 }
 
 /**
@@ -603,6 +610,8 @@ export function resolveRequestBodyRef(
  * (`parameterTyping`).
  */
 interface HeaderObject extends SchemaOrContent {
+  style?: Parameter['style'];
+  explode?: boolean;
   description?: string;
   required?: boolean;
   deprecated?: boolean;
@@ -928,7 +937,7 @@ export function extractOperations(
   document: Record<string, unknown> = {
     openapi: openapiVersion,
     paths,
-    components: { schemas: componentSchemas, responses: componentResponses },
+    components: { schemas: componentSchemas, responses: componentResponses, headers: componentHeaders },
   },
 ): OperationExtractionResult {
   // The component models that carry `x-public-client: true`, for the type of
@@ -4002,6 +4011,8 @@ function buildOperation(
     contentTypes: requestBodyContentTypes,
     contents: requestBodyContents,
   } = extractRequestBody(requestBodyObject, namingOp, pathModelBaseName, reqBodyModels, componentSchemas, opLabel, {
+    document,
+    componentHeaders,
     deferred,
     operationQualifier,
     componentSchemas,
@@ -4554,6 +4565,18 @@ export function parameterTyping(declaration: SchemaOrContent): ParameterTyping {
     : declared;
 }
 
+/** Response and multipart headers use the same serialization rules. */
+function headerTyping(header: HeaderObject) {
+  const { schema, contentType, contentTypes } = parameterTyping(header);
+  return {
+    schema,
+    ...(contentType !== undefined && { contentType }),
+    ...(contentTypes && { contentTypes }),
+    ...(header.style !== undefined && { style: header.style }),
+    ...(header.explode !== undefined && { explode: header.explode }),
+  };
+}
+
 /** The schema `parameterTyping` resolves, alone. */
 export function parameterSchema(declaration: SchemaOrContent): SchemaObject | undefined {
   return parameterTyping(declaration).schema;
@@ -4740,6 +4763,7 @@ export function extractParams(
         ...(examples ? { examples } : {}),
         style: p.style as Parameter['style'],
         explode: p.explode,
+        ...(location === 'query' && typeof p.allowReserved === 'boolean' && { allowReserved: p.allowReserved }),
         // The media type the value is serialized in, for a parameter read
         // from `content`; a `schema` parameter is serialized by style/explode.
         ...(contentType !== undefined ? { contentType } : {}),
@@ -4898,6 +4922,47 @@ function declaresSchema(media: { schema?: SchemaObject } | undefined): boolean {
   return Boolean(media?.schema);
 }
 
+interface EncodingContext {
+  document: Record<string, unknown>;
+  componentHeaders?: Record<string, Record<string, unknown>>;
+}
+
+/** Read only the wire settings of a part. Header schemas here do not create
+ * models. Keep references to the same components as response headers. */
+function formEncodings(media: RequestMediaType | undefined, essence: string, ctx: EncodingContext) {
+  const multipart = essence.startsWith('multipart/');
+  if (!multipart && essence !== 'application/x-www-form-urlencoded') return undefined;
+  const entries: Array<[string, FormEncoding]> = [];
+  if (!media?.encoding || typeof media.encoding !== 'object' || Array.isArray(media.encoding)) return undefined;
+  for (const [property, value] of Object.entries(media.encoding)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const { contentType, style, explode, allowReserved } = value;
+    const headers: NonNullable<FormEncoding['headers']> = [];
+    if (multipart && value.headers && typeof value.headers === 'object' && !Array.isArray(value.headers)) {
+      for (const [name, raw] of Object.entries(value.headers)) {
+        if (isIgnoredResponseHeader(name) || !isReferenceEntry(raw, 'headers')) continue;
+        const header = followReference<HeaderObject>(raw, 'headers', ctx.componentHeaders, 'ignore');
+        if (header.outcome !== 'resolved') continue;
+        headers.push({ name, required: header.value.required === true, ...headerTyping(header.value) });
+      }
+    }
+    entries.push([
+      property,
+      {
+        ...(typeof contentType === 'string' && { contentType }),
+        ...(typeof style === 'string' && { style }),
+        ...(typeof explode === 'boolean' && { explode }),
+        ...(typeof allowReserved === 'boolean' && { allowReserved }),
+        ...(headers.length && { headers }),
+      },
+    ]);
+  }
+  if (!entries.length) return undefined;
+  const encoding = Object.fromEntries(entries);
+  formSchemas.set(encoding, { schema: media.schema, document: ctx.document });
+  return encoding;
+}
+
 /**
  * The entries of `requestBodyContents` for a request body: one for each
  * media type that the body declares, in document order, with the key as
@@ -4915,16 +4980,21 @@ function declaresSchema(media: { schema?: SchemaObject } | undefined): boolean {
  * `setRequestBodyContentType`. The result is `undefined` when the body
  * declares no media type (`mediaTypesOf`).
  */
-export function requestBodyContentEntries(body: RequestBodyObject | undefined): RequestBodyContent[] | undefined {
-  const content = mediaTypesOf<{ schema?: SchemaObject }>(body?.content);
+export function requestBodyContentEntries(
+  body: RequestBodyObject | undefined,
+  ctx: EncodingContext = { document: {} },
+): RequestBodyContent[] | undefined {
+  const content = mediaTypesOf<RequestMediaType>(body?.content);
   if (!content) return undefined;
   const contentTypes = Object.keys(content);
   if (contentTypes.length === 0) return undefined;
   return contentTypes.map((contentType): RequestBodyContent => {
     const alone = selectRequestBodyContent({ content: { [contentType]: content[contentType] } });
     const description = requestBodyDescriptionOf(body, alone);
+    const encoding = formEncodings(content[contentType], mediaTypeEssence(contentType), ctx);
     return {
       contentType,
+      ...(encoding && { encoding }),
       type: { kind: 'primitive', type: 'unknown' },
       ...(description !== undefined && { description }),
     };
@@ -5115,7 +5185,7 @@ function collectBodyPropertyNames(
 }
 
 /** What request body typing needs beyond the body: where deferred schemas go and how their names are qualified. */
-interface RequestTypingContext {
+interface RequestTypingContext extends EncodingContext {
   /** Collects every secondary-body schema, named after the operations loop (`resolveDeferredInlineTypes`). */
   deferred: DeferredInlineType[];
   /** Qualifies a name taken across operations (see `headerOperationQualifier`). */
@@ -5218,7 +5288,7 @@ function extractRequestBodyContents(
   fromOperationId: boolean,
   ctx: RequestTypingContext,
 ): { contentTypes: string[]; contents: RequestBodyContent[] } | undefined {
-  const contents = requestBodyContentEntries(body);
+  const contents = requestBodyContentEntries(body, ctx);
   if (!contents) return undefined;
   const content = mediaTypesOf<{ schema?: SchemaObject }>(body?.content) ?? {};
   const contentTypes = contents.map((entry) => entry.contentType);
@@ -7101,7 +7171,7 @@ function extractResponseHeaders(
     // (`parameterTyping`): `schema`, else the picked `content` entry's. A map
     // none of whose media types is read leaves the header a string, with a
     // warning — once, here, as the header is typed.
-    const schema = parameterSchema(header);
+    const { schema, ...serialization } = headerTyping(header);
     warnUnreadParameterContent(
       header,
       `Response header "${name}" (${statusCode}) in ${operationLabel}`,
@@ -7122,6 +7192,7 @@ function extractResponseHeaders(
       name,
       type: { kind: 'primitive', type: 'string' },
       required: header.required ?? false,
+      ...serialization,
       description: header.description,
       // The Header Object's flag or its schema layer's — so a deprecated
       // schema that folds onto a live component leaves it on the header; the

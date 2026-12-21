@@ -59,6 +59,38 @@ export function paramKey(loc: ParamLocation, name: string): string {
   return parameterKey(loc, name);
 }
 
+type Serialization = Pick<Parameter, 'style' | 'explode' | 'allowReserved' | 'contentType' | 'contentTypes'>;
+
+/** A form part uses the query defaults. The explode default follows the
+ * effective style, including a non-default style chosen by the document. */
+export function styleShift(
+  before: Pick<Serialization, 'style' | 'explode' | 'allowReserved'>,
+  after: Pick<Serialization, 'style' | 'explode' | 'allowReserved'>,
+  loc: ParamLocation,
+): string | undefined {
+  const effective = (value: typeof before) => {
+    const style = value.style ?? (loc === 'query' || loc === 'cookie' ? 'form' : 'simple');
+    return {
+      style,
+      explode: value.explode ?? style === 'form',
+      allowReserved: loc === 'query' && value.allowReserved === true,
+    };
+  };
+  const old = effective(before);
+  const next = effective(after);
+  const details = (['style', 'explode', 'allowReserved'] as const)
+    .filter((key) => old[key] !== next[key])
+    .map((key) => `${key} ${old[key]} → ${next[key]}`);
+  return details.length ? details.join('; ') : undefined;
+}
+
+/** Only a schema value is serialized by style. Content values are covered by parameterContentTypeShift. */
+export function serializationShift(before: Serialization, after: Serialization, loc: ParamLocation) {
+  if (declaredMediaType(before) || declaredMediaType(after)) return undefined;
+  const details = styleShift(before, after, loc);
+  return details ? { details } : undefined;
+}
+
 /** The two sides of a parameter's media type, carried on the `param-content-type-changed` entry that reports them. */
 export interface ParameterContentTypeShift {
   /** The old spec's `content` key as written (see `declaredMediaType`), or `null` for a parameter typed by `schema`. */
@@ -81,7 +113,7 @@ interface DeclaredMediaType {
  * whose value is a string sent as written; `null` for a parameter typed by
  * `schema`.
  */
-function declaredMediaType(param: Parameter): DeclaredMediaType | null {
+function declaredMediaType(param: Serialization): DeclaredMediaType | null {
   if (param.contentType !== undefined) return { contentType: param.contentType, read: true };
   const declared = param.contentTypes?.[0];
   return declared !== undefined ? { contentType: declared, read: false } : null;
@@ -107,8 +139,8 @@ function declaredMediaType(param: Parameter): DeclaredMediaType | null {
  * and `diffWebhookParams` (webhooks) report it through this one rule.
  */
 export function parameterContentTypeShift(
-  oldParam: Parameter,
-  newParam: Parameter,
+  oldParam: Serialization,
+  newParam: Serialization,
 ): ParameterContentTypeShift | undefined {
   const oldSide = declaredMediaType(oldParam);
   const newSide = declaredMediaType(newParam);
@@ -137,6 +169,6 @@ export function parameterContentTypeShift(
  * A JSON entry without a schema is not read, and its value is sent as
  * written, so it does not count.
  */
-export function jsonEncodedOnBothSides(oldParam: Parameter, newParam: Parameter): boolean {
+export function jsonEncodedOnBothSides(oldParam: Serialization, newParam: Serialization): boolean {
   return [oldParam, newParam].every((p) => p.contentType !== undefined && isJsonMediaType(p.contentType));
 }

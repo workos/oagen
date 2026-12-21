@@ -450,7 +450,8 @@ export function classifyFieldChange(
  * - limits changed: breaking if a schema or content declaration widens the response.
  *
  * `flag` is the new requiredness for `header-required-changed` and whether a
- * schema widens for `header-constraints-changed`.
+ * schema widens for `header-constraints-changed`. For serialization it is
+ * true when both media types use the same JSON decoding.
  */
 export function classifyResponseHeaderChange(
   kind: ResponseHeaderChange['kind'],
@@ -462,6 +463,8 @@ export function classifyResponseHeaderChange(
       return { kind, headerName, classification: 'additive' };
     case 'header-removed':
       return { kind, headerName, classification: 'breaking' };
+    case 'header-serialization-changed':
+      return { kind, headerName, classification: flag ? 'additive' : 'breaking' };
     case 'header-type-changed':
       return { kind, headerName, classification: 'breaking' };
     case 'header-format-changed':
@@ -505,6 +508,7 @@ export function classifyParamChange(kind: ParamChange['kind'], paramName: string
       };
     case 'param-removed':
       return { kind, paramName, classification: 'breaking' };
+    case 'param-serialization-changed':
     case 'param-type-changed':
       return { kind, paramName, classification: 'breaking' };
     case 'param-format-changed':

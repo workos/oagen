@@ -19,6 +19,7 @@ import {
   renameTypeRefModels,
   walkTypeRef,
 } from '../ir/types.js';
+import { formSchemas } from '../ir/declared-schema.js';
 import { foldParameterName, parameterKey } from '../ir/parameter-key.js';
 import { numberedName, numberedProperty, toPascalCase } from '../utils/naming.js';
 import { mediaTypeNameFragment, mediaTypeNamingOrder } from '../utils/media-type.js';
@@ -71,6 +72,9 @@ import { extractSecurityRequirements } from './security.js';
 
 /** The `components` sections webhook extraction resolves references against. */
 export interface WebhookComponents {
+  /** The bundled document for references in a form encoding. */
+  document?: Record<string, unknown>;
+  headers?: Record<string, Record<string, unknown>>;
   schemas?: Record<string, SchemaObject>;
   parameters?: Record<string, Record<string, unknown>>;
   requestBodies?: Record<string, Record<string, unknown>>;
@@ -1832,7 +1836,7 @@ function mintWebhook(
     names,
   };
 
-  const payload = mintPayload(body, stem, components.schemas, reserved);
+  const payload = mintPayload(body, stem, components, reserved);
   if (payload) {
     minted.requestBody = payload.ref;
     minted.requestBodyEncoding = payload.encoding;
@@ -1903,11 +1907,12 @@ function cloneMintedShape(shape: MintedShape): MintedShape {
     ...(requestBody ? { requestBody: clone(requestBody) } : {}),
     ...(requestBodyContents
       ? {
-          requestBodyContents: requestBodyContents.map(({ contentType, type, ...entry }) => ({
-            contentType,
-            type: clone(type),
-            ...structuredClone(entry),
-          })),
+          requestBodyContents: requestBodyContents.map(({ contentType, type, ...entry }) => {
+            const copy = structuredClone(entry);
+            const declared = entry.encoding && formSchemas.get(entry.encoding);
+            if (declared && copy.encoding) formSchemas.set(copy.encoding, declared);
+            return { contentType, type: clone(type), ...copy };
+          }),
         }
       : {}),
   };
@@ -1953,9 +1958,10 @@ interface MintedPayload {
 function mintPayload(
   body: RequestBodyObject | undefined,
   stem: string,
-  componentSchemas: Record<string, SchemaObject> | undefined,
+  components: WebhookComponents,
   reserved: ReservedNames,
 ): MintedPayload | undefined {
+  const { schemas: componentSchemas, headers: componentHeaders, document = { components } } = components;
   const content = mediaTypesOf<{ schema?: SchemaObject }>(body?.content);
   if (!content) return undefined;
   const contentTypes = Object.keys(content);
@@ -1988,7 +1994,7 @@ function mintPayload(
           : schemalessRequestContentType(contentType);
     types.set(contentType, type);
   }
-  for (const entry of requestBodyContentEntries(body) ?? []) {
+  for (const entry of requestBodyContentEntries(body, { document, componentHeaders }) ?? []) {
     setRequestBodyContentType(entry, types.get(entry.contentType)!, content[entry.contentType]);
     minted.contents.push(entry);
   }

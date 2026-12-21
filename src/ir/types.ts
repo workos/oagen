@@ -1275,8 +1275,10 @@ export interface Parameter {
    * type (see `description`). Present only when at least one value exists.
    */
   examples?: unknown[];
-  style?: 'form' | 'simple' | 'label' | 'matrix';
+  style?: 'form' | 'simple' | 'label' | 'matrix' | 'spaceDelimited' | 'pipeDelimited' | 'deepObject';
   explode?: boolean;
+  /** Whether reserved characters may be sent unescaped in a query value. Defaults to false. */
+  allowReserved?: boolean;
   /**
    * The media type the parameter's value is serialized in: the `content`
    * key its schema was read from, as written (`application/json;
@@ -2912,7 +2914,7 @@ export function collectOperationTypeRefs(op: Operation): TypeRef[] {
  * alone, the parser keeps the later (`foldHeaderName` in
  * `ir/parameter-key.ts` decides which keys are one header).
  */
-export interface ResponseHeader {
+export interface ResponseHeader extends Pick<Parameter, 'style' | 'explode' | 'contentType' | 'contentTypes'> {
   name: string;
   /**
    * The header schema's type. The header's schema is resolved as a
@@ -3019,6 +3021,18 @@ export interface ResponseContent {
 }
 
 /**
+ * How a form property is sent. Part headers keep their declared schemas for
+ * comparison without minting SDK models from them.
+ */
+export interface FormEncoding extends Pick<Parameter, 'style' | 'explode' | 'allowReserved' | 'contentType'> {
+  headers?: Array<
+    Pick<ResponseHeader, 'name' | 'required' | 'style' | 'explode' | 'contentType' | 'contentTypes'> & {
+      schema?: unknown;
+    }
+  >;
+}
+
+/**
  * One media type a request body declares under `content`, with the type it
  * resolves to. `contentType` is kept exactly as written in the spec,
  * parameters and all, so it can be sent verbatim as a `Content-Type`.
@@ -3026,6 +3040,8 @@ export interface ResponseContent {
 export interface RequestBodyContent {
   contentType: string;
   type: TypeRef;
+  /** The encoding of each declared form property, keyed by its wire name. */
+  encoding?: Record<string, FormEncoding>;
   /**
    * Doc text for the body in this media type. It is the value that
    * `requestBodyDescription` has for a document that declares this media

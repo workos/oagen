@@ -1,4 +1,4 @@
-import type { ResponseContent } from './types.js';
+import type { RequestBodyContent, ResponseContent } from './types.js';
 
 /** A schema as written and the document context needed to follow its references. */
 export interface DeclaredSchema {
@@ -13,3 +13,8 @@ export interface DeclaredSchema {
  * shared TypeRef, this information is available on the parser's own output.
  */
 export const responseSchemas = new WeakMap<ResponseContent, DeclaredSchema>();
+
+/** The form schema supplies each part's default content type. Its document
+ * also resolves references in part header schemas. The encoding map stays
+ * shared when doc URLs are expanded. */
+export const formSchemas = new WeakMap<NonNullable<RequestBodyContent['encoding']>, DeclaredSchema>();

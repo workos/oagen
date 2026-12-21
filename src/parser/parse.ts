@@ -346,6 +346,8 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   });
 
   const receivedComponents = {
+    document: transformed,
+    headers: spec.components?.headers as Record<string, Record<string, unknown>> | undefined,
     schemas: spec.components?.schemas as Record<string, Record<string, unknown>> | undefined,
     parameters: spec.components?.parameters as Record<string, Record<string, unknown>> | undefined,
     requestBodies: spec.components?.requestBodies as Record<string, Record<string, unknown>> | undefined,
