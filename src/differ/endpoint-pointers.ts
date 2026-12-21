@@ -59,7 +59,14 @@ export function endpoints(spec: ApiSpec, root: Source) {
 
 export function responseAt(method: Source, key?: string | number) {
   if (key === undefined) return undefined;
-  return method.at('responses', key)?.resolve();
+  const responses = method.at('responses');
+  const exact = responses?.at(key);
+  if (exact || typeof key !== 'string' || !/^[1-5]XX$/i.test(key)) return exact?.resolve();
+  // Range keys are uppercased in the IR. A pointer must use the original key.
+  return responses
+    ?.entries()
+    .find(([name]) => name.toUpperCase() === key.toUpperCase())?.[1]
+    .resolve();
 }
 
 export function headerAt(response: Source | undefined, name: string) {

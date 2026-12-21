@@ -326,3 +326,64 @@ describe('oagen diff document locations (#941)', () => {
     });
   });
 });
+
+describe('locations of normalized response ranges and pattern maps (#941)', () => {
+  it('links each response and its headers using the spelling on that side', async () => {
+    const doc = (after: boolean) => ({
+      ...base,
+      paths: {
+        '/pets': {
+          get: {
+            operationId: 'getPets',
+            responses: {
+              200: response(string),
+              [after ? '4Xx' : '4xx']: {
+                ...response(after ? { type: 'integer' } : string),
+                headers: { 'X-Count': { schema: after ? { type: 'integer' } : string } },
+              },
+            },
+          },
+        },
+      },
+    });
+    const { changes } = await report(doc(false), doc(true));
+    const oldPointer = '/paths/~1pets/get/responses/4xx';
+    const newPointer = '/paths/~1pets/get/responses/4Xx';
+    expect(changes.find((change) => change.kind === 'operation-modified')).toMatchObject({
+      responseEntryPointers: { '4XX': { oldPointer, newPointer } },
+      responseHeaderChanges: [
+        { oldPointer: oldPointer + '/headers/X-Count', newPointer: newPointer + '/headers/X-Count' },
+      ],
+    });
+  });
+  it.each([true, false, { $ref: '#/components/schemas/Any' }])(
+    'uses the first pattern when additionalProperties is %j',
+    async (additionalProperties) => {
+      const doc = (after: boolean) => ({
+        ...base,
+        components: { schemas: { Any: true } },
+        paths: {
+          '/pets': {
+            post: {
+              operationId: 'createPet',
+              requestBody: body({
+                type: 'object',
+                additionalProperties,
+                patternProperties: { '^x/': object({ name: after ? { ...string, format: 'email' } : string }) },
+              }),
+              responses: { 201: { description: 'ok' } },
+            },
+          },
+        },
+      });
+      const { changes } = await report(doc(false), doc(true));
+      const pointer = '/paths/~1pets/post/requestBody/content/application~1json/schema/patternProperties/^x~1';
+      const field = pointer + '/properties/name';
+      expect(changes.find((change) => change.kind === 'model-modified')).toMatchObject({
+        oldPointer: pointer,
+        newPointer: pointer,
+        fieldChanges: [{ oldPointer: field, newPointer: field }],
+      });
+    },
+  );
+});

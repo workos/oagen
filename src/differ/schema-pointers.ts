@@ -141,9 +141,20 @@ export function schemaPointers(
         ref.prefixItems?.forEach((type, i) => walk(type, array?.at('prefixItems', i)));
         break;
       }
-      case 'map':
-        walk(ref.valueType, node.at('additionalProperties') ?? node.at('patternProperties')?.entries()[0]?.[1]);
+      case 'map': {
+        // Follow mapValueSchema: a boolean, including a reference to one,
+        // leaves the value type to the first pattern in document order.
+        const additional = node.at('additionalProperties');
+        const resolved = additional?.resolve().value;
+        const value =
+          resolved && typeof resolved === 'object'
+            ? Object.keys(resolved).length > 0
+              ? additional
+              : undefined
+            : (node.at('patternProperties')?.entries()[0]?.[1] ?? additional);
+        walk(ref.valueType, value);
         break;
+      }
       case 'union':
         walkVariants(ref.variants, node);
     }
