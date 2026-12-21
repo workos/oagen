@@ -335,6 +335,12 @@ function fingerprintType(
     case 'literal':
       return `l:${typeof ref.value}:${String(ref.value)}`;
     case 'array':
+      if (ref.prefixItems)
+        return JSON.stringify([
+          'tuple',
+          ref.prefixItems.map((item) => fingerprintType(item, modelMap, enumMap, visiting)),
+          ref.closed || fingerprintType(ref.items, modelMap, enumMap, visiting),
+        ]);
       return `a<${fingerprintType(ref.items, modelMap, enumMap, visiting)}>`;
     case 'map':
       return `m<${fingerprintType(ref.valueType, modelMap, enumMap, visiting)}>`;

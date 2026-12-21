@@ -365,10 +365,103 @@ describe('what stays the same', () => {
     expect(read({ allOf: [ref('A')] })).toBeUndefined();
     expect(read({ allOf: [ref('A'), owner()] })?.values).toEqual(string);
   });
+});
 
-  // #931 changes the component reader only.
-  it('gives the model of an inline `allOf` merge only the named fields', async () => {
+describe('inline allOf merges (#937)', () => {
+  it('keeps the named fields and the catch-all on an inline `allOf` merge', async () => {
     const spec = await parse(document({ Owner: owner(), Pet: { type: 'object', properties: { owner: merge } } }));
-    expect(showModel(model(spec, 'PetOwner')!)).toBe('PetOwner { name: string, nickname: string }');
+    expect(showModel(model(spec, 'PetOwner')!)).toBe(
+      'PetOwner { name: string, nickname: string, additionalProperties: map<string> }',
+    );
+  });
+
+  it.each([
+    ['property', (value: Doc) => ({ owner: value })],
+    ['array items', (value: Doc) => ({ owners: { type: 'array', items: value } })],
+    ['map values', (value: Doc) => ({ owners: { type: 'object', additionalProperties: value } })],
+  ] as const)('reports only the added component for a merge at %s', async (_site, properties) => {
+    const paths = {
+      '/owners': {
+        get: { operationId: 'getOwner', responses: { '200': { description: 'OK', ...json(ref('OwnerPlus')) } } },
+      },
+    };
+    const doc = (value: Doc, schemas: Doc) =>
+      document({ OwnerPlus: { type: 'object', properties: properties(value) }, ...schemas }, '3.1.0', paths);
+    const original = doc(written, {});
+    const updated = doc(merge, { Owner: owner() });
+    const spec = await parse(updated);
+    const fields = model(spec, 'OwnerPlusOwner')!.fields;
+    expect(fields.map((field) => field.name)).toEqual(['name', 'nickname', 'additionalProperties']);
+    expect(fields.at(-1)).toEqual(stringField);
+    expect(diffSpecs(await parse(original), spec).changes).toEqual([
+      { kind: 'model-added', name: 'Owner', classification: 'additive' },
+    ]);
+    expect(await diffExit(original, updated)).toBe(1);
+  });
+
+  it('builds combined value models under the merge name for a request and its response', async () => {
+    const body = json({ allOf: [ref('Owner'), { ...extra, additionalProperties: point() }] });
+    const spec = await parse(
+      document({ Owner: owner(label()) }, '3.1.0', {
+        '/owners': {
+          post: {
+            operationId: 'createOwner',
+            requestBody: body,
+            responses: { '201': { description: 'Created', ...body } },
+          },
+        },
+      }),
+    );
+    for (const name of ['CreateOwnerRequest', 'CreateOwnerResponse']) {
+      const values = `${name}AdditionalProperty`;
+      expect(model(spec, name)!.fields.at(-1)).toEqual(modelField(values));
+      expect(showModel(model(spec, values)!)).toBe(`${values} { color: string, x: integer }`);
+    }
+    expect(dangling(spec)).toEqual([]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it('reserves the names of inherited siblings for the catch-all values', async () => {
+    const Owner = { type: 'object', properties: { additional_property: point() }, additionalProperties: label() };
+    const spec = await parse(document({ Owner, Pet: { type: 'object', properties: { owner: merge } } }));
+    const values = 'PetOwnerAdditionalPropertiesValue';
+    expect(model(spec, 'PetOwner')!.fields.at(-1)).toEqual(modelField(values));
+    expect(showModel(model(spec, values)!)).toBe(`${values} { color: string }`);
+    expect(dangling(spec)).toEqual([]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it('distinguishes titles shared by the catch-all values and a nested field of a response', async () => {
+    const shape = (length: string) => ({
+      oneOf: [
+        { title: 'Round', properties: { kind: { const: 'round' }, [length]: integer } },
+        { title: 'Square', properties: { kind: { const: 'square' }, side: integer } },
+      ],
+    });
+    const marker = { properties: { shape: shape('radius') } };
+    const body = json({ allOf: [ref('Owner'), { properties: { marker } }] });
+    const spec = await parse(
+      document({ Owner: owner(shape('diameter')) }, '3.1.0', {
+        '/owners': { get: { operationId: 'getOwner', responses: { '200': { description: 'OK', ...body } } } },
+      }),
+    );
+    expect(fieldNames(model(spec, 'RoundGetOwnerResponseMarkerShape')!)).toEqual(['kind', 'radius']);
+    expect(fieldNames(model(spec, 'RoundGetOwnerResponseAdditionalProperty')!)).toEqual(['diameter', 'kind']);
+    expect(dangling(spec)).toEqual([]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it('resolves a recursive catch-all value to the merge already being built', async () => {
+    const spec = await parse(document({ Owner: owner(merge) }));
+    const name = 'OwnerAdditionalProperty';
+    expect(model(spec, name)!.fields.at(-1)).toEqual(modelField(name));
+    expect(dangling(spec)).toEqual([]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it('ignores a catch-all declared only by one union variant', async () => {
+    const value = { allOf: [extra, { oneOf: [ref('Owner'), { type: 'object', properties: { id: integer } }] }] };
+    const spec = await parse(document({ Owner: owner(), Pet: { type: 'object', properties: { owner: value } } }));
+    expect(fieldNames(model(spec, 'PetOwner')!)).toEqual(['id', 'name', 'nickname']);
   });
 });

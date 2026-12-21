@@ -21,10 +21,9 @@ import {
   reparameterizedBodies,
   respelling,
   retypedBodies,
-  retypesBreak,
   type MediaTypeBody,
 } from './media-types.js';
-import { compatibleShape, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
+import { compatibleShape, compatibleTupleChange, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 import type {
   Change,
   OperationModified,
@@ -36,11 +35,18 @@ import type {
   ServerChange,
 } from './types.js';
 import { OPERATION_MODIFIED, WHOLE, classified, flagParts, listParts } from './breaking-parts.js';
-import { jsonEncodedOnBothSides, locatedParams, paramKey, parameterContentTypeShift } from './params.js';
+import {
+  jsonEncodedOnBothSides,
+  locatedParams,
+  paramKey,
+  parameterContentTypeShift,
+  serializationShift,
+} from './params.js';
 import { constraintsShift, constraintsSides } from './constraints.js';
 import {
   classifyParamChange,
   classifyResponseHeaderChange,
+  defaultShift,
   deprecationDetails,
   deprecationFlip,
   descriptionShift,
@@ -509,7 +515,7 @@ function declaresSuccessCode(op: Operation, code: number | undefined): boolean {
  * there, so an operation served from `/` written out and one served from a
  * document that declares nothing are served from the same place.
  */
-function effectiveServerChanges(oldServers: ServerEntry[], newServers: ServerEntry[]): ServerChange[] {
+export function effectiveServerChanges(oldServers: ServerEntry[], newServers: ServerEntry[]): ServerChange[] {
   return diffServers(asDocument(oldServers), asDocument(newServers));
 }
 
@@ -771,11 +777,13 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
         details: renameDetails(before.type, after.type),
       });
     } else {
-      changes.push(classifyResponseHeaderChange('header-type-changed', name));
+      const change = classifyResponseHeaderChange('header-type-changed', name);
+      if (compatibleTupleChange(before.type, after.type, 'reader')) change.classification = 'additive';
+      changes.push(change);
     }
   }
   // The limits the header's type carries, which `typeRefsEqual` passes
-  // over; additive either way, since the SDK only reads the header (#599).
+  // over. A widened schema can change what a caller receives (#942).
   // For a type with a new name, two variants that are one shape are the
   // same type, as for a field (`SameVariant`).
   const limits = constraintsShift(
@@ -785,11 +793,19 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
   );
   if (limits) {
     changes.push({
-      ...classifyResponseHeaderChange('header-constraints-changed', name),
+      ...classifyResponseHeaderChange('header-constraints-changed', name, limits.widensResponse),
       ...constraintsSides(limits),
       details: limits.details,
     });
   }
+  const serialization = parameterContentTypeShift(before, after) ?? serializationShift(before, after, 'header');
+  if (serialization) {
+    changes.push({
+      ...classifyResponseHeaderChange('header-serialization-changed', name, jsonEncodedOnBothSides(before, after)),
+      ...serialization,
+    });
+  }
+
   if (before.required !== after.required) {
     changes.push(classifyResponseHeaderChange('header-required-changed', name, after.required));
   }
@@ -821,7 +837,7 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
  * for two primaries (`responseChanged`) or two errors of one code
  * (`errorsChanged`) — never for a primary paired with an alternate 2xx. It
  * is breaking unless a reader of the old body still finds what it read in
- * the new one (`retypesBreak`, #753).
+ * the new one (`retypedBodies`, #753).
  * Entries pair by status code (`pairContentEntries`), a lone 2xx by its
  * `responseStatusCode`; two lone primaries of different codes pair with each
  * other, and only a lone 2xx that carries no code (a hand-built IR) pairs by
@@ -847,7 +863,12 @@ function diffResponseContentTypes(
     if (!old) continue;
     paired.add(old);
     const { pairs: bodies, added, removed } = pairMediaTypeBodies(old.bodies, entry.bodies, shapes);
-    const retyped = retypedBodies(bodies, old.ownCoveredElsewhere && entry.ownCoveredElsewhere, shapes);
+    const { retyped, breaking } = retypedBodies(
+      bodies,
+      old.ownCoveredElsewhere && entry.ownCoveredElsewhere,
+      'reader',
+      shapes,
+    );
     const reparameterized = reparameterizedBodies(bodies);
     if (added.length === 0 && removed.length === 0 && retyped.length === 0 && reparameterized.length === 0) continue;
     // Located at the new spec's entry, or — when that entry carries no code
@@ -860,9 +881,9 @@ function diffResponseContentTypes(
       ...entryLocation(onlyRemoves && unlocated ? old : entry),
       added: added.map((body) => body.mediaType),
       removed: removed.map((body) => body.mediaType),
-      retyped: retyped.map(([, after]) => after.mediaType),
+      retyped,
       reparameterized: reparameterized.map(respelling),
-      classification: removed.length > 0 || retypesBreak(retyped, 'reader', shapes) ? 'breaking' : 'additive',
+      classification: removed.length > 0 || breaking ? 'breaking' : 'additive',
     });
   }
   // An error or fallback the old spec alone declares is the errors or
@@ -1134,7 +1155,9 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
         change.details = renameDetails(oldEntry.p.type, newEntry.p.type);
         changes.push(change);
       } else {
-        changes.push(at(classifyParamChange('param-type-changed', name), loc));
+        const change = at(classifyParamChange('param-type-changed', name), loc);
+        if (compatibleTupleChange(oldEntry.p.type, newEntry.p.type, 'writer')) change.classification = 'additive';
+        changes.push(change);
       }
     }
 
@@ -1169,18 +1192,18 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
       });
     }
 
+    const serialization = serializationShift(oldEntry.p, newEntry.p, loc);
+    if (serialization) {
+      changes.push({ ...at(classifyParamChange('param-serialization-changed', name), loc), ...serialization });
+    }
+
     if (oldEntry.p.required !== newEntry.p.required) {
       changes.push(at(classifyParamChange('param-required-changed', name, newEntry.p.required), loc));
     }
 
-    const oldDefault = serializeDefault(oldEntry.p.default);
-    const newDefault = serializeDefault(newEntry.p.default);
-    if (oldDefault !== newDefault) {
-      const change = at(classifyParamChange('param-default-changed', name), loc);
-      change.oldDefault = oldDefault;
-      change.newDefault = newDefault;
-      change.details = `default ${oldDefault ?? '<unset>'} → ${newDefault ?? '<unset>'}`;
-      changes.push(change);
+    const defaults = defaultShift(oldEntry.p, newEntry.p);
+    if (defaults) {
+      changes.push({ ...at(classifyParamChange('param-default-changed', name), loc), ...defaults });
     }
 
     const deprecation = deprecationFlip(oldEntry.p, newEntry.p);
@@ -1200,19 +1223,4 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
   }
 
   return changes;
-}
-
-function serializeDefault(value: unknown): string | null {
-  if (value === undefined) return null;
-  if (value === null) return 'null';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  // Objects/arrays: stable JSON. Stringification of equal-valued objects is
-  // deterministic enough for this comparison since callers typically pass
-  // primitives; complex defaults are rare.
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }

@@ -1,4 +1,5 @@
-import type { ApiSpec, AuthScheme, EnumRef, Model } from '../ir/types.js';
+import type { ApiSpec, AuthScheme, EnumRef, Model, TypeRef } from '../ir/types.js';
+import type { SchemaSources } from '../ir/declared-schema.js';
 import {
   defaultSdkBehavior,
   mergeSdkBehavior,
@@ -28,6 +29,7 @@ import type { OwnBodyNames } from './contested-body-names.js';
 import {
   arraysWithItems,
   nullRefVariantsInline,
+  nullVariantsOf,
   refSiblingsAsAllOf,
   sentOnlyComponentNames,
   typeListsOfOneType,
@@ -190,6 +192,9 @@ export interface ParseOptions {
    * `ApiSpec` returned by `parseSpec`.
    */
   transformSpec?: (spec: OpenApiDocument) => OpenApiDocument;
+  /** Optional input to the SDK differ for linking changes to declarations.
+   * Captured separately so emitters and serialized IR retain their shape. */
+  onSchemaSources?: (sources: SchemaSources) => void;
 }
 
 export async function parseSpec(specPath: string, options?: ParseOptions): Promise<ApiSpec> {
@@ -263,9 +268,10 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   // The whole document goes along so the rules that read every inline schema
   // of a root at once see the operations' and webhooks' schemas too, not
   // only the components' (`SchemaExtractionOptions.document`).
+  const arrayTypes = options?.onSchemaSources ? new Map<string, TypeRef>() : undefined;
   const { models, enums } = extractSchemas(
     spec.components?.schemas as Record<string, Record<string, unknown>> | undefined,
-    { schemaNameTransform: options?.schemaNameTransform, document: transformed },
+    { schemaNameTransform: options?.schemaNameTransform, document: transformed, arrayTypes },
   );
 
   // Before the operations: an operation carries its own `servers` only when
@@ -333,9 +339,8 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   // tell a component — which admits no copy while deprecated (#441) — from
   // the object the schema pass lifted from one of its fields, which still
   // admits the field extractor's own deprecated copy of that field.
-  const componentNames = new Set(
-    Object.keys(spec.components?.schemas ?? {}).map((schemaName) => resolveSchemaName(schemaName)),
-  );
+  const namesByKey = new Map(Object.keys(spec.components?.schemas ?? {}).map((key) => [key, resolveSchemaName(key)]));
+  const componentNames = new Set(namesByKey.values());
   const fieldInlineModels = settleFieldInlineModels(models, extractedFieldModels, {
     bundles: fieldInlineModelBundlesBySite,
     reserved: reservedTypeNames(models, enums, [], extractedFieldModels, []),
@@ -346,6 +351,8 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   });
 
   const receivedComponents = {
+    document: transformed,
+    headers: spec.components?.headers as Record<string, Record<string, unknown>> | undefined,
     schemas: spec.components?.schemas as Record<string, Record<string, unknown>> | undefined,
     parameters: spec.components?.parameters as Record<string, Record<string, unknown>> | undefined,
     requestBodies: spec.components?.requestBodies as Record<string, Record<string, unknown>> | undefined,
@@ -454,6 +461,7 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
           );
         }),
     },
+    transformed,
   );
   const { services, inlineModels, inlineModelBundles, componentSites, declaredCallbacks } = operations;
   // A name an operation mints from its stem is that operation's against a
@@ -669,6 +677,18 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   settleBases(result.models, result.enums);
 
   validateModelRefs(result);
+
+  // The 3.1 reference-sibling rewrite leaves properties in place and
+  // appends a reference to allOf. Keep this reading for source lookup, so
+  // following the original $ref cannot hide its siblings.
+  if (arrayTypes && options?.onSchemaSources) {
+    options.onSchemaSources({
+      doc: transformed,
+      componentNames: namesByKey,
+      arrayTypes,
+      nullVariants: nullVariantsOf(transformed),
+    });
+  }
 
   return result;
 }

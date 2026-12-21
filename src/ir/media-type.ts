@@ -25,6 +25,34 @@ export interface ParsedMediaType {
   parameters: MediaTypeParameter[];
 }
 
+/* Separate parameters or ranges only outside quoted parameter values. */
+export function splitMediaType(contentType: string, separator: ';' | ','): string[] {
+  const segments: string[] = [];
+  let segment = '';
+  let quoted = false;
+  for (let i = 0; i < contentType.length; i++) {
+    const char = contentType[i];
+    if (quoted) {
+      if (char === '\\' && i + 1 < contentType.length) {
+        segment += char + contentType[++i];
+        continue;
+      }
+      if (char === '"') quoted = false;
+      segment += char;
+      continue;
+    }
+    if (char === separator) {
+      segments.push(segment);
+      segment = '';
+      continue;
+    }
+    if (char === '"') quoted = true;
+    segment += char;
+  }
+  segments.push(segment);
+  return segments;
+}
+
 /**
  * A media type read as RFC 9110 §8.3.1 writes it: `type/subtype`, then
  * `;`-separated `name=value` parameters whose value is a token or a
@@ -41,29 +69,7 @@ export interface ParsedMediaType {
  * parameters — so they agree on where a parameter ends.
  */
 export function parseMediaType(contentType: string): ParsedMediaType {
-  const segments: string[] = [];
-  let segment = '';
-  let quoted = false;
-  for (let i = 0; i < contentType.length; i++) {
-    const char = contentType[i];
-    if (quoted) {
-      if (char === '\\' && i + 1 < contentType.length) {
-        segment += char + contentType[++i];
-        continue;
-      }
-      if (char === '"') quoted = false;
-      segment += char;
-      continue;
-    }
-    if (char === ';') {
-      segments.push(segment);
-      segment = '';
-      continue;
-    }
-    if (char === '"') quoted = true;
-    segment += char;
-  }
-  segments.push(segment);
+  const segments = splitMediaType(contentType, ';');
   const [first = '', ...rest] = segments;
   const parameters: MediaTypeParameter[] = [];
   for (const raw of rest) {

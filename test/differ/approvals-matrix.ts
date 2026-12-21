@@ -351,6 +351,10 @@ function receiverMutations(label: string, find: (spec: ApiSpec) => Webhook): Mut
       name: `${label}: query parameter re-encoded`,
       apply: (spec) => void (find(spec).queryParams[0].contentType = 'application/xml'),
     },
+    {
+      name: `${label}: query serialization changed`,
+      apply: (spec) => void (find(spec).queryParams[0].explode = false),
+    },
     { name: `${label}: query parameter removed`, apply: (spec) => void (find(spec).queryParams = []) },
     // Additive on a receiver: the report has the change, and no part of it breaks.
     { name: `${label}: deprecated`, apply: (spec) => void (find(spec).deprecated = true) },
@@ -592,6 +596,10 @@ export const MUTATIONS: Mutation[] = [
 
   // Operations: parameters.
   {
+    name: 'query serialization changed',
+    apply: (spec) => void (op(spec, 'listPets').queryParams[0].allowReserved = true),
+  },
+  {
     name: 'required parameter added',
     apply: (spec) => void op(spec, 'listPets').queryParams.push(param('owner', { required: true })),
   },
@@ -625,6 +633,10 @@ export const MUTATIONS: Mutation[] = [
   },
 
   // Operations: response headers, media types, servers, envelope fields.
+  {
+    name: 'header serialization changed',
+    apply: (spec) => void (op(spec, 'listPets').responseHeaders![0].explode = true),
+  },
   { name: 'response header removed', apply: (spec) => void (op(spec, 'listPets').responseHeaders = []) },
   {
     name: 'response header retyped',
@@ -736,6 +748,18 @@ export function matrixPairs(combined = 250): MatrixPair[] {
     pairs.push({ name: `base → ${mutation.name}`, oldSpec: baseSpec(), newSpec: mutated(mutation) });
     pairs.push({ name: `${mutation.name} → base`, oldSpec: mutated(mutation), newSpec: baseSpec() });
   }
+  const limited = baseSpec();
+  op(limited, 'listPets').responseHeaders![0].type = {
+    kind: 'primitive',
+    type: 'integer',
+    constraints: { not: { const: 0 } },
+  };
+  hook(limited, 'petReturned').headerParams![0].constraints = { contentEncoding: 'base64' };
+  op(limited, 'createPet').callbacks![0].headerParams![0].constraints = { contentEncoding: 'base64' };
+  pairs.push({ name: 'received header, webhook and callback limits loosened', oldSpec: limited, newSpec: baseSpec() });
+  const withDefault = baseSpec();
+  field(withDefault, 'NewPet', 'tag').default = 'small';
+  pairs.push({ name: 'base → field default added', oldSpec: baseSpec(), newSpec: withDefault });
   // A URL template a document declares twice: two changes of the report then
   // share their kind and their keys, and one entry covers both.
   const byName = (name: string): Mutation => MUTATIONS.find((mutation) => mutation.name === name)!;

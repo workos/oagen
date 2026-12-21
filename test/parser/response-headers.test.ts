@@ -120,6 +120,10 @@ describe('response headers', () => {
             "description": "throttled",
             "headers": [
               {
+                "contentType": "text/plain",
+                "contentTypes": [
+                  "text/plain",
+                ],
                 "deprecated": undefined,
                 "description": "Seconds to wait before retrying.",
                 "name": "Retry-After",

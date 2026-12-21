@@ -439,7 +439,7 @@ describe('#744 a map property redeclared with narrower values', () => {
       a \`$ref\` to an alias of it: Record<string, TagOutput> / Record<string, TagOutput> <from=Pet>
       a pattern written \`false\`: Record<string, TagOutput> / Record<string, TagOutput> <from=Pet>
       a pattern that is a \`$ref\` to \`false\`: Record<string, TagOutput> / Record<string, TagOutput> <from=Pet>
-      \`unevaluatedProperties\` alone: Record<string, TagOutput> / Record<string, TagOutput> <from=Pet>"
+      \`unevaluatedProperties\` alone: Record<string, TagOutput> <constraints={"unevaluatedProperties":{"type":"object","properties":{"label":{"type":"string"},"color":{"type":"string"}},"required":["color"]}}> / Record<string, TagOutput> <constraints={"unevaluatedProperties":{"type":"object","properties":{"label":{"type":"string"},"color":{"type":"string"}},"required":["color"]}}>"
     `);
     // Two maps that declare none are the map of `unknown` each is alone.
     expect(

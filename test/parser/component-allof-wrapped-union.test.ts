@@ -254,7 +254,7 @@ const keywordSpellings = (openapi: string): Spelling[] => [
     W(Animal, beside({ additionalProperties: false }, beside({ additionalProperties: false }, iunion))),
     W(Animal, iunion),
   ],
-  ['`not` beside the inner `allOf`', W(Animal, beside({ not: string }, iunion)), W(Animal, iunion)],
+  ['`not` beside the inner `allOf`', W(Animal, beside({ not: string }, iunion)), W(Animal, { not: string }, iunion)],
   [
     'a `type` naming `null` beside the inner `allOf`',
     W(Animal, beside(openapi === '3.0.3' ? { type: 'object', nullable: true } : { type: ['object', 'null'] }, iunion)),
@@ -547,7 +547,7 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
         \`properties\` beside a lone inner \`allOf\`: Pet extends Animal { extra?: string, id!: string } by kind to cat: PetCat, dog: PetDog ; PetCat { extra?: string, id!: string, kind!: "cat", meows?: boolean } ; PetDog { extra?: string, id!: string, kind!: "dog", barks?: boolean }
         \`additionalProperties\` beside the inner \`allOf\`: Pet extends Animal { id!: string } by kind to cat: PetCat, dog: PetDog ; PetCat { id!: string, kind!: "cat", meows?: boolean } ; PetDog { id!: string, kind!: "dog", barks?: boolean }
         \`additionalProperties\` beside the inner \`allOf\`, two levels down: Pet extends Animal { id!: string } by kind to cat: PetCat, dog: PetDog ; PetCat { id!: string, kind!: "cat", meows?: boolean } ; PetDog { id!: string, kind!: "dog", barks?: boolean }
-        \`not\` beside the inner \`allOf\`: Pet extends Animal { id!: string } by kind to cat: PetCat, dog: PetDog ; PetCat { id!: string, kind!: "cat", meows?: boolean } ; PetDog { id!: string, kind!: "dog", barks?: boolean }
+        \`not\` beside the inner \`allOf\`: Pet extends Animal { id!: string } by kind to cat: PetCat, dog: PetDog {"not":{"type":"string"}} ; PetCat { id!: string, kind!: "cat", meows?: boolean } {"not":{"type":"string"}} ; PetDog { id!: string, kind!: "dog", barks?: boolean } {"not":{"type":"string"}}
         a \`type\` naming \`null\` beside the inner \`allOf\`: Pet extends Animal { id!: string } by kind to cat: PetCat, dog: PetDog ; PetCat { id!: string, kind!: "cat", meows?: boolean } ; PetDog { id!: string, kind!: "dog", barks?: boolean }
         a limit beside a closed inner \`allOf\`: Pet extends Animal { id!: string, extra?: string } by kind to cat: PetCat, dog: PetDog {"maxProperties":3} ; PetCat { id!: string, extra?: string, kind!: "cat", meows?: boolean } {"maxProperties":3} ; PetDog { id!: string, extra?: string, kind!: "dog", barks?: boolean } {"maxProperties":3}
         the union beside the inner \`allOf\`: Pet extends Animal { id!: string, extra?: string } by kind to cat: PetCat, dog: PetDog ; PetCat { id!: string, extra?: string, kind!: "cat", meows?: boolean } ; PetDog { id!: string, extra?: string, kind!: "dog", barks?: boolean }
@@ -936,7 +936,7 @@ describe('#714 a component’s `allOf` member that is an `allOf` around a union 
         [
           'the `$ref` two closed wrappers down',
           W(ref('Base'), beside({ not: string }, beside({ not: string }, PetMeta, trace), object({ x: string }))),
-          W(ref('Base'), PetMeta, trace, object({ x: string })),
+          W(ref('Base'), { not: string }, PetMeta, trace, object({ x: string })),
         ],
         [
           'the union in a closed wrapper',

@@ -57,6 +57,7 @@ describe('diffCommand — servers', () => {
       kind: 'base-url-changed',
       oldBaseUrl: 'https://eu.api.example.com',
       newBaseUrl: 'https://us.api.example.com',
+      approval: null,
       classification: 'breaking',
     });
   });
@@ -87,6 +88,7 @@ describe('diffCommand — servers', () => {
         kind: 'base-url-changed',
         oldBaseUrl: '/',
         newBaseUrl: 'https://notes.example.com',
+        approval: null,
         classification: 'breaking',
       },
     ]);
