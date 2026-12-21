@@ -158,6 +158,24 @@ describe.each(['3.0.3', '3.1.0'])('oagen diff --wire (%s)', (openapi) => {
 });
 
 describe('wire report and CLI integration', () => {
+  it('treats a withdrawn 403 as compatible on the wire while preserving the SDK break', async () => {
+    const withError = endpoint({ responses: { ...ok, 403: response(model({ message: text })) } });
+    const withoutError = endpoint({});
+    const sdk = await diff(withError, withoutError, 2, { wire: false });
+    expect(sdk.changes).toContainEqual(
+      expect.objectContaining({ kind: 'operation-modified', classification: 'breaking', errorsChanged: true }),
+    );
+
+    const removed = await diff(withError, withoutError, 1);
+    expect(removed.changes).toEqual([
+      { kind: 'response-removed', operation: 'POST /pets', status: '403', classification: 'additive' },
+    ]);
+    const added = await diff(withoutError, withError, 2);
+    expect(added.changes).toEqual([
+      { kind: 'response-added', operation: 'POST /pets', status: '403', classification: 'breaking' },
+    ]);
+  });
+
   it('counts documentation separately with and without a wire change', async () => {
     for (const docs of [{ summary: 'New' }, { description: 'New' }, { tags: ['Pets'] }, { 'x-note': true }]) {
       const report = await diff(endpoint({}), endpoint(docs), 0);

@@ -48,10 +48,13 @@ export function responseChanges(
     const a = effective(before, status);
     const b = effective(after, status);
     if (!a || !b) {
+      // A client can keep handling an error the server no longer sends.
+      // For acknowledgements, the client benefits from more accepted codes.
+      const additive = side === 'request' ? !!b : !b && /^[45]/.test(status);
       changes.push({
         kind: b ? 'response-added' : 'response-removed',
         status,
-        classification: b && side === 'request' ? 'additive' : 'breaking',
+        classification: additive ? 'additive' : 'breaking',
       });
       continue;
     }

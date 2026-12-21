@@ -97,6 +97,8 @@ Wire mode compares the bundled documents after `transformSpec`. It pairs operati
 
 For example, adding an email format to a request field can reject existing inputs. Raising a response field's `maxLength` allows longer strings than an existing reader expects. Both are breaking. Adding a distinct `oneOf` variant is additive for a request and breaking for a response. A closed string enum written alongside an unconstrained string in `anyOf` keeps the same documented members. The comparison checks declared schema shapes and constraints. It does not prove equivalence for arbitrary JSON Schema expressions.
 
+When a server stops returning an error such as `403`, existing clients can keep their error handlers. Wire mode reports the removal of a 4xx or 5xx response as additive. Introducing a new error status is breaking. If a range such as `4XX` or a `default` response still covers the status, wire mode compares the effective responses. The default SDK comparison treats a removed error status as breaking because the SDK can lose an error class.
+
 The JSON report includes `mode: "wire"`, `oldVersion`, `newVersion`, `changes` and `summary`. Each changed site has its own classification. For example, a new redirect produces a `response-added` change with `operation: "POST /pets"`, `status: "303"` and `classification: "breaking"`.
 
 - Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations are reported as `documentation` and counted separately in `summary.documentation`.
