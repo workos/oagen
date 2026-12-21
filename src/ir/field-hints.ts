@@ -238,7 +238,9 @@ function newNameParts(
       return left !== undefined && right !== undefined && modelsPart(left, right, pairs);
     }
     if (a.kind === 'nullable' && b.kind === 'nullable') return typesPart(a.inner, b.inner, pairs);
-    if (a.kind === 'array' && b.kind === 'array') return typesPart(a.items, b.items, pairs);
+    if (a.kind === 'array' && b.kind === 'array') {
+      return typesPart(a.items, b.items, pairs) || listsPart(a.prefixItems ?? [], b.prefixItems ?? [], pairs);
+    }
     if (a.kind === 'map' && b.kind === 'map') {
       if (typesPart(a.valueType, b.valueType, pairs)) return true;
       return a.keyType !== undefined && b.keyType !== undefined && typesPart(a.keyType, b.keyType, pairs);

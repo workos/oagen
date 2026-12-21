@@ -121,14 +121,16 @@ export function createExampleBuilder(spec: ApiSpec): ExampleBuilder {
   }
 
   function arrayExample(type: ArrayType, depth: number, constraints?: Constraints): unknown[] {
-    let count = countWithin(constraints?.minItems, constraints?.maxItems);
+    const prefix = type.prefixItems ?? [];
+    let count = countWithin(Math.max(prefix.length, constraints?.minItems ?? 0), constraints?.maxItems);
+    if (type.closed) count = Math.min(count, prefix.length);
     const vary = constraints?.uniqueItems === true && count > 1;
     // Booleans only have two distinct values, so a unique boolean array
     // cannot hold more than two items.
-    if (vary && isBooleanType(type.items)) count = Math.min(count, 2);
+    if (vary && isBooleanType(type.items)) count = Math.min(count, prefix.length + 2);
     const items: unknown[] = [];
     for (let i = 0; i < count; i++) {
-      items.push(buildForType(type.items, depth + 1, undefined, vary ? i : 0));
+      items.push(buildForType(prefix[i] ?? type.items, depth + 1, undefined, vary ? i : 0));
     }
     return items;
   }

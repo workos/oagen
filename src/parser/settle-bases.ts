@@ -13,7 +13,7 @@ import type {
   TypeRef,
   UnionType,
 } from '../ir/types.js';
-import { assertNever, walkTypeRef } from '../ir/types.js';
+import { assertNever, sameArrayPrefix, walkTypeRef } from '../ir/types.js';
 import { shapeWithEnumFlags } from './enum-members.js';
 import { stableStringify } from './inline-models.js';
 import { isComponentModelRef } from './schemas.js';
@@ -306,7 +306,11 @@ function sameType(a: TypeRef, b: TypeRef, byName: ReadonlyMap<string, Model>, se
       return stableStringify(a) === stableStringify(b);
     case 'array': {
       const other = b as ArrayType;
-      return sameLimits(a.constraints, other.constraints) && sameType(a.items, other.items, byName, seen);
+      return (
+        sameLimits(a.constraints, other.constraints) &&
+        sameArrayPrefix(a, other, (x, y) => sameType(x, y, byName, seen)) &&
+        sameType(a.items, other.items, byName, seen)
+      );
     }
     case 'nullable':
       return sameType(a.inner, (b as NullableType).inner, byName, seen);
@@ -690,6 +694,7 @@ function typeFits(own: TypeRef, base: TypeRef, context: FitContext, limits?: Con
       return (
         own.kind === 'array' &&
         limitsFit(own.constraints, base.constraints) &&
+        sameArrayPrefix(own, base, (x, y) => sameType(x, y, context.byName, new Map())) &&
         sameType(own.items, base.items, context.byName, new Map())
       );
     case 'map': {
