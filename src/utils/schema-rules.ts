@@ -1,0 +1,125 @@
+import type { Constraints, ConstraintSchema } from '../ir/types.js';
+import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS, schemaShape } from './schema-shape.js';
+
+type ObjectSchema = Record<string, unknown>;
+function object(value: unknown): value is ObjectSchema {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Detach a rule from its document. Follow a plain reference directly,
+ * then bundle each reference inside the rule once in a local $defs map.
+ * A work list keeps recursive types and deep chains flat. Visit schema
+ * positions only, since a $ref inside a const or example is literal data.
+ */
+export function constraintSchema(
+  value: unknown,
+  lookup: (ref: string) => unknown,
+  siblings: boolean,
+): ConstraintSchema | undefined {
+  const seen = new Set<string>();
+  while (object(value) && typeof value.$ref === 'string' && !seen.has(value.$ref)) {
+    const target = lookup(value.$ref);
+    if (target === undefined) break;
+    // A description beside the reference must not change the rule's shape.
+    if (
+      target !== false &&
+      siblings &&
+      Object.keys(value).length > 1 &&
+      Object.keys(schemaShape(value) as ObjectSchema).length > 1
+    )
+      break;
+    seen.add(value.$ref);
+    value = target;
+  }
+  // The parser reads a number or string in a schema position as a boolean (#728).
+  if (typeof value === 'boolean' || typeof value === 'string' || typeof value === 'number') return Boolean(value);
+  if (!object(value)) return undefined;
+  if (Object.keys(value).length === 0) return true;
+  const root = structuredClone(value);
+  const queue = [root];
+  const visited = new WeakSet<ObjectSchema>();
+  const names = new Map<string, string>();
+  const definitions: ObjectSchema = object(root.$defs) ? { ...root.$defs } : {};
+  let index = 0;
+  for (const schema of queue) {
+    if (visited.has(schema)) continue;
+    visited.add(schema);
+    if (typeof schema.$ref === 'string') {
+      const ref = schema.$ref;
+      let name = names.get(ref);
+      if (!name) {
+        const target = lookup(ref);
+        if (target === undefined) continue;
+        do name = 'rule' + index++;
+        while (Object.hasOwn(definitions, name));
+        names.set(ref, name);
+        const copy = structuredClone(target);
+        definitions[name] = copy;
+        if (object(copy)) queue.push(copy);
+      }
+      if (!siblings) for (const key of Object.keys(schema)) delete schema[key];
+      schema.$ref = '#/$defs/' + name;
+    }
+    for (const key of Object.keys(schema).sort()) {
+      const nested = schema[key];
+      if (SCHEMA_KEYWORDS.has(key) && object(nested)) queue.push(nested);
+      else if (SCHEMA_LIST_KEYWORDS.has(key) && Array.isArray(nested)) queue.push(...nested.filter(object));
+      else if (NAMED_SCHEMA_MAPS.has(key) && object(nested)) {
+        for (const name of Object.keys(nested).sort()) {
+          const child = nested[name];
+          if (object(child)) queue.push(child);
+        }
+      }
+    }
+  }
+  if (names.size) root.$defs = definitions;
+  return root;
+}
+
+const GROUPS = [
+  ['contains', 'minContains', 'maxContains'],
+  ['if', 'then', 'else'],
+  ['not'],
+  ['propertyNames'],
+  ['unevaluatedProperties'],
+  ['contentEncoding'],
+  ['contentMediaType'],
+] as const;
+
+function same(a: unknown, b: unknown): boolean {
+  return JSON.stringify(schemaShape(a)) === JSON.stringify(schemaShape(b));
+}
+
+/**
+ * Keep an assertion with its own siblings. A second matcher can require
+ * different items and an if in one member cannot select another's then.
+ * Keep independent assertions in allOf, including two rules triggered by
+ * the same property. A repeated copy adds no new requirement.
+ */
+export function conjoinSchemaRules(a: Constraints, b: Constraints, out: Constraints): Constraints['allOf'] {
+  const extra = [...(a.allOf ?? []), ...(b.allOf ?? [])];
+  for (const keys of GROUPS) {
+    const first = keys[0];
+    if (a[first] === undefined && b[first] === undefined) continue;
+    const source = a[first] === undefined ? b : a;
+    for (const key of keys) {
+      if (source[key] === undefined) delete out[key];
+      else Object.assign(out, { [key]: source[key] });
+    }
+    if (a[first] !== undefined && b[first] !== undefined && keys.some((key) => !same(a[key], b[key]))) {
+      extra.push(Object.fromEntries(keys.filter((key) => b[key] !== undefined).map((key) => [key, b[key]])));
+    }
+  }
+  const previous = a.dependentSchemas;
+  if (previous && b.dependentSchemas) {
+    out.dependentSchemas = { ...b.dependentSchemas, ...previous };
+    const repeated = Object.entries(b.dependentSchemas).filter(
+      ([key, rule]) => Object.hasOwn(previous, key) && !same(previous[key], rule),
+    );
+    if (repeated.length) extra.push({ dependentSchemas: Object.fromEntries(repeated) });
+  }
+  if (!extra.length) return undefined;
+  // Do not double the same list at each level of a diamond-shaped allOf.
+  return [...new Map(extra.map((rule) => [JSON.stringify(schemaShape(rule)), rule])).values()];
+}

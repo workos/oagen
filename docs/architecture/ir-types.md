@@ -1393,12 +1393,13 @@ interface Constraints {
   if?: ConstraintSchema;
   then?: ConstraintSchema;
   else?: ConstraintSchema;
+  allOf?: Omit<Constraints, "allOf">[];
 }
 ```
 
 Every member is optional and present only when the document declares it. A schema with no validation keyword yields no `constraints` key at all, so `field.constraints?.maxLength` is the idiomatic read. The parser ignores a keyword whose value has the wrong type (a string `maxLength`, say) rather than carrying it. `oagen diff` compares the keywords on every node that carries them, the type's at every level included, and reports each one tightened or loosened — breaking when tightened on a request-facing site (#599; see **Constraints** under [`oagen diff`](../cli.md#oagen-diff)).
 
-A `ConstraintSchema` holds a copy of a JSON Schema used to validate a value. For example, `contains: { const: 'cat' }` limits the array without changing its item type. The parser treats `{}` and `true` alike and resolves references to boolean schemas. Other references stay in the subschema. A nested object in a constraint does not generate a model. The parser already uses a null-only `not` in `allOf` to decide nullability, so it omits that duplicate constraint when the wrapper does not declare null.
+A `ConstraintSchema` holds a copy of a JSON Schema used to validate a value. For example, `contains: { const: 'cat' }` limits the array without changing its item type. The parser treats `{}` and `true` alike and resolves rules that reference a component. It copies targets referenced inside a rule into a local `$defs` map once each, so a recursive rule has a finite representation. Repeated rules appear under `constraints.allOf` when they need separate scopes. For example, one array can require two cats and one dog. Each `contains` keeps its own count bounds. A nested object in a constraint does not generate a model. The parser already uses a null-only `not` in `allOf` to decide nullability, so it omits that duplicate constraint when the wrapper does not declare null.
 
 **OAS 3.0 → 3.1 normalization.** OpenAPI 3.1 (JSON Schema 2020-12) gives `exclusiveMinimum` / `exclusiveMaximum` as the bound itself; OpenAPI 3.0 spells them as booleans that make `minimum` / `maximum` exclusive. Both versions are parsed, and the IR always uses the 3.1 shape:
 

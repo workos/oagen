@@ -1165,6 +1165,8 @@ export interface Constraints {
   then?: ConstraintSchema;
   /** Applied when the value fails to match `if`. */
   else?: ConstraintSchema;
+  /** Further rules that share a keyword but have their own match counts, branches or dependencies. */
+  allOf?: Omit<Constraints, 'allOf'>[];
 }
 
 /** A JSON Schema used as a constraint. Its nested schemas do not declare SDK types. */

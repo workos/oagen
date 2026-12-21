@@ -15,10 +15,12 @@ export const SCHEMA_CONSTRAINTS = [
   'maxContains',
   'contentEncoding',
   'contentMediaType',
+  'allOf',
 ] as const satisfies readonly (keyof Constraints)[];
 
 /** The shape of the subschema, or a map with the property names preserved verbatim. */
 export function renderSchema(keyword: keyof Constraints, value: unknown): string {
+  if (keyword === 'allOf') return JSON.stringify((value as Constraints[]).map(schemaShape));
   if (keyword === 'dependentSchemas') {
     const map = value as Record<string, ConstraintSchema>;
     return JSON.stringify(
@@ -70,24 +72,47 @@ function containsTightened(before: Constraints, after: Constraints): boolean {
   const max = after.maxContains ?? Infinity;
   if (min === 0 && (max === Infinity || after.contains === false)) return false;
   if (before.contains === undefined) return true;
-  if (rule(before.contains) !== rule(after.contains)) return true;
-  return min > (before.minContains ?? 1) || max < (before.maxContains ?? Infinity);
+  const oldMin = before.minContains ?? 1;
+  const oldMax = before.maxContains ?? Infinity;
+  // No array satisfied a positive minimum on false or crossed bounds.
+  if ((before.contains === false && oldMin > 0) || oldMin > oldMax) return false;
+  if (after.contains === false) return min > 0;
+  const previous = rule(before.contains);
+  const next = rule(after.contains);
+  // Every old match counts toward a new true matcher. Conversely an old
+  // maximum on true caps the whole array, so also caps any new matcher.
+  // With unrelated matchers neither bound carries over.
+  const least = previous === next || next === 'true' ? oldMin : 0;
+  const most = previous === next || previous === 'true' ? oldMax : Infinity;
+  return min > least || max < most;
 }
 
-/** True if a value accepted before could fail a new subschema, match count or content declaration. */
+/** Each new rule must be covered by a prior one. Compare the rules for
+ * each keyword independently, regardless of which allOf member held it. */
 export function schemaConstraintsTightened(before: Constraints = {}, after: Constraints = {}): boolean {
-  if (after.contentEncoding !== undefined && before.contentEncoding !== after.contentEncoding) return true;
-  if (after.contentMediaType !== undefined && before.contentMediaType !== after.contentMediaType) return true;
-  if (after.not !== undefined && narrower(rule(after.not), rule(before.not ?? false))) return true;
-  if (after.if !== undefined && conditionalTightened(before, after)) return true;
-  if (containsTightened(before, after)) return true;
+  const prior = [before, ...(before.allOf ?? [])];
+  return [after, ...(after.allOf ?? [])].some((rule) => uncoveredRule(prior, rule));
+}
+
+function uncoveredRule(prior: Constraints[], after: Constraints): boolean {
+  for (const key of ['contentEncoding', 'contentMediaType'] as const) {
+    if (after[key] !== undefined && prior.every((old) => old[key] !== after[key])) return true;
+  }
+  if (after.not !== undefined && prior.every((old) => narrower(rule(after.not), rule(old.not ?? false)))) return true;
+  if (after.if !== undefined && prior.every((old) => conditionalTightened(old, after))) return true;
+  if (after.contains !== undefined && prior.every((old) => containsTightened(old, after))) return true;
   for (const key of ['propertyNames', 'unevaluatedProperties'] as const) {
-    if (after[key] !== undefined && narrower(rule(before[key]), rule(after[key]))) return true;
+    if (after[key] !== undefined && prior.every((old) => narrower(rule(old[key]), rule(after[key])))) return true;
   }
   for (const [property, schema] of Object.entries(after.dependentSchemas ?? {})) {
-    const old = before.dependentSchemas;
-    const was = old && Object.hasOwn(old, property) ? old[property] : undefined;
-    if (narrower(rule(was), rule(schema))) return true;
+    if (
+      prior.every(({ dependentSchemas }) => {
+        const was =
+          dependentSchemas && Object.hasOwn(dependentSchemas, property) ? dependentSchemas[property] : undefined;
+        return narrower(rule(was), rule(schema));
+      })
+    )
+      return true;
   }
   return false;
 }
