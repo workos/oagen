@@ -42,6 +42,7 @@ export type {
   Field,
   Constraints,
   ConstraintSchema,
+  PropertyEvaluation,
   Enum,
   EnumValue,
   ErrorResponse,

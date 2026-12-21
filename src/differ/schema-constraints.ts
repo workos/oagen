@@ -1,4 +1,4 @@
-import type { Constraints, ConstraintSchema } from '../ir/types.js';
+import type { Constraints, ConstraintSchema, PropertyEvaluation } from '../ir/types.js';
 import { schemaShape } from '../utils/schema-shape.js';
 
 /** Keywords whose effects on a reader and a writer are judged separately (#942). */
@@ -94,11 +94,20 @@ function unevaluatedTightened(before: Constraints, after: Constraints): boolean 
   const next = rule(after.unevaluatedProperties);
   const scope = after.unevaluatedPropertiesScope;
   if (next === 'true' || scope === true) return false;
-  const prior = before.unevaluatedPropertiesScope;
-  if (prior === true || narrower(rule(before.unevaluatedProperties), next)) return true;
   return (
-    (prior?.names ?? []).some((key) => !scope?.names?.includes(key)) ||
-    (prior?.patterns ?? []).some((key) => !scope?.patterns?.includes(key))
+    narrower(rule(before.unevaluatedProperties), next) || losesEvaluation(before.unevaluatedPropertiesScope, scope)
+  );
+}
+
+function losesEvaluation(prior?: PropertyEvaluation, scope?: PropertyEvaluation): boolean {
+  if (scope === true || !prior) return false;
+  if (prior === true) return true;
+  return (
+    (prior.names ?? []).some((key) => !scope?.names?.includes(key)) ||
+    (prior.patterns ?? []).some((key) => !scope?.patterns?.includes(key)) ||
+    (prior.alternatives ?? []).some((group, i) =>
+      group.some((branch, j) => losesEvaluation(branch, scope?.alternatives?.[i]?.[j])),
+    )
   );
 }
 

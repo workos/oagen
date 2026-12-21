@@ -1,4 +1,4 @@
-import type { Constraints, ConstraintSchema } from '../ir/types.js';
+import type { Constraints, ConstraintSchema, PropertyEvaluation } from '../ir/types.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS, schemaShape } from './schema-shape.js';
 
 type ObjectSchema = Record<string, unknown>;
@@ -90,35 +90,64 @@ export function evaluatedProperties(
   siblings: boolean,
   selected?: { members: unknown[]; member: unknown },
 ): Constraints['unevaluatedPropertiesScope'] {
-  const names = new Set<string>();
-  const patterns = new Set<string>();
-  const seen = new Set<unknown>();
-  const queue: unknown[] = [schema];
-  for (const member of queue) {
-    if (!object(member) || seen.has(member)) continue;
-    seen.add(member);
-    if (typeof member.$ref === 'string') {
-      queue.push(lookup(member.$ref));
-      if (!siblings) continue;
-    }
-    if (member.additionalProperties !== undefined || (member !== schema && member.unevaluatedProperties !== undefined))
-      return true;
-    if (object(member.properties)) for (const key of Object.keys(member.properties)) names.add(key);
-    if (object(member.patternProperties)) for (const key of Object.keys(member.patternProperties)) patterns.add(key);
-    // A successful union branch also evaluates its declared properties.
-    // Follow nested applicators with the same cycle guard as references.
-    for (const keyword of ['allOf', 'anyOf', 'oneOf']) {
-      const children = member[keyword];
-      if (!Array.isArray(children)) continue;
-      if (selected && selected.members === children) queue.push(selected.member);
-      else queue.push(...children);
-    }
+  // Cache alternative roots separately. A recursive branch contributes
+  // its own declarations once, without recursing through its back edge.
+  const evaluated = new Map<unknown, PropertyEvaluation>();
+  function collect(root: unknown): PropertyEvaluation {
+    const known = evaluated.get(root);
+    if (known) return known;
+    evaluated.set(root, {});
+    const result = walk(root);
+    evaluated.set(root, result);
+    return result;
   }
-  if (!names.size && !patterns.size) return undefined;
-  return {
-    ...(names.size && { names: [...names].sort() }),
-    ...(patterns.size && { patterns: [...patterns].sort() }),
-  };
+  function walk(root: unknown): PropertyEvaluation {
+    const names = new Set<string>();
+    const patterns = new Set<string>();
+    const alternatives: PropertyEvaluation[][] = [];
+    const seen = new Set<unknown>();
+    const queue: unknown[] = [root];
+    for (const member of queue) {
+      if (member === false) return true;
+      if (!object(member) || seen.has(member)) continue;
+      seen.add(member);
+      if (typeof member.$ref === 'string') {
+        queue.push(lookup(member.$ref));
+        if (!siblings) continue;
+      }
+      // A non-object branch cannot leave properties for the rule.
+      if (typeof member.type === 'string' && member.type !== 'object') return true;
+      if (Array.isArray(member.type) && !member.type.includes('object')) return true;
+      if (
+        member.additionalProperties !== undefined ||
+        (member !== schema && member.unevaluatedProperties !== undefined)
+      )
+        return true;
+      if (object(member.properties)) for (const key of Object.keys(member.properties)) names.add(key);
+      if (object(member.patternProperties)) for (const key of Object.keys(member.patternProperties)) patterns.add(key);
+      if (Array.isArray(member.allOf)) queue.push(...member.allOf);
+      for (const keyword of ['anyOf', 'oneOf']) {
+        const children = member[keyword];
+        if (!Array.isArray(children) || children.length === 0) continue;
+        if (selected && selected.members === children) queue.push(selected.member);
+        else if (children.length === 1) queue.push(children[0]);
+        else {
+          // In SDK mode no branch has been selected. Only a guarantee
+          // shared by every alternative can exempt the entire union.
+          const group = children.map(collect);
+          if (group.every((branch) => branch === true)) return true;
+          if (group.some((branch) => branch === true || Object.keys(branch).length)) alternatives.push(group);
+        }
+      }
+    }
+    return {
+      ...(names.size && { names: [...names].sort() }),
+      ...(patterns.size && { patterns: [...patterns].sort() }),
+      ...(alternatives.length && { alternatives }),
+    };
+  }
+  const result = collect(schema);
+  return result === true || Object.keys(result).length ? result : undefined;
 }
 
 const GROUPS = [

@@ -94,6 +94,58 @@ describe('unevaluatedProperties scope (#958)', () => {
     expect(schemaVerdict({}, narrow, {}, wide, 'request')).toBe('additive');
   });
 
+  it.each(['anyOf', 'oneOf'])('checks a named %s request with only one open branch in SDK mode', async (keyword) => {
+    const dir = await mkdtemp(join(tmpdir(), 'oagen-955-'));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
+      const variant = (tag: string) => ({
+        type: 'object',
+        properties: { kind: { type: 'string', const: tag } },
+        required: ['kind'],
+      });
+      const write = async (tight: boolean) => {
+        const path = join(dir, tight ? 'tight.json' : 'open.json');
+        const schemas = {
+          Cat: { ...variant('cat'), additionalProperties: true },
+          Dog: variant('dog'),
+          Choice: { [keyword]: [ref('Cat'), ref('Dog')], ...(tight && closed) },
+        };
+        await writeFile(path, JSON.stringify({ ...document('request', ref('Choice')), components: { schemas } }));
+        return path;
+      };
+      const old = await write(false);
+      const next = await write(true);
+      for (const wire of [false, true]) {
+        await expect(diffCommand({ old, new: next, wire })).rejects.toMatchObject({ exitCode: 2 });
+        await expect(diffCommand({ old: next, new: old, wire })).rejects.toMatchObject({ exitCode: 1 });
+      }
+    } finally {
+      log.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retains the individual evaluations of sibling alternatives in SDK constraints', () => {
+    const branch = { properties: { y: { type: 'integer' } } };
+    const union = { oneOf: [fields, branch] };
+    const wide = { constraints: extractConstraints({ ...union, ...closed }) };
+    const narrow = { constraints: extractConstraints({ ...union, allOf: [closed] }) };
+    expect(constraintsShift(wide, narrow)).toMatchObject({ tightened: true });
+    const open = { additionalProperties: true };
+    const both = { constraints: extractConstraints({ oneOf: [open, open], ...closed }) };
+    const mixed = { constraints: extractConstraints({ oneOf: [open, branch], ...closed }) };
+    expect(constraintsShift(both, mixed)).toMatchObject({ tightened: true });
+    expect(constraintsShift(mixed, both)).toMatchObject({ tightened: false, widensResponse: true });
+  });
+
+  it('does not apply object restrictions to a null alternative', () => {
+    const union = { oneOf: [{ type: 'null' }, { type: 'object', additionalProperties: true }] };
+    const narrow = { ...union, ...closed };
+    expect(extractConstraints(narrow)?.unevaluatedPropertiesScope).toBe(true);
+    expect(schemaVerdict({}, union, {}, narrow, 'request')).toBeUndefined();
+  });
+
   it('keeps referenced scopes distinct from keywords beside the reference', () => {
     const doc = { openapi: '3.1.0', components: { schemas: { Fields: fields, Closed: closed } } };
     const parent = { type: 'object', $ref: '#/components/schemas/Fields', ...closed };

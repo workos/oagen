@@ -1157,7 +1157,7 @@ export interface Constraints {
   /** Schema applied to properties left unevaluated by the other keywords. */
   unevaluatedProperties?: ConstraintSchema;
   /** Property names evaluated in the rule's own schema. True means every property. */
-  unevaluatedPropertiesScope?: true | { names?: string[]; patterns?: string[] };
+  unevaluatedPropertiesScope?: PropertyEvaluation;
   /** Schema the value must fail to match. */
   not?: ConstraintSchema;
   /** Condition selecting the `then` or `else` schema. */
@@ -1172,6 +1172,16 @@ export interface Constraints {
 
 /** A JSON Schema used as a constraint. Its nested schemas do not declare SDK types. */
 export type ConstraintSchema = boolean | Record<string, unknown>;
+
+/** Sibling properties and patterns evaluated before unevaluatedProperties.
+ * Each union contributes one group of alternative evaluations. */
+export type PropertyEvaluation =
+  | true
+  | {
+      names?: string[];
+      patterns?: string[];
+      alternatives?: PropertyEvaluation[][];
+    };
 
 export interface Parameter {
   /**
