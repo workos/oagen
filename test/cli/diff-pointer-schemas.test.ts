@@ -71,6 +71,23 @@ describe('SDK diff pointers use the parser’s schema decisions (#941)', () => {
     }
   });
 
+  it('distinguishes catch-all values from a property named additionalProperties', async () => {
+    const result = await changes((after) => ({
+      Pet: {
+        ...object({ additionalProperties: { type: 'string' } }),
+        additionalProperties: object({ name: label(after) }),
+      },
+    }));
+    const value = '/components/schemas/Pet/additionalProperties';
+    expect(result).toMatchObject([
+      {
+        oldPointer: value,
+        newPointer: value,
+        fieldChanges: [{ oldPointer: value + '/properties/name', newPointer: value + '/properties/name' }],
+      },
+    ]);
+  });
+
   it('follows 3.0 references when their siblings are ignored', async () => {
     const result = await changes(
       (after) => ({

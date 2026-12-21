@@ -79,11 +79,14 @@ export class Source {
   }
 
   /** Read a property where it was declared, including inherited fields. */
-  field(name: string, seen = new Set<unknown>()): Source | undefined {
+  field(name: string, catchAll?: boolean, seen = new Set<unknown>()): Source | undefined {
     const node = this.resolve();
     if (seen.has(node.value)) return;
     seen.add(node.value);
-    const own = node.at('properties', name) ?? (name === 'additionalProperties' ? node.at(name) : undefined);
+    // A declared property and the catch-all can both be named additionalProperties.
+    // Name-only lookups prefer the declared property when both exist.
+    const property = catchAll ? undefined : node.at('properties', name);
+    const own = property ?? (catchAll !== false && name === 'additionalProperties' ? node.at(name) : undefined);
     if (own) return own;
     const members =
       node
@@ -91,7 +94,7 @@ export class Source {
         ?.entries()
         .map(([, v]) => v) ?? [];
     for (const member of [...members, ...node.variants()]) {
-      const inherited = member.field(name, seen);
+      const inherited = member.field(name, catchAll, seen);
       if (inherited) return inherited;
     }
     return undefined;
@@ -198,8 +201,9 @@ export function schemaPointers(
     const site = sources.get(name)!.resolve();
     if (!model) continue;
     for (const field of model.fields) {
-      const type = isCatchAllField(field) && field.type.kind === 'map' ? field.type.valueType : field.type;
-      walk(type, site.field(field.name));
+      const catchAll = isCatchAllField(field);
+      const type = catchAll && field.type.kind === 'map' ? field.type.valueType : field.type;
+      walk(type, site.field(field.name, catchAll));
     }
     if (model.variants) walkVariants(model.variants, site);
   }
