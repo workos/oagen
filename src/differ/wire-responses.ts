@@ -1,0 +1,79 @@
+import { foldHeaderName } from '../ir/parameter-key.js';
+import { contentVerdict, parameterVerdict, type Side } from './wire-content.js';
+import { object, resolve, type WireObject } from './wire-schema.js';
+
+interface ResponseChange {
+  kind: 'response-added' | 'response-removed' | 'response-body-changed' | 'response-header-changed';
+  status: string;
+  header?: string;
+  classification: 'additive' | 'breaking';
+}
+
+function headers(response: WireObject) {
+  const result = new Map<string, unknown>();
+  for (const [name, value] of Object.entries(object(response.headers))) {
+    const key = foldHeaderName(name);
+    // The content map alone declares Content-Type.
+    if (key !== 'content-type') result.set(key, value);
+  }
+  return result;
+}
+
+/** Each explicit code shadows its range, which in turn shadows default. */
+function responses(doc: WireObject, value: unknown) {
+  const entries = new Map<string, WireObject>();
+  for (const [key, raw] of Object.entries(object(value))) {
+    if (/^(?:[1-5](?:\d\d|XX)|default)$/.test(key)) entries.set(key, object(resolve(doc, raw)));
+  }
+  return entries;
+}
+
+function effective(entries: Map<string, WireObject>, status: string) {
+  return entries.get(status) ?? entries.get(status[0] + 'XX') ?? entries.get('default');
+}
+
+/** Compare the responses an operation can return. On webhook and callback
+ * operations the client sends the acknowledgement, so the sides reverse. */
+export function responseChanges(
+  oldDoc: WireObject,
+  oldResponses: unknown,
+  newDoc: WireObject,
+  newResponses: unknown,
+  side: Side,
+): ResponseChange[] {
+  const before = responses(oldDoc, oldResponses);
+  const after = responses(newDoc, newResponses);
+  const changes: ResponseChange[] = [];
+  for (const status of new Set([...before.keys(), ...after.keys()])) {
+    const a = effective(before, status);
+    const b = effective(after, status);
+    if (!a || !b) {
+      changes.push({
+        kind: b ? 'response-added' : 'response-removed',
+        status,
+        classification: b && side === 'request' ? 'additive' : 'breaking',
+      });
+      continue;
+    }
+    const lostBody = Object.keys(object(a.content)).length > 0 && Object.keys(object(b.content)).length === 0;
+    const body = lostBody ? 'breaking' : contentVerdict(oldDoc, a.content, newDoc, b.content, side);
+    if (body) changes.push({ kind: 'response-body-changed', status, classification: body });
+
+    const oldHeaders = headers(a);
+    const newHeaders = headers(b);
+    for (const header of new Set([...oldHeaders.keys(), ...newHeaders.keys()])) {
+      const oldValue = oldHeaders.get(header);
+      const newValue = newHeaders.get(header);
+      const classification =
+        oldValue === undefined
+          ? side === 'request' && object(resolve(newDoc, newValue)).required === true
+            ? 'breaking'
+            : 'additive'
+          : newValue === undefined
+            ? 'breaking'
+            : parameterVerdict(oldDoc, oldValue, newDoc, newValue, side);
+      if (classification) changes.push({ kind: 'response-header-changed', status, header, classification });
+    }
+  }
+  return changes;
+}

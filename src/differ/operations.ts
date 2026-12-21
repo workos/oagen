@@ -509,7 +509,7 @@ function declaresSuccessCode(op: Operation, code: number | undefined): boolean {
  * there, so an operation served from `/` written out and one served from a
  * document that declares nothing are served from the same place.
  */
-function effectiveServerChanges(oldServers: ServerEntry[], newServers: ServerEntry[]): ServerChange[] {
+export function effectiveServerChanges(oldServers: ServerEntry[], newServers: ServerEntry[]): ServerChange[] {
   return diffServers(asDocument(oldServers), asDocument(newServers));
 }
 

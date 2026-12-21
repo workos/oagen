@@ -1,4 +1,5 @@
 import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
+import { diffWire } from '../differ/wire.js';
 import { diffSpecs } from '../differ/diff.js';
 import { diffApprovalsFail, explainDiffApprovals, hasDiffApprovals } from '../differ/approvals.js';
 import type { DiffConfig, DiffReport, DiffReportWithApprovals } from '../differ/types.js';
@@ -10,7 +11,8 @@ import type { OperationHint } from '../ir/operation-hints.js';
 /**
  * Print the diff of two specs as JSON on stdout, and exit `0` for no
  * change, `1` for changes and `2` for a breaking change. Exit `3` if the
- * comparison fails before it can print a report.
+ * comparison fails before it can print a report. In wire mode, a
+ * documentation-only change leaves the exit code at `0`.
  *
  * `diff` is the `diff` section of `oagen.config.ts` (#754). With an `allow`
  * list in it, a breaking change the list approves no longer gives `2`, and
@@ -22,6 +24,7 @@ import type { OperationHint } from '../ir/operation-hints.js';
  * same as without the section.
  */
 export async function diffCommand(opts: {
+  wire?: boolean;
   old: string;
   new: string;
   operationIdTransform?: (id: string) => string;
@@ -43,19 +46,45 @@ export async function diffCommand(opts: {
     sdkBehavior: opts.sdkBehavior,
     collapseErrorBodies: opts.collapseErrorBodies,
   };
-  let diff: DiffReport | DiffReportWithApprovals;
+  let diff: DiffReport | DiffReportWithApprovals | ReturnType<typeof diffWire>;
   try {
-    let [oldSpec, newSpec] = await Promise.all([parseSpec(opts.old, parseOptions), parseSpec(opts.new, parseOptions)]);
-    if (opts.docUrl) {
-      oldSpec = expandDocUrls(oldSpec, opts.docUrl);
-      newSpec = expandDocUrls(newSpec, opts.docUrl);
+    if (opts.wire) {
+      // Approvals name SDK symbols and their breaking parts. Applying them
+      // to HTTP sites could mask unrelated changes or leave stale waivers.
+      if (
+        opts.diff !== undefined &&
+        (!opts.diff ||
+          typeof opts.diff !== 'object' ||
+          Array.isArray(opts.diff) ||
+          Reflect.ownKeys(opts.diff).some((key) => key !== 'allow') ||
+          opts.diff.allow !== undefined)
+      ) {
+        throw new Error('--wire requires a config without SDK approvals (diff.allow).');
+      }
+      const [before, after] = await Promise.all([
+        readWireSpec(opts.old, parseOptions),
+        readWireSpec(opts.new, parseOptions),
+      ]);
+      diff = diffWire(before, after);
+    } else {
+      let [oldSpec, newSpec] = await Promise.all([
+        parseSpec(opts.old, parseOptions),
+        parseSpec(opts.new, parseOptions),
+      ]);
+      if (opts.docUrl) {
+        oldSpec = expandDocUrls(oldSpec, opts.docUrl);
+        newSpec = expandDocUrls(newSpec, opts.docUrl);
+      }
+      diff = diffSpecs(oldSpec, newSpec, opts.diff);
     }
-
-    diff = diffSpecs(oldSpec, newSpec, opts.diff);
     console.log(JSON.stringify(diff, null, 2));
   } catch (err) {
     // The CLI's default error code (1) would signal a completed comparison.
     throw new CommandError(err instanceof Error ? err.toString() : `Error: ${String(err)}`, '', 3);
+  }
+
+  if ('mode' in diff) {
+    throw new CommandError('', '', diff.summary.breaking ? 2 : diff.summary.additive ? 1 : 0);
   }
 
   // With approvals, `2` is for what they leave open; without, for any
@@ -69,4 +98,18 @@ export async function diffCommand(opts: {
     '',
     failed ? 2 : diff.changes.length > 0 ? 1 : 0,
   );
+}
+
+/** Capture the overlaid document at the parser boundary. A wrapper per
+ * file keeps concurrent reads independent and runs the user's hook once. */
+async function readWireSpec(file: string, options: ParseOptions) {
+  let doc!: OpenApiDocument;
+  const spec = await parseSpec(file, {
+    ...options,
+    transformSpec(parsed) {
+      doc = options.transformSpec ? options.transformSpec(parsed) : parsed;
+      return doc;
+    },
+  });
+  return { doc, spec };
 }

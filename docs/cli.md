@@ -66,10 +66,11 @@ An `operation-modified` change carries `serversChanged` when the servers the ope
 oagen diff --old v1.yml --new v2.yml
 ```
 
-| Argument       | Required | Description                   |
-| -------------- | -------- | ----------------------------- |
-| `--old <path>` | Yes      | Path to the old/previous spec |
-| `--new <path>` | Yes      | Path to the new/current spec  |
+| Argument       | Required | Description                     |
+| -------------- | -------- | ------------------------------- |
+| `--old <path>` | Yes      | Path to the old/previous spec   |
+| `--new <path>` | Yes      | Path to the new/current spec    |
+| `--wire`       | No       | Check HTTP client compatibility |
 
 **Exit codes**
 
@@ -81,6 +82,21 @@ oagen diff --old v1.yml --new v2.yml
 With a [`diff.allow` list](#approvals) in `oagen.config.ts`, approved breaking changes alone give `1`. An unapproved breaking change gives `2`. An invalid entry or an active entry that approves nothing also gives `2`, even if the documents are identical.
 
 In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons.
+
+### HTTP compatibility with `--wire`
+
+Run `oagen diff --wire --old v1.yml --new v2.yml` to check whether an existing HTTP client can keep sending its requests and reading the responses. The default command keeps its SDK verdicts. Use `compat-diff` for a language-specific comparison.
+
+Wire mode compares the bundled documents after `transformSpec`. It pairs operations by method and path, matching path parameters by position. Renaming `getPet`, changing `/pets/{id}` to `/pets/{petId}`, or inlining the same response schema leaves the HTTP contract unchanged. The comparison checks effective servers and authentication, parameters, request bodies, response status codes, headers and body schemas. The most specific media type takes precedence over a wildcard. A webhook or callback delivers its request to the client, so its payload follows the response rules.
+
+For example, adding an email format to a request field can reject existing inputs. Raising a response field's `maxLength` allows longer strings than an existing reader expects. Both are breaking. Adding a distinct `oneOf` variant is additive for a request and breaking for a response. A closed string enum written alongside an unconstrained string in `anyOf` keeps the same documented members. The comparison checks declared schema shapes and constraints. It does not prove equivalence for arbitrary JSON Schema expressions.
+
+The JSON report includes `mode: "wire"`, `oldVersion`, `newVersion`, `changes` and `summary`. Each changed site has its own classification. For example, a new redirect produces a `response-added` change with `operation: "POST /pets"`, `status: "303"` and `classification: "breaking"`.
+
+- Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations are reported as `documentation` and counted separately in `summary.documentation`.
+- Exit `1` means there are compatible changes (`summary.additive`) and no breaks.
+- Exit `2` means there are breaking changes (`summary.breaking`).
+- Exit `3` means the comparison failed. SDK approvals refer to SDK symbols and parts, so a config with a `diff.allow` list fails in wire mode. Use a config without the list for this check.
 
 ### Approvals
 
