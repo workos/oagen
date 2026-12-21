@@ -77,3 +77,45 @@ describe('constraints on serialized parameter values', () => {
     ).toBe('breaking');
   });
 });
+
+describe('finite parameter restrictions', () => {
+  const query = (schema: unknown) => ({ in: 'query', schema });
+  const boolean = { type: 'boolean' };
+  const words = { type: 'string', enum: ['true', 'false'] };
+  const digits = { type: 'string', enum: ['2', '4'] };
+  const numbers = { type: 'integer', enum: [2, 4] };
+
+  it.each([
+    [boolean, { ...words, maxLength: 5, minLength: 4 }],
+    [digits, { ...numbers, minimum: 2, exclusiveMaximum: 5 }],
+    [digits, { ...numbers, multipleOf: 2 }],
+    [numbers, { ...digits, maxLength: 1, minLength: 1 }],
+    [
+      { type: 'string', const: '💡' },
+      { type: 'string', enum: ['💡'], maxLength: 1 },
+    ],
+    [
+      { ...words, maxLength: 4 },
+      { type: 'string', const: 'true' },
+    ],
+    [
+      { type: 'string', const: 'true' },
+      { ...words, pattern: '^true$' },
+    ],
+  ])('compares the admitted values of %j and %j', (before, after) => {
+    expect(parameterVerdict({}, query(before), {}, query(after), 'request')).toBeUndefined();
+    expect(parameterVerdict({}, query(after), {}, query(before), 'response')).toBeUndefined();
+  });
+
+  it('checks an open string receiver against every sent spelling', () => {
+    const fits = query({ type: 'string', maxLength: 5 });
+    const narrow = query({ type: 'string', maxLength: 4 });
+    expect(parameterVerdict({}, query(boolean), {}, fits, 'request')).toBe('additive');
+    expect(parameterVerdict({}, query(boolean), {}, narrow, 'request')).toBe('breaking');
+  });
+
+  it('keeps universal assertions on a finite receiver', () => {
+    const limited = { ...words, maxLength: 5, not: { const: 'false' } };
+    expect(parameterVerdict({}, query(boolean), {}, query(limited), 'request')).toBe('breaking');
+  });
+});

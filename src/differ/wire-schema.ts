@@ -4,8 +4,8 @@ import type { Constraints } from '../ir/types.js';
 import { assertionShape } from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { defaultShift } from './classify.js';
-import { constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
-import { retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
+import { admits, constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
+import { filterMultiples, retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
 import { arrayItems, retainItemScopes, scopeItems, selectItems } from './wire-items.js';
 import { completeMapping } from './discriminator.js';
 
@@ -607,6 +607,44 @@ function applicableTypes(schema: WireObject) {
   };
 }
 
+// A bound on a finite parameter only matters if it excludes a value.
+// Apply decidable assertions on the original JSON types before comparing
+// HTTP spellings. Keep every other assertion for the ordinary comparison.
+function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
+  const declared = types(schema, false);
+  let candidates = values(schema, false);
+  if (!candidates && declared.includes('boolean') && declared.every((t) => t === 'boolean' || t === 'null')) {
+    candidates = declared.includes('null') ? [true, false, null] : [true, false];
+  }
+  if (!candidates && offered) {
+    // An open receiver need only admit the spellings the sender offers.
+    candidates = offered.map((v) =>
+      typeof v === 'number' && !allowsType(declared, valueType(v)) && allowsType(declared, 'string') ? String(v) : v,
+    );
+  }
+  if (!candidates || candidates.some((v) => v !== null && typeof v === 'object')) return schema;
+  const result: WireObject & { [patterns]?: string[] } = { ...numericBounds(schema) };
+  const bounds = result as Constraints;
+  let included = candidates.filter(
+    (v) =>
+      allowsType(declared, valueType(v)) && ((typeof v !== 'number' && typeof v !== 'string') || admits(bounds, v)),
+  );
+  for (const key of ['minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum']) {
+    delete result[key];
+  }
+  included = filterMultiples(result, included);
+  const pending: string[] = [];
+  for (const pattern of assertedPatterns(schema)) {
+    if (matchesName(pattern, '') === undefined) pending.push(pattern);
+    else included = included.filter((v) => typeof v !== 'string' || matchesName(pattern, v));
+  }
+  delete result.pattern;
+  result[patterns] = pending;
+  delete result.const;
+  result.enum = included;
+  return result;
+}
+
 // Matching HTTP spellings can have different types at each endpoint.
 // A boolean can arrive as text and a finite numeric value can match its
 // decimal spelling. Only rules on the receiving type constrain that read.
@@ -806,6 +844,10 @@ function accepted(
         if (!Array.isArray(b.oneOf) || targets.every((y, i) => i === match || disjoint(x, y, url))) return true;
         return (unchanged ??= sameAlternatives(sender, a, receiver, b));
       });
+    }
+    if (url) {
+      a = finiteParameter(a);
+      b = finiteParameter(b, values(a, true));
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
     const applicable = applicableTypes(a);

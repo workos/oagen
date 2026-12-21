@@ -241,7 +241,7 @@ function admittedValues(type: TypeRef | undefined): LiteralValue[] | undefined {
  * boolean or `null` are passed over (`UNDECIDABLE_KEYWORDS`,
  * `levelTightened` judges them on their own).
  */
-function admits(limits: Constraints | undefined, value: LiteralValue): boolean {
+export function admits(limits: Constraints | undefined, value: LiteralValue): boolean {
   if (!limits) return true;
   if (typeof value === 'string') {
     const length = [...value].length;

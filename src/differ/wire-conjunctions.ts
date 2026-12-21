@@ -22,6 +22,21 @@ function combineDivisors(limits: number[]): number[] {
   return [multiple];
 }
 
+/** Fold an exact integer multiple test into a finite list of values.
+ * Leave fractional assertions for the normal comparison. */
+export function filterMultiples(schema: WireObject & { [multiples]?: number[] }, values: unknown[]) {
+  const limits = divisors(schema);
+  if (
+    !limits.length ||
+    !limits.every(Number.isSafeInteger) ||
+    values.some((v) => typeof v === 'number' && !Number.isSafeInteger(v))
+  )
+    return values;
+  delete schema.multipleOf;
+  delete schema[multiples];
+  return values.filter((value) => typeof value !== 'number' || limits.every((n) => value % n === 0));
+}
+
 export function retainsMultiples(sent: WireObject, read: WireObject): boolean {
   const required = divisors(read);
   if (required.length === 0) return true;
