@@ -364,6 +364,13 @@ export interface VariantChange {
    */
   variant: string;
   /**
+   * The property and values that select an added variant in the new spec
+   * or a removed variant in the old spec. A single value is a string and
+   * multiple values are a sorted list with no duplicates. Includes mappings
+   * inferred by the parser. Absent when no value maps to the variant.
+   */
+  discriminator?: { property: string; value: string | string[] };
+  /**
    * `variant-added` is additive and `variant-removed` breaking, from either
    * side of the wire. `discriminator-changed` and `composition-changed` are
    * breaking. A mapping entry that comes with an added variant or goes with a

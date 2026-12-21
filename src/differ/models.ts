@@ -205,22 +205,8 @@ function diffVariants(
       ? diffMapping(oldDisc.mapping, newDisc.mapping, oldVariants, newVariants)
       : { added: new Map<string, string[]>(), removed: new Map<string, string[]>(), changed: [] };
 
-  for (const variant of added) {
-    changes.push({
-      kind: 'variant-added',
-      variant: variantLabel(variant),
-      classification: 'additive',
-      ...mappingDetails('added', mapping.added, variant),
-    });
-  }
-  for (const variant of removed) {
-    changes.push({
-      kind: 'variant-removed',
-      variant: variantLabel(variant),
-      classification: 'breaking',
-      ...mappingDetails('removed', mapping.removed, variant),
-    });
-  }
+  changes.push(...variantEntries('added', added, newDisc, mapping.added));
+  changes.push(...variantEntries('removed', removed, oldDisc, mapping.removed));
 
   if (oldDisc || newDisc) {
     if (!oldDisc || !newDisc) {
@@ -360,20 +346,40 @@ function diffMapping(
 }
 
 /**
- * The `details` a `variant-added` / `variant-removed` entry carries when
- * mapping keys came or went with the variant (`mapping added for 'bird'`,
- * `mapping removed for 'dog'`); nothing when none did, so an undiscriminated
- * union's entries carry no `details` key. The keys of every model the variant
- * names are listed once each, sorted, so a multi-type variant's text does not
- * depend on the order of its members.
+ * A variant's discriminator describes all values that select its models on
+ * that side of the diff. Its `details` describe only the keys that came or
+ * went with it. For instance, a retargeted key selects the new variant but
+ * the dispatch change is reported separately by `discriminator-changed`.
  */
-function mappingDetails(
+function variantEntries(
   change: 'added' | 'removed',
-  keysByName: ReadonlyMap<string, string[]>,
-  variant: TypeRef,
-): { details: string } | Record<string, never> {
-  const keys = [...new Set(variantModelNames(variant).flatMap((name) => keysByName.get(name) ?? []))].sort();
-  return keys.length > 0 ? { details: `mapping ${change} for ${quoteKeys(keys)}` } : {};
+  variants: readonly TypeRef[],
+  discriminator: Model['discriminator'],
+  moved: ReadonlyMap<string, string[]>,
+): VariantChange[] {
+  if (variants.length === 0) return [];
+  const byModel = new Map<string, string[]>();
+  for (const [value, model] of Object.entries(discriminator?.mapping ?? {})) {
+    const values = byModel.get(model);
+    if (values) values.push(value);
+    else byModel.set(model, [value]);
+  }
+  return variants.map((variant) => {
+    const names = variantModelNames(variant);
+    const keys = (index: ReadonlyMap<string, string[]>) =>
+      [...new Set(names.flatMap((name) => index.get(name) ?? []))].sort();
+    const values = keys(byModel);
+    const changed = keys(moved);
+    return {
+      kind: `variant-${change}`,
+      variant: variantLabel(variant),
+      classification: change === 'added' ? 'additive' : 'breaking',
+      ...(discriminator && values.length > 0
+        ? { discriminator: { property: discriminator.property, value: values.length === 1 ? values[0] : values } }
+        : {}),
+      ...(changed.length > 0 ? { details: `mapping ${change} for ${quoteKeys(changed)}` } : {}),
+    };
+  });
 }
 
 function quoteKeys(keys: readonly string[]): string {
