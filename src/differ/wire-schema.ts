@@ -3,8 +3,10 @@ import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
 import { assertionShape } from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
+import { defaultShift } from './classify.js';
 import { constraintsTightened, integerBounds } from './constraints.js';
 import { retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
+import { arrayItems, retainItemScopes, scopeItems, selectItems } from './wire-items.js';
 import { completeMapping } from './discriminator.js';
 
 // Keep additional rules separate from raw allOf members still awaiting resolution.
@@ -128,8 +130,27 @@ function conjoinFields(a: WireObject, b: WireObject, combined: WireObject, pair:
   combined.properties = fields;
 }
 
-function conjoin(a: WireObject, b: WireObject, pair = conjunction): WireObject {
+// In 3.0 a boolean flag modifies only the bound in its own declaration.
+// Convert it before taking the strongest inclusive and exclusive limits.
+function numericBounds(schema: WireObject): WireObject {
+  if (typeof schema.exclusiveMinimum !== 'boolean' && typeof schema.exclusiveMaximum !== 'boolean') return schema;
+  const result = { ...schema };
+  for (const [bound, flag] of [
+    ['minimum', 'exclusiveMinimum'],
+    ['maximum', 'exclusiveMaximum'],
+  ]) {
+    if (typeof schema[flag] !== 'boolean') continue;
+    if (schema[flag] && typeof schema[bound] === 'number') result[flag] = schema[bound];
+    else delete result[flag];
+  }
+  return result;
+}
+
+function conjoin(left: WireObject, right: WireObject, pair = conjunction): WireObject {
+  const a = numericBounds(left);
+  const b = numericBounds(right);
   const combined = { ...a, ...b };
+  retainItemScopes(a, b, combined);
   retainConjunctions(a, b, combined, pair);
   const allPatterns = [...new Set([...assertedPatterns(a), ...assertedPatterns(b)])];
   if (allPatterns.length > 1) {
@@ -216,12 +237,14 @@ export function declarations(doc: WireObject) {
   // Scope each rule before its declaring member is combined with another
   // schema. Keywords beside a 3.1 reference can see the target's fields.
   function scoped(schema: WireObject, target?: WireObject): WireObject {
-    if (schema.unevaluatedProperties === undefined || scopedRule in schema) return schema;
+    if (schema.unevaluatedProperties === undefined && schema.unevaluatedItems === undefined) return schema;
     const scope = target
       ? { ...schema, allOf: [target, ...(Array.isArray(schema.allOf) ? schema.allOf : [])] }
       : schema;
+    const withItems = scopeItems(schema, scope);
+    if (schema.unevaluatedProperties === undefined || scopedRule in schema) return withItems;
     return {
-      ...schema,
+      ...withItems,
       [scopedRule]: scope,
       unevaluatedPropertiesScope: evaluatedProperties(
         scope,
@@ -234,7 +257,7 @@ export function declarations(doc: WireObject) {
   function read(value: unknown): unknown {
     if (seen.has(value)) return seen.get(value);
     const raw = resolve(doc, value, (target, own) => join(scoped(target), scoped(own, target)));
-    const resolved = object(raw).unevaluatedProperties !== undefined ? scoped(object(raw)) : raw;
+    const resolved = raw && typeof raw === 'object' ? scoped(object(raw)) : raw;
     const schema = object(resolved);
     if (Array.isArray(schema.enum) && !schema.enum.length) return false;
     if (!Array.isArray(schema.allOf)) {
@@ -515,7 +538,7 @@ function branches(
           ),
         }
       : rest;
-    return { schema: { allOf: [rules, member] } };
+    return { schema: { allOf: [selectItems(rules, members, member), member] } };
   });
   const { propertyName, mapping } = object(discriminator);
   if (typeof propertyName === 'string') {
@@ -571,7 +594,7 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
 }
 
 function limits(schema: WireObject, doc: WireObject): Constraints | undefined {
-  const result: Constraints = { ...schema, allOf: extraRules(schema) };
+  const result: Constraints = { ...numericBounds(schema), allOf: extraRules(schema) };
   const read = (value: unknown) =>
     constraintSchema(value, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'));
   function bind(rules: Constraints) {
@@ -587,13 +610,6 @@ function limits(schema: WireObject, doc: WireObject): Constraints | undefined {
   }
   bind(result);
   if (result.allOf) result.allOf = result.allOf.map((rule) => bind({ ...rule }));
-  // In 3.0 an exclusive bound is a flag on its inclusive counterpart.
-  if (typeof schema.exclusiveMinimum === 'boolean') {
-    result.exclusiveMinimum = schema.exclusiveMinimum ? result.minimum : undefined;
-  }
-  if (typeof schema.exclusiveMaximum === 'boolean') {
-    result.exclusiveMaximum = schema.exclusiveMaximum ? result.maximum : undefined;
-  }
   delete result.multipleOf; // Each divisor is checked independently.
   delete result.pattern; // Compared as a set of assertions, below.
   return schema.type === 'integer' ? integerBounds(result, { kind: 'primitive', type: 'integer' }) : result;
@@ -761,7 +777,7 @@ function accepted(
     // A request can rely on an omitted field's default. A default on a
     // response only documents the value, so it counts on the reverse
     // check for any change, never as a break.
-    if ((side === 'request' || checkReverse) && !equal(a.default, b.default)) return false;
+    if ((side === 'request' || checkReverse) && defaultShift(a, b)) return false;
     if (b.format && a.format !== b.format) return false;
     if (constraintsTightened(limits(a, sender), limits(b, receiver))) return false;
     const { properties: ap, required: requiredA, hidden: hiddenA } = visible(a, fromSender);
@@ -802,12 +818,12 @@ function accepted(
       )
         return false;
     }
-    const tupleA = Array.isArray(a.prefixItems) ? a.prefixItems : [];
-    const tupleB = Array.isArray(b.prefixItems) ? b.prefixItems : [];
-    for (let i = 0; i < Math.max(tupleA.length, tupleB.length); i++) {
-      if (!includes(tupleA[i] ?? a.items, tupleB[i] ?? b.items)) return false;
+    const left = arrayItems(a, (ref) => pointer(sender, ref), pair);
+    const right = arrayItems(b, (ref) => pointer(receiver, ref), pair);
+    for (let i = 0; i < Math.max(left.prefix.length, right.prefix.length); i++) {
+      if (!includes(left.prefix[i] ?? left.tail, right.prefix[i] ?? right.tail)) return false;
     }
-    return includes(a.items, b.items);
+    return includes(left.tail, right.tail);
   }
   return includes(sent, read, parameter);
 }

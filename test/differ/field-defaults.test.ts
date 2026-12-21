@@ -162,3 +162,12 @@ describe('field defaults (#943)', () => {
     expect(run().summary.unapprovedBreaking).toBe(1);
   });
 });
+
+it('compares reordered default objects with signed zeros by their JSON value', () => {
+  const before = { a: 1, sizes: [-0] };
+  const after = { sizes: [0], a: 1 };
+  expect(diffFields(fields(before), fields(after), 'request')).toEqual([]);
+  expect(diffFields(fields(before), fields({ ...after, a: 2 }), 'request')).toMatchObject([
+    { kind: 'field-default-changed', classification: 'breaking' },
+  ]);
+});

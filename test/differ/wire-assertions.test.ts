@@ -267,3 +267,11 @@ describe('named exceptions to a closed object', () => {
     expect(schemaVerdict(doc, ref, structuredClone(doc), ref, 'request')).toBeUndefined();
   });
 });
+
+it('uses the same JSON default equality for wire requests and responses', () => {
+  const before = { ...object, default: { a: 1, sizes: [-0] } };
+  const after = { ...object, default: { sizes: [0], a: 1 } };
+  expect(schemaVerdict({}, before, {}, after, 'request')).toBeUndefined();
+  expect(schemaVerdict({}, before, {}, after, 'response')).toBeUndefined();
+  expect(schemaVerdict({}, before, {}, { ...after, default: null }, 'request')).toBe('breaking');
+});

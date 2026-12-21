@@ -116,6 +116,15 @@ export function defaultShift(
   // objects. After disambiguating strings, identical values on the wire
   // cannot produce an actionable change.
   if (oldDefault === newDefault) return undefined;
+  // Reordering keys and changing the sign of zero together defeats both
+  // checks above. Compare the JSON objects after normalizing their numbers.
+  if (before && after && typeof before === 'object' && typeof after === 'object' && oldDefault && newDefault) {
+    try {
+      if (isDeepStrictEqual(JSON.parse(oldDefault), JSON.parse(newDefault))) return undefined;
+    } catch {
+      // A caller can pass a non-JSON value. Keep its rendered change.
+    }
+  }
   return { oldDefault, newDefault, details: `default ${oldDefault ?? '<unset>'} → ${newDefault ?? '<unset>'}` };
 }
 

@@ -27,6 +27,7 @@ export const SCHEMA_KEYWORDS = new Set([
   'else',
   'unevaluatedProperties',
   'unevaluatedItems',
+  'unevaluatedItems',
 ]);
 /** Keywords whose value is an ordered list of schemas. */
 export const SCHEMA_LIST_KEYWORDS = new Set(['allOf', 'oneOf', 'anyOf', 'prefixItems']);
