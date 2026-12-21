@@ -1,4 +1,4 @@
-import type { RequestBodyContent, ResponseContent } from './types.js';
+import type { RequestBodyContent, ResponseContent, TypeRef } from './types.js';
 
 /** A schema as written and the document context needed to follow its references. */
 export interface DeclaredSchema {
@@ -18,3 +18,21 @@ export const responseSchemas = new WeakMap<ResponseContent, DeclaredSchema>();
  * also resolves references in part header schemas. The encoding map stays
  * shared when doc URLs are expanded. */
 export const formSchemas = new WeakMap<NonNullable<RequestBodyContent['encoding']>, DeclaredSchema>();
+
+/**
+ * The component keys and pins that select union variants on the wire (#949).
+ * Generated names need not match the original keys. Keep this information
+ * with the parser's mapping, including an empty one, so emitters still
+ * see exactly the mapping the parser could resolve for them.
+ */
+export const discriminatorComponents = new WeakMap<
+  Record<string, string>,
+  {
+    /** Read the final names after the parser has settled references and renamed inline models. */
+    variants: readonly TypeRef[];
+    /** Each variant's pin, else its component key if it has one. */
+    defaults: (string | undefined)[];
+    /** Inline mappings spell targets as written, even under schemaNameTransform. */
+    targets: Map<string, string>;
+  }
+>();
