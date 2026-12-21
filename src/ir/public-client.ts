@@ -12,7 +12,13 @@ import type {
   TypeRef,
   UnionType,
 } from './types.js';
-import { collectModelTypeRefs, collectOperationTypeRefs, collectWebhookTypeRefs, mapTypeRef } from './types.js';
+import {
+  collectModelTypeRefs,
+  collectOperationTypeRefs,
+  collectWebhookTypeRefs,
+  mapArrayChildren,
+  mapTypeRef,
+} from './types.js';
 import { declaredBodyField, type DeclaredField } from './body-field.js';
 import { bodyOwnedQueryParamNames, settleQueryParamOrder, splitQueryParams } from './body-owned-query-params.js';
 import {
@@ -805,7 +811,7 @@ function typeNamesIn(ref: TypeRef): string[] {
     literal: () => [],
     model: (r) => [r.name],
     enum: (r) => [r.name],
-    array: (_, items) => items,
+    array: (_, items, prefix) => (prefix ? [...prefix.flat(), ...items] : items),
     nullable: (_, inner) => inner,
     map: (_, value, key) => [...(key ?? []), ...value],
     union: (r, variants) => [...variants.flat(), ...Object.values(r.discriminator?.mapping ?? {})],
@@ -2505,8 +2511,10 @@ function modelNamesIn(refs: readonly TypeRef[]): string[] {
   const read = (ref: TypeRef): void => {
     if (ref.kind === 'model') names.push(ref.name);
     else if (ref.kind === 'nullable') read(ref.inner);
-    else if (ref.kind === 'array') read(ref.items);
-    else if (ref.kind === 'map') {
+    else if (ref.kind === 'array') {
+      for (const item of ref.prefixItems ?? []) read(item);
+      read(ref.items);
+    } else if (ref.kind === 'map') {
       if (ref.keyType) read(ref.keyType);
       read(ref.valueType);
     } else if (ref.kind === 'union') {
@@ -3044,8 +3052,7 @@ function withoutOmittedDiscriminators(ref: TypeRef, omit: ReadonlySet<string>): 
     return inner === ref.inner ? ref : { ...ref, inner };
   }
   if (ref.kind === 'array') {
-    const items = withoutOmittedDiscriminators(ref.items, omit);
-    return items === ref.items ? ref : { ...ref, items };
+    return mapArrayChildren(ref, (item) => withoutOmittedDiscriminators(item, omit));
   }
   if (ref.kind === 'map') {
     const valueType = withoutOmittedDiscriminators(ref.valueType, omit);
@@ -3260,8 +3267,7 @@ function renameRef(ref: TypeRef, renames: ReadonlyMap<string, string>): TypeRef 
     return next;
   }
   if (ref.kind === 'array') {
-    const items = renameRef(ref.items, renames);
-    return items === ref.items ? ref : { ...ref, items };
+    return mapArrayChildren(ref, (item) => renameRef(item, renames));
   }
   if (ref.kind === 'map') {
     const valueType = renameRef(ref.valueType, renames);

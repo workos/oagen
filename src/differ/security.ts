@@ -50,12 +50,20 @@ function alternativesOf(sets: SecurityRequirementSet[]): Alternative[] {
   });
 }
 
+/** Wire comparisons can pair renamed schemes by the credential they accept. */
+type CredentialMatch = (presented: string, required: string, scopes: Set<string>) => boolean;
+
 /** Whether `presented` carries everything `required` asks for: every scheme, with every scope. */
-function covers(presented: Alternative, required: Alternative): boolean {
+function covers(presented: Alternative, required: Alternative, match?: CredentialMatch): boolean {
   for (const [schemeName, scopes] of required) {
-    const carried = presented.get(schemeName);
-    if (!carried) return false;
-    for (const scope of scopes) if (!carried.has(scope)) return false;
+    const sufficient = (carried: Set<string>) => [...scopes].every((scope) => carried.has(scope));
+    if (match) {
+      if (![...presented].some(([name, carried]) => sufficient(carried) && match(name, schemeName, scopes)))
+        return false;
+    } else {
+      const carried = presented.get(schemeName);
+      if (!carried || !sufficient(carried)) return false;
+    }
   }
   return true;
 }
@@ -78,9 +86,13 @@ export function securityEqual(a: SecurityRequirementSet[], b: SecurityRequiremen
  * `required` asks for. A requirement that offers an anonymous alternative
  * (`[{}]`, or no authentication at all) is satisfied by anything.
  */
-export function securitySatisfied(required: SecurityRequirementSet[], presented: SecurityRequirementSet[]): boolean {
+export function securitySatisfied(
+  required: SecurityRequirementSet[],
+  presented: SecurityRequirementSet[],
+  match?: CredentialMatch,
+): boolean {
   const alternatives = alternativesOf(required);
-  return alternativesOf(presented).every((carried) => alternatives.some((asked) => covers(carried, asked)));
+  return alternativesOf(presented).every((carried) => alternatives.some((asked) => covers(carried, asked, match)));
 }
 
 /**

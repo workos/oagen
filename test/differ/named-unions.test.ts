@@ -214,6 +214,63 @@ const grownPet: Model = {
   discriminator: { property: 'kind', mapping: { ...pet.discriminator!.mapping, bird: 'Bird' } },
 };
 
+describe('diffModels — structured variant discriminators (#945)', () => {
+  const variants = (from: Model, to: Model) => modifiedModel(diffModels([from], [to]), 'Pet').variantChanges!;
+
+  it('lists all values in sorted order, including keys retargeted from another variant', () => {
+    const aliased: Model = {
+      ...grownPet,
+      discriminator: { property: 'kind', mapping: { cat: 'Cat', dog: 'Bird', bird: 'Bird', avian: 'Bird' } },
+    };
+    const discriminator = { property: 'kind', value: ['avian', 'bird', 'dog'] };
+    expect(variants(pet, aliased)).toMatchObject([
+      { kind: 'variant-added', discriminator, details: "mapping added for 'avian', 'bird'" },
+      { kind: 'discriminator-changed', details: "mapping changed for 'dog'" },
+    ]);
+    expect(variants(aliased, pet)).toMatchObject([
+      { kind: 'variant-removed', discriminator, details: "mapping removed for 'avian', 'bird'" },
+      { kind: 'discriminator-changed', details: "mapping changed for 'dog'" },
+    ]);
+  });
+
+  it('uses the property and values from each side when dispatch changes', () => {
+    const changed: Model = {
+      ...pet,
+      variants: [
+        { kind: 'model', name: 'Cat' },
+        { kind: 'model', name: 'Fish' },
+      ],
+      discriminator: { property: 'species', mapping: { cat: 'Cat', trout: 'Fish' } },
+    };
+    expect(variants(pet, changed)).toEqual([
+      {
+        kind: 'variant-added',
+        variant: 'Fish',
+        classification: 'additive',
+        discriminator: { property: 'species', value: 'trout' },
+      },
+      {
+        kind: 'variant-removed',
+        variant: 'Dog',
+        classification: 'breaking',
+        discriminator: { property: 'kind', value: 'dog' },
+      },
+      {
+        kind: 'discriminator-changed',
+        variant: 'species',
+        classification: 'breaking',
+        details: "property changed from 'kind' to 'species'",
+      },
+    ]);
+  });
+
+  it('omits the discriminator when no mapping targets the variant', () => {
+    const unmapped = { ...grownPet, discriminator: pet.discriminator };
+    expect(variants(pet, unmapped)[0]).not.toHaveProperty('discriminator');
+    expect(variants(unmapped, pet)[0]).not.toHaveProperty('discriminator');
+  });
+});
+
 describe('diffModels — a variant added to a discriminated union (issue #306)', () => {
   it('folds the mapping entry an added variant brings into its variant-added entry, additive', () => {
     expect(diffModels([pet], [grownPet])).toEqual([
@@ -223,7 +280,13 @@ describe('diffModels — a variant added to a discriminated union (issue #306)',
         name: 'Pet',
         fieldChanges: [],
         variantChanges: [
-          { kind: 'variant-added', variant: 'Bird', classification: 'additive', details: "mapping added for 'bird'" },
+          {
+            kind: 'variant-added',
+            variant: 'Bird',
+            classification: 'additive',
+            discriminator: { property: 'kind', value: 'bird' },
+            details: "mapping added for 'bird'",
+          },
         ],
         classification: 'additive',
       },
@@ -338,6 +401,7 @@ describe('diffModels — a variant added to a discriminated union (issue #306)',
             kind: 'variant-removed',
             variant: 'nullable<Bird>',
             classification: 'breaking',
+            discriminator: { property: 'kind', value: 'bird' },
             details: "mapping removed for 'bird'",
           },
         ],
@@ -391,6 +455,7 @@ describe('diffModels — a variant added to a discriminated union (issue #306)',
             kind: 'variant-removed',
             variant: 'Bird',
             classification: 'breaking',
+            discriminator: { property: 'kind', value: 'bird' },
             details: "mapping removed for 'bird'",
           },
         ],
@@ -435,7 +500,13 @@ describe('diffModels — a variant added to a discriminated union (issue #306)',
         name: 'Pet',
         fieldChanges: [],
         variantChanges: [
-          { kind: 'variant-added', variant: 'Bird', classification: 'additive', details: "mapping added for 'bird'" },
+          {
+            kind: 'variant-added',
+            variant: 'Bird',
+            classification: 'additive',
+            discriminator: { property: 'kind', value: 'bird' },
+            details: "mapping added for 'bird'",
+          },
           {
             kind: 'discriminator-changed',
             variant: 'kind',
@@ -505,6 +576,7 @@ describe('diffModels — a variant added to a discriminated union (issue #306)',
             kind: 'variant-added',
             variant: 'PetUpdated',
             classification: 'additive',
+            discriminator: { property: 'event', value: 'pet.updated' },
             details: "mapping added for 'pet.updated'",
           },
         ],
@@ -785,6 +857,19 @@ describe('diffSpecs — a variant added to a discriminated union, end to end (is
     const pet = { oneOf: [...oneOf, ...extra], ...(keyword ? { discriminator } : {}) };
     return { ...document, components: { schemas: { ...document.components.schemas, Pet: pet } } };
   };
+
+  it('identifies an inline variant by the value the parser infers without a discriminator keyword (#945)', async () => {
+    const fish = { type: 'object', required: ['kind'], properties: { kind: { type: 'string', enum: ['fish'] } } };
+    const oldSpec = await parse('945-old', derivedDocument([], false));
+    const newSpec = await parse('945-new', derivedDocument([fish], false));
+    const discriminator = { property: 'kind', value: 'fish' };
+    expect(modifiedModel(diffSpecs(oldSpec, newSpec).changes, 'Pet').variantChanges).toMatchObject([
+      { kind: 'variant-added', discriminator, classification: 'additive', details: "mapping added for 'fish'" },
+    ]);
+    expect(modifiedModel(diffSpecs(newSpec, oldSpec).changes, 'Pet').variantChanges).toMatchObject([
+      { kind: 'variant-removed', discriminator, classification: 'breaking', details: "mapping removed for 'fish'" },
+    ]);
+  });
 
   it.each([
     ['keyword', 'nullable<Bird>', true, { anyOf: [{ $ref: ref('Bird') }, { type: 'null' }] }],
