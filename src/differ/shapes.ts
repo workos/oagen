@@ -1,6 +1,7 @@
 import type { ApiSpec, ArrayType, Enum, Model, TypeRef } from '../ir/types.js';
 import { sameArrayPrefix, typeRefConstraints } from '../ir/types.js';
 import { constraintsShift, type ConstrainedSite } from './constraints.js';
+import { matchingDiscriminators } from './discriminator.js';
 import { sameCompositionKinds, typeRefsEqual } from './models.js';
 
 /** The named types of one document, so a body's model or enum ref can be read through to its shape. */
@@ -406,7 +407,9 @@ function compatibleWithin(oldType: TypeRef, newType: TypeRef, fit: Fit, shapes?:
       oldType.compositionKind === newType.compositionKind &&
       oldType.variants.length === newType.variants.length &&
       oldType.variants.every((variant, i) => compatibleWithin(variant, newType.variants[i], within, shapes)) &&
-      compatibleDiscriminator(oldType.discriminator, newType.discriminator, within, shapes)
+      matchingDiscriminators(oldType.discriminator, newType.discriminator, (a, b) =>
+        compatibleWithin(a, b, within, shapes),
+      )
     );
   }
   return false;
@@ -594,23 +597,6 @@ function exclusiveLimitsMoved(a: TypeRef, b: TypeRef): boolean {
   });
 }
 
-/** The same `property` and mapping keys, each key's two targets fitting; absent on both sides fits too. */
-function compatibleDiscriminator(
-  a: { property: string; mapping: Record<string, string> } | undefined,
-  b: { property: string; mapping: Record<string, string> } | undefined,
-  fit: Fit,
-  shapes?: DocumentShapes,
-): boolean {
-  if (!a && !b) return true;
-  if (!a || !b || a.property !== b.property) return false;
-  const aKeys = Object.keys(a.mapping).sort();
-  const bKeys = Object.keys(b.mapping).sort();
-  if (aKeys.length !== bKeys.length || !aKeys.every((key, i) => key === bKeys[i])) return false;
-  return aKeys.every((key) =>
-    compatibleWithin({ kind: 'model', name: a.mapping[key] }, { kind: 'model', name: b.mapping[key] }, fit, shapes),
-  );
-}
-
 function sameModelShape(
   oldModel: Model,
   newModel: Model,
@@ -702,26 +688,13 @@ function sameVariants(
 
 /** The same `property`, the same mapping keys, each mapped to one shape; absent on both sides is the same too. */
 function sameDiscriminator(
-  a: { property: string; mapping: Record<string, string> } | undefined,
-  b: { property: string; mapping: Record<string, string> } | undefined,
+  a: Model['discriminator'],
+  b: Model['discriminator'],
   shapes: DocumentShapes,
   seen: Set<string>,
   reading: Reading,
 ): boolean {
-  if (!a && !b) return true;
-  if (!a || !b || a.property !== b.property) return false;
-  const aKeys = Object.keys(a.mapping).sort();
-  const bKeys = Object.keys(b.mapping).sort();
-  if (aKeys.length !== bKeys.length || !aKeys.every((key, i) => key === bKeys[i])) return false;
-  return aKeys.every((key) =>
-    sameShapeWithin(
-      { kind: 'model', name: a.mapping[key] },
-      { kind: 'model', name: b.mapping[key] },
-      shapes,
-      seen,
-      reading,
-    ),
-  );
+  return matchingDiscriminators(a, b, (x, y) => sameShapeWithin(x, y, shapes, seen, reading));
 }
 
 function sameEnumShape(a: Enum, b: Enum): boolean {

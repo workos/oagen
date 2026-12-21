@@ -16,6 +16,7 @@ export type {
   ResponseContent,
   ResponseBodyType,
   RequestBodyContent,
+  FormEncoding,
   RequestBodyType,
   DefaultResponse,
   RangeResponse,
@@ -158,6 +159,7 @@ export type {
 
 export type {
   DiffReport,
+  SourcePointers,
   Change,
   ModelAdded,
   ModelRemoved,
@@ -190,6 +192,7 @@ export type {
   ResponseContentTypesChange,
   ResponseHeaderChange,
   RequestBodyContentTypesChange,
+  FormEncodingChange,
   BehaviorChange,
   ParamDefaultChanged,
   FieldDefaultChanged,

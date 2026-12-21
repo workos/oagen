@@ -11,6 +11,7 @@ import type {
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
+import { discriminatorComponents } from '../ir/declared-schema.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
@@ -946,6 +947,9 @@ export interface SchemaExtractionOptions {
    * payload repeats with another shape is not seen.
    */
   document?: unknown;
+  /** Capture the actual item references of array roots for source lookup.
+   * A standalone array has no model that retains these references. */
+  arrayTypes?: Map<string, TypeRef>;
 }
 
 export interface SchemaObject {
@@ -3992,12 +3996,17 @@ export function extractSchemas(
   // variant enum lifts through `variants`.
   for (const name of activeArrayComponentPlans.keys()) {
     const ref = arrayComponentTypeRef(name);
-    if (ref) collectInlineEnumFromRef(ref, enums, new Set(enums.map((e) => e.name)));
+    if (ref) {
+      options?.arrayTypes?.set(name, ref);
+      collectInlineEnumFromRef(ref, enums, new Set(enums.map((e) => e.name)));
+    }
   }
   // ...and from the other types of every model component that admits some
   // beside its object, which no model holds either (#730).
   for (const key of memberOwners.keys()) {
-    collectInlineEnumFromRef(componentTypeRef(key), enums, new Set(enums.map((e) => e.name)));
+    const ref = componentTypeRef(key);
+    options?.arrayTypes?.set(key, ref);
+    collectInlineEnumFromRef(ref, enums, new Set(enums.map((e) => e.name)));
   }
 
   // NOTE: activeSchemaNameTransform is intentionally NOT cleared here.
@@ -7704,6 +7713,9 @@ function namedUnionEntry(
       schema.discriminator ? 'keyword' : 'implicit',
     );
 
+  if (schema.discriminator && discriminator) {
+    recordDiscriminatorComponents(discriminator, plan.members, variants, schemas);
+  }
   return { variants, compositionKind: plan.compositionKind, ...(discriminator ? { discriminator } : {}) };
 }
 
@@ -9621,6 +9633,36 @@ function deferInlineUnionMappingEntries(
       schema.discriminator ? 'keyword' : 'implicit',
     );
   }
+  if (schema.discriminator) recordDiscriminatorComponents(discriminator, members, variants, schemas, written);
+}
+
+/**
+ * Only a direct reference to a component supplies a default wire value.
+ * Titles, names minted for inline variants and pointers into components do
+ * not. A pin can still select one variant when another has no pin, so the
+ * union as a whole has no derived mapping.
+ */
+function recordDiscriminatorComponents(
+  discriminator: NonNullable<Model['discriminator']>,
+  members: readonly UnionMember[],
+  variants: readonly TypeRef[],
+  schemas: Record<string, SchemaObject> | undefined,
+  inlineMapping?: Record<string, string>,
+): void {
+  const names = new Map<string, string>();
+  const defaults = members.map((member, i) => {
+    const key = componentKeyOf(member.raw.$ref);
+    const name = builtVariantModelName(variants[i]);
+    if (key !== undefined && name !== undefined) names.set(key, name);
+    return getEffectiveConstPropertyValue(member.resolved, discriminator.property, schemas) ?? key;
+  });
+  if (defaults.every((value) => value === undefined)) return;
+  const targets = new Map<string, string>();
+  for (const target of Object.values(inlineMapping ?? {})) {
+    const name = names.get(componentKeyOf(target) ?? target);
+    if (name !== undefined) targets.set(inlineMappingTarget(target), name);
+  }
+  discriminatorComponents.set(discriminator.mapping, { variants, defaults, targets });
 }
 
 /** A variant of an inline union as its site built it: the schema of the document, and its type. */

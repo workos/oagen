@@ -5269,6 +5269,21 @@ export function nullRefVariantsInline<T>(document: T, siblings: SiblingDocs): T 
   return copy;
 }
 
+/** Record exactly the branches omitted when typing a union. Use the
+ * normalized document, where references to null have already been read,
+ * while keeping all original indices for the source report. */
+export function nullVariantsOf(document: Record<string, unknown>): WeakSet<object> {
+  const result = new WeakSet<object>();
+  for (const schema of schemasReadIn(document).schemas) {
+    for (const list of unionListsOf(schema)) {
+      for (const variant of list) {
+        if (isSchemaObject(variant) && isNullSchema(variant)) result.add(variant);
+      }
+    }
+  }
+  return result;
+}
+
 /** The `oneOf` and the `anyOf` list that `schema` writes. A value that is no list holds no variant. */
 function unionListsOf(schema: SchemaObject): unknown[][] {
   return [schema.oneOf, schema.anyOf].filter((list): list is SchemaObject[] => Array.isArray(list));
