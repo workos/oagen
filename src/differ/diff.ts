@@ -379,7 +379,7 @@ function collectBehaviorChanges(changes: Change[]): BehaviorChange[] {
       );
     }
     for (const pc of c.paramChanges) {
-      if (pc.kind === 'param-default-changed') {
+      if (pc.kind === 'param-default-changed' && pc.classification === 'breaking') {
         out.push({
           kind: 'param-default-changed',
           ...source(pc),

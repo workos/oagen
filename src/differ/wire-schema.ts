@@ -873,7 +873,7 @@ function limits(
 // which endpoint writes the body.
 export type BodySite = 'request' | 'response' | 'payload' | 'reply';
 type SchemaSide = BodySite | 'string-response';
-type ParameterMode = boolean | { style?: unknown };
+type ParameterMode = boolean | { style?: unknown; required?: boolean };
 
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
@@ -915,6 +915,21 @@ function accepted(
   const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
+  // A required value cannot be omitted. Ignore only its own default,
+  // keeping nested defaults and optional uses of the same reference intact.
+  const supplied = new Map<unknown, WireObject>();
+  function requiredValue(value: unknown, read: (input: unknown) => unknown) {
+    if (side !== 'request') return value;
+    const schema = object(read(value));
+    if (schema.default === undefined) return value;
+    let copy = supplied.get(schema);
+    if (!copy) {
+      copy = { ...schema };
+      delete copy.default;
+      supplied.set(schema, copy);
+    }
+    return copy;
+  }
   function includes(left: unknown, right: unknown, url = false): boolean {
     const cached = !url ? completed.get(left)?.get(right) : undefined;
     if (cached !== undefined) return cached;
@@ -1116,7 +1131,10 @@ function accepted(
     if (!clientWrites(side) && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
     for (const [key, field] of Object.entries(ap)) {
       if (Object.hasOwn(bp, key)) {
-        if (!includes(field, bp[key])) return false;
+        const required = requiredA.includes(key) && requiredB.includes(key);
+        if (required) {
+          if (!includes(requiredValue(field, fromSender), requiredValue(bp[key], byReceiver))) return false;
+        } else if (!includes(field, bp[key])) return false;
       } else {
         const other = unnamedField(b, key, byReceiver, pair);
         if (checkReverse && !other.covered) return false;
@@ -1147,6 +1165,9 @@ function accepted(
         return false;
     }
     return true;
+  }
+  if (typeof parameter === 'object' && parameter.required) {
+    return includes(requiredValue(sent, fromSender), requiredValue(read, byReceiver), true);
   }
   return includes(sent, read, !!parameter);
 }

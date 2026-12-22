@@ -4,6 +4,7 @@ import { BINARY_RESPONSE_MEDIA_TYPES, parseMediaType } from '../ir/media-type.js
 import type { RequestBodyContent } from '../ir/types.js';
 import { assertionShape } from '../utils/schema-shape.js';
 import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
+import { parameterContent } from './wire-parameter-content.js';
 import { formEncodingChanges } from './form-encoding.js';
 import { schemaExplodes, styleShift } from './params.js';
 import {
@@ -139,9 +140,10 @@ export function contentVerdict(
   side: BodySite,
   oldEntries?: RequestBodyContent[],
   newEntries?: RequestBodyContent[],
+  requiredParameter = false,
 ): Verdict {
-  const before = representations(oldContent, oldEntries);
-  const after = representations(newContent, newEntries);
+  const before = representations(parameterContent(oldDoc, oldContent, requiredParameter), oldEntries);
+  const after = representations(parameterContent(newDoc, newContent, requiredParameter), newEntries);
   const sending = clientWrites(side) ? before : after;
   const reading = clientWrites(side) ? after : before;
   let changed = false;
@@ -186,13 +188,17 @@ export function parameterVerdict(
   const requiredA = a.required === true,
     requiredB = b.required === true;
   if (clientWrites(side) ? !requiredA && requiredB : requiredA && !requiredB) return 'breaking';
+  const supplied = side === 'request' && (a.in === 'path' || (requiredA && requiredB));
   if (Boolean(a.content) !== Boolean(b.content)) return 'breaking';
   const location = a.in === 'query' || a.in === 'cookie' || a.in === 'path' ? a.in : 'header';
   const explodeMatters = (style: string) =>
     schemaExplodes(oldDoc, a.schema, style) || schemaExplodes(newDoc, b.schema, style);
   if (!a.content && styleShift(a, b, location, explodeMatters)) return 'breaking';
   const verdict = a.content
-    ? contentVerdict(oldDoc, a.content, newDoc, b.content, side)
-    : schemaVerdict(oldDoc, a.schema, newDoc, b.schema, side, { style: a.style });
+    ? contentVerdict(oldDoc, a.content, newDoc, b.content, side, undefined, undefined, supplied)
+    : schemaVerdict(oldDoc, a.schema, newDoc, b.schema, side, {
+        style: a.style,
+        required: location === 'path' || (requiredA && requiredB),
+      });
   return verdict ?? (requiredA !== requiredB ? 'additive' : undefined);
 }
