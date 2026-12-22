@@ -10,9 +10,11 @@ import { contentVerdict, parameterVerdict, type Side, type Verdict } from './wir
 import { responseChanges } from './wire-responses.js';
 import { object, resolve, type WireObject } from './wire-schema.js';
 
-interface WireSpec {
+export interface WireSpec {
   doc: WireObject;
   spec: ApiSpec;
+  /** Read the form encodings of an isolated request body edit. */
+  readContent?: (doc: WireObject, body: unknown) => Operation['requestBodyContents'];
 }
 
 interface Endpoint extends WireSpec {

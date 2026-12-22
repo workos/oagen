@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest';
+import { diffSpecs } from '../../src/differ/diff.js';
+import { baseSpec } from './approvals-matrix.js';
 import { reviewWireChanges } from '../../src/differ/wire-approvals.js';
 
 const operation = 'POST /pets';
@@ -70,4 +72,15 @@ it('validates the exact entry shape and JSON Pointer escapes', () => {
     expect(reviewed.failed).toBe(true);
     expect(reviewed.approvals?.invalid).toHaveLength(1);
   }
+});
+
+it('keeps a shared wire list separate from programmatic SDK approval validation', () => {
+  const spec = baseSpec();
+  expect(diffSpecs(spec, spec, { allow: [], wireAllow: [] })).toEqual(diffSpecs(spec, spec, { allow: [] }));
+  const options = {
+    get wireAllow(): never {
+      throw new Error('HTTP approvals should not be read');
+    },
+  };
+  expect(diffSpecs(spec, spec, options)).toEqual(diffSpecs(spec, spec));
 });

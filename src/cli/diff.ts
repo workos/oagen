@@ -1,4 +1,5 @@
 import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
+import { requestBodyContentEntries, type RequestBodyObject } from '../parser/operations.js';
 import type { SchemaSources } from '../ir/declared-schema.js';
 import { diffWire } from '../differ/wire.js';
 import { reviewWireChanges } from '../differ/wire-approvals.js';
@@ -54,15 +55,6 @@ function wireConfig(config?: DiffConfig, file?: OagenConfig['diff']) {
     );
   }
   return { rules: config?.wireAllow, path: 'diff.wireAllow' };
-}
-
-/** Leave SDK validation of unknown keys and approval lists intact. */
-function sdkConfig(config?: DiffConfig): DiffConfig | undefined {
-  if (!config || typeof config !== 'object' || Array.isArray(config) || !Object.hasOwn(config, 'wireAllow'))
-    return config;
-  const keys = Object.getOwnPropertyDescriptors(config);
-  delete keys.wireAllow;
-  return Object.defineProperties({}, keys);
 }
 
 /** Keep the CLI's stable keys separate from the in-memory report used to
@@ -150,7 +142,7 @@ export async function diffCommand(opts: {
       const report = diffSpecs(
         oldSpec,
         newSpec,
-        file === undefined ? sdkConfig(opts.diff) : undefined,
+        file === undefined ? opts.diff : undefined,
         before.sources && after.sources ? { old: before.sources, new: after.sources } : undefined,
       );
       diff = file === undefined ? report : applyDiffApprovals(report, file, 'sdkAllow');
@@ -193,5 +185,9 @@ async function readDiffSpec(file: string, options: ParseOptions, capture = false
       return doc;
     },
   });
-  return { doc, spec, sources };
+  function readContent(document: OpenApiDocument, body: unknown) {
+    const components = document.components as { headers?: Record<string, Record<string, unknown>> } | undefined;
+    return requestBodyContentEntries(body as RequestBodyObject, { document, componentHeaders: components?.headers });
+  }
+  return { doc, spec, sources, readContent };
 }

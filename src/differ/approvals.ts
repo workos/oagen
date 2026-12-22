@@ -469,9 +469,10 @@ function compileConfig(
       return { entries, invalid: [{ errors: [`\`diff\` must be an object, not ${inWords(config)}.`] }] };
     }
     const path = `diff.${listKey}`;
+    const wireKey = listKey === 'allow' ? 'wireAllow' : 'allow';
     const errors: string[] = [];
     for (const key of Reflect.ownKeys(config)) {
-      if (key !== 'allow' && key !== listKey) errors.push(`diff: unknown key ${keyInWords(key)}.`);
+      if (key !== wireKey && key !== listKey) errors.push(`diff: unknown key ${keyInWords(key)}.`);
     }
     // Never evaluate the inactive wire list, even if the file uses getters.
     const allow = Object.hasOwn(config, listKey) ? config[listKey] : undefined;
