@@ -31,3 +31,15 @@ it('keeps explicit members, restrictions and defaults in the comparison', () => 
   expect(schemaVerdict({}, status, {}, { anyOf: [status, restricted] }, 'response')).toBe('breaking');
   expect(schemaVerdict({}, { anyOf: [status, string], default: 'sold' }, {}, status, 'request')).toBe('breaking');
 });
+
+it.each([{ readOnly: true }, { writeOnly: true }, { default: 'available' }])(
+  'preserves shared field keywords when matching an open enum with %j',
+  (keyword) => {
+    const closed = { ...status, ...keyword };
+    const open = { anyOf: [status, string], ...keyword };
+    for (const side of ['request', 'response'] as const) {
+      expect(schemaVerdict({}, closed, {}, open, side)).toBeUndefined();
+      expect(schemaVerdict({}, open, {}, closed, side)).toBeUndefined();
+    }
+  },
+);
