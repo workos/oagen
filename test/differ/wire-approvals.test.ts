@@ -84,3 +84,10 @@ it('keeps a shared wire list separate from programmatic SDK approval validation'
   };
   expect(diffSpecs(spec, spec, options)).toEqual(diffSpecs(spec, spec));
 });
+
+it('rejects invalid or stale optional site selectors', () => {
+  for (const selector of [{ status: 200 }, { header: ' ' }, { parameter: undefined }]) {
+    expect(reviewWireChanges([format], [{ ...rule, ...selector }]).approvals?.invalid).toHaveLength(1);
+  }
+  expect(reviewWireChanges([format], [{ ...rule, status: '200' }]).approvals?.unmatched).toEqual([0]);
+});

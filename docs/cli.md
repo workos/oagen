@@ -134,6 +134,8 @@ export default {
 };
 ```
 
+You can also set `operation` to the declared `operationId`, such as `"createPet"`. Use the new ID unless the operation was removed. When a component is shared, copy the relevant `status`, `parameter` or `header` strings from the report to distinguish its uses. For example, add `status: "200"` to approve the change for that response alone. A rule that still matches multiple breaks fails the check.
+
 The limit on `tag` still fails the check. The report keeps both breaks in `summary.breaking` and counts one each in `summary.approvedBreaking` and `summary.unapprovedBreaking`. Each `approval` is either `null` or the rule's zero-based `index` and `reason`. An entry must match exactly one break. Duplicate or ambiguous entries are invalid. The `approvals` object lists `invalid` messages and `unmatched` indexes, or is `null` when approvals are disabled. SDK approvals use their own list.
 
 ### Approvals

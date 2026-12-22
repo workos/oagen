@@ -363,5 +363,21 @@ export function diffWire(before: WireSpec, after: WireSpec, detailed = false) {
   const results = detailed ? changes.flatMap(wireDetails(before, after, oldOps, newOps)) : changes;
   const summary = { breaking: 0, additive: 0, documentation: 0 };
   for (const change of results) summary[change.classification]++;
-  return { mode: 'wire', oldVersion: before.spec.version, newVersion: after.spec.version, changes: results, summary };
+  // Approvals may name the declared operationId. Use the old declaration
+  // only for removals, never a generated SDK name or a stale alias.
+  const operationIds = new Map<string, string>();
+  if (detailed) {
+    for (const site of new Map([...oldOps, ...newOps]).values()) {
+      const id = site.raw.operationId;
+      if (typeof id === 'string') operationIds.set(site.operation, id);
+    }
+  }
+  return {
+    mode: 'wire',
+    oldVersion: before.spec.version,
+    newVersion: after.spec.version,
+    changes: results,
+    summary,
+    ...(detailed && { operationIds }),
+  };
 }
