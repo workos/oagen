@@ -10,7 +10,7 @@ interface ResponseChange {
   classification: 'additive' | 'breaking';
 }
 
-function headers(response: WireObject) {
+export function responseHeaders(response: WireObject) {
   const result = new Map<string, unknown>();
   for (const [name, value] of Object.entries(object(response.headers))) {
     const key = foldHeaderName(name);
@@ -83,8 +83,8 @@ export function responseHeaderChanges(
   site: 'reply' | 'response',
 ) {
   const changes: { header: string; classification: ResponseChange['classification'] }[] = [];
-  const oldHeaders = headers(a);
-  const newHeaders = headers(b);
+  const oldHeaders = responseHeaders(a);
+  const newHeaders = responseHeaders(b);
   for (const header of new Set([...oldHeaders.keys(), ...newHeaders.keys()])) {
     const oldValue = oldHeaders.get(header);
     const newValue = newHeaders.get(header);
