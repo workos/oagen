@@ -8,7 +8,7 @@ import type { SecuritySchemeChange, ServerChange } from './types.js';
 import { contentVerdict, parameterVerdict, type Side, type Verdict } from './wire-content.js';
 import { responseChanges } from './wire-responses.js';
 import { defaultShift } from './classify.js';
-import { declarations, object, resolve, type WireObject } from './wire-schema.js';
+import { object, resolve, type WireObject } from './wire-schema.js';
 
 interface WireSpec {
   doc: WireObject;
@@ -153,30 +153,32 @@ const maps = new Set([
  * or "x-id" is a schema, never the annotation itself. Stay within each
  * operation and compare shared component annotations once per document. */
 function documentationChanged(before: WireObject, after: WireObject, responseDocs?: [WireObject, WireObject]) {
-  // Defaults are contextual. Follow references only for the response pass
-  // so that a component shared with a request retains both interpretations.
-  const reads = responseDocs?.map(declarations);
   const visited = new Map<object, Set<object>>();
-  function changed(a: WireObject, b: WireObject): boolean {
-    if (reads) {
-      a = object(reads[0](a));
-      b = object(reads[1](b));
-    }
+  function changed(a: WireObject, b: WireObject, schema = false): boolean {
     const seen = visited.get(a) ?? new Set<object>();
     if (seen.has(b)) return false;
     seen.add(b);
     visited.set(a, seen);
-    if (reads && defaultShift(a, b)) return true;
+    if (responseDocs) {
+      // Follow references without folding allOf. Each member can carry
+      // its own annotation, even when a later member has another default.
+      a = object(resolve(responseDocs[0], a));
+      b = object(resolve(responseDocs[1], b));
+      if (schema && defaultShift(a, b)) return true;
+    }
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
       const left = a[key];
       const right = b[key];
+      // Arrays in enum, const and default are data, even when an object
+      // inside them has a key that looks like a schema annotation.
+      if (schema && (key === 'enum' || key === 'const' || key === 'default')) continue;
       if (annotationKeys.has(key) || key.startsWith('x-')) {
-        if (!reads && !equal(left, right)) return true;
+        if (!responseDocs && !equal(left, right)) return true;
       } else if (left && right && typeof left === 'object' && typeof right === 'object') {
         if (maps.has(key) || key === 'parameters' || Array.isArray(left)) {
           const entries = right as WireObject;
           for (const [name, value] of Object.entries(left)) {
-            if (Object.hasOwn(entries, name) && changed(object(value), object(entries[name]))) return true;
+            if (Object.hasOwn(entries, name) && changed(object(value), object(entries[name]), schema)) return true;
           }
         } else if (
           [
@@ -196,7 +198,7 @@ function documentationChanged(before: WireObject, after: WireObject, responseDoc
             'unevaluatedItems',
           ].includes(key)
         ) {
-          if (changed(object(left), object(right))) return true;
+          if (changed(object(left), object(right), schema || key === 'schema')) return true;
         }
       }
     }
