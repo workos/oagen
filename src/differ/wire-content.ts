@@ -5,7 +5,7 @@ import type { RequestBodyContent } from '../ir/types.js';
 import { assertionShape } from '../utils/schema-shape.js';
 import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
 import { formEncodingChanges } from './form-encoding.js';
-import { styleShift } from './params.js';
+import { schemaExplodes, styleShift } from './params.js';
 import {
   clientWrites,
   declarations,
@@ -152,7 +152,9 @@ export function parameterVerdict(
   if (clientWrites(side) ? !requiredA && requiredB : requiredA && !requiredB) return 'breaking';
   if (Boolean(a.content) !== Boolean(b.content)) return 'breaking';
   const location = a.in === 'query' || a.in === 'cookie' || a.in === 'path' ? a.in : 'header';
-  if (!a.content && styleShift(a, b, location)) return 'breaking';
+  const explodeMatters = (style: string) =>
+    schemaExplodes(oldDoc, a.schema, style) || schemaExplodes(newDoc, b.schema, style);
+  if (!a.content && styleShift(a, b, location, explodeMatters)) return 'breaking';
   const verdict = a.content
     ? contentVerdict(oldDoc, a.content, newDoc, b.content, side)
     : schemaVerdict(oldDoc, a.schema, newDoc, b.schema, side, true);
