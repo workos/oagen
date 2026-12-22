@@ -7,7 +7,7 @@ import { effectiveServerChanges } from './operations.js';
 import { securityEqual, securitySatisfied } from './security.js';
 import type { SecuritySchemeChange, ServerChange } from './types.js';
 import { contentVerdict, parameterVerdict, type Side, type Verdict } from './wire-content.js';
-import { responseChanges } from './wire-responses.js';
+import { responseChanges, responseHeaders } from './wire-responses.js';
 import { defaultShift } from './classify.js';
 import { object, resolve, type WireObject } from './wire-schema.js';
 
@@ -192,7 +192,12 @@ function documentationChanged(before: WireObject, after: WireObject, annotationD
       // Arrays in enum, const and default are data, even when an object
       // inside them has a key that looks like a schema annotation.
       if (schema && (key === 'enum' || key === 'const' || key === 'default')) continue;
-      if (annotationKeys.has(key) || key.startsWith('x-')) {
+      if (annotationDocs && key === 'headers') {
+        const next = responseHeaders(b);
+        for (const [name, header] of responseHeaders(a)) {
+          if (next.has(name) && changed(object(header), object(next.get(name)))) return true;
+        }
+      } else if (annotationKeys.has(key) || key.startsWith('x-')) {
         if (!annotationDocs && !equal(left, right)) return true;
       } else if (left && right && typeof left === 'object' && typeof right === 'object') {
         if (maps.has(key) || key === 'parameters' || Array.isArray(left)) {

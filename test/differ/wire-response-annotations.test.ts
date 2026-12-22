@@ -51,3 +51,18 @@ it('finds a nested default when the whole allOf is added', async () => {
   const after = await service({ type: 'string', allOf: [{ allOf: [{ default: 'x' }] }] });
   expect(diffWire(before, after).summary).toEqual({ breaking: 0, additive: 0, documentation: 1 });
 });
+
+it('pairs response headers case-insensitively when comparing documented defaults', async () => {
+  const api = async (name: string, value: string) => {
+    const headers = { [name]: { schema: { type: 'string', default: value } } };
+    const get = { operationId: 'getPet', responses: { 200: { description: 'OK', headers } } };
+    const doc = { openapi: '3.1.0', info: { title: 'Pets', version: '1' }, paths: { '/pets': { get } } };
+    const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), { transformSpec: () => doc });
+    return { doc, spec };
+  };
+  const before = await api('X-Id', 'old');
+  expect(diffWire(before, await api('x-id', 'old')).changes).toEqual([]);
+  expect(diffWire(before, await api('x-id', 'new')).changes).toMatchObject([
+    { kind: 'documentation-changed', classification: 'documentation' },
+  ]);
+});
