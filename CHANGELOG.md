@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.47.0](https://github.com/workos/oagen/compare/v0.46.0...v0.47.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** Check HTTP compatibility by default in diff ([#1014](https://github.com/workos/oagen/issues/1014))
+* **differ:** Locate and approve individual wire changes ([#1012](https://github.com/workos/oagen/issues/1012))
+* **differ:** check wire compatibility and version diff reports ([#951](https://github.com/workos/oagen/issues/951))
+
+### Features
+
+* **cli:** Check HTTP compatibility by default in diff ([#1014](https://github.com/workos/oagen/issues/1014)) ([2b9f015](https://github.com/workos/oagen/commit/2b9f01566e11fc6ec7fa20b2a11845b254889742))
+* **differ:** check wire compatibility and version diff reports ([#951](https://github.com/workos/oagen/issues/951)) ([7fbd152](https://github.com/workos/oagen/commit/7fbd152047314fd09663d1fa7602e48a1c39d393)), closes [#943](https://github.com/workos/oagen/issues/943) [#937](https://github.com/workos/oagen/issues/937) [#945](https://github.com/workos/oagen/issues/945) [#950](https://github.com/workos/oagen/issues/950) [#944](https://github.com/workos/oagen/issues/944) [#938](https://github.com/workos/oagen/issues/938) [#942](https://github.com/workos/oagen/issues/942) [#940](https://github.com/workos/oagen/issues/940) [#941](https://github.com/workos/oagen/issues/941) [#949](https://github.com/workos/oagen/issues/949) [#939](https://github.com/workos/oagen/issues/939) [#947](https://github.com/workos/oagen/issues/947) [#948](https://github.com/workos/oagen/issues/948)
+* **differ:** Locate and approve individual wire changes ([#1012](https://github.com/workos/oagen/issues/1012)) ([a75ef2c](https://github.com/workos/oagen/commit/a75ef2ca52b40b0daf6bd8aba9682c1ba862c7fc))
+
+
+### Bug Fixes
+
+* **cli:** Exit 3 on diff startup failures ([#994](https://github.com/workos/oagen/issues/994)) ([ebf0870](https://github.com/workos/oagen/commit/ebf0870207f4d900f51a5ba653465a28cf40ec54))
+* **differ:** Account for required fields in default changes ([#1010](https://github.com/workos/oagen/issues/1010)) ([8950fe5](https://github.com/workos/oagen/commit/8950fe5be07c42c79d0b48bba2aa1b2fc3b061db))
+* **differ:** Apply allOf catch-alls to disjoint patterns ([#1001](https://github.com/workos/oagen/issues/1001)) ([3281b94](https://github.com/workos/oagen/commit/3281b94338ef058000c5abd908738642a18310f2))
+* **differ:** Check enum values in opaque responses ([#1004](https://github.com/workos/oagen/issues/1004)) ([7ae051d](https://github.com/workos/oagen/commit/7ae051deb5cc8ab19c338357242a02a6a542daac))
+* **differ:** Check nested oneOf alternatives for overlap ([#995](https://github.com/workos/oagen/issues/995)) ([cac86db](https://github.com/workos/oagen/commit/cac86dba825da0332d92339e144e9162660580f1))
+* **differ:** Check webhook and callback reply headers ([#1003](https://github.com/workos/oagen/issues/1003)) ([1198bbd](https://github.com/workos/oagen/commit/1198bbd2f7ca7d31377d84e02144bb17a07638a8))
+* **differ:** Compare effective enum defaults on fields ([#1008](https://github.com/workos/oagen/issues/1008)) ([719d9e3](https://github.com/workos/oagen/commit/719d9e3e52a469890e32b81ff6b1eb5fab14b2fd))
+* **differ:** Compare null by its parameter spelling ([#1005](https://github.com/workos/oagen/issues/1005)) ([06337cc](https://github.com/workos/oagen/commit/06337ccac7e316851fd7f489451b414fc17c38e2))
+* **differ:** Compare parameter defaults by HTTP spelling ([#1007](https://github.com/workos/oagen/issues/1007)) ([df835b4](https://github.com/workos/oagen/commit/df835b48c9c5420e17f1f3ec9dcf30a1c2cdac08))
+* **differ:** Compare tuple positions with open tail types ([#993](https://github.com/workos/oagen/issues/993)) ([283d28c](https://github.com/workos/oagen/commit/283d28ca5689b95750d567f7009f248f1d1ef0fa))
+* **differ:** Distinguish closed oneOf alternatives ([#992](https://github.com/workos/oagen/issues/992)) ([9776146](https://github.com/workos/oagen/commit/9776146c16dd98f848bccd7df7d4950def4c7d39))
+* **differ:** Ignore annotations when matching open enums ([#999](https://github.com/workos/oagen/issues/999)) ([124f91f](https://github.com/workos/oagen/commit/124f91f841b290a91cc249eeb649071efadbec80))
+* **differ:** Ignore ineffective explode changes ([#1009](https://github.com/workos/oagen/issues/1009)) ([51dedde](https://github.com/workos/oagen/commit/51dedde10b87e346e0a261dad37d7dc24bf6f1e3))
+* **differ:** Match exact media keys in wire mode ([#997](https://github.com/workos/oagen/issues/997)) ([2006086](https://github.com/workos/oagen/commit/2006086c7952496e5cd44ac69c34563d9907f5f8))
+* **differ:** Match type lists against wire unions ([#998](https://github.com/workos/oagen/issues/998)) ([2ed6af4](https://github.com/workos/oagen/commit/2ed6af4fff9ea3f95d9fd5edf3c3dab66a3080d6))
+* **differ:** Normalize binary response schemas ([#1000](https://github.com/workos/oagen/issues/1000)) ([d9d5570](https://github.com/workos/oagen/commit/d9d5570904e9c0c7f7c32541688201ea5e7c5eda))
+* **differ:** Recognize equivalent object closures ([#1013](https://github.com/workos/oagen/issues/1013)) ([b5edab8](https://github.com/workos/oagen/commit/b5edab884cb360cee642e6722c22c9c126357c30))
+* **differ:** Report response defaults as documentation ([#1011](https://github.com/workos/oagen/issues/1011)) ([f20715f](https://github.com/workos/oagen/commit/f20715f88115b2c0f3f519ceea56772d1b68fc5d))
+* **differ:** Retain discriminator dispatch on allOf parents ([#1015](https://github.com/workos/oagen/issues/1015)) ([7ecd9b9](https://github.com/workos/oagen/commit/7ecd9b903c77d8d1bf123e287ded6a419ec16ec9))
+* **parser:** Apply limits from referenced allOf bases ([#1006](https://github.com/workos/oagen/issues/1006)) ([8799891](https://github.com/workos/oagen/commit/8799891234ed6d6bda92371eef0a6542747fc79d))
+* **parser:** Preserve unevaluated array items in SDK diffs ([#1002](https://github.com/workos/oagen/issues/1002)) ([facda4a](https://github.com/workos/oagen/commit/facda4afbd7e755756cf01767f8563cd9b51ee79))
+
 ## [0.46.0](https://github.com/workos/oagen/compare/v0.45.0...v0.46.0) (2026-12-18)
 
 
