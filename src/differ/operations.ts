@@ -1203,7 +1203,8 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
 
     const defaults = defaultShift(oldEntry.p, newEntry.p);
     if (defaults) {
-      changes.push({ ...at(classifyParamChange('param-default-changed', name), loc), ...defaults });
+      const required = loc === 'path' || (oldEntry.p.required && newEntry.p.required);
+      changes.push({ ...at(classifyParamChange('param-default-changed', name, required), loc), ...defaults });
     }
 
     const deprecation = deprecationFlip(oldEntry.p, newEntry.p);

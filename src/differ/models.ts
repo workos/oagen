@@ -653,7 +653,10 @@ export function diffFields(
 
     const defaults = defaultShift(oldField, newField);
     if (defaults) {
-      changes.push({ ...classifyFieldChange('field-default-changed', name, undefined, direction), ...defaults });
+      changes.push({
+        ...classifyFieldChange('field-default-changed', name, oldField.required && newField.required, direction),
+        ...defaults,
+      });
     }
 
     if (!!oldField.readOnly !== !!newField.readOnly || !!oldField.writeOnly !== !!newField.writeOnly) {
