@@ -62,13 +62,17 @@ function bestMatch(reader: Representation[], item: Representation): Representati
 /** OpenAPI 3.1 allows a binary response to omit its schema. The media
  * type comes from the content key. Keep restrictions on the bytes and
  * normalize only the outer declaration, never nested string fields. */
-function binarySchema(doc: WireObject, value: unknown) {
-  const resolved = declarations(doc)(value);
+function binarySchema(resolved: unknown) {
   if (resolved === false) return false;
   const schema = { ...object(resolved) };
   delete schema.contentMediaType;
   if (schema.format === 'binary') delete schema.format;
-  if (schema.type === undefined && !Object.keys(object(assertionShape(schema))).length) schema.type = 'string';
+  if (schema.type === undefined) {
+    const keys = Object.keys(object(assertionShape(schema)));
+    if (keys.every((key) => ['minLength', 'maxLength', 'pattern', 'contentEncoding'].includes(key))) {
+      schema.type = 'string';
+    }
+  }
   return schema;
 }
 
@@ -84,11 +88,21 @@ export function bodySchemaVerdict(
     (side === 'response' || side === 'reply' || side === 'string-response') &&
     BINARY_RESPONSE_MEDIA_TYPES.includes(essence)
   ) {
-    a = binarySchema(before.document, a);
-    b = binarySchema(after.document, b);
+    const left = declarations(before.document)(a);
+    const right = declarations(after.document)(b);
     // Switching between raw bytes and encoded text changes what the client
     // has to decode, whichever direction the schema comparison runs.
-    if (object(a).contentEncoding !== object(b).contentEncoding) return 'breaking';
+    if (object(left).contentEncoding !== object(right).contentEncoding) return 'breaking';
+    // When both declarations already describe the same string format,
+    // preserve references so the SDK still recognizes named enums.
+    if (
+      object(left).type !== 'string' ||
+      object(right).type !== 'string' ||
+      object(left).format !== object(right).format
+    ) {
+      a = binarySchema(left);
+      b = binarySchema(right);
+    }
   }
   return schemaVerdict(before.document, a, after.document, b, side);
 }
