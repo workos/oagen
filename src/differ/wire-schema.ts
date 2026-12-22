@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
-import { assertionShape } from '../utils/schema-shape.js';
+import { assertionShape, isDocumentationKeyword } from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { defaultShift } from './classify.js';
 import { admits, constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
@@ -375,6 +375,12 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
 // With two branches whose assertions only apply to objects, every
 // non-object matches at least twice and therefore fails oneOf.
 const objectRules = new Set<PropertyKey>([
+  '$comment',
+  'default',
+  'deprecated',
+  'readOnly',
+  'writeOnly',
+  'nullable',
   'properties',
   'required',
   'patternProperties',
@@ -386,7 +392,10 @@ function oneOfRequiresObject(schema: WireObject, read: (value: unknown) => unkno
   let matches = 0;
   for (const member of schema.oneOf) {
     const branch = read(member);
-    if (branch === false || !Reflect.ownKeys(object(branch)).every((key) => objectRules.has(key))) continue;
+    if (branch === false) continue;
+    const keys = Reflect.ownKeys(object(branch));
+    if (!keys.every((key) => objectRules.has(key) || (typeof key === 'string' && isDocumentationKeyword(key))))
+      continue;
     if (++matches === 2) return true;
   }
   return false;

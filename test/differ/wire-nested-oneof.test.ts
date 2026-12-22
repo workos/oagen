@@ -57,3 +57,19 @@ it('uses required keys when a oneOf already rejects every non-object', () => {
     expect(schemaVerdict({}, { oneOf }, all, pets, 'request')).toBe('breaking');
   }
 });
+
+it('ignores annotations on untyped oneOf members when checking overlap', () => {
+  const branch = (kind: string) => ({
+    description: kind,
+    title: kind,
+    examples: [{ kind }],
+    'x-label': kind,
+    properties: pet(kind).properties,
+    required: ['kind'],
+  });
+  const dog = branch('dog');
+  const before = { oneOf: [branch('cat'), dog] };
+  const after = { oneOf: [{ ...branch('cat'), required: ['kind', 'name'] }, dog] };
+  expect(schemaVerdict({}, before, {}, after, 'response')).toBe('additive');
+  expect(schemaVerdict({}, after, {}, before, 'request')).toBe('additive');
+});
