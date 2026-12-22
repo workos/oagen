@@ -1,6 +1,7 @@
 import type { Parameter, TypeRef } from '../ir/types.js';
 import { parameterKey } from '../ir/parameter-key.js';
 import { isJsonMediaType, mediaTypeEssence } from '../utils/media-type.js';
+import type { DocumentShapes, DocumentTypes } from './shapes.js';
 import type { ParamLocation } from './types.js';
 import { declarations, object, type WireObject } from './wire-schema.js';
 
@@ -69,9 +70,20 @@ function explodes(kind: unknown, style: string) {
   return (kind === 'object' || kind === 'array') && ['form', 'label', 'matrix'].includes(style);
 }
 
-function typeExplodes(type: TypeRef, style: string): boolean {
-  if (type.kind === 'nullable') return typeExplodes(type.inner, style);
-  if (type.kind === 'union') return type.variants.some((v) => typeExplodes(v, style));
+function typeExplodes(type: TypeRef, style: string, doc?: DocumentTypes, seen = new Map<string, boolean>()): boolean {
+  if (type.kind === 'model') {
+    const variants = doc?.models.get(type.name)?.variants;
+    if (!variants?.length) return explodes('object', style);
+    const known = seen.get(type.name);
+    if (known !== undefined) return known;
+    // Recursive or unresolved declarations may still admit objects.
+    seen.set(type.name, explodes('object', style));
+    const result = variants.some((variant) => typeExplodes(variant, style, doc, seen));
+    seen.set(type.name, result);
+    return result;
+  }
+  if (type.kind === 'nullable') return typeExplodes(type.inner, style, doc, seen);
+  if (type.kind === 'union') return type.variants.some((v) => typeExplodes(v, style, doc, seen));
   if (type.kind === 'enum' || type.kind === 'literal') return false;
   if (type.kind === 'primitive' && type.type !== 'unknown') return false;
   return explodes(type.kind === 'array' ? 'array' : 'object', style);
@@ -139,13 +151,14 @@ export function serializationShift(
   before: Serialization & { type: TypeRef },
   after: Serialization & { type: TypeRef },
   loc: ParamLocation,
+  shapes?: DocumentShapes,
 ) {
   if (declaredMediaType(before) || declaredMediaType(after)) return undefined;
   const details = styleShift(
     before,
     after,
     loc,
-    (style) => typeExplodes(before.type, style) || typeExplodes(after.type, style),
+    (style) => typeExplodes(before.type, style, shapes?.old) || typeExplodes(after.type, style, shapes?.new),
   );
   return details ? { details } : undefined;
 }

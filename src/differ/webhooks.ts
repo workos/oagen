@@ -526,7 +526,7 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: Do
       });
     }
 
-    const serialization = serializationShift(oldParam, newParam, loc);
+    const serialization = serializationShift(oldParam, newParam, loc, shapes);
     if (serialization) {
       changes.push({
         kind: 'param-serialization-changed',
