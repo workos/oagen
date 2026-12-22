@@ -49,6 +49,9 @@ export interface UnionComponent {
  */
 export function unionVariantsOf(model: Model): TypeRef[] | undefined {
   if (model.variants) return model.variants;
+  // Dispatch to an allOf child does not constrain which objects the parent
+  // accepts. A public mark on a child cannot opt the parent into a union.
+  if (model.discriminator?.allOfParent) return undefined;
   const targets = [...new Set(Object.values(model.discriminator?.mapping ?? {}))];
   return targets.length > 0 ? targets.map((name): TypeRef => ({ kind: 'model', name })) : undefined;
 }

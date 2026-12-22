@@ -1,3 +1,4 @@
+import { dispatchAliases } from '../ir/declared-schema.js';
 import type { ApiSpec, Field, Model, PrimitiveType, TypeRef, UnionType } from '../ir/types.js';
 import {
   collectResponseHeaders,
@@ -333,6 +334,8 @@ function reach(seeds: TypeRef[], models: ReadonlyMap<string, Model>, follows?: (
           const union: TypeRef = { kind: 'union', variants, ...(compositionKind ? { compositionKind } : {}) };
           queue.push({ ref: union, admitted: NO_KIND });
         }
+        const parent = dispatchAliases.get(model);
+        if (parent) queue.push({ ref: { kind: 'model', name: parent }, admitted: NO_KIND });
         // A dispatcher model reaches its variants by name, not by field type.
         for (const variant of Object.values(model.discriminator?.mapping ?? {})) {
           queue.push({ ref: { kind: 'model', name: variant }, admitted: NO_KIND });

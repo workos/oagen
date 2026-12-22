@@ -8,7 +8,7 @@ import { defaultShift } from './classify.js';
 import { admits, constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
 import { filterMultiples, retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
 import { arrayItems, retainItemScopes, scopeItems, selectItems } from './wire-items.js';
-import { completeMapping } from './discriminator.js';
+import { completeMapping, componentKey, mappedBranch, parentDispatches } from '../utils/discriminator.js';
 
 // Keep additional rules separate from raw allOf members still awaiting resolution.
 const repeated = Symbol('conjoined rules');
@@ -567,28 +567,67 @@ function unnamedField(schema: WireObject, key: string, read: (value: unknown) =>
   return { covered: false, rule: unknown ? undefined : (schema.additionalProperties ?? schema.unevaluatedProperties) };
 }
 
-function componentKey(ref: unknown): string | undefined {
-  const key = typeof ref === 'string' && /^#\/components\/schemas\/([^/]+)$/.exec(ref)?.[1];
-  return key ? unescapePointerFragment(key) : undefined;
+// Resolve a parent where it is referenced, never through the flattened
+// child. An inherited discriminator on Cat does not make Cat another Pet.
+const dispatchIndexes = new WeakMap<
+  WireObject,
+  {
+    parents: ReturnType<typeof parentDispatches>;
+    named: Set<unknown>;
+  }
+>();
+
+function dispatchTables(doc: WireObject, source: unknown) {
+  const schemas = object(object(doc.components).schemas);
+  let index = dispatchIndexes.get(doc);
+  if (!index) {
+    index = {
+      parents: parentDispatches(schemas, String(doc.openapi).startsWith('3.1')),
+      named: new Set(Object.values(schemas)),
+    };
+    dispatchIndexes.set(doc, index);
+  }
+  // Walk the raw declarations. Resolving first loses identity when a
+  // reference has siblings. Only inline wrappers forward their allOf
+  // members' dispatch, since a named child has its own identity.
+  const tables = [];
+  const pending = new Set([source]);
+  for (const entry of pending) {
+    const dispatch = index.parents.get(entry);
+    if (dispatch) {
+      tables.push({ ...dispatch, schemas });
+      continue;
+    }
+    const member = object(entry);
+    if (typeof member.$ref === 'string') {
+      pending.add(pointer(doc, member.$ref));
+      if (!String(doc.openapi).startsWith('3.1')) continue;
+    }
+    if (index.named.has(entry) || !Array.isArray(member.allOf)) continue;
+    for (const part of member.allOf) pending.add(part);
+  }
+  return tables;
 }
 
-/**
- * A mapping may name a component alias. Stop at the first key in the
- * union, even when that component itself references another variant.
- * Leave a missing or cyclic target unmatched.
- */
-function mappedBranch(doc: WireObject, target: string, keys: ReadonlySet<string | undefined>): string {
-  const schemas = object(object(doc.components).schemas);
-  const first = componentKey(target) ?? target;
-  const seen = new Set<string>();
-  let key: string | undefined = first;
-  while (key !== undefined && !seen.has(key)) {
-    if (keys.has(key)) return key;
-    if (!Object.hasOwn(schemas, key)) break;
-    seen.add(key);
-    key = componentKey(object(schemas[key]).$ref);
+type DispatchTable = ReturnType<typeof dispatchTables>[number];
+
+/** Every sender table must have a reader, and every receiver requirement
+ * needs a compatible sender. Equivalent requirements can share a match.
+ * Keep the direction of the schema check the same in both passes. */
+function compatibleDispatch(
+  from: DispatchTable[],
+  to: DispatchTable[],
+  includes: (left: unknown, right: unknown) => boolean,
+) {
+  function accepts(a: DispatchTable, b: DispatchTable) {
+    if (a.property !== b.property) return false;
+    for (const [value, child] of a.mapping) {
+      const target = b.mapping.get(value);
+      if (target === undefined || !includes(a.schemas[child], b.schemas[target])) return false;
+    }
+    return true;
   }
-  return first;
+  return from.every((a) => to.some((b) => accepts(a, b))) && to.every((b) => from.some((a) => accepts(a, b)));
 }
 
 /** Follow a nullable wrapper through its one non-null alternative. The
@@ -662,7 +701,8 @@ function branches(
     const branchKeys = new Set(keys);
     const explicit = new Map<string, string>();
     for (const [value, target] of Object.entries(object(mapping))) {
-      if (typeof target === 'string') explicit.set(value, mappedBranch(doc, target, branchKeys));
+      if (typeof target === 'string')
+        explicit.set(value, mappedBranch(object(object(doc.components).schemas), target, branchKeys));
     }
     const defaults: [string, string][] = [];
     for (const [i, key] of keys.entries()) {
@@ -987,6 +1027,14 @@ function accepted(
         object(right).enum === undefined &&
         Array.isArray(object(a).enum) &&
         Array.isArray(object(b).enum);
+      // Check the dispatch table independently. A receiver must be able
+      // to decode each sender tag using a compatible child. The parent
+      // remains an ordinary object, with no union validation imposed.
+      if (object(a).discriminator || object(b).discriminator) {
+        const from = dispatchTables(sender, left);
+        const to = dispatchTables(receiver, right);
+        if (!compatibleDispatch(from, to, (x, y) => includes(x, y, url))) return false;
+      }
       const result = compare(object(a), object(b), url, namedEnum);
       if (!url && previousCycles === cycles) {
         const row = completed.get(left) ?? new Map();

@@ -11,9 +11,10 @@ import type {
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
-import { closedObjectLimits, discriminatorComponents } from '../ir/declared-schema.js';
+import { closedObjectLimits, discriminatorComponents, dispatchAliases } from '../ir/declared-schema.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
+import { parentDispatches } from '../utils/discriminator.js';
 import { localClosure } from '../utils/object-closure.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
@@ -4027,6 +4028,7 @@ export function extractSchemas(
   // Every key whose own model is built under each name, for the report of a
   // name a model component and an enum component both resolve to.
   const modelComponentKeys = new Map<string, string[]>();
+  const parents = parentDispatches(schemas, activeRefSiblings === 'override');
 
   for (const [name, schema] of Object.entries(schemas)) {
     const pascalName = resolveSchemaName(name);
@@ -4062,7 +4064,18 @@ export function extractSchemas(
           `[oagen] Warning: Component schema "${name}" is a $ref that resolves to no component (a chain of $refs that returns to itself, or a $ref no component answers) — reading it as a model with no fields`,
         );
       }
-      keepComponent(name, extractModel(pascalName, schema, schemas));
+      const model = extractModel(pascalName, schema, schemas);
+      const parent = parents.get(schema);
+      if (parent && !model.discriminator && !model.variants) {
+        const mapping = Object.fromEntries([...parent.mapping].map(([value, key]) => [value, resolveSchemaName(key)]));
+        model.discriminator = { property: parent.property, mapping, allOfParent: true };
+      } else if (schema.$ref && parents.size && !model.discriminator) {
+        // Find the original declaration, independent of descriptive
+        // siblings on this alias or an intermediate reference.
+        const target = parents.get(namedSchema(schema, schemas, 'ignore'));
+        if (target) dispatchAliases.set(model, resolveSchemaName(target.key));
+      }
+      keepComponent(name, model);
       modelComponentKeys.set(pascalName, [...(modelComponentKeys.get(pascalName) ?? []), name]);
 
       // With what the other types of a component that is a model beside

@@ -1,21 +1,6 @@
 import { discriminatorComponents } from '../ir/declared-schema.js';
 import type { Model, ModelRef } from '../ir/types.js';
-
-/**
- * A partial mapping replaces the default for every target it names.
- * An explicit key also wins over another component's default. Skip
- * ambiguous defaults so declaration order cannot choose a variant.
- */
-export function completeMapping(mapping: Map<string, string>, defaults: [string, string][]): Map<string, string> {
-  const mapped = new Set(mapping.values());
-  const implicit = new Map<string, string | null>();
-  for (const [value, name] of defaults) {
-    if (mapped.has(name) || mapping.has(value)) continue;
-    implicit.set(value, implicit.has(value) && implicit.get(value) !== name ? null : name);
-  }
-  for (const [value, name] of implicit) if (name !== null) mapping.set(value, name);
-  return mapping;
-}
+import { completeMapping } from '../utils/discriminator.js';
 
 /** Read the parser's explicit, pinned and implicit values together (#949). */
 export function effectiveDiscriminator(discriminator: Model['discriminator']): Model['discriminator'] {
