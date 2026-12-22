@@ -918,11 +918,12 @@ function accepted(
       const to = branchesB ?? [{ schema: b }];
       // Keep a closed enum written beside its own primitive in anyOf as the
       // same documented values. An enum member added explicitly still counts.
-      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum)) {
+      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum) && b.type !== undefined) {
         const alternatives = from.map((branch) => enumShape(fromSender(branch.schema)));
         const closed = enumShape(b);
-        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, { type: b.type })))
-          return true;
+        const primitive = { ...closed };
+        delete primitive.enum;
+        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive))) return true;
       }
       // When both unions dispatch, an untagged alternative (such as null)
       // must not stand in for a lost tag on an otherwise identical branch.
