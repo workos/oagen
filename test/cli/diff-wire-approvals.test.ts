@@ -215,3 +215,43 @@ it('locates each newly required property and ignores reordered existing names', 
   const firstList = await run(request(schema), after, 2, { wireAllow: [rule] });
   expect(firstList.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 2 });
 });
+
+it('separates compatible multipart header changes from unrelated breaks', async () => {
+  function form(required: boolean, id: object) {
+    const encoding = { name: { headers: { 'X-Meta': { required, schema: string } } } };
+    const content = { 'multipart/form-data': { schema: body({ id, name: string }), encoding } };
+    const post = { operationId: 'createPet', requestBody: { content }, responses: { 204: { description: 'OK' } } };
+    return { paths: { '/pets': { post } } };
+  }
+  const prefix = '/paths/~1pets/post/requestBody/content/multipart~1form-data';
+  const rule = approve(prefix + '/schema/properties/id/format');
+  const report = await run(form(true, string), form(false, email), 1, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { newPointer: rule.pointer, approval: { reason } },
+    { newPointer: prefix + '/encoding/name/headers/X-Meta/required', classification: 'additive' },
+  ]);
+  await run(form(false, string), form(true, email), 2, { wireAllow: [rule] });
+});
+
+it('checks each OAuth flow URL independently of additive settings', async () => {
+  function spec(host: string, refresh?: string) {
+    const authorizationCode = {
+      authorizationUrl: host + '/authorize',
+      tokenUrl: host + '/token',
+      refreshUrl: refresh,
+      scopes: { read: 'Read pets' },
+    };
+    const securitySchemes = { auth: { type: 'oauth2', flows: { authorizationCode } } };
+    return { ...request(body({})), security: [{ auth: ['read'] }], components: { securitySchemes } };
+  }
+  const prefix = '/components/securitySchemes/auth/flows/authorizationCode/';
+  const rule = { ...approve(prefix + 'authorizationUrl'), kind: 'security-scheme-modified' };
+  const before = spec('https://old.example.com');
+  const after = spec('https://new.example.com', 'https://new.example.com/refresh');
+  const report = await run(before, after, 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { keyword: 'authorizationUrl', newPointer: rule.pointer, approval: { reason } },
+    { keyword: 'tokenUrl', newPointer: prefix + 'tokenUrl', approval: null, classification: 'breaking' },
+    { keyword: 'refreshUrl', newPointer: prefix + 'refreshUrl', classification: 'additive' },
+  ]);
+});

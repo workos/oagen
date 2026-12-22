@@ -1,15 +1,14 @@
 import { isDeepStrictEqual as equal } from 'node:util';
-import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
+import type { Operation, Webhook } from '../ir/types.js';
+import { compatibleCredentials } from './auth.js';
 import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { Source } from './schema-pointers.js';
 import { server as locateServer, servers } from './source-pointers.js';
 import { contentVerdict, parameterVerdict, type Verdict } from './wire-content.js';
 import { clientWrites, object, type BodySite, type WireObject } from './wire-schema.js';
-import type { WireChange } from './wire.js';
+import type { WireChange, WireSpec } from './wire.js';
 
-interface Site {
-  doc: WireObject;
-  spec: ApiSpec;
+interface Site extends WireSpec {
   node: Operation | Webhook;
   operation: string;
 }
@@ -41,6 +40,8 @@ const maps = new Set([
   'parameters',
   'requestBodies',
   'securitySchemes',
+  'flows',
+  'scopes',
   '$defs',
 ]);
 const nested = new Set([
@@ -98,6 +99,7 @@ function edits(before: Source, after: Source, documentation: boolean, bodyOnly: 
     for (const key of keys) {
       if (excluded?.has(key) || (reference && !reference.at(key))) continue;
       if (bodyOnly && a === before && key !== 'content' && key !== 'required') continue;
+      if (map === 'flows' && key.startsWith('x-')) continue;
       if (!map && key === '$ref') continue;
       let left = a.at(key);
       let right = b.at(key);
@@ -200,7 +202,7 @@ function split(change: WireChange, keyword: string, a?: Source, b?: Source, comp
       if (compare && all.length > 1) {
         const first = compare(a, withEdit(a, edit));
         const last = compare(withEdit(b, edit, true), b);
-        if (!first && !last && !edit.a.pointer.includes('/encoding/') && edit.key !== 'encoding') continue;
+        if (!first && !last) continue;
         if (first || last)
           classification =
             change.classification === 'breaking' && (first === 'breaking' || last === 'breaking')
@@ -221,12 +223,22 @@ function split(change: WireChange, keyword: string, a?: Source, b?: Source, comp
   return [{ ...change, ...pointers(keyword, a, b) }];
 }
 
-function body(side: BodySite): Compare {
+function body(side: BodySite, readContent?: WireSpec['readContent']): Compare {
   return (a, b) => {
     const before = a.at('required')?.value === true;
     const after = b.at('required')?.value === true;
     if (clientWrites(side) ? !before && after : before && !after) return 'breaking';
-    const verdict = contentVerdict(a.document, a.at('content')?.value, b.document, b.at('content')?.value, side);
+    // Re-read form encodings from the isolated document so an optional
+    // multipart header can widen even while a sibling field tightens.
+    const verdict = contentVerdict(
+      a.document,
+      a.at('content')?.value,
+      b.document,
+      b.at('content')?.value,
+      side,
+      readContent?.(a.document, a.value),
+      readContent?.(b.document, b.value),
+    );
     return verdict ?? (before !== after ? 'additive' : undefined);
   };
 }
@@ -249,7 +261,7 @@ function effective(site: Endpoint, status: string) {
   );
 }
 
-function index(input: Pick<Site, 'doc' | 'spec'>) {
+function index(input: WireSpec) {
   const root = new Source(input.doc);
   const sites = new Map([...endpoints(input.spec, root).values()].map((entry) => [entry.node, entry]));
   return { root, sites };
@@ -257,12 +269,7 @@ function index(input: Pick<Site, 'doc' | 'spec'>) {
 
 /** Use the endpoint pairs selected by the HTTP comparison. The SDK index
  * supplies the exact source locations, including inherited declarations. */
-export function wireDetails(
-  before: Pick<Site, 'doc' | 'spec'>,
-  after: Pick<Site, 'doc' | 'spec'>,
-  oldOps: Map<string, Site>,
-  newOps: Map<string, Site>,
-) {
+export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<string, Site>, newOps: Map<string, Site>) {
   const old = index(before);
   const next = index(after);
   const pairs = new Map<string, { a?: Endpoint; b?: Endpoint }>();
@@ -279,15 +286,29 @@ export function wireDetails(
       const at = (root: Source) => root.at('components', 'securitySchemes', change.schemeName)?.resolve();
       const left = at(old.root);
       const right = at(next.root);
-      const details = left && right ? edits(left, right, false, false) : [];
-      const locations = details.length ? details.map(location) : [pointers('securitySchemes', left, right)];
-      const uses = [...newOps.values()].filter(({ node, spec }) =>
-        (node.security ?? spec.security ?? []).some((set) => set.some((s) => s.schemeName === change.schemeName)),
-      );
       // One rule must not approve a changed scheme for every consumer.
-      return uses.length
-        ? uses.flatMap(({ operation }) => locations.map((location) => ({ ...change, operation, ...location })))
-        : locations.map((location) => ({ ...change, ...location }));
+      const details: WireChange[] = [];
+      for (const { operation, node, spec } of newOps.values()) {
+        const uses = (node.security ?? spec.security ?? []).flat().filter((s) => s.schemeName === change.schemeName);
+        if (!uses.length) continue;
+        if (left?.at('type')?.value === 'oauth2' && right?.at('type')?.value === 'oauth2') {
+          const scopes = new Set(uses.flatMap((use) => use.scopes));
+          const scheme = (site: Source) => ({
+            kind: 'oauth2' as const,
+            schemeName: change.schemeName,
+            flows: object(site.at('flows')?.value),
+          });
+          const compare = (a: Source, b: Source) =>
+            compatibleCredentials(scheme(a), scheme(b), scopes) ? 'additive' : 'breaking';
+          const entry = { ...change, operation, classification: compare(left, right) } as WireChange;
+          details.push(...split(entry, 'flows', left, right, compare));
+        } else {
+          const fields = left && right ? edits(left, right, false, false) : [];
+          const locations = fields.length ? fields.map(location) : [pointers('securitySchemes', left, right)];
+          details.push(...locations.map((location) => ({ ...change, operation, ...location })));
+        }
+      }
+      return details.length ? details : split(change, 'securitySchemes', left, right);
     }
     if (!change.operation) return split(change, 'documentation', old.root, next.root);
     const { a, b } = pairs.get(change.operation) ?? {};
@@ -324,7 +345,7 @@ export function wireDetails(
         'requestBody',
         a.method.at('requestBody')?.resolve(),
         b.method.at('requestBody')?.resolve(),
-        body(request),
+        body(request, before.readContent),
       );
     }
     if (change.kind === 'security-changed') {

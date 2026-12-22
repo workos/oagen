@@ -465,12 +465,12 @@ function compileConfig(config: unknown): { entries: CompiledEntry[]; invalid: In
     if (!isRecord(config)) {
       return { entries, invalid: [{ errors: [`\`diff\` must be an object, not ${inWords(config)}.`] }] };
     }
-    const own = ownProperties(config);
     const errors: string[] = [];
-    for (const key of own.keys()) {
-      if (key !== 'allow') errors.push(`diff: unknown key ${keyInWords(key)}.`);
+    for (const key of Reflect.ownKeys(config)) {
+      if (key !== 'allow' && key !== 'wireAllow') errors.push(`diff: unknown key ${keyInWords(key)}.`);
     }
-    const allow = own.get('allow');
+    // A shared config can contain HTTP rules. Never read that inactive list.
+    const allow = Object.hasOwn(config, 'allow') ? config.allow : undefined;
     // A section without a list, or with `allow: undefined`, approves
     // nothing and asks for nothing: the report is the plain one.
     if (allow === undefined && errors.length === 0) return undefined;
