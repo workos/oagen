@@ -992,6 +992,10 @@ function accepted(
     if (!includes(a.additionalProperties, b.additionalProperties)) return false;
     const aPatterns = object(a.patternProperties);
     for (const [key, schema] of Object.entries(object(b.patternProperties))) {
+      // Both visible fields already include the matching patterns and
+      // each member's local catch-all. An exact literal has no other keys.
+      const literal = literalPattern(key);
+      if (literal?.start && literal.end && Object.hasOwn(ap, literal.text) && Object.hasOwn(bp, literal.text)) continue;
       if (
         !Object.hasOwn(aPatterns, key) ||
         !includes(patternRule(a, key, aPatterns[key], pair), patternRule(b, key, schema, pair))
