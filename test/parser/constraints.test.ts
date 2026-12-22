@@ -966,7 +966,7 @@ describe('combineConstraints', () => {
 describe('allOf rebuilds – constraints', () => {
   afterEach(() => clearSchemaNameTransform());
 
-  it('keeps keywords written beside a $ref member of a component allOf, without following the target', () => {
+  it('keeps keywords written beside a $ref member of a component allOf and applies the target’s stricter bound', () => {
     const { models } = extractSchemas({
       Base: { type: 'object', maxProperties: 1, properties: { id: { type: 'string' } } },
       Extended: {
@@ -977,8 +977,8 @@ describe('allOf rebuilds – constraints', () => {
       },
     });
     const byName = new Map(models.map((m) => [m.name, m]));
-    // The sibling belongs to the member; Base's own maxProperties: 1 stays on Base.
-    expect(byName.get('Extended')?.constraints).toEqual({ minProperties: 2, maxProperties: 5 });
+    // The sibling applies alongside Base's stricter maxProperties.
+    expect(byName.get('Extended')?.constraints).toEqual({ minProperties: 2, maxProperties: 1 });
     expect(byName.get('Base')?.constraints).toEqual({ maxProperties: 1 });
   });
 
@@ -1011,7 +1011,7 @@ describe('allOf rebuilds – constraints', () => {
     const name = response.kind === 'model' ? response.name : undefined;
     const model = inlineModels.find((m) => m.name === name);
     expect(model?.fields.map((f) => f.name)).toEqual(['id', 'note']);
-    expect(model?.constraints).toEqual({ minProperties: 2, maxProperties: 5 });
+    expect(model?.constraints).toEqual({ minProperties: 2, maxProperties: 1 });
   });
 
   it('gives every discriminated variant the outer wrapper’s and the oneOf member’s own limits', () => {

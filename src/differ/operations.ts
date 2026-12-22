@@ -798,7 +798,7 @@ function headerChanges(before: ResponseHeader, after: ResponseHeader, shapes?: D
       details: limits.details,
     });
   }
-  const serialization = parameterContentTypeShift(before, after) ?? serializationShift(before, after, 'header');
+  const serialization = parameterContentTypeShift(before, after) ?? serializationShift(before, after, 'header', shapes);
   if (serialization) {
     changes.push({
       ...classifyResponseHeaderChange('header-serialization-changed', name, jsonEncodedOnBothSides(before, after)),
@@ -1192,7 +1192,7 @@ function diffParams(oldOp: Operation, newOp: Operation, shapes?: DocumentShapes)
       });
     }
 
-    const serialization = serializationShift(oldEntry.p, newEntry.p, loc);
+    const serialization = serializationShift(oldEntry.p, newEntry.p, loc, shapes);
     if (serialization) {
       changes.push({ ...at(classifyParamChange('param-serialization-changed', name), loc), ...serialization });
     }

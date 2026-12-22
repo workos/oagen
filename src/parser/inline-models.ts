@@ -46,11 +46,13 @@ import {
   constraintsEntry,
   deprecatedEntry,
   extractConstraints,
+  allOfModelConstraints,
   isComponentModelRef,
   markComponentModelRef,
   nullVote,
   schemaAdmitsNull,
   arraySchemaOf,
+  implicitArrayItems,
   tuplePrefix,
   namedArraySchemaOf,
   mapSchemaOf,
@@ -5154,8 +5156,9 @@ function oneTypeOfList(schema: SchemaObject): string | undefined {
 }
 
 /**
- * The document with `items: {}` in each array schema that declares no
- * `items` (workos/oagen#866). JSON Schema reads an array without `items` as
+ * Use a simple unevaluatedItems tail when present (#988), keeping complex
+ * rules as constraints. Otherwise supply `items: {}` where omitted (#866).
+ * JSON Schema reads an array without item constraints as
  * an array of any value, and `items: {}` says the same thing. The readers
  * read `items: {}` as `unknown[]`. Thus each reader reads the two spellings
  * as one, and no reader asks whether an array declares `items`.
@@ -5189,8 +5192,21 @@ export function arraysWithItems<T>(document: T): T {
   const bare = new Set<unknown>(written.schemas.filter(isArrayWithoutItems));
   if (bare.size === 0) return document;
   const { copy, sources } = copyOfDocument(document, written);
-  for (const twin of schemasReadIn(copy).schemas) {
-    if (bare.has(sources.get(twin))) twin.items = {};
+  const read = schemasReadIn(copy);
+  for (const twin of read.schemas) {
+    if (!bare.has(sources.get(twin))) continue;
+    const tail = twin.unevaluatedItems;
+    if (tail === undefined || tail === true || twin.contains === true) {
+      twin.items = {};
+      if (tail === undefined && twin.contains !== true) implicitArrayItems.add(twin.items);
+      continue;
+    }
+    // A composition, conditional or contains can evaluate positions beyond
+    // our prefix. Leave the rule on Constraints in that case. With no
+    // prefix the IR has no closed tuple to carry a false tail either.
+    if (twin.allOf || twin.oneOf || twin.anyOf || twin.if !== undefined || twin.contains !== undefined) continue;
+    if (!tuplePrefix(twin).length && namedSchema(tail, read.components) === false) continue;
+    if (tail === false || isSchemaObject(tail)) Object.assign(twin, { items: tail });
   }
   return copy;
 }
@@ -5511,6 +5527,7 @@ function copyOfDocument<T>(document: T, read: SchemasRead): { copy: T; sources: 
       if (prototype !== Object.prototype && prototype !== null) return value;
       fresh = prototype === null ? (Object.create(null) as object) : {};
     }
+    if (implicitArrayItems.has(value)) implicitArrayItems.add(fresh);
     copies[standing].set(value, fresh);
     sources.set(fresh, value);
     open.push([value, standing]);
@@ -7314,7 +7331,7 @@ export function mergeAllOfMembers(
       : { name, schema: unionOfDeclarations(conditional), origin: null, conditional: true },
   );
   // Limits conjoin the way properties merge, so the merged model declares what
-  // an instance must satisfy; a `$ref` member's target keeps its own limits.
+  // an instance must satisfy, including the limits of referenced members.
   // The text, link, flag and extensions are the wrapper layer's: the
   // wrapper's own, with an annotating member's — one that declares no type
   // — where it declares none (`allOfWrapperLayer`; #555 review: `allOf:
@@ -7332,7 +7349,7 @@ export function mergeAllOfMembers(
     provenance: provenanceOf(declared, noted),
     description: layer.description,
     externalDocs: readExternalDocs(layer.externalDocs),
-    constraints: extractConstraints(schema),
+    constraints: allOfModelConstraints(schema, componentSchemas),
     deprecated: layer.deprecated === true || undefined,
     extensions: extensionsOf(layer, SCHEMA_CONSUMED_EXTENSIONS),
   };
@@ -7369,6 +7386,7 @@ const LIFTED_LIMIT_KEYWORDS: readonly string[] = [
   'dependentSchemas',
   'propertyNames',
   'unevaluatedProperties',
+  'unevaluatedItems',
   'not',
   'if',
   'then',
@@ -7928,7 +7946,7 @@ export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
     required: merged.required,
     ...(merged.description !== undefined ? { description: merged.description } : {}),
     ...(merged.deprecated ? { deprecated: true } : {}),
-    ...merged.constraints,
+    ...combinedKeywords(merged.constraints, undefined),
     ...(merged.externalDocs ? { externalDocs: merged.externalDocs } : {}),
     ...merged.extensions,
   };

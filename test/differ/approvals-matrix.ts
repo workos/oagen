@@ -355,6 +355,10 @@ function receiverMutations(label: string, find: (spec: ApiSpec) => Webhook): Mut
       name: `${label}: query serialization changed`,
       apply: (spec) => void (find(spec).queryParams[0].explode = false),
     },
+    {
+      name: `${label}: query allows reserved characters`,
+      apply: (spec) => void (find(spec).queryParams[0].allowReserved = true),
+    },
     { name: `${label}: query parameter removed`, apply: (spec) => void (find(spec).queryParams = []) },
     // Additive on a receiver: the report has the change, and no part of it breaks.
     { name: `${label}: deprecated`, apply: (spec) => void (find(spec).deprecated = true) },
@@ -636,6 +640,10 @@ export const MUTATIONS: Mutation[] = [
   {
     name: 'header serialization changed',
     apply: (spec) => void (op(spec, 'listPets').responseHeaders![0].explode = true),
+  },
+  {
+    name: 'response header re-encoded',
+    apply: (spec) => void (op(spec, 'listPets').responseHeaders![0].contentType = 'application/xml'),
   },
   { name: 'response header removed', apply: (spec) => void (op(spec, 'listPets').responseHeaders = []) },
   {

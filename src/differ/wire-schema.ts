@@ -65,6 +65,7 @@ function conjunction(a: unknown, b: unknown): unknown {
 // A conjunction of patterns is a set of separate assertions. Never
 // evaluate a regular expression supplied by the document.
 const patterns = Symbol('patterns');
+const nullSpelling = Symbol('empty parameter value from null');
 function assertedPatterns(schema: WireObject & { [patterns]?: string[] }): string[] {
   return schema[patterns] ?? (typeof schema.pattern === 'string' ? [schema.pattern] : []);
 }
@@ -103,16 +104,18 @@ function fallbackRules(schema: WireObject, name: string): unknown[] {
   return rules;
 }
 
-// A member imposes its catch-all on another pattern when none of its
-// own patterns can match those names. Check named exceptions separately.
-function patternRule(schema: WireObject, pattern: string, rule: unknown, pair: typeof conjunction): unknown {
-  const extra = localRules(schema)
-    .filter((member) => {
-      const local = object(member.patternProperties);
-      return !Object.hasOwn(local, pattern) && Object.keys(local).every((other) => disjointPatterns(pattern, other));
-    })
-    .map((member) => member.additionalProperties);
-  return extra.reduce(pair, rule);
+// A catch-all applies across the whole pattern if the local patterns
+// are disjoint, and only on the uncovered portion if they overlap.
+function patternRules(schema: WireObject, pattern: string, rule: unknown, pair: typeof conjunction) {
+  let shared = rule;
+  let remainder = rule;
+  for (const member of localRules(schema)) {
+    const local = Object.keys(object(member.patternProperties));
+    if (local.some((other) => coversPattern(other, pattern))) continue;
+    if (local.every((other) => disjointPatterns(pattern, other))) shared = pair(shared, member.additionalProperties);
+    remainder = pair(remainder, member.additionalProperties);
+  }
+  return { shared, remainder };
 }
 
 function conjoinFields(a: WireObject, b: WireObject, combined: WireObject, pair: typeof conjunction) {
@@ -376,6 +379,35 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
   return result.length ? result : [{}];
 }
 
+// With two branches whose assertions only apply to objects, every
+// non-object matches at least twice and therefore fails oneOf.
+const objectRules = new Set<PropertyKey>([
+  '$comment',
+  'default',
+  'deprecated',
+  'readOnly',
+  'writeOnly',
+  'nullable',
+  'properties',
+  'required',
+  'patternProperties',
+  'additionalProperties',
+  ...KEYWORDS_BY_TYPE.object,
+]);
+function oneOfRequiresObject(schema: WireObject, read: (value: unknown) => unknown): boolean {
+  if (!Array.isArray(schema.oneOf) || schema.nullable === true) return false;
+  let matches = 0;
+  for (const member of schema.oneOf) {
+    const branch = read(member);
+    if (branch === false) continue;
+    const keys = Reflect.ownKeys(object(branch));
+    if (!keys.every((key) => objectRules.has(key) || (typeof key === 'string' && isDocumentationKeyword(key))))
+      continue;
+    if (++matches === 2) return true;
+  }
+  return false;
+}
+
 // Strip only top-level annotations. Keep enum values, request defaults
 // and symbol-keyed assertions carried over from conjunctions.
 function enumShape(value: unknown, response: boolean) {
@@ -420,6 +452,20 @@ function literalPattern(pattern: string) {
     start: anchoredStart && !leading,
     end: anchoredEnd && !trailing,
   };
+}
+
+// Unknown expressions may cover the whole pattern. Only apply a local
+// catch-all when a literal comparison establishes an uncovered portion.
+function coversPattern(local: string, pattern: string): boolean {
+  if (local === pattern) return true;
+  const a = literalPattern(local);
+  const b = literalPattern(pattern);
+  if (!a || !b) return true;
+  if (b.start && b.end) return matchesName(local, b.text) !== false;
+  if (a.start && a.end) return false;
+  if (a.start) return b.start && b.text.startsWith(a.text);
+  if (a.end) return b.end && b.text.endsWith(a.text);
+  return b.text.includes(a.text);
 }
 
 function disjointPatterns(first: string, second: string): boolean {
@@ -656,6 +702,17 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
 // its constraints and only the enum values of that type.
 function sentTypes(schema: WireObject): Branch[] {
   const declared = types(schema, false);
+  // With no declared type, the enum itself tells us which types can be sent.
+  // Group by actual type so a number branch doesn't also pick up integers.
+  if (!declared.length && Array.isArray(schema.enum) && !Object.hasOwn(schema, 'const')) {
+    const members = schema.enum;
+    const kinds = new Set(members.map(valueType));
+    if (kinds.size > 1) {
+      return Array.from(kinds, (type) => ({
+        schema: { ...schema, type, nullable: false, enum: members.filter((value) => valueType(value) === type) },
+      }));
+    }
+  }
   if (declared.length < 2) return [{ schema }];
   return declared.map((type) => ({ schema: conjoin(schema, { type }) }));
 }
@@ -677,7 +734,12 @@ function applicableTypes(schema: WireObject) {
 // A bound on a finite parameter only matters if it excludes a value.
 // Apply decidable assertions on the original JSON types before comparing
 // HTTP spellings. Keep every other assertion for the ordinary comparison.
-function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unknown[]): WireObject {
+function finiteParameter(
+  schema: WireObject,
+  emptyNull: boolean,
+  read: (input: unknown) => unknown,
+  offered?: unknown[],
+): WireObject {
   const declared = types(schema, false);
   let candidates = values(schema, false);
   if (!candidates && emptyNull && declared.length === 1 && declared[0] === 'null') candidates = [null];
@@ -692,9 +754,13 @@ function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unkno
         ? String(v)
         : v;
     });
+    // A receiver may reject null yet accept the identical empty string.
+    if (emptyNull && declared.includes('string') && declared.includes('null') && offered.includes('')) {
+      candidates.push('');
+    }
   }
   if (!candidates || candidates.some((v) => v !== null && typeof v === 'object')) return schema;
-  const result: WireObject & { [patterns]?: string[] } = { ...numericBounds(schema) };
+  const result: WireObject & { [patterns]?: string[]; [nullSpelling]?: boolean } = { ...numericBounds(schema) };
   const bounds = result as Constraints;
   let included = candidates.filter(
     (v) =>
@@ -704,6 +770,37 @@ function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unkno
     delete result[key];
   }
   included = filterMultiples(result, included);
+  // A negated string value can exclude '' without excluding null. Apply
+  // decidable exclusions before those two values share an HTTP spelling.
+  if (schema.not !== undefined) {
+    const excluded = read(schema.not);
+    const rule = object(excluded);
+    const pattern = rule.pattern;
+    const keys = Reflect.ownKeys(rule);
+    if (
+      (pattern === undefined ||
+        (typeof pattern === 'string' &&
+          included.every((value) => typeof value !== 'string' || matchesName(pattern, value) !== undefined))) &&
+      keys.every(
+        (key) =>
+          typeof key === 'string' &&
+          (['const', 'enum', 'type', 'nullable', 'minLength', 'maxLength', 'pattern'].includes(key) ||
+            isDocumentationKeyword(key)),
+      )
+    ) {
+      const choices = values(rule, false);
+      const kinds = types(rule, false);
+      included = included.filter(
+        (value) =>
+          excluded === false ||
+          !allowsType(kinds, valueType(value)) ||
+          (choices && !choices.some((choice) => equal(choice, value))) ||
+          (typeof value === 'string' && typeof pattern === 'string' && !matchesName(pattern, value)) ||
+          (typeof value === 'string' && !admits(rule as Constraints, value)),
+      );
+      delete result.not;
+    }
+  }
   const pending: string[] = [];
   for (const pattern of assertedPatterns(schema)) {
     const matches = included.map((v) => typeof v !== 'string' || matchesName(pattern, v));
@@ -716,6 +813,7 @@ function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unkno
   // Apply constraints to JSON values first. A string's minLength cannot
   // exclude a null in the same enum, even though null is sent as empty.
   if (emptyNull && included.includes(null)) {
+    result[nullSpelling] = true;
     if (declared.length) result.type = declared.map((type) => (type === 'null' ? 'string' : type));
     delete result.nullable;
     included = included.map((v) => (v === null ? '' : v));
@@ -749,6 +847,7 @@ function limits(
   const read = (value: unknown) =>
     constraintSchema(value, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'));
   function bind(rules: Constraints) {
+    delete rules.unevaluatedItems; // Compared at each position by arrayItems.
     for (const key of Object.keys(applicable) as (keyof typeof applicable)[]) {
       if (!applicable[key]) for (const keyword of KEYWORDS_BY_TYPE[key]) delete rules[keyword];
     }
@@ -849,11 +948,12 @@ function accepted(
     seen.add(b);
     active.set(a, seen);
     try {
-      // A component enum the SDK never decodes is compared by diffEnums.
-      // Its values changing under the same name does not also make the
-      // string a closed SDK enum (#762). Inline enums have no such report.
+      // A new value can break the declared response even when the SDK
+      // only reads a string. On the reverse check, diffEnums already
+      // reports a removed component value as breaking (#762, #986).
       const ref = object(left).$ref;
       const namedEnum =
+        checkReverse &&
         side === 'string-response' &&
         componentKey(ref) !== undefined &&
         ref === object(right).$ref &&
@@ -890,20 +990,20 @@ function accepted(
     const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
     return { properties, required, hidden };
   }
-  function disjoint(x: unknown, y: unknown, url: boolean): boolean {
+  function disjoint(x: unknown, y: unknown, url: boolean, objectsOnly: boolean): boolean {
     const left = fromSender(x);
     const right = byReceiver(y);
     if (left === false || right === false) return true;
     const a = object(left);
     const b = object(right);
-    if (excludes(a, b, url)) return true;
+    if (excludes(a, b, url, objectsOnly)) return true;
     if (!a.oneOf && !a.anyOf && !b.oneOf && !b.anyOf) return false;
     // Dropping the wrapper's constraints can only widen a member. If
     // every pair of leaves still excludes each other, so do the unions.
     const targets = leafChoices(y, byReceiver);
-    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, url)));
+    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, url, objectsOnly)));
   }
-  function excludes(a: WireObject, b: WireObject, url: boolean): boolean {
+  function excludes(a: WireObject, b: WireObject, url: boolean, objectsOnly: boolean): boolean {
     if (distinctValues(a, b, url)) return true;
     const original = visible(a, fromSender);
     const target = visible(b, byReceiver);
@@ -911,9 +1011,10 @@ function accepted(
     // example, can still share null even when their keys are exclusive.
     const objectOnly = (schema: WireObject) => {
       const declared = types(schema, false);
-      return declared.length === 1 && declared[0] === 'object';
+      if (declared.length === 1 && declared[0] === 'object') return true;
+      return values(schema, false)?.every((value) => valueType(value) === 'object') ?? false;
     };
-    if (!objectOnly(a) && !objectOnly(b)) return false;
+    if (!objectsOnly && !objectOnly(a) && !objectOnly(b)) return false;
     if (forbidsRequired(a, target.required) || forbidsRequired(b, original.required)) return true;
     return original.required.some(
       (key) =>
@@ -945,16 +1046,18 @@ function accepted(
       const to = branchesB ?? [{ schema: b }];
       // Keep a closed enum written beside its own primitive in anyOf as the
       // same documented values. An enum member added explicitly still counts.
-      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum)) {
+      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum) && b.type !== undefined) {
         const alternatives = from.map((branch) => enumShape(fromSender(branch.schema), response));
         const closed = enumShape(b, response);
-        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, { type: b.type })))
-          return true;
+        const primitive = { ...closed };
+        delete primitive.enum;
+        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive))) return true;
       }
       // When both unions dispatch, an untagged alternative (such as null)
       // must not stand in for a lost tag on an otherwise identical branch.
       const dispatch = branchesA && branchesB && a.discriminator && b.discriminator;
       const targets = to.map((branch) => (dispatch ? branch.schema : branchSchema(branch)));
+      const objectsOnly = oneOfRequiresObject(a, fromSender);
       let unchanged: boolean | undefined;
       return from.every((branch) => {
         const x = dispatch ? branch.schema : branchSchema(branch);
@@ -968,7 +1071,8 @@ function accepted(
         if (!Array.isArray(b.oneOf)) return true;
         const index = to[match].aliasOf ?? match;
         if (index >= b.oneOf.length) return true; // Synthetic nullable alternative.
-        if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, url))) return true;
+        if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, url, objectsOnly)))
+          return true;
         return (unchanged ??= sameAlternatives(sender, a, receiver, b));
       });
     }
@@ -980,8 +1084,17 @@ function accepted(
       if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
         return sentTypes(a).every(({ schema }) => includes(schema, b, true));
       }
-      a = finiteParameter(a, emptyNull);
-      b = finiteParameter(b, emptyNull, values(a, true));
+      a = finiteParameter(a, emptyNull, fromSender);
+      b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
+      // A string pattern never constrained a JSON null. If only the
+      // sender can use null, its empty spelling must pass the receiver's
+      // remaining patterns independently, even when those patterns match.
+      if (
+        nullSpelling in a &&
+        !(nullSpelling in b) &&
+        assertedPatterns(b).some((pattern) => matchesName(pattern, '') !== true)
+      )
+        return false;
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
     const applicable = applicableTypes(a);
@@ -1043,10 +1156,14 @@ function accepted(
     if (!includes(a.additionalProperties, b.additionalProperties)) return false;
     const aPatterns = object(a.patternProperties);
     for (const [key, schema] of Object.entries(object(b.patternProperties))) {
-      if (
-        !Object.hasOwn(aPatterns, key) ||
-        !includes(patternRule(a, key, aPatterns[key], pair), patternRule(b, key, schema, pair))
-      )
+      // Both visible fields already include the matching patterns and
+      // each member's local catch-all. An exact literal has no other keys.
+      const literal = literalPattern(key);
+      if (literal?.start && literal.end && Object.hasOwn(ap, literal.text) && Object.hasOwn(bp, literal.text)) continue;
+      if (!Object.hasOwn(aPatterns, key)) return false;
+      const oldRules = patternRules(a, key, aPatterns[key], pair);
+      const newRules = patternRules(b, key, schema, pair);
+      if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
         return false;
     }
     return true;
@@ -1059,8 +1176,8 @@ function accepted(
 
 /**
  * Compare two declared body schemas by direction. The new service receives
- * requests and sends responses. A string response uses the same rules as a
- * response, with edits to a named enum's members left to the enum diff.
+ * requests and sends responses. A string response leaves removals from
+ * a named enum to the enum diff.
  */
 export function schemaVerdict(
   oldDoc: WireObject,
