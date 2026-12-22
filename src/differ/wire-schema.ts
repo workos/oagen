@@ -373,6 +373,35 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
   return result.length ? result : [{}];
 }
 
+// With two branches whose assertions only apply to objects, every
+// non-object matches at least twice and therefore fails oneOf.
+const objectRules = new Set<PropertyKey>([
+  '$comment',
+  'default',
+  'deprecated',
+  'readOnly',
+  'writeOnly',
+  'nullable',
+  'properties',
+  'required',
+  'patternProperties',
+  'additionalProperties',
+  ...KEYWORDS_BY_TYPE.object,
+]);
+function oneOfRequiresObject(schema: WireObject, read: (value: unknown) => unknown): boolean {
+  if (!Array.isArray(schema.oneOf) || schema.nullable === true) return false;
+  let matches = 0;
+  for (const member of schema.oneOf) {
+    const branch = read(member);
+    if (branch === false) continue;
+    const keys = Reflect.ownKeys(object(branch));
+    if (!keys.every((key) => objectRules.has(key) || (typeof key === 'string' && isDocumentationKeyword(key))))
+      continue;
+    if (++matches === 2) return true;
+  }
+  return false;
+}
+
 // Strip only top-level annotations. Keep enum values, request defaults
 // and symbol-keyed assertions carried over from conjunctions.
 function enumShape(value: unknown) {
@@ -628,6 +657,17 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
 // its constraints and only the enum values of that type.
 function sentTypes(schema: WireObject): Branch[] {
   const declared = types(schema, false);
+  // With no declared type, the enum itself tells us which types can be sent.
+  // Group by actual type so a number branch doesn't also pick up integers.
+  if (!declared.length && Array.isArray(schema.enum) && !Object.hasOwn(schema, 'const')) {
+    const members = schema.enum;
+    const kinds = new Set(members.map(valueType));
+    if (kinds.size > 1) {
+      return Array.from(kinds, (type) => ({
+        schema: { ...schema, type, nullable: false, enum: members.filter((value) => valueType(value) === type) },
+      }));
+    }
+  }
   if (declared.length < 2) return [{ schema }];
   return declared.map((type) => ({ schema: conjoin(schema, { type }) }));
 }
@@ -822,20 +862,20 @@ function accepted(
     const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
     return { properties, required, hidden };
   }
-  function disjoint(x: unknown, y: unknown, url: boolean): boolean {
+  function disjoint(x: unknown, y: unknown, url: boolean, objectsOnly: boolean): boolean {
     const left = fromSender(x);
     const right = byReceiver(y);
     if (left === false || right === false) return true;
     const a = object(left);
     const b = object(right);
-    if (excludes(a, b, url)) return true;
+    if (excludes(a, b, url, objectsOnly)) return true;
     if (!a.oneOf && !a.anyOf && !b.oneOf && !b.anyOf) return false;
     // Dropping the wrapper's constraints can only widen a member. If
     // every pair of leaves still excludes each other, so do the unions.
     const targets = leafChoices(y, byReceiver);
-    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, url)));
+    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, url, objectsOnly)));
   }
-  function excludes(a: WireObject, b: WireObject, url: boolean): boolean {
+  function excludes(a: WireObject, b: WireObject, url: boolean, objectsOnly: boolean): boolean {
     if (distinctValues(a, b, url)) return true;
     const original = visible(a, fromSender);
     const target = visible(b, byReceiver);
@@ -843,9 +883,10 @@ function accepted(
     // example, can still share null even when their keys are exclusive.
     const objectOnly = (schema: WireObject) => {
       const declared = types(schema, false);
-      return declared.length === 1 && declared[0] === 'object';
+      if (declared.length === 1 && declared[0] === 'object') return true;
+      return values(schema, false)?.every((value) => valueType(value) === 'object') ?? false;
     };
-    if (!objectOnly(a) && !objectOnly(b)) return false;
+    if (!objectsOnly && !objectOnly(a) && !objectOnly(b)) return false;
     if (forbidsRequired(a, target.required) || forbidsRequired(b, original.required)) return true;
     return original.required.some(
       (key) =>
@@ -887,6 +928,7 @@ function accepted(
       // must not stand in for a lost tag on an otherwise identical branch.
       const dispatch = branchesA && branchesB && a.discriminator && b.discriminator;
       const targets = to.map((branch) => (dispatch ? branch.schema : branchSchema(branch)));
+      const objectsOnly = oneOfRequiresObject(a, fromSender);
       let unchanged: boolean | undefined;
       return from.every((branch) => {
         const x = dispatch ? branch.schema : branchSchema(branch);
@@ -900,7 +942,8 @@ function accepted(
         if (!Array.isArray(b.oneOf)) return true;
         const index = to[match].aliasOf ?? match;
         if (index >= b.oneOf.length) return true; // Synthetic nullable alternative.
-        if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, url))) return true;
+        if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, url, objectsOnly)))
+          return true;
         return (unchanged ??= sameAlternatives(sender, a, receiver, b));
       });
     }
