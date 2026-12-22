@@ -402,3 +402,30 @@ it('locates defaults on the API-sent side and preserves each header spelling', a
     { keyword: 'default', newPointer: '/webhooks/adopted/post/requestBody/content/application~1json/schema/default' },
   ]);
 });
+
+it('can approve each original constraint when two fields move into one shared declaration', async () => {
+  const before = request(body({ name: short, tag: short }));
+  const ref = { $ref: '#/components/schemas/Name' };
+  const after = request(body({ name: ref, tag: ref }), { schemas: { Name: { ...string, maxLength: 5 } } });
+  const rule = approve('/components/schemas/Name/maxLength');
+  const ambiguous = await run(before, after, 2, { wireAllow: [rule] });
+  expect(ambiguous.approvals.invalid[0]).toContain('matches more than one break');
+  const wireAllow = ['name', 'tag'].map((name) => ({
+    ...rule,
+    oldPointer: root + '/properties/' + name + '/maxLength',
+  }));
+  const partial = await run(before, after, 2, { wireAllow: wireAllow.slice(0, 1) });
+  expect(partial.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 1 });
+  await run(before, after, 1, { wireAllow });
+  const added = await run(request(body({ name: string, tag: string })), after, 1, { wireAllow: [rule] });
+  expect(added.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 0 });
+});
+
+it('distinguishes a new keyword from a modified one at the same target', async () => {
+  const before = request(body({ name: short, tag: string }));
+  const ref = { $ref: '#/components/schemas/Name' };
+  const after = request(body({ name: ref, tag: ref }), { schemas: { Name: { ...string, maxLength: 5 } } });
+  const rule = approve('/components/schemas/Name/maxLength');
+  const wireAllow = [root + '/properties/name/maxLength', null].map((oldPointer) => ({ ...rule, oldPointer }));
+  await run(before, after, 1, { wireAllow });
+});

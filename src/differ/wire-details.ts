@@ -295,8 +295,20 @@ function split(
     // can suppress a second, interacting change.
     const incomplete =
       compare && change.classification === 'breaking' && all.length > 1 && compare(a, residual) === 'breaking';
-    if (!incomplete && details.some((detail) => detail.classification === change.classification)) return details;
-    if (all.length) return all.map((edit) => ({ ...change, ...location(edit) }));
+    if (all.length) {
+      const candidates =
+        !incomplete && details.some((detail) => detail.classification === change.classification)
+          ? details
+          : all.map((edit) => ({ ...change, ...location(edit) }));
+      // Multiple paths through this site can reach the exact same added
+      // or removed keyword. Deduplicate only after comparing every path.
+      const distinct = new Map<string, WireChange>();
+      for (const detail of candidates) {
+        const key = JSON.stringify([detail.classification, detail.keyword, detail.oldPointer, detail.newPointer]);
+        distinct.set(key, detail);
+      }
+      return [...distinct.values()];
+    }
   }
   return [{ ...change, ...pointers(keyword, a, b) }];
 }
