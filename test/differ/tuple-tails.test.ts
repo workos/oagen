@@ -29,3 +29,19 @@ it.each(['request', 'response'] as const)('compares a %s tuple position with its
   const [before, after] = side === 'response' ? [closed, longer] : [longer, closed];
   expect(diffFields(before, after, side)).toMatchObject([{ classification: 'breaking' }]);
 });
+
+it.each(['request', 'response'] as const)('uses an unconstrained tail only on the receiving side of a %s', (side) => {
+  const any = { kind: 'primitive', type: 'unknown' } as const;
+  const open = scores([string], any);
+  const longer = scores([string, integer, string], any);
+  const constrained = scores([string], { ...any, constraints: { minimum: 2 } });
+  const [before, after] = side === 'response' ? [open, longer] : [longer, open];
+  expect(diffFields(before, after, side)).toMatchObject([{ classification: 'additive' }]);
+  expect(diffFields(after, before, side)).toMatchObject([{ classification: 'breaking' }]);
+  expect(diffFields(constrained, longer, side)).toContainEqual(
+    expect.objectContaining({ kind: 'field-type-changed', classification: 'breaking' }),
+  );
+  expect(diffFields(longer, constrained, side)).toContainEqual(
+    expect.objectContaining({ kind: 'field-type-changed', classification: 'breaking' }),
+  );
+});
