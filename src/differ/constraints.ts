@@ -573,6 +573,7 @@ const ARRAY_KEYWORDS: ReadonlySet<keyof Constraints> = new Set([
   'uniqueItems',
   'contains',
   'unevaluatedItems',
+  'unevaluatedItemsScope',
   'minContains',
   'maxContains',
 ]);

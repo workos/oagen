@@ -84,3 +84,15 @@ it('retains an array component when contains can evaluate some positions', async
   });
   expect(diffSpecs(before, after).summary.breaking).toBe(1);
 });
+
+it.each(['request', 'response'] as const)(
+  'keeps positions evaluated by contains distinct from its minimum on a %s',
+  async (side) => {
+    const array = { type: 'array', minContains: 0, unevaluatedItems: false };
+    const integers = await parse({ ...array, contains: integer }, side);
+    const empty = await parse({ ...array, contains: false }, side);
+    const [before, after] = side === 'request' ? [integers, empty] : [empty, integers];
+    expect(diffSpecs(before, after).summary.breaking).toBe(1);
+    expect(diffSpecs(after, before).summary.breaking).toBe(0);
+  },
+);

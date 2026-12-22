@@ -13,6 +13,7 @@ export const SCHEMA_CONSTRAINTS = [
   'unevaluatedPropertiesScope',
   'contains',
   'unevaluatedItems',
+  'unevaluatedItemsScope',
   'minContains',
   'maxContains',
   'contentEncoding',
@@ -89,6 +90,19 @@ function containsTightened(before: Constraints, after: Constraints): boolean {
   return min > least || max < most;
 }
 
+function unevaluatedItemsTightened(before: Constraints, after: Constraints): boolean {
+  const prior = before.unevaluatedItemsScope;
+  const scope = after.unevaluatedItemsScope;
+  const next = [after.unevaluatedItems, ...(scope?.contains ?? [])].map(rule);
+  if (next.includes('true')) return false;
+  if ((prior?.prefixLength ?? 0) > (scope?.prefixLength ?? 0)) return true;
+  // Each old exemption must still match either a new contains or the
+  // fallback itself. Which items match is independent of their count.
+  return [before.unevaluatedItems, ...(prior?.contains ?? [])].some((schema) =>
+    next.every((candidate) => narrower(rule(schema), candidate)),
+  );
+}
+
 /** A name previously evaluated by a sibling can now be subject to the
  * rule, even when the rule itself did not change. */
 function unevaluatedTightened(before: Constraints, after: Constraints): boolean {
@@ -129,9 +143,12 @@ function uncoveredRule(prior: Constraints[], after: Constraints): boolean {
   if (after.not !== undefined && prior.every((old) => narrower(rule(after.not), rule(old.not ?? false)))) return true;
   if (after.if !== undefined && prior.every((old) => conditionalTightened(old, after))) return true;
   if (after.contains !== undefined && prior.every((old) => containsTightened(old, after))) return true;
-  for (const key of ['propertyNames', 'unevaluatedItems'] as const) {
-    if (after[key] !== undefined && prior.every((old) => narrower(rule(old[key]), rule(after[key])))) return true;
-  }
+  if (
+    after.propertyNames !== undefined &&
+    prior.every((old) => narrower(rule(old.propertyNames), rule(after.propertyNames)))
+  )
+    return true;
+  if (after.unevaluatedItems !== undefined && prior.every((old) => unevaluatedItemsTightened(old, after))) return true;
   if (after.unevaluatedProperties !== undefined && prior.every((old) => unevaluatedTightened(old, after))) return true;
   for (const [property, schema] of Object.entries(after.dependentSchemas ?? {})) {
     if (
