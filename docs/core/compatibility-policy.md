@@ -98,7 +98,7 @@ An entry that `verify` cannot read as it is written stops the run with exit code
 
 Approvals are concept-first: one approval covers one conceptual change across affected languages.
 
-These approvals are for the SDK surface. The spec diff (`oagen diff`) has its own list, `diff.allow`, with its own keys: see [Approvals](../cli.md#approvals) in the CLI reference.
+These approvals are for the SDK surface. For spec comparisons, `oagen diff` reads HTTP approvals from `diff.allow` and `oagen diff --sdk` reads SDK approvals from `diff.sdkAllow`. See [Approvals](../cli.md#approvals) in the CLI reference.
 
 ### Schema
 

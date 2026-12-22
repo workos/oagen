@@ -67,7 +67,17 @@ describe('oagen diff document locations (#941)', () => {
     const { old, new: next } = files(doc(false), doc(true));
     const result = spawnSync(
       process.execPath,
-      ['--import', 'tsx', resolve(import.meta.dirname, '../../src/cli/index.ts'), 'diff', '--old', old, '--new', next],
+      [
+        '--import',
+        'tsx',
+        resolve(import.meta.dirname, '../../src/cli/index.ts'),
+        'diff',
+        '--sdk',
+        '--old',
+        old,
+        '--new',
+        next,
+      ],
       { encoding: 'utf8' },
     );
     expect(result.status, result.stderr).toBe(1);

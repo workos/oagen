@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import * as path from 'node:path';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { parseCommand } from './parse.js';
 import { generateCommand } from './generate.js';
 import { diffCommand } from './diff.js';
@@ -68,7 +68,7 @@ let configCollapseErrorBodies: boolean | undefined;
 let configSdkBehavior: import('./config-loader.js').OagenConfig['sdkBehavior'];
 let configEmitterOptions: Record<string, Record<string, unknown>> | undefined;
 let configCompat: import('../compat/config.js').CompatConfig | undefined;
-let configDiff: import('../differ/types.js').DiffConfig | undefined;
+let configDiff: import('./config-loader.js').OagenConfig['diff'];
 let configPublicClientOmitFields: string[] | undefined;
 try {
   const config = await loadConfig(explicitConfigPath);
@@ -192,14 +192,21 @@ program
 
 program
   .command('diff')
-  .description('Compare two OpenAPI specs and output a diff report')
+  .description('Compare HTTP compatibility between two OpenAPI specs')
   .requiredOption('--old <path>', 'Path to old spec')
   .requiredOption('--new <path>', 'Path to new spec')
-  .option('--wire', 'Compare HTTP requests and responses from the client’s perspective')
+  .option('--wire', 'Compare HTTP requests and responses (default)')
+  .addOption(new Option('--sdk', 'Compare the SDK models and operations generated from the specs').conflicts('wire'))
   .action((opts) => {
-    diffCommand({ ...opts, ...parseSettings, docUrl: configDocUrl, diff: configDiff, sourcePointers: true }).catch(
-      handleError,
-    );
+    diffCommand({
+      old: opts.old,
+      new: opts.new,
+      wire: !opts.sdk,
+      ...parseSettings,
+      docUrl: configDocUrl,
+      fileDiff: configDiff,
+      sourcePointers: true,
+    }).catch(handleError);
   });
 
 program

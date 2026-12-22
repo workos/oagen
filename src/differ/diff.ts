@@ -46,8 +46,8 @@ import { documentTypes, type DocumentShapes } from './shapes.js';
 import { diffWebhooks } from './webhooks.js';
 
 /**
- * Compare two specs. `options` is the `diff` section of `oagen.config.ts`
- * (#754): with an `allow` list, the report says which breaking changes the
+ * Compare two specs from the SDK perspective. With a programmatic
+ * `allow` list, the report says which breaking changes the
  * entries of the list approve (`DiffReportWithApprovals`, see
  * `applyDiffApprovals`). Without one — no `options`, or `options` without
  * `allow` — the report is the same, key for key, as it was before

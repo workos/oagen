@@ -1834,14 +1834,13 @@ export interface SecuritySchemeModified extends SourcePointers {
 export type SecuritySchemeChange = SecuritySchemeAdded | SecuritySchemeRemoved | SecuritySchemeModified;
 
 /**
- * The `diff` section of `oagen.config.ts`, and the third argument of
- * `diffSpecs` (#754). Without `allow`, a diff is the same with or without
- * the section.
+ * Programmatic options for `diffSpecs` and `diffCommand`. In an
+ * `oagen.config.ts` file, use `OagenConfig["diff"]` instead.
  */
 export interface DiffConfig {
   /**
    * The breaking changes that are accepted. Each entry names one change of
-   * the report, with a reason. `oagen diff` exits `2` when a breaking
+   * the report, with a reason. `oagen diff --sdk` exits `2` when a breaking
    * change has a part that no active entry covers, when an active entry
    * covers nothing, and when an entry is not valid. An empty list accepts
    * nothing, and makes the report say what an entry for each breaking
@@ -1852,7 +1851,7 @@ export interface DiffConfig {
   wireAllow?: import('./wire-approvals.js').WireApprovalRule[];
 }
 
-/** What each entry of `diff.allow` carries beside the change it names. */
+/** What each SDK approval carries beside the change it names. */
 export interface DiffApprovalRecord {
   /** Why the change is accepted. Required, and not blank. */
   reason: string;
@@ -2124,7 +2123,7 @@ export type ServerChangeApproval = DiffApprovalCount &
   );
 
 /**
- * What `diffSpecs` returns when `diff.allow` is given (#754): the report,
+ * What `diffSpecs` returns when `allow` is given (#754): the report,
  * with an `approval` on each breaking change, the approved and unapproved
  * counts beside `summary.breaking`, and what is wrong with the entries.
  * `changes` are otherwise the same, and `summary.breaking` still counts
@@ -2176,11 +2175,11 @@ export interface BreakingPartApproval {
    */
   part: Record<string, unknown>;
   approved: boolean;
-  /** The active entries that cover the part, by their position in `diff.allow`. */
+  /** The active entries that cover the part, by their position in the SDK approval list. */
   approvedBy: Array<{ index: number; reason: string; issue?: string }>;
 }
 
-/** What is wrong with the entries of `diff.allow`, and which are records only. */
+/** What is wrong with the SDK approval entries, and which are records only. */
 export interface DiffApprovals {
   /** Each active entry, or named part of one, that covers no breaking part of this report. */
   unmatched: UnmatchedDiffApproval[];
@@ -2192,7 +2191,7 @@ export interface DiffApprovals {
 
 /** An active entry, or one part it names, that approves nothing. */
 export interface UnmatchedDiffApproval {
-  /** The position of the entry in `diff.allow`. */
+  /** The position of the entry in the SDK approval list. */
   index: number;
   /** The `kind` and the keys the entry names. */
   entry: Record<string, unknown>;

@@ -32,16 +32,20 @@ function rule(value: unknown): value is WireApprovalRule {
  * appear at multiple sites in one operation. In that case fail closed
  * instead of silently accepting every use of the same declaration.
  */
-export function reviewWireChanges<T extends LocatedChange>(changes: readonly T[], rules: unknown) {
+export function reviewWireChanges<T extends LocatedChange>(
+  changes: readonly T[],
+  rules: unknown,
+  path = 'diff.wireAllow',
+) {
   const matched = new Map<number, { index: number; reason: string }>();
   const invalid: string[] = [];
   const unmatched: number[] = [];
   const errors: string[] = [];
   if (rules !== undefined && !Array.isArray(rules)) {
-    invalid.push('diff.wireAllow must be an array.');
+    invalid.push(`${path} must be an array.`);
   } else if (Array.isArray(rules)) {
     for (const [index, entry] of rules.entries()) {
-      const label = `diff.wireAllow[${index}]`;
+      const label = `${path}[${index}]`;
       if (!rule(entry)) {
         invalid.push(
           `${label} requires only operation, kind, pointer and reason. Use nonempty strings and a JSON Pointer.`,

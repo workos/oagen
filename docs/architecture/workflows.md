@@ -236,7 +236,7 @@ Each `Violation` carries a `ViolationCategory` that indicates the kind of breaki
 | `behavioral`       | A behavioral contract changed (e.g., async to sync)    |
 | `staleness`        | A symbol was removed from the spec but still exists    |
 
-The spec differ (used by `oagen diff`) returns a `DiffReport`:
+The default `oagen diff` checks HTTP compatibility. The SDK comparison (`oagen diff --sdk`) uses `diffSpecs`, which returns a `DiffReport`.
 
 ```typescript
 interface DiffReport {
@@ -248,7 +248,7 @@ interface DiffReport {
 }
 ```
 
-With the `diff` section of `oagen.config.ts` as a third argument (`diffSpecs(oldSpec, newSpec, { allow })`), the differ returns a `DiffReportWithApprovals`: each breaking change has an `approval` that says which entries of `allow` cover each part of it that breaks, `summary` has `approvedBreaking` and `unapprovedBreaking` beside `breaking`, and `approvals` lists the entries that approve nothing and those that are not valid. `oagen diff` then exits `2` only for what the list does not accept. See [Approvals](../cli.md#approvals).
+The CLI reads SDK approvals from `diff.sdkAllow`. In code, pass them to `diffSpecs(oldSpec, newSpec, { allow: sdkAllow })` to get a `DiffReportWithApprovals`. Its summary counts approved and unapproved breaking changes. The `approvals` object lists invalid entries and entries that cover no change. See [Approvals](../cli.md#approvals).
 
 ### Exit codes from `oagen verify`
 

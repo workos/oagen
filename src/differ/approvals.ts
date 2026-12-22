@@ -23,7 +23,7 @@ import {
 } from './breaking-parts.js';
 
 /**
- * The approvals of `diff.allow`, applied to a report (#754).
+ * SDK approvals from `diff.sdkAllow` or the `allow` option of `diffSpecs` (#754).
  *
  * An entry is read through the schema the differ records its breaking
  * parts with (`CHANGE_SCHEMA`), so an entry can name only a change and a
@@ -385,9 +385,9 @@ function partText(part: NamedPart): string {
   return JSON.stringify(part.map((step) => ('flag' in step ? [step.flag] : [step.list, step.item, step.count])));
 }
 
-/** One entry of `diff.allow`, checked: the compiled entry, or what is wrong with it. */
-function compileEntry(raw: unknown, index: number): CompiledEntry | string[] {
-  const where = `diff.allow[${index}]`;
+/** One SDK approval, checked: the compiled entry, or what is wrong with it. */
+function compileEntry(raw: unknown, index: number, path: string): CompiledEntry | string[] {
+  const where = `${path}[${index}]`;
   if (!isRecord(raw)) return [`${where} must be an object, not ${inWords(raw)}.`];
   const own = ownProperties(raw);
   const errors: string[] = [];
@@ -458,28 +458,32 @@ function compileEntry(raw: unknown, index: number): CompiledEntry | string[] {
  * Reading never throws: a value that fails when it is read (a getter, a
  * proxy) is a problem of its entry.
  */
-function compileConfig(config: unknown): { entries: CompiledEntry[]; invalid: InvalidDiffApproval[] } | undefined {
+function compileConfig(
+  config: unknown,
+  listKey: 'allow' | 'sdkAllow',
+): { entries: CompiledEntry[]; invalid: InvalidDiffApproval[] } | undefined {
   const entries: CompiledEntry[] = [];
   const invalid: InvalidDiffApproval[] = [];
   try {
     if (!isRecord(config)) {
       return { entries, invalid: [{ errors: [`\`diff\` must be an object, not ${inWords(config)}.`] }] };
     }
-    const own = ownProperties(config);
+    const path = `diff.${listKey}`;
     const errors: string[] = [];
-    for (const key of own.keys()) {
-      if (key !== 'allow') errors.push(`diff: unknown key ${keyInWords(key)}.`);
+    for (const key of Reflect.ownKeys(config)) {
+      if (key !== 'allow' && key !== listKey) errors.push(`diff: unknown key ${keyInWords(key)}.`);
     }
-    const allow = own.get('allow');
+    // Never evaluate the inactive wire list, even if the file uses getters.
+    const allow = Object.hasOwn(config, listKey) ? config[listKey] : undefined;
     // A section without a list, or with `allow: undefined`, approves
     // nothing and asks for nothing: the report is the plain one.
     if (allow === undefined && errors.length === 0) return undefined;
     if (allow !== undefined && !Array.isArray(allow)) {
-      errors.push(`\`diff.allow\` must be a list of approvals, not ${inWords(allow)}.`);
+      errors.push(`\`${path}\` must be a list of approvals, not ${inWords(allow)}.`);
     }
     if (!Array.isArray(allow)) return { entries, invalid: [{ errors }] };
     const { indexes, holes, others } = ownEntries(allow);
-    listShapeErrors('diff.allow', holes, others, errors);
+    listShapeErrors(path, holes, others, errors);
     if (errors.length > 0) invalid.push({ errors });
 
     // The text of each active entry seen, to refuse the same entry given two times.
@@ -487,9 +491,9 @@ function compileConfig(config: unknown): { entries: CompiledEntry[]; invalid: In
     for (const index of indexes) {
       let compiled: CompiledEntry | string[];
       try {
-        compiled = compileEntry(allow[index], index);
+        compiled = compileEntry(allow[index], index, path);
       } catch (error) {
-        compiled = [`diff.allow[${index}] cannot be read: ${thrownText(error)}`];
+        compiled = [`${path}[${index}] cannot be read: ${thrownText(error)}`];
       }
       if (Array.isArray(compiled)) {
         invalid.push({ index, errors: compiled });
@@ -505,7 +509,7 @@ function compileConfig(config: unknown): { entries: CompiledEntry[]; invalid: In
         ]);
         const first = seen.get(text);
         if (first !== undefined) {
-          invalid.push({ index, errors: [`diff.allow[${index}] is the same entry as diff.allow[${first}].`] });
+          invalid.push({ index, errors: [`${path}[${index}] is the same entry as ${path}[${first}].`] });
           continue;
         }
         seen.set(text, index);
@@ -590,11 +594,15 @@ function renameInstead(identity: PartIdentity, changes: readonly Change[]): stri
 
 /**
  * `report` with the approvals of `config` applied: `report` itself when
- * `config` gives no `allow` list, so a diff without approvals is the same
+ * `config` gives no SDK approval list, so a diff without approvals is the same
  * object as before. See the rules at the top of this file.
  */
-export function applyDiffApprovals(report: DiffReport, config: unknown): DiffReport | DiffReportWithApprovals {
-  const compiled = compileConfig(config);
+export function applyDiffApprovals(
+  report: DiffReport,
+  config: unknown,
+  listKey: 'allow' | 'sdkAllow' = 'allow',
+): DiffReport | DiffReportWithApprovals {
+  const compiled = compileConfig(config, listKey);
   if (!compiled) return report;
   const { entries, invalid } = compiled;
 
@@ -802,7 +810,10 @@ export function diffApprovalsFail(report: DiffReportWithApprovals): boolean {
  * entry or named part that approves nothing, and each entry that is not
  * valid. Empty when `diffApprovalsFail` is `false`.
  */
-export function explainDiffApprovals(report: DiffReportWithApprovals): string[] {
+export function explainDiffApprovals(
+  report: DiffReportWithApprovals,
+  listKey: 'allow' | 'sdkAllow' = 'allow',
+): string[] {
   const lines: string[] = [];
 
   const open = report.changes.filter((change) => change.approval && !change.approval.approved);
@@ -818,10 +829,10 @@ export function explainDiffApprovals(report: DiffReportWithApprovals): string[] 
 
   const { unmatched, invalid } = report.approvals;
   if (unmatched.length > 0) {
-    lines.push('diff.allow has entries that approve nothing:');
+    lines.push(`diff.${listKey} has entries that approve nothing:`);
     for (const { index, entry, part, why } of unmatched) {
       const named = part ? `, part ${JSON.stringify(part)}` : '';
-      lines.push(`  diff.allow[${index}] (${identityText(entry)}${named}): ${why}`);
+      lines.push(`  diff.${listKey}[${index}] (${identityText(entry)}${named}): ${why}`);
     }
   }
 

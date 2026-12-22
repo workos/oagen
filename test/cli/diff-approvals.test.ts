@@ -246,7 +246,7 @@ describe('diffCommand — approvals (#754)', () => {
   });
 });
 
-describe('oagen diff --config — approvals (#754)', () => {
+describe('oagen diff --sdk --config — approvals (#754)', () => {
   function cli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
     return new Promise((done) => {
       execFile(
@@ -268,7 +268,7 @@ describe('oagen diff --config — approvals (#754)', () => {
 
   // One run of the CLI for each test: a run takes seconds on a loaded machine.
   const diff = (configPath: string, oldSpec = oldPath, newSpec = newPath) =>
-    cli(['diff', '--old', oldSpec, '--new', newSpec, '--config', configPath]);
+    cli(['diff', '--sdk', '--old', oldSpec, '--new', newSpec, '--config', configPath]);
   /** The CLI adds locations to the unapproved IR report (#941). */
   const plain = async () => {
     const report = diffSpecs(await parseSpec(oldPath), await parseSpec(newPath));
@@ -291,8 +291,8 @@ describe('oagen diff --config — approvals (#754)', () => {
     expect(await diff(config('section.config.mjs', { diff: {} }))).toEqual(await plain());
   });
 
-  it('reads diff.allow from the config file: exit 1 with the entry of the issue', async () => {
-    const allowed = await diff(config('allow.config.mjs', { diff: { allow: [issueEntry] } }));
+  it('reads diff.sdkAllow from the config file: exit 1 with the entry of the issue', async () => {
+    const allowed = await diff(config('allow.config.mjs', { diff: { sdkAllow: [issueEntry] } }));
     expect(allowed.code).toBe(1);
     expect(allowed.stderr).toBe('');
     expect(JSON.parse(allowed.stdout).changes[0].approval.approved).toBe(true);
@@ -316,7 +316,7 @@ describe('oagen diff --config — approvals (#754)', () => {
         '};',
         'export default {',
         '  diff: {',
-        '    allow: [',
+        '    sdkAllow: [',
         '      { ...entry, paramChanges: parts.length > 0 ? parts : undefined },',
         '      { ...entry, newVersion: process.env.OAGEN_TEST_RELEASE_THAT_IS_NOT_SET },',
         '    ],',
@@ -334,8 +334,8 @@ describe('oagen diff --config — approvals (#754)', () => {
         '    not approved: {"responseStatusCodeChanged":true}',
         '    not approved: {"paramChanges":[{"kind":"param-added","paramName":"owner","paramLocation":"query"}]}',
         'The `diff` section is not valid:',
-        '  diff.allow[0]: `paramChanges` is `undefined`. Give it a value, or leave the key out.',
-        '  diff.allow[1]: `newVersion` is `undefined`. Give it a value, or leave the key out.',
+        '  diff.sdkAllow[0]: `paramChanges` is `undefined`. Give it a value, or leave the key out.',
+        '  diff.sdkAllow[1]: `newVersion` is `undefined`. Give it a value, or leave the key out.',
         '',
       ].join('\n'),
     );
@@ -345,17 +345,19 @@ describe('oagen diff --config — approvals (#754)', () => {
 
   it('prints the report on stdout and the reason for exit 2 on stderr', async () => {
     const stale = await diff(
-      config('stale.config.mjs', { diff: { allow: [issueEntry, { kind: 'model-added', name: 'Pet', reason: 'r' }] } }),
+      config('stale.config.mjs', {
+        diff: { sdkAllow: [issueEntry, { kind: 'model-added', name: 'Pet', reason: 'r' }] },
+      }),
       oldPath,
       oldPath,
     );
     expect(stale.code).toBe(2);
     expect(stale.stderr).toBe(
       [
-        'diff.allow has entries that approve nothing:',
-        '  diff.allow[0] (operation-modified serviceName="Pets" operationName="createPet"): The report has no such change.',
+        'diff.sdkAllow has entries that approve nothing:',
+        '  diff.sdkAllow[0] (operation-modified serviceName="Pets" operationName="createPet"): The report has no such change.',
         'The `diff` section is not valid:',
-        '  diff.allow[1]: a `model-added` change is never breaking, so there is nothing to approve.',
+        '  diff.sdkAllow[1]: a `model-added` change is never breaking, so there is nothing to approve.',
         '',
       ].join('\n'),
     );

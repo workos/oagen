@@ -491,12 +491,12 @@ describe('collapseErrorBodies from config reaches every command that parses a sp
 
   it('diff: reports the model a new error body adds only under the opt-out, as generation would', async () => {
     // `diff` exits 1 when it reports non-breaking changes (the new 409 entry itself).
-    const folded = await run(['diff', '--old', oldSpec, '--new', newSpec]);
+    const folded = await run(['diff', '--sdk', '--old', oldSpec, '--new', newSpec]);
     expect(folded.code).toBe(1);
     const foldedKinds = (JSON.parse(folded.stdout).changes as Array<{ kind: string }>).map((c) => c.kind);
     expect(foldedKinds).not.toContain('model-added');
 
-    const kept = await run(['--config', config, 'diff', '--old', oldSpec, '--new', newSpec]);
+    const kept = await run(['--config', config, 'diff', '--sdk', '--old', oldSpec, '--new', newSpec]);
     expect(kept.code).toBe(1);
     const added = (JSON.parse(kept.stdout).changes as Array<{ kind: string; name?: string }>)
       .filter((c) => c.kind === 'model-added')
@@ -620,11 +620,11 @@ describe('fieldHints from config reach every command that parses a spec (#507)',
       (JSON.parse(stdout).changes as Array<{ kind: string; name?: string }>)
         .filter((c) => c.kind === 'model-added')
         .map((c) => c.name);
-    const unhinted = await run(['diff', '--old', spec, '--new', withToys]);
+    const unhinted = await run(['diff', '--sdk', '--old', spec, '--new', withToys]);
     expect(unhinted.code).toBe(1);
     expect(addedModels(unhinted.stdout)).toEqual([]);
 
-    const hinted = await run(['--config', config, 'diff', '--old', spec, '--new', withToys]);
+    const hinted = await run(['--config', config, 'diff', '--sdk', '--old', spec, '--new', withToys]);
     expect(hinted.code).toBe(1);
     expect(addedModels(hinted.stdout)).toEqual(['ErrorBodyWithMessageAsReason']);
   });
