@@ -676,17 +676,21 @@ function applicableTypes(schema: WireObject) {
 // A bound on a finite parameter only matters if it excludes a value.
 // Apply decidable assertions on the original JSON types before comparing
 // HTTP spellings. Keep every other assertion for the ordinary comparison.
-function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
+function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unknown[]): WireObject {
   const declared = types(schema, false);
   let candidates = values(schema, false);
+  if (!candidates && emptyNull && declared.length === 1 && declared[0] === 'null') candidates = [null];
   if (!candidates && declared.includes('boolean') && declared.every((t) => t === 'boolean' || t === 'null')) {
     candidates = declared.includes('null') ? [true, false, null] : [true, false];
   }
   if (!candidates && offered) {
     // An open receiver need only admit the spellings the sender offers.
-    candidates = offered.map((v) =>
-      typeof v === 'number' && !allowsType(declared, valueType(v)) && allowsType(declared, 'string') ? String(v) : v,
-    );
+    candidates = offered.map((v) => {
+      if (emptyNull && v === '' && declared.includes('null')) return null;
+      return typeof v === 'number' && !allowsType(declared, valueType(v)) && allowsType(declared, 'string')
+        ? String(v)
+        : v;
+    });
   }
   if (!candidates || candidates.some((v) => v !== null && typeof v === 'object')) return schema;
   const result: WireObject & { [patterns]?: string[] } = { ...numericBounds(schema) };
@@ -708,6 +712,13 @@ function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
   delete result.pattern;
   result[patterns] = pending;
   delete result.const;
+  // Apply constraints to JSON values first. A string's minLength cannot
+  // exclude a null in the same enum, even though null is sent as empty.
+  if (emptyNull && included.includes(null)) {
+    if (declared.length) result.type = declared.map((type) => (type === 'null' ? 'string' : type));
+    delete result.nullable;
+    included = included.map((v) => (v === null ? '' : v));
+  }
   result.enum = included;
   return result;
 }
@@ -763,6 +774,7 @@ function limits(
 // which endpoint writes the body.
 export type BodySite = 'request' | 'response' | 'payload' | 'reply';
 type SchemaSide = BodySite | 'string-response';
+type ParameterMode = boolean | { style?: unknown };
 
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
@@ -780,7 +792,7 @@ function accepted(
   receiver: WireObject,
   read: unknown,
   side: SchemaSide,
-  parameter: boolean,
+  parameter: ParameterMode,
   checkReverse: boolean,
 ): boolean {
   const active = new Map<unknown, Set<unknown>>();
@@ -932,8 +944,17 @@ function accepted(
       });
     }
     if (url) {
-      a = finiteParameter(a);
-      b = finiteParameter(b, values(a, true));
+      // The OpenAPI style examples give null an empty value for the
+      // primitive styles. Check it separately from an open string or
+      // number so that a receiver must accept the empty spelling too.
+      const style = typeof parameter === 'object' ? parameter.style : undefined;
+      const emptyNull = !style || style === 'form' || style === 'simple' || style === 'label' || style === 'matrix';
+      const declared = types(a, false);
+      if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
+        return sentTypes(a).every(({ schema }) => includes(schema, b, true));
+      }
+      a = finiteParameter(a, emptyNull);
+      b = finiteParameter(b, emptyNull, values(a, true));
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
     const applicable = applicableTypes(a);
@@ -1000,7 +1021,7 @@ function accepted(
     }
     return true;
   }
-  return includes(sent, read, parameter);
+  return includes(sent, read, !!parameter);
 }
 
 /**
@@ -1014,7 +1035,7 @@ export function schemaVerdict(
   newDoc: WireObject,
   after: unknown,
   side: SchemaSide,
-  parameter = false,
+  parameter: ParameterMode = false,
 ): 'breaking' | 'additive' | undefined {
   const [sender, sent, receiver, read] = clientWrites(side)
     ? [oldDoc, before, newDoc, after]
