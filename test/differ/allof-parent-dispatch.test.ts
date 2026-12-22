@@ -280,3 +280,48 @@ it.each(['3.0.3', '3.1.0'])('follows wrapped parents without dispatching a named
     expect(schemaVerdict(before, schema, after, schema, 'request')).toBeUndefined();
   }
 });
+
+it.each(['kind', 'size'])('matches multiple wrapped parents independently of order with second field %s', (second) => {
+  function doc(firstTag = 'cat', secondTag = 'small') {
+    const base = (propertyName: string, tag: string, name: string) => ({
+      type: 'object',
+      properties: { [propertyName]: type },
+      discriminator: { propertyName, mapping: { [tag]: name } },
+    });
+    return {
+      openapi: '3.1.0',
+      components: {
+        schemas: {
+          Pet: base('kind', firstTag, 'Cat'),
+          Cat: child('meow'),
+          Size: base(second, secondTag, 'Small'),
+          Small: child('height', 'Size'),
+        },
+      },
+    };
+  }
+  const before = { allOf: [ref('Pet'), ref('Size')] };
+  const reordered = { allOf: [ref('Size'), ref('Pet')] };
+  for (const side of ['request', 'response'] as const) {
+    expect(schemaVerdict(doc(), before, doc(), reordered, side)).toBeUndefined();
+    for (const next of [doc('kitty'), doc('cat', 'tiny')]) {
+      expect(schemaVerdict(doc(), before, next, before, side)).toBe('breaking');
+      expect(schemaVerdict(doc(), before, next, reordered, side)).toBe('breaking');
+    }
+  }
+});
+
+it('reserves a distinct compatible table for each parent sharing the same tag field', () => {
+  function doc(left: string[], right: string[]) {
+    const base = (tags: string[]) => ({
+      ...parent,
+      discriminator: { propertyName: 'kind', mapping: Object.fromEntries(tags.map((tag) => [tag, 'Target'])) },
+    });
+    return { openapi: '3.1.0', components: { schemas: { Left: base(left), Right: base(right), Target: parent } } };
+  }
+  const pair = { allOf: [ref('Left'), ref('Right')] };
+  const reversed = { allOf: [ref('Right'), ref('Left')] };
+  const overlap = doc(['a'], ['a', 'b']);
+  expect(schemaVerdict(overlap, pair, overlap, reversed, 'request')).toBeUndefined();
+  expect(schemaVerdict(doc(['a'], ['a']), pair, doc(['a'], ['b']), pair, 'request')).toBe('breaking');
+});

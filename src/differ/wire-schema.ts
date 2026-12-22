@@ -577,7 +577,7 @@ const dispatchIndexes = new WeakMap<
   }
 >();
 
-function parentDispatch(doc: WireObject, source: unknown) {
+function dispatchTables(doc: WireObject, source: unknown) {
   const schemas = object(object(doc.components).schemas);
   let index = dispatchIndexes.get(doc);
   if (!index) {
@@ -590,10 +590,14 @@ function parentDispatch(doc: WireObject, source: unknown) {
   // Walk the raw declarations. Resolving first loses identity when a
   // reference has siblings. Only inline wrappers forward their allOf
   // members' dispatch, since a named child has its own identity.
+  const tables = [];
   const pending = new Set([source]);
   for (const entry of pending) {
     const dispatch = index.parents.get(entry);
-    if (dispatch) return { ...dispatch, schemas };
+    if (dispatch) {
+      tables.push({ ...dispatch, schemas });
+      continue;
+    }
     const member = object(entry);
     if (typeof member.$ref === 'string') {
       pending.add(pointer(doc, member.$ref));
@@ -602,7 +606,42 @@ function parentDispatch(doc: WireObject, source: unknown) {
     if (index.named.has(entry) || !Array.isArray(member.allOf)) continue;
     for (const part of member.allOf) pending.add(part);
   }
-  return undefined;
+  return tables;
+}
+
+/** Pair each sender table with a distinct compatible receiver table. An
+ * allOf has no member order and several parents can use the same field.
+ * Reassign an earlier match if a later table has fewer choices. */
+function compatibleDispatch(
+  from: ReturnType<typeof dispatchTables>,
+  to: ReturnType<typeof dispatchTables>,
+  includes: (left: unknown, right: unknown) => boolean,
+) {
+  if (from.length !== to.length) return false;
+  const pairs = new Map<number, number>();
+  function accepts(i: number, j: number) {
+    const a = from[i];
+    const b = to[j];
+    if (a.property !== b.property) return false;
+    for (const [value, child] of a.mapping) {
+      const target = b.mapping.get(value);
+      if (target === undefined || !includes(a.schemas[child], b.schemas[target])) return false;
+    }
+    return true;
+  }
+  function match(i: number, seen: Set<number>): boolean {
+    for (const j of to.keys()) {
+      if (seen.has(j) || !accepts(i, j)) continue;
+      seen.add(j);
+      const previous = pairs.get(j);
+      if (previous === undefined || match(previous, seen)) {
+        pairs.set(j, i);
+        return true;
+      }
+    }
+    return false;
+  }
+  return from.every((_, i) => match(i, new Set()));
 }
 
 /** Follow a nullable wrapper through its one non-null alternative. The
@@ -1006,15 +1045,9 @@ function accepted(
       // to decode each sender tag using a compatible child. The parent
       // remains an ordinary object, with no union validation imposed.
       if (object(a).discriminator || object(b).discriminator) {
-        const from = parentDispatch(sender, left);
-        const to = parentDispatch(receiver, right);
-        if (from || to) {
-          if (!from || !to || from.property !== to.property) return false;
-          for (const [value, child] of from.mapping) {
-            const target = to.mapping.get(value);
-            if (target === undefined || !includes(from.schemas[child], to.schemas[target], url)) return false;
-          }
-        }
+        const from = dispatchTables(sender, left);
+        const to = dispatchTables(receiver, right);
+        if (!compatibleDispatch(from, to, (x, y) => includes(x, y, url))) return false;
       }
       const result = compare(object(a), object(b), url, namedEnum);
       if (!url && previousCycles === cycles) {
