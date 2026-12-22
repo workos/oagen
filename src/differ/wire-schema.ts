@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
-import { assertionShape } from '../utils/schema-shape.js';
+import { assertionShape, isDocumentationKeyword } from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { defaultShift } from './classify.js';
 import { admits, constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
@@ -371,6 +371,16 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
     }
   }
   return result.length ? result : [{}];
+}
+
+// Strip only top-level annotations. Keep enum values, request defaults
+// and symbol-keyed assertions carried over from conjunctions.
+function enumShape(value: unknown) {
+  const schema = { ...object(value) };
+  for (const key of Object.keys(schema)) {
+    if (isDocumentationKeyword(key) || key === 'deprecated') delete schema[key];
+  }
+  return schema;
 }
 
 function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
@@ -867,13 +877,12 @@ function accepted(
       const to = branchesB ?? [{ schema: b }];
       // Keep a closed enum written beside its own primitive in anyOf as the
       // same documented values. An enum member added explicitly still counts.
-      const openEnum =
-        from.length === 2 &&
-        Array.isArray(a.anyOf) &&
-        Array.isArray(b.enum) &&
-        from.some((x) => equal(fromSender(x.schema), b)) &&
-        from.some((x) => equal(fromSender(x.schema), { type: b.type }));
-      if (openEnum) return true;
+      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum)) {
+        const alternatives = from.map((branch) => enumShape(fromSender(branch.schema)));
+        const closed = enumShape(b);
+        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, { type: b.type })))
+          return true;
+      }
       // When both unions dispatch, an untagged alternative (such as null)
       // must not stand in for a lost tag on an otherwise identical branch.
       const dispatch = branchesA && branchesB && a.discriminator && b.discriminator;
