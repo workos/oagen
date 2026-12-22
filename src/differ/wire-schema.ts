@@ -865,11 +865,12 @@ function accepted(
     seen.add(b);
     active.set(a, seen);
     try {
-      // A component enum the SDK never decodes is compared by diffEnums.
-      // Its values changing under the same name does not also make the
-      // string a closed SDK enum (#762). Inline enums have no such report.
+      // A new value can break the declared response even when the SDK
+      // only reads a string. On the reverse check, diffEnums already
+      // reports a removed component value as breaking (#762, #986).
       const ref = object(left).$ref;
       const namedEnum =
+        checkReverse &&
         side === 'string-response' &&
         componentKey(ref) !== undefined &&
         ref === object(right).$ref &&
@@ -1070,8 +1071,8 @@ function accepted(
 
 /**
  * Compare two declared body schemas by direction. The new service receives
- * requests and sends responses. A string response uses the same rules as a
- * response, with edits to a named enum's members left to the enum diff.
+ * requests and sends responses. A string response leaves removals from
+ * a named enum to the enum diff.
  */
 export function schemaVerdict(
   oldDoc: WireObject,
