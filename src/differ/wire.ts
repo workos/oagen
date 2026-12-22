@@ -153,7 +153,7 @@ const maps = new Set([
 /** Compare annotations at paired sites. A property called "description"
  * or "x-id" is a schema, never the annotation itself. Stay within each
  * operation and compare shared component annotations once per document. */
-function documentationChanged(before: WireObject, after: WireObject, responseDocs?: [WireObject, WireObject]) {
+function documentationChanged(before: WireObject, after: WireObject, annotationDocs?: [WireObject, WireObject]) {
   const visited = new Map<object, Set<object>>();
   // Reuse the absent side of a pair so cycles through a newly introduced
   // schema can be recognized by the visited check.
@@ -163,17 +163,17 @@ function documentationChanged(before: WireObject, after: WireObject, responseDoc
     if (seen.has(b)) return false;
     seen.add(b);
     visited.set(a, seen);
-    if (responseDocs) {
+    if (annotationDocs) {
       // Follow references without folding allOf. Each member can carry
       // its own annotation, even when a later member has another default.
-      a = object(resolve(responseDocs[0], a));
-      b = object(resolve(responseDocs[1], b));
+      a = object(resolve(annotationDocs[0], a));
+      b = object(resolve(annotationDocs[1], b));
       if (schema && defaultShift(a, b)) return true;
     }
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
       const left = a[key];
       const right = b[key];
-      if (responseDocs && schema) {
+      if (annotationDocs && schema) {
         // Follow only schema-valued keywords. A new or removed member may
         // contribute a default even if its entire list is absent on one side.
         if (SCHEMA_LIST_KEYWORDS.has(key) || NAMED_SCHEMA_MAPS.has(key)) {
@@ -193,7 +193,7 @@ function documentationChanged(before: WireObject, after: WireObject, responseDoc
       // inside them has a key that looks like a schema annotation.
       if (schema && (key === 'enum' || key === 'const' || key === 'default')) continue;
       if (annotationKeys.has(key) || key.startsWith('x-')) {
-        if (!responseDocs && !equal(left, right)) return true;
+        if (!annotationDocs && !equal(left, right)) return true;
       } else if (left && right && typeof left === 'object' && typeof right === 'object') {
         if (maps.has(key) || key === 'parameters' || Array.isArray(left)) {
           const entries = right as WireObject;
@@ -292,10 +292,16 @@ function compare(
   )) {
     changes.push({ ...change, operation });
   }
+  // For webhooks and callbacks the API sends the request. Match its
+  // parameters by location and name, as in the compatibility pass above.
+  const sentByApi = (endpoint: Endpoint, params: Map<string, WireObject>) =>
+    inbound
+      ? { requestBody: endpoint.raw.requestBody, parameters: Object.fromEntries(params) }
+      : { responses: endpoint.raw.responses };
   if (
     documentationChanged(a.raw, b.raw) ||
     documentationChanged(a.pathItem, b.pathItem) ||
-    documentationChanged({ responses: a.raw.responses }, { responses: b.raw.responses }, [a.doc, b.doc])
+    documentationChanged(sentByApi(a, oldParams), sentByApi(b, newParams), [a.doc, b.doc])
   ) {
     changes.push({ kind: 'documentation-changed', operation, classification: 'documentation' });
   }

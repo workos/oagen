@@ -895,7 +895,7 @@ function accepted(
   parameter: ParameterMode,
   checkReverse: boolean,
 ): boolean {
-  const response = side === 'response' || side === 'reply';
+  const response = side === 'response' || side === 'payload';
   const style = typeof parameter === 'object' ? parameter.style : undefined;
   const emptyNull =
     style === undefined || style === 'form' || style === 'simple' || style === 'label' || style === 'matrix';
@@ -1104,7 +1104,7 @@ function accepted(
       const imposed = applicable.string ? assertedPatterns(a) : [];
       if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
     }
-    // HTTP response defaults are annotations, compared with documentation.
+    // Defaults sent by the API describe responses and inbound payloads.
     // The SDK still reports changes to a declared string response schema.
     if ((side === 'request' || (checkReverse && !response)) && defaultShift(wireDefault(a, url), wireDefault(b, url)))
       return false;
