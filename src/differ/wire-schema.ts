@@ -569,28 +569,40 @@ function unnamedField(schema: WireObject, key: string, read: (value: unknown) =>
 
 // Resolve a parent where it is referenced, never through the flattened
 // child. An inherited discriminator on Cat does not make Cat another Pet.
-const dispatchIndexes = new WeakMap<WireObject, ReturnType<typeof parentDispatches>>();
+const dispatchIndexes = new WeakMap<
+  WireObject,
+  {
+    parents: ReturnType<typeof parentDispatches>;
+    named: Set<unknown>;
+  }
+>();
+
 function parentDispatch(doc: WireObject, source: unknown) {
-  const schema = object(source);
-  if (typeof schema.$ref !== 'string' && !schema.discriminator) return undefined;
-  // A 3.1 reference with siblings resolves to a combined declaration.
-  // Follow its raw targets instead so the index sees the component itself.
-  let parent = schema;
-  const seen = new Set<WireObject>();
-  while (typeof parent.$ref === 'string' && !seen.has(parent)) {
-    if (parent.discriminator && String(doc.openapi).startsWith('3.1')) break;
-    seen.add(parent);
-    parent = object(pointer(doc, parent.$ref));
-  }
-  if (!parent.discriminator || parent.oneOf || parent.anyOf) return undefined;
   const schemas = object(object(doc.components).schemas);
-  let parents = dispatchIndexes.get(doc);
-  if (!parents) {
-    parents = parentDispatches(schemas, String(doc.openapi).startsWith('3.1'));
-    dispatchIndexes.set(doc, parents);
+  let index = dispatchIndexes.get(doc);
+  if (!index) {
+    index = {
+      parents: parentDispatches(schemas, String(doc.openapi).startsWith('3.1')),
+      named: new Set(Object.values(schemas)),
+    };
+    dispatchIndexes.set(doc, index);
   }
-  const dispatch = parents.get(parent);
-  return dispatch && { ...dispatch, schemas };
+  // Walk the raw declarations. Resolving first loses identity when a
+  // reference has siblings. Only inline wrappers forward their allOf
+  // members' dispatch, since a named child has its own identity.
+  const pending = new Set([source]);
+  for (const entry of pending) {
+    const dispatch = index.parents.get(entry);
+    if (dispatch) return { ...dispatch, schemas };
+    const member = object(entry);
+    if (typeof member.$ref === 'string') {
+      pending.add(pointer(doc, member.$ref));
+      if (!String(doc.openapi).startsWith('3.1')) continue;
+    }
+    if (index.named.has(entry) || !Array.isArray(member.allOf)) continue;
+    for (const part of member.allOf) pending.add(part);
+  }
+  return undefined;
 }
 
 /** Follow a nullable wrapper through its one non-null alternative. The

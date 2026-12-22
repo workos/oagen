@@ -221,3 +221,62 @@ describe.each(['request', 'response'] as const)('descendant and explicit mapping
     }
   });
 });
+
+it.each(['3.0.3', '3.1.0'])('keeps an inherited discriminator field before the first child in %s', async (openapi) => {
+  async function endpoint(withChild: boolean) {
+    const schemas = {
+      Base: parent,
+      BaseAlias: ref('Base'),
+      Pet: { allOf: [ref('BaseAlias')], discriminator: { propertyName: 'kind' } },
+      ...(withChild && { Cat: child('meow') }),
+    };
+    const requestBody = { content: { 'application/json': { schema: ref('Pet') } } };
+    const post = { operationId: 'createPet', requestBody, responses: { 204: { description: 'OK' } } };
+    const doc = {
+      openapi,
+      info: { title: 'Pets', version: '1' },
+      paths: { '/pets': { post } },
+      components: { schemas },
+    };
+    const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), { transformSpec: () => doc });
+    return { doc, spec };
+  }
+  const before = await endpoint(false);
+  const after = await endpoint(true);
+  expect(before.spec.models.find((model) => model.name === 'Pet')?.discriminator?.mapping).toEqual({});
+  expect(diffSpecs(before.spec, after.spec).changes).toContainEqual(
+    expect.objectContaining({
+      name: 'Pet',
+      classification: 'additive',
+      variantChanges: [expect.objectContaining({ kind: 'discriminator-changed', classification: 'additive' })],
+    }),
+  );
+  expect(diffWire(before, after, true).changes).toMatchObject([
+    { kind: 'request-body-changed', classification: 'additive' },
+  ]);
+});
+
+it.each(['3.0.3', '3.1.0'])('follows wrapped parents without dispatching a named child in %s', (openapi) => {
+  const doc = (value: string) => ({
+    openapi,
+    components: {
+      schemas: {
+        Pet: { ...parent, discriminator: { propertyName: 'kind', mapping: { [value]: 'Cat' } } },
+        Alias: ref('Pet'),
+        Cat: child('meow'),
+      },
+    },
+  });
+  const before = doc('cat');
+  const after = doc('kitty');
+  for (const schema of [{ allOf: [ref('Pet')] }, { allOf: [{ allOf: [ref('Alias')] }, { maxProperties: 8 }] }]) {
+    expect(schemaVerdict(before, schema, after, schema, 'request')).toBe('breaking');
+    expect(schemaVerdict(before, schema, after, schema, 'response')).toBe('breaking');
+  }
+  expect(
+    schemaVerdict(before, before.components.schemas.Cat, after, after.components.schemas.Cat, 'request'),
+  ).toBeUndefined();
+  for (const schema of [ref('Cat'), { allOf: [ref('Cat')] }]) {
+    expect(schemaVerdict(before, schema, after, schema, 'request')).toBeUndefined();
+  }
+});

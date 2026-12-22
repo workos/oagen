@@ -48,17 +48,21 @@ export function mappedBranch(
   return first;
 }
 
-function containsUnion(schema: unknown, schemas: Record<string, unknown>, siblings: boolean) {
+/** Read the parent and its bases, staying out of variant schemas. */
+function composition(schema: unknown, schemas: Record<string, unknown>, siblings: boolean, property: string) {
+  let declaresProperty = false;
+  let containsUnion = false;
   const members = new Set([schema]);
   for (const member of members) {
     if (!object(member)) continue;
     const base = componentKey(member.$ref);
     if (base && Object.hasOwn(schemas, base)) members.add(schemas[base]);
     if (member.$ref && !siblings) continue;
-    if (member.oneOf || member.anyOf) return true;
+    if (member.oneOf || member.anyOf) containsUnion = true;
+    if (object(member.properties) && Object.hasOwn(member.properties, property)) declaresProperty = true;
     if (Array.isArray(member.allOf)) for (const part of member.allOf) members.add(part);
   }
-  return false;
+  return { declaresProperty, containsUnion };
 }
 
 interface ParentDispatch {
@@ -131,8 +135,10 @@ export function parentDispatches(schemas: Record<string, unknown>, siblings: boo
         if (Object.hasOwn(schemas, name) && object(schemas[name])) explicit.set(value, name);
       }
     }
-    if (!keys.size && !explicit.size && (!object(schema.properties) || !Object.hasOwn(schema.properties, propertyName)))
-      continue;
+    // Preserve an empty table before the first child appears, including
+    // when a referenced base declares the discriminator property.
+    const { declaresProperty, containsUnion } = composition(schema, schemas, siblings, propertyName);
+    if (!keys.size && !explicit.size && !declaresProperty) continue;
     // A composed component can carry a mapping for a union in one of
     // its members. Do not reinterpret that union's targets as descendants.
     if (
@@ -140,7 +146,7 @@ export function parentDispatches(schemas: Record<string, unknown>, siblings: boo
       object(mapping) &&
       Object.keys(mapping).length &&
       ![...explicit.values()].some((name) => keys.has(name)) &&
-      containsUnion(schema, schemas, siblings)
+      containsUnion
     )
       continue;
     result.set(schema, {
