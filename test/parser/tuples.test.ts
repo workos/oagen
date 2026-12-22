@@ -192,8 +192,8 @@ describe('#944 tuple positions', () => {
     check(first, pair, after);
     check(open, pair, before);
     check(pair, open, after);
-    check(open, longer, 'breaking');
-    check(longer, open, 'breaking');
+    check(open, longer, before);
+    check(longer, open, after);
     check(open, changed, 'breaking');
     check(open, reversed, 'breaking');
     expect(diffSpecs(open, await parse(side, pet(tuple([string, integer], true)))).changes).toEqual([]);
