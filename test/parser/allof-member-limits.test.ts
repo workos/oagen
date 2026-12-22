@@ -115,3 +115,32 @@ it.each([
   settleBases(spec.models);
   expect(child.bases ?? []).toEqual(kept ? [{ kind: 'model', name: 'Parent' }] : []);
 });
+
+it.each([
+  ['3.0.3', { minProperties: 1 }],
+  ['3.1.0', { minProperties: 1, maxProperties: 2 }],
+] as const)('reads nested constraints beside an allOf reference according to OpenAPI %s', (openapi, expected) => {
+  const schemas = {
+    Named: { ...named, minProperties: 1 },
+    Limited: { ...named, maxProperties: 2 },
+    Pet: { allOf: [{ ...ref('Named'), allOf: [ref('Limited')] }, fields] },
+  };
+  const { models } = extractSchemas(schemas, { document: { openapi, components: { schemas } } });
+  expect(models.find((m) => m.name === 'Pet')?.constraints).toEqual(expected);
+});
+
+it('keeps a referenced base’s property scope when rebuilding an inline success response', async () => {
+  const content = { 'application/json': { schema: pet('Named') } };
+  const doc = {
+    openapi: '3.1.0',
+    info: { title: 'Pets', version: '1' },
+    paths: { '/pets': { post: { operationId: 'createPet', responses: { '201': { description: 'ok', content } } } } },
+    components: { schemas: { Named: { ...named, unevaluatedProperties: false } } },
+  };
+  const spec = await parseSpec(join(import.meta.dirname, '../fixtures/minimal.yml'), { transformSpec: () => doc });
+  const response = spec.models.find((model) => model.name === 'CreatePetResponse');
+  expect(response?.constraints).toEqual({
+    unevaluatedProperties: false,
+    unevaluatedPropertiesScope: { names: ['name'] },
+  });
+});

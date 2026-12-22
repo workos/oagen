@@ -3,7 +3,7 @@ import type { RequestBodyContent, ResponseContent, TypeRef } from '../ir/types.j
 import { mediaTypeEssence, mediaTypeParameters } from '../utils/media-type.js';
 import type { RequestBodyContentTypesChange } from './types.js';
 import { formEncodingChanges } from './form-encoding.js';
-import { schemaVerdict } from './wire-schema.js';
+import { bodySchemaVerdict } from './wire-content.js';
 import { compatibleShape, sameShape, type BodySide, type DocumentShapes } from './shapes.js';
 
 // Read in `utils`, where a secondary body's model is named from the same
@@ -185,7 +185,7 @@ export function pairMediaTypeBodies(
     (before, after) =>
       before.essence === after.essence &&
       (before.declaration && after.declaration
-        ? declaredChange(before.declaration, after.declaration, 'reader') === undefined
+        ? declaredChange(before.declaration, after.declaration, before.essence, 'reader') === undefined
         : before.type !== undefined && after.type !== undefined && sameShape(before.type, after.type, shapes)),
     (before, after) => before.essence === after.essence,
   ];
@@ -214,14 +214,8 @@ function sameParameters(a: MediaTypeBody, b: MediaTypeBody): boolean {
 }
 
 /** Compare the declarations of two responses that the SDK reads as strings. */
-function declaredChange(before: DeclaredSchema, after: DeclaredSchema, side: BodySide) {
-  return schemaVerdict(
-    before.document,
-    before.schema,
-    after.document,
-    after.schema,
-    side === 'reader' ? 'string-response' : 'request',
-  );
+function declaredChange(before: DeclaredSchema, after: DeclaredSchema, essence: string, side: BodySide) {
+  return bodySchemaVerdict(before, after, essence, side === 'reader' ? 'string-response' : 'request');
 }
 
 /**
@@ -241,7 +235,7 @@ export function retypedBodies(
   let breaking = false;
   for (const [before, after] of pairs) {
     if (before.declaration && after.declaration) {
-      const change = declaredChange(before.declaration, after.declaration, side);
+      const change = declaredChange(before.declaration, after.declaration, before.essence, side);
       if (!change) continue;
       breaking ||= change === 'breaking';
     } else {

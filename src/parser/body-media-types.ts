@@ -1,5 +1,5 @@
 import type { RequestBodyContent, TypeRef } from '../ir/types.js';
-import { requestBodyContentHasSchema } from '../ir/media-type.js';
+import { BINARY_RESPONSE_MEDIA_TYPES, requestBodyContentHasSchema } from '../ir/media-type.js';
 import { mediaTypeEssence } from '../utils/media-type.js';
 
 /**
@@ -56,12 +56,7 @@ export function mediaTypesOf<M = unknown>(content: unknown, site?: string): Reco
  */
 export type ResponseBodyReading = 'binary' | 'text' | 'schema';
 
-/**
- * The media types a response body is typed as a binary string under, by
- * essence, in the order the fixed-order pick tries them
- * (`primaryBodySchema`). Their schema is never read.
- */
-export const BINARY_RESPONSE_MEDIA_TYPES: readonly string[] = ['application/octet-stream', 'application/pdf'];
+export { BINARY_RESPONSE_MEDIA_TYPES };
 
 /**
  * The media types a response body is typed as a plain string under, by

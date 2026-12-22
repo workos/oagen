@@ -694,7 +694,8 @@ describe.each(OPENAPI_VERSIONS)(
         ]);
 
         expect(verdict(report)).toBe(ADDITIVE);
-        expect(exitOf(report)).toBe(1);
+        // The XML declaration can break independently of the SDK enum (#986).
+        expect(exitOf(report)).toBe(site.includes('application/xml') ? 2 : 1);
       });
     });
 

@@ -629,8 +629,11 @@ export function diffFields(
           details: renameDetails(oldField.type, newField.type),
         });
       } else {
-        const side = direction === 'request' ? 'writer' : direction === 'response' ? 'reader' : undefined;
-        const additive = side && compatibleTupleChange(oldField.type, newField.type, side);
+        // Shared models must preserve both the values a caller sends and those it can receive.
+        const additive =
+          direction !== 'unknown' &&
+          (direction === 'response' || compatibleTupleChange(oldField.type, newField.type, 'writer')) &&
+          (direction === 'request' || compatibleTupleChange(oldField.type, newField.type, 'reader'));
         const tuple =
           oldField.type.kind === 'array' &&
           newField.type.kind === 'array' &&
