@@ -33,11 +33,18 @@ function bestMatch(reader: Representation[], item: Representation): Representati
   let best: Representation | undefined;
   let score = -1;
   for (const entry of reader) {
+    // Charset is ignored when matching ranges, but two declared keys may
+    // still have different schemas. Prefer the exact key, then break any
+    // remaining specificity ties by spelling instead of declaration order.
+    if (entry.mediaType === item.mediaType) return entry;
     const rank = matchRange(entry, item);
-    if (rank > score || (rank === score && best && entry.parameters.length > best.parameters.length)) {
-      score = rank;
-      best = entry;
+    if (rank < 0 || rank < score) continue;
+    if (rank === score && best) {
+      const extra = entry.parameters.length - best.parameters.length;
+      if (extra < 0 || (extra === 0 && entry.mediaType > best.mediaType)) continue;
     }
+    score = rank;
+    best = entry;
   }
   return best;
 }
