@@ -128,3 +128,19 @@ it.each([
   const { models } = extractSchemas(schemas, { document: { openapi, components: { schemas } } });
   expect(models.find((m) => m.name === 'Pet')?.constraints).toEqual(expected);
 });
+
+it('keeps a referenced base’s property scope when rebuilding an inline success response', async () => {
+  const content = { 'application/json': { schema: pet('Named') } };
+  const doc = {
+    openapi: '3.1.0',
+    info: { title: 'Pets', version: '1' },
+    paths: { '/pets': { post: { operationId: 'createPet', responses: { '201': { description: 'ok', content } } } } },
+    components: { schemas: { Named: { ...named, unevaluatedProperties: false } } },
+  };
+  const spec = await parseSpec(join(import.meta.dirname, '../fixtures/minimal.yml'), { transformSpec: () => doc });
+  const response = spec.models.find((model) => model.name === 'CreatePetResponse');
+  expect(response?.constraints).toEqual({
+    unevaluatedProperties: false,
+    unevaluatedPropertiesScope: { names: ['name'] },
+  });
+});

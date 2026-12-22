@@ -7946,7 +7946,7 @@ export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
     required: merged.required,
     ...(merged.description !== undefined ? { description: merged.description } : {}),
     ...(merged.deprecated ? { deprecated: true } : {}),
-    ...merged.constraints,
+    ...combinedKeywords(merged.constraints, undefined),
     ...(merged.externalDocs ? { externalDocs: merged.externalDocs } : {}),
     ...merged.extensions,
   };
