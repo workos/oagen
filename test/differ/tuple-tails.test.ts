@@ -45,3 +45,18 @@ it.each(['request', 'response'] as const)('uses an unconstrained tail only on th
     expect.objectContaining({ kind: 'field-type-changed', classification: 'breaking' }),
   );
 });
+
+it('requires a tuple used for both requests and responses to fit in both directions', () => {
+  const any = { kind: 'primitive', type: 'unknown' } as const;
+  for (const items of [integer, any]) {
+    const shorter = scores([string], items);
+    const longer = scores([string, integer], items);
+    const classification = items === integer ? 'additive' : 'breaking';
+    for (const [before, after] of [
+      [shorter, longer],
+      [longer, shorter],
+    ]) {
+      expect(diffFields(before, after, 'both')).toMatchObject([{ kind: 'field-type-changed', classification }]);
+    }
+  }
+});
