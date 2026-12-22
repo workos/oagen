@@ -51,6 +51,7 @@ import {
   nullVote,
   schemaAdmitsNull,
   arraySchemaOf,
+  implicitArrayItems,
   tuplePrefix,
   namedArraySchemaOf,
   mapSchemaOf,
@@ -5196,6 +5197,7 @@ export function arraysWithItems<T>(document: T): T {
     const tail = twin.unevaluatedItems;
     if (tail === undefined || tail === true || twin.contains === true) {
       twin.items = {};
+      if (tail === undefined && twin.contains !== true) implicitArrayItems.add(twin.items);
       continue;
     }
     // A composition, conditional or contains can evaluate positions beyond
@@ -5524,6 +5526,7 @@ function copyOfDocument<T>(document: T, read: SchemasRead): { copy: T; sources: 
       if (prototype !== Object.prototype && prototype !== null) return value;
       fresh = prototype === null ? (Object.create(null) as object) : {};
     }
+    if (implicitArrayItems.has(value)) implicitArrayItems.add(fresh);
     copies[standing].set(value, fresh);
     sources.set(fresh, value);
     open.push([value, standing]);
