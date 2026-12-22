@@ -230,7 +230,7 @@ Smoke runners are registered via `smokeRunners` (a per-language map) in `oagen.c
 When a new spec version arrives, regenerate the SDK and verify:
 
 ```bash
-oagen diff --old v1.yml --new v2.yml --report         # review what changed
+oagen diff --sdk --old v1.yml --new v2.yml   # preview SDK changes
 oagen generate --spec v2.yml --lang {lang} --output {sdk-path}
 oagen verify --spec v2.yml --lang {lang} --output {sdk-path}
 ```

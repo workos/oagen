@@ -7,7 +7,7 @@ Use this guide when changing framework behavior, emitter-generated output, or co
 When a new spec version arrives:
 
 ```bash
-oagen diff --old v1.yml --new v2.yml --report         # review what changed
+oagen diff --sdk --old v1.yml --new v2.yml   # preview SDK changes
 oagen generate --spec v2.yml --lang node --output ./sdk
 oagen verify --spec v2.yml --lang node --output ./sdk
 

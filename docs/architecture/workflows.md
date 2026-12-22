@@ -139,7 +139,7 @@ output of Scenario B's initial generation).
 Every spec update uses `--target` to merge into the live SDK and `--api-surface`
 to preserve backwards compatibility:
 
-1. **Review changes:** `oagen diff --old v1.yml --new v2.yml`
+1. **Review SDK changes** with `oagen diff --sdk --old v1.yml --new v2.yml`
 2. **Regenerate:** `oagen generate --spec v2.yml --lang {lang} --output ./sdk --target {sdk_path} --api-surface sdk-{lang}-surface.json`
 3. **Verify:** `oagen verify --spec v2.yml --lang {lang} --output ./sdk --api-surface sdk-{lang}-surface.json`
 4. **Ship** if verify exits 0

@@ -4,6 +4,8 @@ Source: `src/ir/types.ts`, `src/ir/sdk-behavior.ts`
 
 The intermediate representation (IR) is the contract between the parser and all language emitters. It uses plain TypeScript interfaces (no classes) with a discriminated union type system.
 
+The `oagen diff` examples in this reference describe changes to the SDK representation. Use [`oagen diff --sdk`](../cli.md#oagen-diff) to reproduce them. The default command checks HTTP compatibility.
+
 ## Top-Level: ApiSpec
 
 ```typescript

@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
+import { oagenScripts } from '../../src/cli/templates/init.js';
 
 const cli = resolve(import.meta.dirname, '../../src/cli/index.ts');
 const rule = {
@@ -94,3 +95,19 @@ it.each([{ flags: ['--wire', '--sdk'] }, { flags: ['--sdk', '--wire'] }])(
     expect(result.stdout).toBe('');
   },
 );
+
+it('generates a working SDK diff script for new emitter projects', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oagen-init-diff-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'sdk'));
+  writeFileSync(join(dir, 'sdk/spec-snapshot.yaml'), JSON.stringify(spec(false)));
+  writeFileSync(join(dir, 'open-api-spec.yaml'), JSON.stringify(spec(true)));
+  const [bin, ...args] = oagenScripts('go')['sdk:diff:go'].split(' ');
+  expect(bin).toBe('oagen');
+  const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cli, ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+  });
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout).reportVersion).toBe(1);
+});
