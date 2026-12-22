@@ -312,7 +312,8 @@ function types(schema: WireObject, parameter: boolean): unknown[] {
 }
 
 function acceptsValues(a: WireObject, b: WireObject, parameter: boolean, namedEnum: boolean): boolean {
-  const sent = values(a, parameter);
+  // A null branch offers a single value even without an explicit enum.
+  const sent = values(a, parameter) ?? (a.type === 'null' ? [null] : undefined);
   const allowed = values(b, parameter);
   const target = types(b, parameter);
   const acceptsType = (type: unknown) => allowsType(target, type);
@@ -641,6 +642,26 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
   return { allOf: [schema, { properties: { [property]: { const: value } } }] };
 }
 
+// A type list can send values to different alternatives of a union.
+// Intersect each type with the original schema so each branch retains
+// its constraints and only the enum values of that type.
+function sentTypes(schema: WireObject): Branch[] {
+  const declared = types(schema, false);
+  // With no declared type, the enum itself tells us which types can be sent.
+  // Group by actual type so a number branch doesn't also pick up integers.
+  if (!declared.length && Array.isArray(schema.enum) && !Object.hasOwn(schema, 'const')) {
+    const members = schema.enum;
+    const kinds = new Set(members.map(valueType));
+    if (kinds.size > 1) {
+      return Array.from(kinds, (type) => ({
+        schema: { ...schema, type, nullable: false, enum: members.filter((value) => valueType(value) === type) },
+      }));
+    }
+  }
+  if (declared.length < 2) return [{ schema }];
+  return declared.map((type) => ({ schema: conjoin(schema, { type }) }));
+}
+
 // After value inclusion, only the types the sender can produce can be
 // affected by a restriction. An untyped schema still allows every type.
 function applicableTypes(schema: WireObject) {
@@ -883,7 +904,7 @@ function accepted(
     const branchesB = branches(receiver, b, byReceiver);
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
       if (Array.isArray(branchesA) && Array.isArray(branchesB) && !!a.oneOf !== !!b.oneOf) return false;
-      const from = branchesA ?? [{ schema: a }];
+      const from = branchesA ?? sentTypes(a);
       const to = branchesB ?? [{ schema: b }];
       // Keep a closed enum written beside its own primitive in anyOf as the
       // same documented values. An enum member added explicitly still counts.
