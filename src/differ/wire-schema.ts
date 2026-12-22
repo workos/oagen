@@ -795,6 +795,18 @@ function accepted(
   parameter: ParameterMode,
   checkReverse: boolean,
 ): boolean {
+  const style = typeof parameter === 'object' ? parameter.style : undefined;
+  const emptyNull =
+    style === undefined || style === 'form' || style === 'simple' || style === 'label' || style === 'matrix';
+
+  // Structured defaults and parameters with JSON content retain JSON types.
+  function wireDefault(schema: WireObject, url: boolean) {
+    if (!url) return schema;
+    const value = schema.default;
+    if (value === null && emptyNull) return { default: '' };
+    return typeof value === 'boolean' || typeof value === 'number' ? { default: String(value) } : schema;
+  }
+
   const active = new Map<unknown, Set<unknown>>();
   // A component may reference the same child through several fields at
   // every level. Cache completed comparisons so a DAG stays linear. A
@@ -947,8 +959,6 @@ function accepted(
       // The OpenAPI style examples give null an empty value for the
       // primitive styles. Check it separately from an open string or
       // number so that a receiver must accept the empty spelling too.
-      const style = typeof parameter === 'object' ? parameter.style : undefined;
-      const emptyNull = !style || style === 'form' || style === 'simple' || style === 'label' || style === 'matrix';
       const declared = types(a, false);
       if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
         return sentTypes(a).every(({ schema }) => includes(schema, b, true));
@@ -967,7 +977,7 @@ function accepted(
     // A request can rely on an omitted field's default. A default on a
     // response only documents the value, so it counts on the reverse
     // check for any change, never as a break.
-    if ((side === 'request' || checkReverse) && defaultShift(a, b)) return false;
+    if ((side === 'request' || checkReverse) && defaultShift(wireDefault(a, url), wireDefault(b, url))) return false;
     if (b.format && a.format !== b.format) return false;
     if (constraintsTightened(limits(a, sender, applicable), limits(b, receiver, received))) return false;
     if (applicable.array) {
