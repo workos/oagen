@@ -115,3 +115,16 @@ it.each([
   settleBases(spec.models);
   expect(child.bases ?? []).toEqual(kept ? [{ kind: 'model', name: 'Parent' }] : []);
 });
+
+it.each([
+  ['3.0.3', { minProperties: 1 }],
+  ['3.1.0', { minProperties: 1, maxProperties: 2 }],
+] as const)('reads nested constraints beside an allOf reference according to OpenAPI %s', (openapi, expected) => {
+  const schemas = {
+    Named: { ...named, minProperties: 1 },
+    Limited: { ...named, maxProperties: 2 },
+    Pet: { allOf: [{ ...ref('Named'), allOf: [ref('Limited')] }, fields] },
+  };
+  const { models } = extractSchemas(schemas, { document: { openapi, components: { schemas } } });
+  expect(models.find((m) => m.name === 'Pet')?.constraints).toEqual(expected);
+});

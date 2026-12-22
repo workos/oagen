@@ -1091,6 +1091,7 @@ export function allOfModelConstraints(
         limits = combineConstraints(limits, extractConstraints(base));
         pending.add(base);
       }
+      if (activeRefSiblings === 'ignore') continue;
     }
     for (const child of conjoinedSchema(member).allOf ?? []) if (isSchemaObject(child)) pending.add(child);
     for (const variants of unionAxesOf(member)) {
