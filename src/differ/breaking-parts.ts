@@ -41,7 +41,7 @@ import type {
  * `diffSpecs` returns the same objects with or without it.
  *
  * `CHANGE_SCHEMA` is the one description of that vocabulary. The differ
- * builds each part through it, and the approvals of `diff.allow` are
+ * builds each part through it, and the SDK approvals are
  * validated and matched through it (`approvals.ts`). An approval can thus
  * name only a part that the differ can record.
  */

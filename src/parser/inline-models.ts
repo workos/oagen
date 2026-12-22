@@ -54,6 +54,7 @@ import {
   nullVote,
   schemaAdmitsNull,
   arraySchemaOf,
+  implicitArrayItems,
   tuplePrefix,
   namedArraySchemaOf,
   mapSchemaOf,
@@ -5199,6 +5200,7 @@ export function arraysWithItems<T>(document: T): T {
     const tail = twin.unevaluatedItems;
     if (tail === undefined || tail === true || twin.contains === true) {
       twin.items = {};
+      if (tail === undefined && twin.contains !== true) implicitArrayItems.add(twin.items);
       continue;
     }
     // A composition, conditional or contains can evaluate positions beyond
@@ -5527,6 +5529,7 @@ function copyOfDocument<T>(document: T, read: SchemasRead): { copy: T; sources: 
       if (prototype !== Object.prototype && prototype !== null) return value;
       fresh = prototype === null ? (Object.create(null) as object) : {};
     }
+    if (implicitArrayItems.has(value)) implicitArrayItems.add(fresh);
     copies[standing].set(value, fresh);
     sources.set(fresh, value);
     open.push([value, standing]);
@@ -7352,7 +7355,7 @@ export function mergeAllOfMembers(
     deprecated: layer.deprecated === true || undefined,
     extensions: extensionsOf(layer, SCHEMA_CONSUMED_EXTENSIONS),
   };
-  return withObjectLimits(merged, schema, componentSchemas);
+  return withObjectLimits(merged, schema, componentSchemas, true);
 }
 
 /**
@@ -7946,7 +7949,7 @@ export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
     required: merged.required,
     ...(merged.description !== undefined ? { description: merged.description } : {}),
     ...(merged.deprecated ? { deprecated: true } : {}),
-    ...merged.constraints,
+    ...combinedKeywords(merged.constraints, undefined),
     ...(merged.externalDocs ? { externalDocs: merged.externalDocs } : {}),
     ...merged.extensions,
   });

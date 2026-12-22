@@ -102,6 +102,10 @@ describe.each(['3.0.3', '3.1.0'])('oagen diff --wire (%s)', (openapi) => {
         kind: 'parameter-changed',
         operation: 'GET /owners/{owner}/pets/{pet}',
         parameter: 'path:#2',
+        keyword: 'type',
+        approval: null,
+        oldPointer: '/paths/~1owners~1{ownerId}~1pets~1{petId}/get/parameters/1/schema/type',
+        newPointer: '/paths/~1owners~1{owner}~1pets~1{pet}/get/parameters/1/schema/type',
         classification: 'breaking',
       },
     ]);
@@ -152,7 +156,15 @@ describe.each(['3.0.3', '3.1.0'])('oagen diff --wire (%s)', (openapi) => {
     const redirect = { description: 'See other', headers: { Location: { required: true, schema: text } } };
     const report = await compare(endpoint({}), endpoint({ responses: { ...ok, 303: redirect } }), 2);
     expect(report.changes).toEqual([
-      { kind: 'response-added', operation: 'POST /pets', status: '303', classification: 'breaking' },
+      {
+        kind: 'response-added',
+        operation: 'POST /pets',
+        status: '303',
+        approval: null,
+        keyword: 'responses',
+        newPointer: '/paths/~1pets/post/responses/303',
+        classification: 'breaking',
+      },
     ]);
   });
 });
@@ -168,18 +180,40 @@ describe('wire report and CLI integration', () => {
 
     const removed = await diff(withError, withoutError, 1);
     expect(removed.changes).toEqual([
-      { kind: 'response-removed', operation: 'POST /pets', status: '403', classification: 'additive' },
+      {
+        kind: 'response-removed',
+        operation: 'POST /pets',
+        status: '403',
+        approval: null,
+        keyword: 'responses',
+        oldPointer: '/paths/~1pets/post/responses/403',
+        classification: 'additive',
+      },
     ]);
     const added = await diff(withoutError, withError, 2);
     expect(added.changes).toEqual([
-      { kind: 'response-added', operation: 'POST /pets', status: '403', classification: 'breaking' },
+      {
+        kind: 'response-added',
+        operation: 'POST /pets',
+        status: '403',
+        approval: null,
+        keyword: 'responses',
+        newPointer: '/paths/~1pets/post/responses/403',
+        classification: 'breaking',
+      },
     ]);
   });
 
   it('counts documentation separately with and without a wire change', async () => {
     for (const docs of [{ summary: 'New' }, { description: 'New' }, { tags: ['Pets'] }, { 'x-note': true }]) {
       const report = await diff(endpoint({}), endpoint(docs), 0);
-      expect(report.summary).toEqual({ additive: 0, breaking: 0, documentation: 1 });
+      expect(report.summary).toEqual({
+        additive: 0,
+        breaking: 0,
+        documentation: 1,
+        approvedBreaking: 0,
+        unapprovedBreaking: 0,
+      });
       expect(report.changes[0].classification).toBe('documentation');
     }
     const report = await diff(
@@ -187,15 +221,33 @@ describe('wire report and CLI integration', () => {
       endpoint({ summary: 'New', parameters: [{ in: 'query', name: 'q', schema: text }] }),
       1,
     );
-    expect(report.summary).toEqual({ additive: 1, breaking: 0, documentation: 1 });
+    expect(report.summary).toEqual({
+      additive: 1,
+      breaking: 0,
+      documentation: 1,
+      approvedBreaking: 0,
+      unapprovedBreaking: 0,
+    });
   });
 
   it('reads nested descriptions as documentation and preserves property names that look like annotations', async () => {
     const pet = (description: Doc) => read(model({ description }));
     const docs = await diff(pet(text), pet({ ...text, description: 'A pet' }), 0);
-    expect(docs.summary).toEqual({ additive: 0, breaking: 0, documentation: 1 });
+    expect(docs.summary).toEqual({
+      additive: 0,
+      breaking: 0,
+      documentation: 1,
+      approvedBreaking: 0,
+      unapprovedBreaking: 0,
+    });
     const data = await diff(pet(text), pet(integer), 2);
-    expect(data.summary).toEqual({ additive: 0, breaking: 1, documentation: 0 });
+    expect(data.summary).toEqual({
+      additive: 0,
+      breaking: 1,
+      documentation: 0,
+      approvedBreaking: 0,
+      unapprovedBreaking: 1,
+    });
   });
 
   it('checks an explicit status against its previous range and follows a referenced response header', async () => {
@@ -360,7 +412,10 @@ describe('wire comparison across component names and schema contexts', () => {
       const readOnly = site(model({ id: text, token: { ...text, readOnly: true } }));
       const writeOnly = site(model({ id: text, token: { ...text, writeOnly: true } }));
       const report = await diff(old, readOnly, 2);
-      expect(report.changes).toMatchObject([{ kind: 'response-header-changed', classification: 'breaking' }]);
+      expect(report.changes).toMatchObject([
+        { kind: 'response-header-changed', keyword: 'properties', classification: 'breaking' },
+        { kind: 'response-header-changed', keyword: 'required', classification: 'breaking' },
+      ]);
       await diff(old, writeOnly, 0);
       await diff(old, site(model({ id: text }), true), 2);
     }

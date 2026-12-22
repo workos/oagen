@@ -255,17 +255,20 @@ See [`src/ir/operation-hints.ts`](src/ir/operation-hints.ts) for types and [`doc
 
 ## Commands
 
-| Command          | Purpose                                             |
-| ---------------- | --------------------------------------------------- |
-| `oagen parse`    | Parse a spec and print IR JSON                      |
-| `oagen init`     | Scaffold an emitter project                         |
-| `oagen generate` | Run a registered emitter                            |
-| `oagen resolve`  | Review resolved operation names (table or JSON)     |
-| `oagen diff`     | Compare two specs and output a diff report          |
-| `oagen extract`  | Advanced: extract an SDK API surface for compat use |
-| `oagen verify`   | Advanced: smoke-test output and run compat checks   |
+| Command            | Purpose                                             |
+| ------------------ | --------------------------------------------------- |
+| `oagen parse`      | Parse a spec and print IR JSON                      |
+| `oagen init`       | Scaffold an emitter project                         |
+| `oagen generate`   | Run a registered emitter                            |
+| `oagen resolve`    | Review resolved operation names (table or JSON)     |
+| `oagen diff`       | Check whether HTTP clients remain compatible        |
+| `oagen diff --sdk` | Compare the SDK models and operations in two specs  |
+| `oagen extract`    | Advanced: extract an SDK API surface for compat use |
+| `oagen verify`     | Advanced: smoke-test output and run compat checks   |
 
-See [CLI Reference](docs/cli.md).
+**Migrating existing diff jobs**
+
+Use `oagen diff --sdk --old v1.yml --new v2.yml` to keep the previous SDK verdict and report. Move existing SDK approvals from `diff.allow` to `diff.sdkAllow`. The default command and its `--wire` alias use `diff.allow` for HTTP changes identified by operation, kind and JSON Pointer. See the [CLI reference](docs/cli.md#oagen-diff).
 
 ## Documentation
 

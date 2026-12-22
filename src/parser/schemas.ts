@@ -1076,19 +1076,22 @@ export function extractConstraints(schema: SchemaObject): Constraints | undefine
 /**
  * Capture each prohibition before merging any fields. A schema can see
  * the fields of an allOf sibling for unevaluatedProperties, but that
- * sibling never adds exceptions to its additionalProperties.
+ * sibling never adds exceptions to its additionalProperties. Follow a
+ * root reference only for models that inherit the target’s constraints
+ * through allOfModelConstraints. A field leaves them on the model.
  */
 export function withObjectLimits<T extends { constraints?: Constraints }>(
   site: T,
   schema: SchemaObject,
   schemas?: Record<string, SchemaObject>,
+  followRoot = false,
 ): T {
-  if (schema.additionalProperties === undefined && !schema.allOf) return site;
+  if (schema.additionalProperties === undefined && !schema.allOf && !(followRoot && schema.$ref)) return site;
   let closure: Constraints | undefined;
   const pending = new Set([schema]);
   for (const member of pending) {
     if (member.$ref) {
-      if (member !== schema && schemas) {
+      if ((followRoot || member !== schema) && schemas) {
         const base = schemaRefTarget(member.$ref, schemas);
         if (isSchemaObject(base)) pending.add(base);
       }
@@ -1131,6 +1134,7 @@ export function allOfModelConstraints(
         limits = combineConstraints(limits, extractConstraints(base));
         pending.add(base);
       }
+      if (activeRefSiblings === 'ignore') continue;
     }
     for (const child of conjoinedSchema(member).allOf ?? []) if (isSchemaObject(child)) pending.add(child);
     for (const variants of unionAxesOf(member)) {
@@ -1223,13 +1227,20 @@ function readConstraintSchema(value: unknown): ConstraintSchema | undefined {
   );
 }
 
+// An empty schema synthesized for SDK typing does not evaluate positions
+// for a surrounding unevaluatedItems rule. A written items: {} does.
+export const implicitArrayItems = new WeakSet<object>();
+
 // Even with minContains: 0, a matching item is evaluated. Save these
 // exemptions before combining members so sibling rules stay independent.
-function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScope'] {
+function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScope'] | 'all' {
   const pending = new Set([schema]);
   const contains: ConstraintSchema[] = [];
   let prefixLength = 0;
   for (const member of pending) {
+    if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
+    if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
+    if (member.contains === true) return 'all';
     prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
     const match = readConstraintSchema(member.contains);
     if (match !== undefined && match !== false) contains.push(match);
@@ -1271,9 +1282,11 @@ function ownConstraints(schema: SchemaObject): Constraints | undefined {
   if (schema.items === undefined && schema.unevaluatedItems !== undefined) {
     const rule = readConstraintSchema(schema.unevaluatedItems);
     if (rule !== undefined && rule !== true) {
-      out.unevaluatedItems = rule;
       const scope = evaluatedItems(schema);
-      if (scope) out.unevaluatedItemsScope = scope;
+      if (scope !== 'all') {
+        out.unevaluatedItems = rule;
+        if (scope) out.unevaluatedItemsScope = scope;
+      }
     }
   }
   if (out.unevaluatedProperties !== undefined && out.unevaluatedProperties !== true) {
@@ -11437,7 +11450,7 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
   // The bases the `$ref` members land on, and the fields taken from one
   // unchanged (`provenanceOf`), as the model of the same `allOf` written
   // inline names them (`buildMergedModel`; #755).
-  return withObjectLimits(withProvenance(model, provenanceOf(reading.ledger, reading)), schema, schemas);
+  return withObjectLimits(withProvenance(model, provenanceOf(reading.ledger, reading)), schema, schemas, true);
 }
 
 /**

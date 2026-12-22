@@ -69,11 +69,8 @@ describe('serialization changes (#940)', () => {
   it('recognizes header content and style changes', async () => {
     const old = await header({ schema: string });
     expect(diffSpecs(old, await header({ schema: string, style: 'simple', explode: false })).changes).toEqual([]);
-    for (const change of [
-      { schema: string, style: 'label' },
-      { schema: string, explode: true },
-      { content: { 'text/plain': { schema: string } } },
-    ]) {
+    expect(diffSpecs(old, await header({ schema: string, explode: true })).changes).toEqual([]);
+    for (const change of [{ schema: string, style: 'label' }, { content: { 'text/plain': { schema: string } } }]) {
       expect(diffSpecs(old, await header(change)).summary.breaking).toBe(1);
     }
   });
@@ -191,10 +188,7 @@ describe('serialization changes (#940)', () => {
     ).toEqual([]);
     expect(diffSpecs(old, await params({ explode: false }, { explode: true })).changes).toMatchObject([
       {
-        paramChanges: [
-          { paramLocation: 'header', details: 'explode false → true' },
-          { paramLocation: 'cookie', details: 'explode true → false' },
-        ],
+        paramChanges: [{ paramLocation: 'cookie', details: 'explode true → false' }],
       },
     ]);
   });

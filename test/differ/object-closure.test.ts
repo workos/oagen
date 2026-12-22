@@ -97,3 +97,24 @@ it('compares closures referenced through a component or an allOf member', async 
   expect(schemaVerdict({}, a, {}, b, 'request')).toBeUndefined();
   expect(diffSpecs(await parse(a, 'request'), await parse(b, 'request')).changes).toEqual([]);
 });
+
+it('follows the same root aliases for local and inherited object closures', async () => {
+  const alias = (closure: object) => {
+    const schemas = { Pet: { ...fields, ...closure }, Alias: ref, Copy: { $ref: '#/components/schemas/Alias' } };
+    const schema = { $ref: '#/components/schemas/Copy' };
+    const requestBody = { content: { 'application/json': { schema } } };
+    const post = { operationId: 'createPet', requestBody, responses: { '201': { description: 'Created' } } };
+    return parseSpec(join(import.meta.dirname, '../fixtures/minimal.yml'), {
+      transformSpec: () => ({
+        openapi: '3.1.0',
+        info: { title: 'Pets', version: '1' },
+        paths: { '/pets': { post } },
+        components: { schemas },
+      }),
+    });
+  };
+  const [before, after, open] = await Promise.all([alias(local), alias(inherited), alias({})]);
+  expect(diffSpecs(before, after).changes).toEqual([]);
+  expect(diffSpecs(after, before).changes).toEqual([]);
+  expect(diffSpecs(open, after).summary.breaking).toBeGreaterThan(0);
+});

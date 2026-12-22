@@ -17,7 +17,7 @@ import { CommandError } from '../errors.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 
 function handleError(err: unknown): never {
-  const exitCode = err instanceof CommandError ? err.exitCode : 1;
+  const exitCode = err instanceof CommandError ? err.exitCode : startupFailure;
   const message = err instanceof Error ? err.message : String(err);
   if (message) {
     // A CommandError message is deliberately composed CLI output — print it as
@@ -30,11 +30,20 @@ function handleError(err: unknown): never {
   process.exit(exitCode);
 }
 
-// Parse --config before Commander runs so we can load the right config file
-// at startup. Commander's parseOptions isn't available before .parse(), so we
-// do a simple argv scan.
-const configArgIdx = process.argv.indexOf('--config');
-const explicitConfigPath = configArgIdx !== -1 ? process.argv[configArgIdx + 1] : undefined;
+// Config loads before Commander dispatches. Skip global option values
+// when finding the command, since even a config path can be named "diff".
+let explicitConfigPath: string | undefined;
+let command: string | undefined;
+for (let i = 2; i < process.argv.length; i++) {
+  const arg = process.argv[i];
+  if (arg === '--') break;
+  if (arg === '--config') explicitConfigPath = process.argv[++i];
+  else if (arg.startsWith('--config=')) explicitConfigPath = arg.slice('--config='.length);
+  else if (!arg.startsWith('-')) command ??= arg;
+}
+// Exit 1 means a completed diff with compatible changes.
+const startupFailure = command === 'diff' ? 3 : 1;
+
 // The directory of the config file that `loadConfig` reads: the directory of
 // `--config`, or the working directory, where it looks for a config without
 // the flag. A relative `compat.baselinePath` is relative to this directory.
@@ -59,7 +68,7 @@ let configCollapseErrorBodies: boolean | undefined;
 let configSdkBehavior: import('./config-loader.js').OagenConfig['sdkBehavior'];
 let configEmitterOptions: Record<string, Record<string, unknown>> | undefined;
 let configCompat: import('../compat/config.js').CompatConfig | undefined;
-let configDiff: import('../differ/types.js').DiffConfig | undefined;
+let configDiff: import('./config-loader.js').OagenConfig['diff'];
 let configPublicClientOmitFields: string[] | undefined;
 try {
   const config = await loadConfig(explicitConfigPath);
@@ -138,6 +147,10 @@ const program = new Command()
   .version('0.0.1')
   .option('--config <path>', 'Path to oagen config file (default: oagen.config.ts in cwd)');
 
+// Commander reports usage errors itself, including missing global option
+// values. Subcommands inherit this override. Help and version still exit 0.
+program.exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : startupFailure));
+
 program
   .command('parse')
   .description('Parse an OpenAPI spec and output IR as JSON')
@@ -179,14 +192,22 @@ program
 
 program
   .command('diff')
-  .description('Compare two OpenAPI specs and output a diff report')
+  .description('Compare HTTP compatibility between two OpenAPI specs')
   .requiredOption('--old <path>', 'Path to old spec')
   .requiredOption('--new <path>', 'Path to new spec')
-  .option('--wire', 'Compare HTTP requests and responses from the client’s perspective')
+  .option('--wire', 'Compare HTTP requests and responses (default)')
+  .option('--sdk', 'Compare the SDK models and operations generated from the specs')
   .action((opts) => {
-    diffCommand({ ...opts, ...parseSettings, docUrl: configDocUrl, diff: configDiff, sourcePointers: true }).catch(
-      handleError,
-    );
+    if (opts.wire && opts.sdk) program.error('error: --sdk and --wire cannot be used together');
+    diffCommand({
+      old: opts.old,
+      new: opts.new,
+      wire: !opts.sdk,
+      ...parseSettings,
+      docUrl: configDocUrl,
+      fileDiff: configDiff,
+      sourcePointers: true,
+    }).catch(handleError);
   });
 
 program

@@ -1,7 +1,9 @@
-import type { Parameter } from '../ir/types.js';
+import type { Parameter, TypeRef } from '../ir/types.js';
 import { parameterKey } from '../ir/parameter-key.js';
 import { isJsonMediaType, mediaTypeEssence } from '../utils/media-type.js';
+import type { DocumentShapes, DocumentTypes } from './shapes.js';
 import type { ParamLocation } from './types.js';
+import { declarations, object, type WireObject } from './wire-schema.js';
 
 /** A parameter tagged with where it lives, as `locatedParams` yields it. */
 export interface LocatedParam {
@@ -61,12 +63,68 @@ export function paramKey(loc: ParamLocation, name: string): string {
 
 type Serialization = Pick<Parameter, 'style' | 'explode' | 'allowReserved' | 'contentType' | 'contentTypes'>;
 
+/** A simple array stays comma-separated. Only an object changes its
+ * spelling in simple style. Scalars never change with explode. */
+function explodes(kind: unknown, style: string) {
+  if (style === 'simple') return kind === 'object';
+  return kind === 'object' || kind === 'array';
+}
+
+function typeExplodes(type: TypeRef, style: string, doc?: DocumentTypes, seen = new Map<string, boolean>()): boolean {
+  if (type.kind === 'model') {
+    const variants = doc?.models.get(type.name)?.variants;
+    if (!variants?.length) return explodes('object', style);
+    const known = seen.get(type.name);
+    if (known !== undefined) return known;
+    // Recursive or unresolved declarations may still admit objects.
+    seen.set(type.name, explodes('object', style));
+    const result = variants.some((variant) => typeExplodes(variant, style, doc, seen));
+    seen.set(type.name, result);
+    return result;
+  }
+  if (type.kind === 'nullable') return typeExplodes(type.inner, style, doc, seen);
+  if (type.kind === 'union') return type.variants.some((v) => typeExplodes(v, style, doc, seen));
+  if (type.kind === 'enum' || type.kind === 'literal') return false;
+  if (type.kind === 'primitive' && type.type !== 'unknown') return false;
+  return explodes(type.kind === 'array' ? 'array' : 'object', style);
+}
+
+/** Wire declarations and multipart headers retain their original schemas.
+ * If an unknown or recursive schema could admit an object, stay conservative. */
+export function schemaExplodes(doc: WireObject, value: unknown, style: string): boolean {
+  const read = declarations(doc);
+  const seen = new Map<unknown, boolean>();
+  const accepts = (input: unknown): boolean => {
+    const resolved = read(input);
+    if (resolved === false) return false;
+    const schema = object(resolved);
+    if (schema.type !== undefined) {
+      const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+      return types.some((type) => explodes(type, style));
+    }
+    const values = Object.hasOwn(schema, 'const') ? [schema.const] : schema.enum;
+    if (Array.isArray(values)) {
+      return values.some((v) => v !== null && explodes(Array.isArray(v) ? 'array' : typeof v, style));
+    }
+    const variants = schema.oneOf ?? schema.anyOf;
+    if (!Array.isArray(variants)) return explodes('object', style);
+    const known = seen.get(schema);
+    if (known !== undefined) return known;
+    seen.set(schema, explodes('object', style));
+    const result = variants.some(accepts);
+    seen.set(schema, result);
+    return result;
+  };
+  return accepts(value);
+}
+
 /** A form part uses the query defaults. The explode default follows the
  * effective style, including a non-default style chosen by the document. */
 export function styleShift(
   before: Pick<Serialization, 'style' | 'explode' | 'allowReserved'>,
   after: Pick<Serialization, 'style' | 'explode' | 'allowReserved'>,
   loc: ParamLocation,
+  explodeMatters: (style: string) => boolean,
 ): string | undefined {
   const effective = (value: typeof before) => {
     const style = value.style ?? (loc === 'query' || loc === 'cookie' ? 'form' : 'simple');
@@ -79,15 +137,29 @@ export function styleShift(
   const old = effective(before);
   const next = effective(after);
   const details = (['style', 'explode', 'allowReserved'] as const)
-    .filter((key) => old[key] !== next[key])
+    .filter(
+      (key) =>
+        old[key] !== next[key] &&
+        (key !== 'explode' || explodeMatters(old.style) || (old.style !== next.style && explodeMatters(next.style))),
+    )
     .map((key) => `${key} ${old[key]} → ${next[key]}`);
   return details.length ? details.join('; ') : undefined;
 }
 
 /** Only a schema value is serialized by style. Content values are covered by parameterContentTypeShift. */
-export function serializationShift(before: Serialization, after: Serialization, loc: ParamLocation) {
+export function serializationShift(
+  before: Serialization & { type: TypeRef },
+  after: Serialization & { type: TypeRef },
+  loc: ParamLocation,
+  shapes?: DocumentShapes,
+) {
   if (declaredMediaType(before) || declaredMediaType(after)) return undefined;
-  const details = styleShift(before, after, loc);
+  const details = styleShift(
+    before,
+    after,
+    loc,
+    (style) => typeExplodes(before.type, style, shapes?.old) || typeExplodes(after.type, style, shapes?.new),
+  );
   return details ? { details } : undefined;
 }
 

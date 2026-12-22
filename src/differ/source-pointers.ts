@@ -100,7 +100,7 @@ function enumMember(
   return undefined;
 }
 
-function servers(root: Source, site?: Endpoint) {
+export function servers(root: Source, site?: Endpoint) {
   for (const source of [site?.method, site?.item, root]) {
     const list = source?.at('servers');
     if (!Array.isArray(list?.value)) continue;
@@ -116,7 +116,7 @@ function servers(root: Source, site?: Endpoint) {
   return [];
 }
 
-function server(change: ServerChange, oldList: Source[], newList: Source[]) {
+export function server(change: ServerChange, oldList: Source[], newList: Source[]) {
   const position = indices(change);
   const before = oldList[position?.old ?? 0];
   const after = newList[position?.new ?? 0];

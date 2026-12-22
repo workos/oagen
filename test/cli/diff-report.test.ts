@@ -66,7 +66,9 @@ describe('oagen diff JSON format (#948)', () => {
     expect(await run({ ...opts, wire: true }, 0)).toEqual({
       ...common,
       mode: 'wire',
-      summary: { breaking: 0, additive: 0, documentation: 0 },
+      reportVersion: 2,
+      approvals: null,
+      summary: { breaking: 0, additive: 0, documentation: 0, approvedBreaking: 0, unapprovedBreaking: 0 },
     });
   });
 

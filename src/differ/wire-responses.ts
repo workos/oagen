@@ -10,7 +10,7 @@ interface ResponseChange {
   classification: 'additive' | 'breaking';
 }
 
-function headers(response: WireObject) {
+export function responseHeaders(response: WireObject) {
   const result = new Map<string, unknown>();
   for (const [name, value] of Object.entries(object(response.headers))) {
     const key = foldHeaderName(name);
@@ -66,21 +66,39 @@ export function responseChanges(
     const body = lostBody ? 'breaking' : contentVerdict(oldDoc, a.content, newDoc, b.content, site);
     if (body) changes.push({ kind: 'response-body-changed', status, classification: body });
 
-    const oldHeaders = headers(a);
-    const newHeaders = headers(b);
-    for (const header of new Set([...oldHeaders.keys(), ...newHeaders.keys()])) {
-      const oldValue = oldHeaders.get(header);
-      const newValue = newHeaders.get(header);
-      const classification =
-        oldValue === undefined
-          ? side === 'request' && object(resolve(newDoc, newValue)).required === true
-            ? 'breaking'
-            : 'additive'
-          : newValue === undefined
-            ? 'breaking'
-            : parameterVerdict(oldDoc, oldValue, newDoc, newValue, site);
-      if (classification) changes.push({ kind: 'response-header-changed', status, header, classification });
+    for (const change of responseHeaderChanges(oldDoc, a, newDoc, b, site)) {
+      changes.push({ kind: 'response-header-changed', status, ...change });
     }
+  }
+  return changes;
+}
+
+/** The handler writes a reply header. An ordinary response header goes
+ * the other way, so a newly required header only breaks the handler. */
+export function responseHeaderChanges(
+  oldDoc: WireObject,
+  a: WireObject,
+  newDoc: WireObject,
+  b: WireObject,
+  site: 'reply' | 'response',
+) {
+  const changes: { header: string; classification: ResponseChange['classification'] }[] = [];
+  const oldHeaders = responseHeaders(a);
+  const newHeaders = responseHeaders(b);
+  for (const header of new Set([...oldHeaders.keys(), ...newHeaders.keys()])) {
+    const oldValue = oldHeaders.get(header);
+    const newValue = newHeaders.get(header);
+    const classification =
+      oldValue === undefined
+        ? site === 'reply' && object(resolve(newDoc, newValue)).required === true
+          ? 'breaking'
+          : 'additive'
+        : newValue === undefined
+          ? site === 'reply'
+            ? 'additive'
+            : 'breaking'
+          : parameterVerdict(oldDoc, oldValue, newDoc, newValue, site);
+    if (classification) changes.push({ header, classification });
   }
   return changes;
 }

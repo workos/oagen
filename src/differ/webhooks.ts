@@ -36,6 +36,7 @@ import { formatChangeDetails, primitivesDifferOnlyByFormat, renameDetails, typeR
 import { constraintsShift, constraintsSides } from './constraints.js';
 import { classifySecurityChange, securityShift, type DocumentSecurity } from './security.js';
 import { contentVerdict } from './wire-content.js';
+import { responseHeaderChanges } from './wire-responses.js';
 import { diffRequestBodyContentTypes, ownRepresentationKept } from './media-types.js';
 import { compatibleShape, compatibleTupleChange, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
 
@@ -384,12 +385,15 @@ function diffWebhookResponses(oldWebhook: Webhook, newWebhook: Webhook): { chang
   for (const [code, reply] of after) {
     const old = before.get(code);
     // Only parser output has declarations. An absent declaration on a
-    // hand-built IR entry tells us nothing about what bodies it accepts.
+    // hand-built IR entry tells us nothing about what replies it accepts.
     if (!old || !reply) continue;
     const verdict = contentVerdict(old.document, old.content, reply.document, reply.content, 'reply');
-    if (!verdict) continue;
-    changes.push(`accepted response ${code} body changed`);
+    if (verdict) changes.push(`accepted response ${code} body changed`);
     if (verdict === 'breaking') breaking = true;
+    for (const change of responseHeaderChanges(old.document, old, reply.document, reply, 'reply')) {
+      changes.push(`accepted response ${code} header ${change.header} changed`);
+      if (change.classification === 'breaking') breaking = true;
+    }
   }
   return { changes, breaking };
 }
@@ -522,7 +526,7 @@ function diffWebhookParams(oldWebhook: Webhook, newWebhook: Webhook, shapes?: Do
       });
     }
 
-    const serialization = serializationShift(oldParam, newParam, loc);
+    const serialization = serializationShift(oldParam, newParam, loc, shapes);
     if (serialization) {
       changes.push({
         kind: 'param-serialization-changed',
