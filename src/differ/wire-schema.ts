@@ -352,9 +352,9 @@ function distinctValues(a: WireObject, b: WireObject, parameter: boolean): boole
   return !!left.length && !!right.length && !left.some((x) => right.some((y) => family(x) === family(y)));
 }
 
-// A required discriminator field can itself be nullable or a union.
+// A branch or its discriminator field can itself be a union.
 // Every possible value on one side must exclude every value on the other.
-function fieldChoices(value: unknown, read: (input: unknown) => unknown): WireObject[] {
+function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObject[] {
   const queue = [value];
   const seen = new Set<unknown>();
   const result: WireObject[] = [];
@@ -808,6 +808,14 @@ function accepted(
     if (left === false || right === false) return true;
     const a = object(left);
     const b = object(right);
+    if (excludes(a, b, url)) return true;
+    if (!a.oneOf && !a.anyOf && !b.oneOf && !b.anyOf) return false;
+    // Dropping the wrapper's constraints can only widen a member. If
+    // every pair of leaves still excludes each other, so do the unions.
+    const targets = leafChoices(y, byReceiver);
+    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, url)));
+  }
+  function excludes(a: WireObject, b: WireObject, url: boolean): boolean {
     if (distinctValues(a, b, url)) return true;
     const original = visible(a, fromSender);
     const target = visible(b, byReceiver);
@@ -817,19 +825,16 @@ function accepted(
       const declared = types(schema, false);
       return declared.length === 1 && declared[0] === 'object';
     };
-    if (
-      (objectOnly(a) || objectOnly(b)) &&
-      (forbidsRequired(a, target.required) || forbidsRequired(b, original.required))
-    )
-      return true;
+    if (!objectOnly(a) && !objectOnly(b)) return false;
+    if (forbidsRequired(a, target.required) || forbidsRequired(b, original.required)) return true;
     return original.required.some(
       (key) =>
         typeof key === 'string' &&
         target.required.includes(key) &&
         Object.hasOwn(original.properties, key) &&
         Object.hasOwn(target.properties, key) &&
-        fieldChoices(original.properties[key], fromSender).every((v) =>
-          fieldChoices(target.properties[key], byReceiver).every((w) => distinctValues(v, w, false)),
+        leafChoices(original.properties[key], fromSender).every((v) =>
+          leafChoices(target.properties[key], byReceiver).every((w) => distinctValues(v, w, false)),
         ),
     );
   }
