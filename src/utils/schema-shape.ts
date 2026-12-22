@@ -6,9 +6,8 @@
  * is shape at every level (a `false` is dropped, like `nullable: false`).
  */
 const DOC_KEYWORDS = new Set(['description', 'title', 'example', 'examples', 'summary', 'externalDocs']);
-
-export function isDocumentationKeyword(key: string): boolean {
-  return DOC_KEYWORDS.has(key) || key.startsWith('x-');
+export function isDocumentationKeyword(keyword: string): boolean {
+  return DOC_KEYWORDS.has(keyword) || keyword.startsWith('x-');
 }
 
 /** Keywords whose value maps NAMES (not keywords) to schemas: names are kept verbatim, values recurse as schemas. */
