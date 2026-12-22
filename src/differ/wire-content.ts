@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { formSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
-import { BINARY_RESPONSE_MEDIA_TYPES } from '../ir/media-type.js';
+import { BINARY_RESPONSE_MEDIA_TYPES, parseMediaType } from '../ir/media-type.js';
 import type { RequestBodyContent } from '../ir/types.js';
 import { assertionShape } from '../utils/schema-shape.js';
 import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
@@ -21,6 +21,7 @@ export type Verdict = 'breaking' | 'additive' | undefined;
 
 interface Representation extends MediaRange {
   mediaType: string;
+  charset?: string;
   encoding?: RequestBodyContent['encoding'];
   form?: DeclaredSchema;
   media: WireObject;
@@ -31,6 +32,9 @@ function representations(content: unknown, entries?: RequestBodyContent[]): Repr
     const entry = entries?.find((candidate) => candidate.contentType === name);
     return {
       mediaType: name,
+      charset: parseMediaType(name)
+        .parameters.find((param) => param.name === 'charset')
+        ?.value.toLowerCase(),
       encoding: entry?.encoding,
       form: entry && formSchemas.get(entry),
       ...mediaRange(name),
@@ -43,11 +47,12 @@ function bestMatch(reader: Representation[], item: Representation): Representati
   let best: Representation | undefined;
   let score = -1;
   for (const entry of reader) {
-    // Charset is ignored when matching ranges, but two declared keys may
-    // still have different schemas. Prefer the exact key, then break any
-    // remaining specificity ties by spelling instead of declaration order.
+    // Prefer the original spelling if several keys normalize to the same
+    // type. Charset distinguishes declarations but not fallback ranges.
     if (entry.mediaType === item.mediaType) return entry;
-    const rank = matchRange(entry, item);
+    const sameType =
+      entry.essence === item.essence && entry.charset === item.charset && equal(entry.parameters, item.parameters);
+    const rank = sameType ? 3 : matchRange(entry, item);
     if (rank < 0 || rank < score) continue;
     if (rank === score && best) {
       const extra = entry.parameters.length - best.parameters.length;
@@ -59,16 +64,35 @@ function bestMatch(reader: Representation[], item: Representation): Representati
   return best;
 }
 
-/** OpenAPI 3.1 allows a binary response to omit its schema. The media
+// OpenAPI 3.0 uses the string format to describe base64-encoded bytes.
+function binaryDeclaration(document: WireObject, resolved: unknown) {
+  const { format } = object(resolved);
+  if (String(document.openapi).startsWith('3.0.') && (format === 'byte' || format === 'base64')) {
+    const encoded: WireObject = { ...object(resolved), contentEncoding: 'base64' };
+    delete encoded.format;
+    return encoded;
+  }
+  return resolved;
+}
+
+// These image bodies carry bytes on the wire even when the SDK does not
+// select them as the primary response. Keep text formats such as SVG out.
+const binaryImages = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
+
+/** OpenAPI 3.1 allows a binary body to omit its schema. The media
  * type comes from the content key. Keep restrictions on the bytes and
  * normalize only the outer declaration, never nested string fields. */
-function binarySchema(doc: WireObject, value: unknown) {
-  const resolved = declarations(doc)(value);
+function binarySchema(resolved: unknown) {
   if (resolved === false) return false;
   const schema = { ...object(resolved) };
   delete schema.contentMediaType;
   if (schema.format === 'binary') delete schema.format;
-  if (schema.type === undefined && !Object.keys(object(assertionShape(schema))).length) schema.type = 'string';
+  if (schema.type === undefined) {
+    const keys = Object.keys(object(assertionShape(schema)));
+    if (keys.every((key) => ['minLength', 'maxLength', 'pattern', 'contentEncoding'].includes(key))) {
+      schema.type = 'string';
+    }
+  }
   return schema;
 }
 
@@ -80,15 +104,27 @@ export function bodySchemaVerdict(
 ): Verdict {
   let a = before.schema;
   let b = after.schema;
-  if (
-    (side === 'response' || side === 'reply' || side === 'string-response') &&
-    BINARY_RESPONSE_MEDIA_TYPES.includes(essence)
-  ) {
-    a = binarySchema(before.document, a);
-    b = binarySchema(after.document, b);
+  if (BINARY_RESPONSE_MEDIA_TYPES.includes(essence) || binaryImages.has(essence)) {
+    const original = declarations(before.document)(a);
+    const updated = declarations(after.document)(b);
+    const left = binaryDeclaration(before.document, original);
+    const right = binaryDeclaration(after.document, updated);
     // Switching between raw bytes and encoded text changes what the client
     // has to decode, whichever direction the schema comparison runs.
-    if (object(a).contentEncoding !== object(b).contentEncoding) return 'breaking';
+    if (object(left).contentEncoding !== object(right).contentEncoding) return 'breaking';
+    // When both declarations already describe the same string format,
+    // preserve references so the SDK still recognizes named enums.
+    if (
+      object(left).type !== 'string' ||
+      object(right).type !== 'string' ||
+      object(left).format !== object(right).format ||
+      object(left).contentMediaType !== object(right).contentMediaType ||
+      left !== original ||
+      right !== updated
+    ) {
+      a = binarySchema(left);
+      b = binarySchema(right);
+    }
   }
   return schemaVerdict(before.document, a, after.document, b, side);
 }
@@ -157,6 +193,6 @@ export function parameterVerdict(
   if (!a.content && styleShift(a, b, location, explodeMatters)) return 'breaking';
   const verdict = a.content
     ? contentVerdict(oldDoc, a.content, newDoc, b.content, side)
-    : schemaVerdict(oldDoc, a.schema, newDoc, b.schema, side, true);
+    : schemaVerdict(oldDoc, a.schema, newDoc, b.schema, side, { style: a.style });
   return verdict ?? (requiredA !== requiredB ? 'additive' : undefined);
 }
