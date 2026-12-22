@@ -424,6 +424,17 @@ function matchingPatterns(schema: WireObject, key: string) {
   return { rules, unknown };
 }
 
+// A required name cannot appear in a closed object unless a declaration
+// or a pattern covers it. Unknown patterns may still cover the name.
+function forbidsRequired(schema: WireObject, required: unknown[]): boolean {
+  if (schema.additionalProperties !== false) return false;
+  return required.some((key) => {
+    if (typeof key !== 'string' || Object.hasOwn(object(schema.properties), key)) return false;
+    const { rules, unknown } = matchingPatterns(schema, key);
+    return !unknown && !rules.length;
+  });
+}
+
 /** Check declarations that necessarily apply when the key is present.
  * An optional trigger for a different property cannot exempt this one. */
 function unnamedField(schema: WireObject, key: string, read: (value: unknown) => unknown, pair: typeof conjunction) {
@@ -800,6 +811,17 @@ function accepted(
     if (distinctValues(a, b, url)) return true;
     const original = visible(a, fromSender);
     const target = visible(b, byReceiver);
+    // Required keys only distinguish objects. Nullable alternatives, for
+    // example, can still share null even when their keys are exclusive.
+    const objectOnly = (schema: WireObject) => {
+      const declared = types(schema, false);
+      return declared.length === 1 && declared[0] === 'object';
+    };
+    if (
+      (objectOnly(a) || objectOnly(b)) &&
+      (forbidsRequired(a, target.required) || forbidsRequired(b, original.required))
+    )
+      return true;
     return original.required.some(
       (key) =>
         typeof key === 'string' &&
