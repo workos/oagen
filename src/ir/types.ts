@@ -1140,6 +1140,10 @@ export interface Constraints {
   uniqueItems?: boolean;
   /** Schema that array items must match in the numbers specified by `minContains` and `maxContains`. */
   contains?: ConstraintSchema;
+  /** Rule for remaining array positions when a single tail cannot express it. */
+  unevaluatedItems?: ConstraintSchema;
+  /** Positions exempt from this rule by prefix length or a matching contains. */
+  unevaluatedItemsScope?: { prefixLength?: number; contains?: ConstraintSchema[] };
   /** Minimum number of items matching the schema's `contains` (`minContains`). */
   minContains?: number;
   /** Maximum number of items matching the schema's `contains` (`maxContains`). */
