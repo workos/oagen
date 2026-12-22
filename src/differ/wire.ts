@@ -7,7 +7,8 @@ import { securityEqual, securitySatisfied } from './security.js';
 import type { SecuritySchemeChange, ServerChange } from './types.js';
 import { contentVerdict, parameterVerdict, type Side, type Verdict } from './wire-content.js';
 import { responseChanges } from './wire-responses.js';
-import { object, resolve, type WireObject } from './wire-schema.js';
+import { defaultShift } from './classify.js';
+import { declarations, object, resolve, type WireObject } from './wire-schema.js';
 
 interface WireSpec {
   doc: WireObject;
@@ -151,18 +152,26 @@ const maps = new Set([
 /** Compare annotations at paired sites. A property called "description"
  * or "x-id" is a schema, never the annotation itself. Stay within each
  * operation and compare shared component annotations once per document. */
-function documentationChanged(before: WireObject, after: WireObject) {
+function documentationChanged(before: WireObject, after: WireObject, responseDocs?: [WireObject, WireObject]) {
+  // Defaults are contextual. Follow references only for the response pass
+  // so that a component shared with a request retains both interpretations.
+  const reads = responseDocs?.map(declarations);
   const visited = new Map<object, Set<object>>();
   function changed(a: WireObject, b: WireObject): boolean {
+    if (reads) {
+      a = object(reads[0](a));
+      b = object(reads[1](b));
+    }
     const seen = visited.get(a) ?? new Set<object>();
     if (seen.has(b)) return false;
     seen.add(b);
     visited.set(a, seen);
+    if (reads && defaultShift(a, b)) return true;
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
       const left = a[key];
       const right = b[key];
       if (annotationKeys.has(key) || key.startsWith('x-')) {
-        if (!equal(left, right)) return true;
+        if (!reads && !equal(left, right)) return true;
       } else if (left && right && typeof left === 'object' && typeof right === 'object') {
         if (maps.has(key) || key === 'parameters' || Array.isArray(left)) {
           const entries = right as WireObject;
@@ -261,7 +270,11 @@ function compare(
   )) {
     changes.push({ ...change, operation });
   }
-  if (documentationChanged(a.raw, b.raw) || documentationChanged(a.pathItem, b.pathItem)) {
+  if (
+    documentationChanged(a.raw, b.raw) ||
+    documentationChanged(a.pathItem, b.pathItem) ||
+    documentationChanged({ responses: a.raw.responses }, { responses: b.raw.responses }, [a.doc, b.doc])
+  ) {
     changes.push({ kind: 'documentation-changed', operation, classification: 'documentation' });
   }
 }

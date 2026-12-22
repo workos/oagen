@@ -90,8 +90,8 @@ describe('equivalent wire declarations', () => {
   it('keeps response annotations out of exclusive overlap checks', () => {
     const before = { oneOf: [number, integer] };
     const after = { oneOf: [{ ...number, default: 0.5 }, integer] };
-    expect(schemaVerdict({}, before, {}, after, 'response')).toBe('additive');
-    expect(schemaVerdict({}, after, {}, before, 'response')).toBe('additive');
+    expect(schemaVerdict({}, before, {}, after, 'response')).toBeUndefined();
+    expect(schemaVerdict({}, after, {}, before, 'response')).toBeUndefined();
     expect(schemaVerdict({}, before, {}, after, 'request')).toBe('breaking');
   });
 

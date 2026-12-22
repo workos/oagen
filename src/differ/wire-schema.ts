@@ -378,8 +378,9 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
 
 // Strip only top-level annotations. Keep enum values, request defaults
 // and symbol-keyed assertions carried over from conjunctions.
-function enumShape(value: unknown) {
+function enumShape(value: unknown, response: boolean) {
   const schema = { ...object(value) };
+  if (response) delete schema.default;
   for (const key of Object.keys(schema)) {
     if (isDocumentationKeyword(key) || key === 'deprecated') delete schema[key];
   }
@@ -795,6 +796,7 @@ function accepted(
   parameter: ParameterMode,
   checkReverse: boolean,
 ): boolean {
+  const response = side === 'response' || side === 'reply';
   const style = typeof parameter === 'object' ? parameter.style : undefined;
   const emptyNull =
     style === undefined || style === 'form' || style === 'simple' || style === 'label' || style === 'matrix';
@@ -944,8 +946,8 @@ function accepted(
       // Keep a closed enum written beside its own primitive in anyOf as the
       // same documented values. An enum member added explicitly still counts.
       if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum)) {
-        const alternatives = from.map((branch) => enumShape(fromSender(branch.schema)));
-        const closed = enumShape(b);
+        const alternatives = from.map((branch) => enumShape(fromSender(branch.schema), response));
+        const closed = enumShape(b, response);
         if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, { type: b.type })))
           return true;
       }
@@ -989,10 +991,10 @@ function accepted(
       const imposed = applicable.string ? assertedPatterns(a) : [];
       if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
     }
-    // A request can rely on an omitted field's default. A default on a
-    // response only documents the value, so it counts on the reverse
-    // check for any change, never as a break.
-    if ((side === 'request' || checkReverse) && defaultShift(wireDefault(a, url), wireDefault(b, url))) return false;
+    // HTTP response defaults are annotations, compared with documentation.
+    // The SDK still reports changes to a declared string response schema.
+    if ((side === 'request' || (checkReverse && !response)) && defaultShift(wireDefault(a, url), wireDefault(b, url)))
+      return false;
     if (b.format && a.format !== b.format) return false;
     if (constraintsTightened(limits(a, sender, applicable), limits(b, receiver, received))) return false;
     if (applicable.array) {
