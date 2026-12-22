@@ -66,6 +66,11 @@ interface Edit {
   b: Source;
   key: string;
   keyword: string;
+  member?: { left?: Source; right?: Source };
+}
+
+function location({ a, b, key, keyword, member }: Edit) {
+  return member ? pointers(keyword, member.left, member.right) : pointers(keyword, a.at(key), b.at(key));
 }
 
 /** Walk paired declarations, following bundled references. A shared or
@@ -74,31 +79,44 @@ interface Edit {
 function edits(before: Source, after: Source, documentation: boolean, bodyOnly: boolean) {
   const found: Edit[] = [];
   const seen = new Set<string>();
-  function visit(a: Source, b: Source, map?: string, response = false) {
+  function visit(a: Source, b: Source, map?: string, response = false, excluded?: Set<string>) {
     const pair = JSON.stringify([a.pointer, b.pointer, map, response]);
     if (seen.has(pair)) return;
     seen.add(pair);
-    if (!map && (a.at('$ref') || b.at('$ref'))) {
-      const left = a.resolve();
-      const right = b.resolve();
-      if (left.pointer !== a.pointer || right.pointer !== b.pointer) {
-        visit(left, right, undefined, response);
-        // Inlining a reference can leave siblings on the other side.
-        // Compare those at their own source, outside the component.
-        if (!a.at('$ref') || !b.at('$ref')) {
-          const reference = a.at('$ref') ? a : b;
-          if (reference.entries().length === 1) return;
-        }
-      }
+    const leftTarget = !map && a.target();
+    const rightTarget = !map && b.target();
+    // Follow a chain one hop at a time. Each intermediate reference
+    // can impose its own constraints beside the referenced schema.
+    const reference = leftTarget && !rightTarget ? a : rightTarget && !leftTarget ? b : undefined;
+    if (leftTarget || rightTarget) {
+      // On inlining, match each sibling with its inline counterpart
+      // here and leave the remaining keys to the referenced declaration.
+      const skipped = reference ? new Set([...(excluded ?? []), ...reference.entries().map(([key]) => key)]) : excluded;
+      visit(leftTarget || a, rightTarget || b, undefined, response, skipped);
     }
     const keys = new Set([...a.entries(), ...b.entries()].map(([key]) => key));
     for (const key of keys) {
+      if (excluded?.has(key) || (reference && !reference.at(key))) continue;
       if (bodyOnly && a === before && key !== 'content' && key !== 'required') continue;
       if (!map && key === '$ref') continue;
       let left = a.at(key);
       let right = b.at(key);
       const annotation =
         !map && (annotations.has(key) || key.startsWith('x-') || (documentation && response && key === 'default'));
+      // Membership changes name individual properties. Array positions
+      // belong to their own side, and reordering is not an edit.
+      if (!map && !documentation && key === 'required' && (Array.isArray(left?.value) || Array.isArray(right?.value))) {
+        const names = (list?: Source) => new Map(list?.entries().map(([, entry]) => [entry.value, entry]));
+        const oldNames = names(left);
+        const newNames = names(right);
+        for (const [name, entry] of oldNames) {
+          if (!newNames.has(name)) found.push({ a, b, key, keyword: key, member: { left: entry } });
+        }
+        for (const [name, entry] of newNames) {
+          if (!oldNames.has(name)) found.push({ a, b, key, keyword: key, member: { right: entry } });
+        }
+        continue;
+      }
       // An added or removed map can hold several independent edits.
       // Empty counterparts supply a path for isolated comparisons only.
       if (!map && maps.has(key)) {
@@ -141,7 +159,9 @@ const tokens = (source: Source) =>
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
  * constraints surrounding the edit. Never modify either bundled input. */
-function withEdit(site: Source, parent: Source, key: string, replacement?: Source) {
+function withEdit(site: Source, { a, b, key, member }: Edit, reverse = false) {
+  const parent = reverse ? b : a;
+  const replacement = (reverse ? a : b).at(key);
   const root = { ...site.document };
   let node: WireObject = root;
   for (const token of tokens(parent)) {
@@ -149,7 +169,14 @@ function withEdit(site: Source, parent: Source, key: string, replacement?: Sourc
     node[token] = Array.isArray(child) ? child.slice() : { ...object(child) };
     node = node[token] as WireObject;
   }
-  if (replacement) Object.defineProperty(node, key, { value: replacement.value, enumerable: true, configurable: true });
+  if (member) {
+    const added = reverse ? member.left : member.right;
+    const removed = reverse ? member.right : member.left;
+    const list = node[key];
+    const values = Array.isArray(list) ? list : [];
+    node[key] = added ? [...values, added.value] : values.filter((name) => name !== removed?.value);
+  } else if (replacement)
+    Object.defineProperty(node, key, { value: replacement.value, enumerable: true, configurable: true });
   else delete node[key];
   return new Source(root).at(...tokens(site))!;
 }
@@ -169,12 +196,10 @@ function split(change: WireChange, keyword: string, a?: Source, b?: Source, comp
     const details: WireChange[] = [];
     let residual = b;
     for (const edit of all) {
-      const left = edit.a.at(edit.key);
-      const right = edit.b.at(edit.key);
       let classification = change.classification;
       if (compare && all.length > 1) {
-        const first = compare(a, withEdit(a, edit.a, edit.key, right));
-        const last = compare(withEdit(b, edit.b, edit.key, left), b);
+        const first = compare(a, withEdit(a, edit));
+        const last = compare(withEdit(b, edit, true), b);
         if (!first && !last && !edit.a.pointer.includes('/encoding/') && edit.key !== 'encoding') continue;
         if (first || last)
           classification =
@@ -182,9 +207,8 @@ function split(change: WireChange, keyword: string, a?: Source, b?: Source, comp
               ? 'breaking'
               : 'additive';
       }
-      if (compare && all.length > 1 && classification === 'breaking')
-        residual = withEdit(residual, edit.b, edit.key, left);
-      details.push({ ...change, classification, ...pointers(edit.keyword, left, right) } as WireChange);
+      if (compare && all.length > 1 && classification === 'breaking') residual = withEdit(residual, edit, true);
+      details.push({ ...change, classification, ...location(edit) } as WireChange);
     }
     // Revert identified breaks together. If the remaining edits still
     // break this site, keep every candidate visible so no single approval
@@ -192,8 +216,7 @@ function split(change: WireChange, keyword: string, a?: Source, b?: Source, comp
     const incomplete =
       compare && change.classification === 'breaking' && all.length > 1 && compare(a, residual) === 'breaking';
     if (!incomplete && details.some((detail) => detail.classification === change.classification)) return details;
-    if (all.length)
-      return all.map((edit) => ({ ...change, ...pointers(edit.keyword, edit.a.at(edit.key), edit.b.at(edit.key)) }));
+    if (all.length) return all.map((edit) => ({ ...change, ...location(edit) }));
   }
   return [{ ...change, ...pointers(keyword, a, b) }];
 }
@@ -257,9 +280,7 @@ export function wireDetails(
       const left = at(old.root);
       const right = at(next.root);
       const details = left && right ? edits(left, right, false, false) : [];
-      const locations = details.length
-        ? details.map(({ a, b, key, keyword }) => pointers(keyword, a.at(key), b.at(key)))
-        : [pointers('securitySchemes', left, right)];
+      const locations = details.length ? details.map(location) : [pointers('securitySchemes', left, right)];
       const uses = [...newOps.values()].filter(({ node, spec }) =>
         (node.security ?? spec.security ?? []).some((set) => set.some((s) => s.schemeName === change.schemeName)),
       );

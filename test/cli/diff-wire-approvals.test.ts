@@ -176,3 +176,42 @@ it('matches server variable changes by exact source position', async () => {
     { keyword: 'enum', oldPointer: prefix + '2', approval: null },
   ]);
 });
+
+it('retains changes on intermediate references even when the target also changes', async () => {
+  const alias = { $ref: '#/components/schemas/Alias' };
+  const ref = { $ref: '#/components/schemas/Name' };
+  const before = request(alias, { schemas: { Alias: ref, Name: string } });
+  const after = request(alias, { schemas: { Alias: { ...ref, maxLength: 10 }, Name: email } });
+  const rule = approve('/components/schemas/Name/format');
+  const report = await run(before, after, 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { newPointer: rule.pointer, approval: { reason } },
+    { newPointer: '/components/schemas/Alias/maxLength', approval: null },
+  ]);
+});
+
+it('matches each reference sibling once when its schema is inlined', async () => {
+  const ref = { $ref: '#/components/schemas/Name', maxLength: 30 };
+  const before = request(ref, { schemas: { Name: string } });
+  const after = request({ ...email, maxLength: 10 });
+  const rule = approve(root + '/format');
+  const report = await run(before, after, 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { newPointer: rule.pointer, approval: { reason } },
+    { oldPointer: root + '/maxLength', newPointer: root + '/maxLength', approval: null },
+  ]);
+});
+
+it('locates each newly required property and ignores reordered existing names', async () => {
+  const schema = body({ name: string, tag: string, id: string });
+  const after = request({ ...schema, required: ['name', 'id', 'tag'] });
+  const rule = approve(root + '/required/0');
+  const before = request({ ...schema, required: ['id'] });
+  const report = await run(before, after, 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { keyword: 'required', newPointer: rule.pointer, approval: { reason } },
+    { keyword: 'required', newPointer: root + '/required/2', approval: null },
+  ]);
+  const firstList = await run(request(schema), after, 2, { wireAllow: [rule] });
+  expect(firstList.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 2 });
+});
