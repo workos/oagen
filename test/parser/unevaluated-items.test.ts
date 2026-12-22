@@ -96,3 +96,22 @@ it.each(['request', 'response'] as const)(
     expect(diffSpecs(after, before).summary.breaking).toBe(0);
   },
 );
+
+it('ignores an outer tail rule when an allOf member already evaluates every item', async () => {
+  for (const items of [string, {}, true, false]) {
+    const array = { type: 'array', allOf: [{ items }] };
+    const before = await parse(array);
+    const after = await parse({ ...array, unevaluatedItems: false });
+    expect(diffSpecs(before, after).changes).toEqual([]);
+    expect(diffSpecs(after, before).changes).toEqual([]);
+  }
+});
+
+it('distinguishes an explicit empty items schema from a synthesized one', async () => {
+  for (const child of [{ ...tuple, items: {} }, tuple]) {
+    const array = { type: 'array', allOf: [child] };
+    const before = await parse(array);
+    const after = await parse({ ...array, unevaluatedItems: false });
+    expect(diffSpecs(before, after).summary.breaking).toBe('items' in child ? 0 : 1);
+  }
+});

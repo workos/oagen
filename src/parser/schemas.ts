@@ -1184,13 +1184,20 @@ function readConstraintSchema(value: unknown): ConstraintSchema | undefined {
   );
 }
 
+// An empty schema synthesized for SDK typing does not evaluate positions
+// for a surrounding unevaluatedItems rule. A written items: {} does.
+export const implicitArrayItems = new WeakSet<object>();
+
 // Even with minContains: 0, a matching item is evaluated. Save these
 // exemptions before combining members so sibling rules stay independent.
-function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScope'] {
+function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScope'] | 'all' {
   const pending = new Set([schema]);
   const contains: ConstraintSchema[] = [];
   let prefixLength = 0;
   for (const member of pending) {
+    if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
+    if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
+    if (member.contains === true) return 'all';
     prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
     const match = readConstraintSchema(member.contains);
     if (match !== undefined && match !== false) contains.push(match);
@@ -1232,9 +1239,11 @@ function ownConstraints(schema: SchemaObject): Constraints | undefined {
   if (schema.items === undefined && schema.unevaluatedItems !== undefined) {
     const rule = readConstraintSchema(schema.unevaluatedItems);
     if (rule !== undefined && rule !== true) {
-      out.unevaluatedItems = rule;
       const scope = evaluatedItems(schema);
-      if (scope) out.unevaluatedItemsScope = scope;
+      if (scope !== 'all') {
+        out.unevaluatedItems = rule;
+        if (scope) out.unevaluatedItemsScope = scope;
+      }
     }
   }
   if (out.unevaluatedProperties !== undefined && out.unevaluatedProperties !== true) {
