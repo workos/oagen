@@ -25,3 +25,12 @@ describe.each(['request', 'response'] as const)('%s media type order (#982)', (s
     }
   });
 });
+
+it.each(['request', 'response'] as const)('matches equivalent charset spellings on a %s', (side) => {
+  for (const key of ['text/plain;charset=utf-8', 'text/plain; charset=UTF-8', 'TEXT/PLAIN; CHARSET="utf-8"']) {
+    const equivalent = { 'text/plain': text, [key]: count };
+    expect(contentVerdict({}, before, {}, equivalent, side)).toBeUndefined();
+    expect(contentVerdict({}, equivalent, {}, before, side)).toBeUndefined();
+    expect(contentVerdict({}, before, {}, { ...equivalent, [key]: text }, side)).toBe('breaking');
+  }
+});
