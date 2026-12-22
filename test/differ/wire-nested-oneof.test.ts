@@ -41,3 +41,19 @@ it('retains the null alternative when checking a nullable union for overlap', ()
   const after = { oneOf: [...before.oneOf, { type: 'null' }] };
   expect(schemaVerdict({}, before, {}, after, 'request')).toBe('breaking');
 });
+
+it('uses required keys when a oneOf already rejects every non-object', () => {
+  const untyped = (kind: string) => ({ required: ['kind'], properties: pet(kind).properties });
+  const Cat = untyped('cat');
+  const Dog = untyped('dog');
+  const all = { components: { schemas: { Cat, Dog } } };
+  const named = { components: { schemas: { Cat: { ...Cat, required: ['kind', 'name'] }, Dog } } };
+  const pets = { oneOf: [ref('Cat'), ref('Dog')] };
+  expect(schemaVerdict(all, pets, named, pets, 'response')).toBe('additive');
+  expect(schemaVerdict(named, pets, all, pets, 'request')).toBe('additive');
+
+  // A string can match exactly one original branch in each of these senders.
+  for (const oneOf of [[Cat], [Cat, false], [Cat, { ...Dog, minLength: 1 }]]) {
+    expect(schemaVerdict({}, { oneOf }, all, pets, 'request')).toBe('breaking');
+  }
+});
