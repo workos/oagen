@@ -255,3 +255,40 @@ it('checks each OAuth flow URL independently of additive settings', async () => 
     { keyword: 'refreshUrl', newPointer: prefix + 'refreshUrl', classification: 'additive' },
   ]);
 });
+
+it('locates a response default inside an added allOf member behind a reference', async () => {
+  function spec(add: boolean) {
+    const Status = {
+      type: 'string',
+      maxLength: add ? 20 : 10,
+      ...(add && { allOf: [{ allOf: [{ default: 'ok' }] }] }),
+    };
+    const schema = { $ref: '#/components/schemas/Status' };
+    const content = { 'application/json': { schema } };
+    const response = { description: 'OK', content };
+    const get = { operationId: 'listPets', summary: add ? 'New' : 'Old', responses: { default: response } };
+    return { paths: { '/pets': { get } }, components: { schemas: { Status } } };
+  }
+  const report = await run(spec(false), spec(true), 2);
+  expect(
+    report.changes.filter((change: { classification: string }) => change.classification === 'documentation'),
+  ).toMatchObject([
+    { keyword: 'summary', newPointer: '/paths/~1pets/get/summary' },
+    { keyword: 'default', newPointer: '/components/schemas/Status/allOf/0/allOf/0/default' },
+  ]);
+});
+
+it('separates constraints on added allOf members from edits to existing members', async () => {
+  const before = request({ allOf: [string] });
+  const after = request({ allOf: [email, { maxLength: 10 }] });
+  const rule = approve(root + '/allOf/0/format');
+  const report = await run(before, after, 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { newPointer: rule.pointer, approval: { reason } },
+    { newPointer: root + '/allOf/1', classification: 'breaking', approval: null },
+  ]);
+  const added = await run(request(string), request({ ...string, allOf: [{ format: 'email' }, { maxLength: 10 }] }), 2, {
+    wireAllow: [approve(root + '/allOf/0')],
+  });
+  expect(added.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 1 });
+});

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { Operation, Webhook } from '../ir/types.js';
+import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS as lists } from '../utils/schema-shape.js';
 import { compatibleCredentials } from './auth.js';
 import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { Source } from './schema-pointers.js';
@@ -29,9 +30,7 @@ const annotations = new Set([
   'examples',
 ]);
 const maps = new Set([
-  'properties',
-  'patternProperties',
-  'dependentSchemas',
+  ...NAMED_SCHEMA_MAPS,
   'headers',
   'content',
   'encoding',
@@ -42,25 +41,8 @@ const maps = new Set([
   'securitySchemes',
   'flows',
   'scopes',
-  '$defs',
 ]);
-const nested = new Set([
-  'schema',
-  'items',
-  'additionalProperties',
-  'unevaluatedProperties',
-  'unevaluatedItems',
-  'contains',
-  'propertyNames',
-  'not',
-  'if',
-  'then',
-  'else',
-  'requestBody',
-  'components',
-  'info',
-]);
-const lists = new Set(['oneOf', 'anyOf', 'allOf', 'prefixItems']);
+const nested = new Set([...SCHEMA_KEYWORDS, 'schema', 'requestBody', 'components', 'info']);
 
 interface Edit {
   a: Source;
@@ -80,7 +62,9 @@ function location({ a, b, key, keyword, member }: Edit) {
 function edits(before: Source, after: Source, documentation: boolean, bodyOnly: boolean) {
   const found: Edit[] = [];
   const seen = new Set<string>();
-  function visit(a: Source, b: Source, map?: string, response = false, excluded?: Set<string>) {
+  const absentBefore = new Source(before.document, undefined, {});
+  const absentAfter = new Source(after.document, undefined, {});
+  function visit(a: Source, b: Source, map?: string, response: boolean | 'schema' = false, excluded?: Set<string>) {
     const pair = JSON.stringify([a.pointer, b.pointer, map, response]);
     if (seen.has(pair)) return;
     seen.add(pair);
@@ -104,7 +88,8 @@ function edits(before: Source, after: Source, documentation: boolean, bodyOnly: 
       let left = a.at(key);
       let right = b.at(key);
       const annotation =
-        !map && (annotations.has(key) || key.startsWith('x-') || (documentation && response && key === 'default'));
+        !map &&
+        (annotations.has(key) || key.startsWith('x-') || (documentation && response === 'schema' && key === 'default'));
       // Membership changes name individual properties. Array positions
       // belong to their own side, and reordering is not an edit.
       if (!map && !documentation && key === 'required' && (Array.isArray(left?.value) || Array.isArray(right?.value))) {
@@ -121,11 +106,19 @@ function edits(before: Source, after: Source, documentation: boolean, bodyOnly: 
       }
       // An added or removed map can hold several independent edits.
       // Empty counterparts supply a path for isolated comparisons only.
-      if (!map && maps.has(key)) {
-        left ??= new Source(a.document, undefined, {}, a.pointer + '/' + key);
-        right ??= new Source(b.document, undefined, {}, b.pointer + '/' + key);
+      if (!map && (maps.has(key) || key === 'allOf')) {
+        const empty = key === 'allOf' ? [] : {};
+        left ??= new Source(a.document, undefined, empty, a.pointer + '/' + key);
+        right ??= new Source(b.document, undefined, empty, b.pointer + '/' + key);
       }
       const container = map || maps.has(key) || nested.has(key) || lists.has(key);
+      // A new or removed response schema member can carry an annotation,
+      // including a default on a nested allOf. Pair it with one stable
+      // empty schema so following recursive references still terminates.
+      if (documentation && response === 'schema' && container) {
+        left ??= absentBefore;
+        right ??= absentAfter;
+      }
       if (
         container &&
         left?.value &&
@@ -133,14 +126,20 @@ function edits(before: Source, after: Source, documentation: boolean, bodyOnly: 
         typeof left.value === 'object' &&
         typeof right.value === 'object'
       ) {
-        if (!map && lists.has(key) && left.entries().length !== right.entries().length) {
-          if (!documentation) found.push({ a, b, key, keyword: key });
+        if (
+          !documentation &&
+          !map &&
+          key !== 'allOf' &&
+          lists.has(key) &&
+          left.entries().length !== right.entries().length
+        ) {
+          found.push({ a, b, key, keyword: key });
         } else {
           visit(
             left,
             right,
             !map && (maps.has(key) || lists.has(key)) ? key : undefined,
-            response || (!map && key === 'responses'),
+            response && !map && key === 'schema' ? 'schema' : response || (!map && key === 'responses'),
           );
         }
       } else if (annotation === documentation && !equal(left?.value, right?.value)) {
@@ -168,7 +167,9 @@ function withEdit(site: Source, { a, b, key, member }: Edit, reverse = false) {
   let node: WireObject = root;
   for (const token of tokens(parent)) {
     const child = node[token];
-    node[token] = Array.isArray(child) ? child.slice() : { ...object(child) };
+    if (Array.isArray(child)) node[token] = child.slice();
+    else if (child === undefined && token === 'allOf' && Array.isArray(parent.value)) node[token] = [];
+    else node[token] = { ...object(child) };
     node = node[token] as WireObject;
   }
   if (member) {
@@ -177,6 +178,11 @@ function withEdit(site: Source, { a, b, key, member }: Edit, reverse = false) {
     const list = node[key];
     const values = Array.isArray(list) ? list : [];
     node[key] = added ? [...values, added.value] : values.filter((name) => name !== removed?.value);
+  } else if (Array.isArray(node)) {
+    // An empty allOf member imposes no constraints. Keep indices stable
+    // across multiple edits, including a newly introduced list.
+    while (node.length < Number(key)) node.push({});
+    node[Number(key)] = replacement?.value ?? {};
   } else if (replacement)
     Object.defineProperty(node, key, { value: replacement.value, enumerable: true, configurable: true });
   else delete node[key];
