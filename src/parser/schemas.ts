@@ -1147,6 +1147,31 @@ function readConstraintSchema(value: unknown): ConstraintSchema | undefined {
   );
 }
 
+// An empty schema synthesized for SDK typing does not evaluate positions
+// for a surrounding unevaluatedItems rule. A written items: {} does.
+export const implicitArrayItems = new WeakSet<object>();
+
+// Even with minContains: 0, a matching item is evaluated. Save these
+// exemptions before combining members so sibling rules stay independent.
+function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScope'] | 'all' {
+  const pending = new Set([schema]);
+  const contains: ConstraintSchema[] = [];
+  let prefixLength = 0;
+  for (const member of pending) {
+    if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
+    if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
+    if (member.contains === true) return 'all';
+    prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
+    const match = readConstraintSchema(member.contains);
+    if (match !== undefined && match !== false) contains.push(match);
+    const target = member.$ref && schemaRefTarget(member.$ref, activeComponentSchemas);
+    if (isSchemaObject(target)) pending.add(target);
+    for (const child of member.allOf ?? []) if (isSchemaObject(child)) pending.add(child);
+  }
+  if (!prefixLength && !contains.length) return;
+  return { ...(prefixLength && { prefixLength }), ...(contains.length && { contains }) };
+}
+
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
 function ownConstraints(schema: SchemaObject): Constraints | undefined {
   const out: Constraints = {};
@@ -1171,6 +1196,18 @@ function ownConstraints(schema: SchemaObject): Constraints | undefined {
   for (const key of ['not', 'if', 'then', 'else', 'propertyNames', 'unevaluatedProperties', 'contains'] as const) {
     const value = readConstraintSchema(schema[key]);
     if (value !== undefined) out[key] = value;
+  }
+  // An explicit items schema evaluates every remaining position. The
+  // normalizer also fills items for rules represented by a typed tail.
+  if (schema.items === undefined && schema.unevaluatedItems !== undefined) {
+    const rule = readConstraintSchema(schema.unevaluatedItems);
+    if (rule !== undefined && rule !== true) {
+      const scope = evaluatedItems(schema);
+      if (scope !== 'all') {
+        out.unevaluatedItems = rule;
+        if (scope) out.unevaluatedItemsScope = scope;
+      }
+    }
   }
   if (out.unevaluatedProperties !== undefined && out.unevaluatedProperties !== true) {
     const scope =
@@ -2081,6 +2118,11 @@ export function namedArraySchemaOf(schema: SchemaObject): SchemaObject | undefin
   return named === undefined || returnsToItself(named) ? undefined : named;
 }
 
+/** An unevaluatedItems rule left as a constraint still declares an array tail. */
+function hasItemRule(schema: SchemaObject | undefined): boolean {
+  return schema?.items !== undefined || schema?.unevaluatedItems !== undefined;
+}
+
 /** The array `schema` names through a `$ref` (`namedArraySchemaOf`), whatever its items lead to. */
 function arrayNamedBy(schema: SchemaObject): SchemaObject | undefined {
   const seen = new Set<SchemaObject>();
@@ -2089,7 +2131,7 @@ function arrayNamedBy(schema: SchemaObject): SchemaObject | undefined {
     seen.add(s);
     const bare = unwrapNullableSchema(s);
     if (bare.$ref !== undefined) return read(componentSchemaOf(bare.$ref), true);
-    if (isArraySchema(bare)) return named && bare.items !== undefined ? bare : undefined;
+    if (isArraySchema(bare)) return named && hasItemRule(bare) ? bare : undefined;
     return read(allOfReadAsMember(bare), named);
   };
   return read(schema, false);
@@ -5284,7 +5326,11 @@ export function classifyInlineSchema(schema: SchemaObject): InlineSchemaKind {
   if (schema.const !== undefined) return 'const';
   if (schema.enum) return 'enum';
   if (schema.items && (schema.type === 'array' || !schema.type)) return 'array';
-  if (schema.type === 'array' && tuplePrefix(schema).length > 0) return 'array';
+  if (
+    schema.type === 'array' &&
+    (tuplePrefix(schema).length > 0 || (schema.items === undefined && schema.unevaluatedItems !== undefined))
+  )
+    return 'array';
   // A plain boolean: the type guard would otherwise narrow `schema` to `never` below.
   const inlineObject: boolean = isInlineObjectSchema(schema);
   if (inlineObject) return 'object';
@@ -8044,7 +8090,7 @@ function mintingSchema(variant: SchemaObject): SchemaObject {
  */
 export function isArrayComponentSchema(schema: SchemaObject): boolean {
   const bare = unwrapNullableComponent(schema);
-  if (isArraySchema(bare) && bare.items !== undefined) return true;
+  if (isArraySchema(bare) && hasItemRule(bare)) return true;
   const copies = typeListComponentCopies(bare);
   return copies !== undefined && typesOf(copies).has('array') && !typesOf(copies).has('object');
 }
@@ -8105,7 +8151,7 @@ function typeListComponentCopies(schema: SchemaObject): SchemaObject[] | undefin
   const copies = types
     .map((type) => typeListCopy(schema, type))
     .filter((copy): copy is SchemaObject => copy !== undefined);
-  const untyped = copies.some((copy) => copy.type === 'array' && arraySchemaOf(copy)?.items === undefined);
+  const untyped = copies.some((copy) => copy.type === 'array' && !hasItemRule(arraySchemaOf(copy)));
   return copies.length === 0 || untyped ? undefined : copies;
 }
 
@@ -8856,7 +8902,7 @@ function arrayEntryTypes(
     const target = key !== undefined && schemas && Object.hasOwn(schemas, key) ? schemas[key] : undefined;
     return isSchemaObject(target) ? arrayEntryTypes(target, schemas, seen) : undefined;
   }
-  if (isArraySchema(bare) && bare.items !== undefined) return new Set(['array']);
+  if (isArraySchema(bare) && hasItemRule(bare)) return new Set(['array']);
   const copies = typeListComponentCopies(bare);
   if (copies) return new Set(copies.map((copy) => String(copy.type)));
   const member = allOfReadAsMember(bare);

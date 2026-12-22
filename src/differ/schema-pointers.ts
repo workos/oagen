@@ -140,7 +140,10 @@ export function schemaPointers(
         break;
       case 'array': {
         const array = node.arraySource();
-        walk(ref.items, array?.at('items'));
+        const items = array?.at('items');
+        const tail = array?.at('unevaluatedItems');
+        // arraysWithItems can reuse the declaration as a synthetic items.
+        walk(ref.items, tail && tail.value === items?.value ? tail : items);
         ref.prefixItems?.forEach((type, i) => walk(type, array?.at('prefixItems', i)));
         break;
       }
