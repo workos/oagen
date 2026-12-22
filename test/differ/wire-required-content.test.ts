@@ -36,3 +36,12 @@ it('keeps nested defaults, JSON types and limits significant', () => {
     ),
   ).toBe('breaking');
 });
+
+it('ignores a default inherited by required content through allOf only at its root', () => {
+  const composed = (value: string) => ({ allOf: [{ type: 'string', default: value }] });
+  const before = composed('Rex');
+  const after = composed('Spot');
+  expect(parameterVerdict({}, query(before), {}, query(after), 'request')).toBeUndefined();
+  const nested = (name: object) => query({ type: 'object', properties: { name } });
+  expect(parameterVerdict({}, nested(before), {}, nested(after), 'request')).toBe('breaking');
+});
