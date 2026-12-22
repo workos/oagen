@@ -1,4 +1,4 @@
-import type { Constraints, RequestBodyContent, ResponseContent, TypeRef, WebhookResponse } from './types.js';
+import type { Constraints, Model, RequestBodyContent, ResponseContent, TypeRef, WebhookResponse } from './types.js';
 
 /** A schema as written and the document context needed to follow its references. */
 export interface DeclaredSchema {
@@ -72,3 +72,7 @@ export function copyObjectLimits<T extends object>(source: object, target: T): T
   if (limits) closedObjectLimits.set(target, limits);
   return target;
 }
+
+/** A direct alias reaches its parent's dispatch table. Unlike an allOf
+ * child it can carry any of the parent tags in an operation body. */
+export const dispatchAliases = new WeakMap<Model, string>();

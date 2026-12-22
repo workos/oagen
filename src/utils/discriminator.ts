@@ -49,6 +49,7 @@ export function mappedBranch(
 }
 
 interface ParentDispatch {
+  key: string;
   property: string;
   mapping: Map<string, string>;
 }
@@ -107,6 +108,7 @@ export function parentDispatches(schemas: Record<string, unknown>, siblings: boo
     // its members. Do not reinterpret that union's targets as descendants.
     if (schema.allOf && !explicit.size && object(mapping) && Object.keys(mapping).length) continue;
     result.set(schema, {
+      key,
       property: propertyName,
       mapping: completeMapping(
         explicit,

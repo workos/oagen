@@ -11,7 +11,7 @@ import type {
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
-import { closedObjectLimits, discriminatorComponents } from '../ir/declared-schema.js';
+import { closedObjectLimits, discriminatorComponents, dispatchAliases } from '../ir/declared-schema.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { parentDispatches } from '../utils/discriminator.js';
@@ -4056,6 +4056,11 @@ export function extractSchemas(
       if (parent && !model.discriminator && !model.variants) {
         const mapping = Object.fromEntries([...parent.mapping].map(([value, key]) => [value, resolveSchemaName(key)]));
         model.discriminator = { property: parent.property, mapping, allOfParent: true };
+      } else if (schema.$ref && parents.size && !model.discriminator) {
+        // Find the original declaration, independent of descriptive
+        // siblings on this alias or an intermediate reference.
+        const target = parents.get(namedSchema(schema, schemas, 'ignore'));
+        if (target) dispatchAliases.set(model, resolveSchemaName(target.key));
       }
       keepComponent(name, model);
       modelComponentKeys.set(pascalName, [...(modelComponentKeys.get(pascalName) ?? []), name]);

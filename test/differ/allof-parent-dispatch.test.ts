@@ -71,6 +71,17 @@ describe.each(['request', 'response'] as const)('parent dispatch on a %s', (side
       { kind: side + '-body-changed', classification: 'breaking' },
     ]);
   });
+  it('reads the direction through an alias chain when a child is added or removed', async () => {
+    const fewer = await pets(side, ['Dog'], undefined, '3.1.0', 'body');
+    const more = await pets(side, ['Cat', 'Dog'], undefined, '3.1.0', 'body');
+    const [before, after] = side === 'request' ? [fewer, more] : [more, fewer];
+    expect(diffSpecs(before.spec, after.spec).changes).toContainEqual(
+      expect.objectContaining({ name: 'Pet', kind: 'model-modified', classification: 'additive' }),
+    );
+    expect(diffWire(before, after).changes).toMatchObject([
+      { kind: side + '-body-changed', classification: 'additive' },
+    ]);
+  });
   it.each(['3.0.3', '3.1.0'])('reports a changed explicit value and an implicit rename under %s', async (openapi) => {
     const a = await pets(side, ['Cat', 'Dog'], { cat: ref('Cat').$ref }, openapi);
     const b = await pets(side, ['Cat', 'Dog'], { kitty: ref('Cat').$ref }, openapi);

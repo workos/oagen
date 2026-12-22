@@ -1105,7 +1105,11 @@ interface Model {
   typeParams?: TypeParam[]; // Generic type parameters
   variants?: TypeRef[]; // A named union's members, one per non-null oneOf/anyOf variant (see Named unions)
   compositionKind?: "oneOf" | "anyOf"; // Which keyword produced `variants`; present exactly when `variants` is
-  discriminator?: { property: string; mapping: Record<string, string>; allOfParent?: true }; // Dispatch property and value → IR model name
+  discriminator?: {
+    property: string;
+    mapping: Record<string, string>;
+    allOfParent?: true;
+  }; // Dispatch property and value → IR model name
   constraints?: Constraints; // The object schema's own minProperties / maxProperties / dependentRequired; a model reference carries none (see Type constraints)
   extensions?: Extensions; // The x-* keys of the schema the model was built from, less x-enum-descriptions / x-enumDescriptions (see Extensions)
 }
