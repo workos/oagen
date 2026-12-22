@@ -191,6 +191,6 @@ export function parameterVerdict(
   if (!a.content && styleShift(a, b, location)) return 'breaking';
   const verdict = a.content
     ? contentVerdict(oldDoc, a.content, newDoc, b.content, side)
-    : schemaVerdict(oldDoc, a.schema, newDoc, b.schema, side, true);
+    : schemaVerdict(oldDoc, a.schema, newDoc, b.schema, side, { style: a.style });
   return verdict ?? (requiredA !== requiredB ? 'additive' : undefined);
 }

@@ -65,6 +65,7 @@ function conjunction(a: unknown, b: unknown): unknown {
 // A conjunction of patterns is a set of separate assertions. Never
 // evaluate a regular expression supplied by the document.
 const patterns = Symbol('patterns');
+const nullSpelling = Symbol('empty parameter value from null');
 function assertedPatterns(schema: WireObject & { [patterns]?: string[] }): string[] {
   return schema[patterns] ?? (typeof schema.pattern === 'string' ? [schema.pattern] : []);
 }
@@ -732,20 +733,33 @@ function applicableTypes(schema: WireObject) {
 // A bound on a finite parameter only matters if it excludes a value.
 // Apply decidable assertions on the original JSON types before comparing
 // HTTP spellings. Keep every other assertion for the ordinary comparison.
-function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
+function finiteParameter(
+  schema: WireObject,
+  emptyNull: boolean,
+  read: (input: unknown) => unknown,
+  offered?: unknown[],
+): WireObject {
   const declared = types(schema, false);
   let candidates = values(schema, false);
+  if (!candidates && emptyNull && declared.length === 1 && declared[0] === 'null') candidates = [null];
   if (!candidates && declared.includes('boolean') && declared.every((t) => t === 'boolean' || t === 'null')) {
     candidates = declared.includes('null') ? [true, false, null] : [true, false];
   }
   if (!candidates && offered) {
     // An open receiver need only admit the spellings the sender offers.
-    candidates = offered.map((v) =>
-      typeof v === 'number' && !allowsType(declared, valueType(v)) && allowsType(declared, 'string') ? String(v) : v,
-    );
+    candidates = offered.map((v) => {
+      if (emptyNull && v === '' && declared.includes('null')) return null;
+      return typeof v === 'number' && !allowsType(declared, valueType(v)) && allowsType(declared, 'string')
+        ? String(v)
+        : v;
+    });
+    // A receiver may reject null yet accept the identical empty string.
+    if (emptyNull && declared.includes('string') && declared.includes('null') && offered.includes('')) {
+      candidates.push('');
+    }
   }
   if (!candidates || candidates.some((v) => v !== null && typeof v === 'object')) return schema;
-  const result: WireObject & { [patterns]?: string[] } = { ...numericBounds(schema) };
+  const result: WireObject & { [patterns]?: string[]; [nullSpelling]?: boolean } = { ...numericBounds(schema) };
   const bounds = result as Constraints;
   let included = candidates.filter(
     (v) =>
@@ -755,6 +769,37 @@ function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
     delete result[key];
   }
   included = filterMultiples(result, included);
+  // A negated string value can exclude '' without excluding null. Apply
+  // decidable exclusions before those two values share an HTTP spelling.
+  if (schema.not !== undefined) {
+    const excluded = read(schema.not);
+    const rule = object(excluded);
+    const pattern = rule.pattern;
+    const keys = Reflect.ownKeys(rule);
+    if (
+      (pattern === undefined ||
+        (typeof pattern === 'string' &&
+          included.every((value) => typeof value !== 'string' || matchesName(pattern, value) !== undefined))) &&
+      keys.every(
+        (key) =>
+          typeof key === 'string' &&
+          (['const', 'enum', 'type', 'nullable', 'minLength', 'maxLength', 'pattern'].includes(key) ||
+            isDocumentationKeyword(key)),
+      )
+    ) {
+      const choices = values(rule, false);
+      const kinds = types(rule, false);
+      included = included.filter(
+        (value) =>
+          excluded === false ||
+          !allowsType(kinds, valueType(value)) ||
+          (choices && !choices.some((choice) => equal(choice, value))) ||
+          (typeof value === 'string' && typeof pattern === 'string' && !matchesName(pattern, value)) ||
+          (typeof value === 'string' && !admits(rule as Constraints, value)),
+      );
+      delete result.not;
+    }
+  }
   const pending: string[] = [];
   for (const pattern of assertedPatterns(schema)) {
     const matches = included.map((v) => typeof v !== 'string' || matchesName(pattern, v));
@@ -764,6 +809,14 @@ function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
   delete result.pattern;
   result[patterns] = pending;
   delete result.const;
+  // Apply constraints to JSON values first. A string's minLength cannot
+  // exclude a null in the same enum, even though null is sent as empty.
+  if (emptyNull && included.includes(null)) {
+    result[nullSpelling] = true;
+    if (declared.length) result.type = declared.map((type) => (type === 'null' ? 'string' : type));
+    delete result.nullable;
+    included = included.map((v) => (v === null ? '' : v));
+  }
   result.enum = included;
   return result;
 }
@@ -820,6 +873,7 @@ function limits(
 // which endpoint writes the body.
 export type BodySite = 'request' | 'response' | 'payload' | 'reply';
 type SchemaSide = BodySite | 'string-response';
+type ParameterMode = boolean | { style?: unknown };
 
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
@@ -837,7 +891,7 @@ function accepted(
   receiver: WireObject,
   read: unknown,
   side: SchemaSide,
-  parameter: boolean,
+  parameter: ParameterMode,
   checkReverse: boolean,
 ): boolean {
   const active = new Map<unknown, Set<unknown>>();
@@ -994,8 +1048,26 @@ function accepted(
       });
     }
     if (url) {
-      a = finiteParameter(a);
-      b = finiteParameter(b, values(a, true));
+      // The OpenAPI style examples give null an empty value for the
+      // primitive styles. Check it separately from an open string or
+      // number so that a receiver must accept the empty spelling too.
+      const style = typeof parameter === 'object' ? parameter.style : undefined;
+      const emptyNull = !style || style === 'form' || style === 'simple' || style === 'label' || style === 'matrix';
+      const declared = types(a, false);
+      if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
+        return sentTypes(a).every(({ schema }) => includes(schema, b, true));
+      }
+      a = finiteParameter(a, emptyNull, fromSender);
+      b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
+      // A string pattern never constrained a JSON null. If only the
+      // sender can use null, its empty spelling must pass the receiver's
+      // remaining patterns independently, even when those patterns match.
+      if (
+        nullSpelling in a &&
+        !(nullSpelling in b) &&
+        assertedPatterns(b).some((pattern) => matchesName(pattern, '') !== true)
+      )
+        return false;
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
     const applicable = applicableTypes(a);
@@ -1066,7 +1138,7 @@ function accepted(
     }
     return true;
   }
-  return includes(sent, read, parameter);
+  return includes(sent, read, !!parameter);
 }
 
 /**
@@ -1080,7 +1152,7 @@ export function schemaVerdict(
   newDoc: WireObject,
   after: unknown,
   side: SchemaSide,
-  parameter = false,
+  parameter: ParameterMode = false,
 ): 'breaking' | 'additive' | undefined {
   const [sender, sent, receiver, read] = clientWrites(side)
     ? [oldDoc, before, newDoc, after]
