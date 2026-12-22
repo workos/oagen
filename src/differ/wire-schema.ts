@@ -402,6 +402,16 @@ function oneOfRequiresObject(schema: WireObject, read: (value: unknown) => unkno
   return false;
 }
 
+// Strip only top-level annotations. Keep enum values, request defaults
+// and symbol-keyed assertions carried over from conjunctions.
+function enumShape(value: unknown) {
+  const schema = { ...object(value) };
+  for (const key of Object.keys(schema)) {
+    if (isDocumentationKeyword(key) || key === 'deprecated') delete schema[key];
+  }
+  return schema;
+}
+
 function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
   if (!Array.isArray(before.oneOf) || !Array.isArray(after.oneOf)) return false;
   const keys = (doc: WireObject, members: unknown[], nullable: unknown) =>
@@ -908,13 +918,13 @@ function accepted(
       const to = branchesB ?? [{ schema: b }];
       // Keep a closed enum written beside its own primitive in anyOf as the
       // same documented values. An enum member added explicitly still counts.
-      const openEnum =
-        from.length === 2 &&
-        Array.isArray(a.anyOf) &&
-        Array.isArray(b.enum) &&
-        from.some((x) => equal(fromSender(x.schema), b)) &&
-        from.some((x) => equal(fromSender(x.schema), { type: b.type }));
-      if (openEnum) return true;
+      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum) && b.type !== undefined) {
+        const alternatives = from.map((branch) => enumShape(fromSender(branch.schema)));
+        const closed = enumShape(b);
+        const primitive = { ...closed };
+        delete primitive.enum;
+        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive))) return true;
+      }
       // When both unions dispatch, an untagged alternative (such as null)
       // must not stand in for a lost tag on an otherwise identical branch.
       const dispatch = branchesA && branchesB && a.discriminator && b.discriminator;
