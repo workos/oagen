@@ -823,7 +823,8 @@ function accepted(
     // example, can still share null even when their keys are exclusive.
     const objectOnly = (schema: WireObject) => {
       const declared = types(schema, false);
-      return declared.length === 1 && declared[0] === 'object';
+      if (declared.length === 1 && declared[0] === 'object') return true;
+      return values(schema, false)?.every((value) => valueType(value) === 'object') ?? false;
     };
     if (!objectOnly(a) && !objectOnly(b)) return false;
     if (forbidsRequired(a, target.required) || forbidsRequired(b, original.required)) return true;
