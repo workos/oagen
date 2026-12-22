@@ -6,6 +6,10 @@
  * is shape at every level (a `false` is dropped, like `nullable: false`).
  */
 const DOC_KEYWORDS = new Set(['description', 'title', 'example', 'examples', 'summary', 'externalDocs']);
+export function isDocumentationKeyword(keyword: string): boolean {
+  return DOC_KEYWORDS.has(keyword) || keyword.startsWith('x-');
+}
+
 /** Keywords whose value maps NAMES (not keywords) to schemas: names are kept verbatim, values recurse as schemas. */
 export const NAMED_SCHEMA_MAPS = new Set([
   'properties',
@@ -75,7 +79,7 @@ function shape(schema: unknown, assertionsOnly: boolean): unknown {
     const out: Record<string, unknown> = Object.create(null);
     for (const keyword of Object.keys(value).sort()) {
       const v = value[keyword];
-      if (DOC_KEYWORDS.has(keyword) || keyword.startsWith('x-')) continue;
+      if (isDocumentationKeyword(keyword)) continue;
       if (assertionsOnly && (keyword === 'default' || keyword === 'deprecated')) continue;
       if (keyword === 'nullable' && v === false) continue;
       if (assertionsOnly && keyword === 'nullable' && (Array.isArray(value.oneOf) || Array.isArray(value.anyOf)))
