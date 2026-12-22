@@ -143,4 +143,4 @@ export default {
 
 ## Diff Engine (`src/differ/`)
 
-Compares two parsed specs (old vs new) and produces a `DiffReport` classifying changes as additive, breaking, or mixed. Used by the `oagen diff` CLI command for review before regenerating. It compares the document root (`baseUrl` and `servers`, with their variables, the default `security` and the security scheme definitions under `auth`), models, enums, services and webhooks; every change kind and its classification is listed under [`oagen diff`](../cli.md#oagen-diff) in the CLI reference.
+Compares two parsed specs (old vs new) and produces a `DiffReport` classifying changes as additive, breaking, or mixed. Run `oagen diff --sdk` to review this report before regenerating. The default `oagen diff` checks HTTP compatibility in the bundled documents. The SDK report compares the document root (`baseUrl` and `servers`, with their variables, the default `security` and the security scheme definitions under `auth`), models, enums, services and webhooks. The CLI reference lists each change kind and its classification under [`oagen diff`](../cli.md#oagen-diff).

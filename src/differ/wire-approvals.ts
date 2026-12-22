@@ -49,17 +49,18 @@ function rule(value: unknown): value is WireApprovalRule {
 export function reviewWireChanges<T extends LocatedChange>(
   changes: readonly T[],
   rules: unknown,
-  operationIds?: ReadonlyMap<string, string>,
+  options: { operationIds?: ReadonlyMap<string, string>; path?: string; configErrors?: readonly string[] } = {},
 ) {
   const matched = new Map<number, { index: number; reason: string }>();
-  const invalid: string[] = [];
+  const { operationIds, path = 'diff.wireAllow', configErrors = [] } = options;
+  const invalid = [...configErrors];
   const unmatched: number[] = [];
   const errors: string[] = [];
   if (rules !== undefined && !Array.isArray(rules)) {
-    invalid.push('diff.wireAllow must be an array.');
+    invalid.push(`${path} must be an array.`);
   } else if (Array.isArray(rules)) {
     for (const [index, entry] of rules.entries()) {
-      const label = `diff.wireAllow[${index}]`;
+      const label = `${path}[${index}]`;
       if (!rule(entry)) {
         invalid.push(
           `${label} requires operation, kind, pointer and reason. Optional keys are status, parameter, header and oldPointer. Use nonempty strings and valid JSON Pointers, or null for an absent oldPointer.`,
@@ -97,7 +98,7 @@ export function reviewWireChanges<T extends LocatedChange>(
   ).length;
   return {
     changes: changes.map((change, i) => ({ ...change, approval: matched.get(i) ?? null })),
-    approvals: rules === undefined ? null : { invalid, unmatched },
+    approvals: rules === undefined && !invalid.length ? null : { invalid, unmatched },
     approvedBreaking: matched.size,
     unapprovedBreaking,
     failed: unapprovedBreaking > 0 || errors.length > 0,
