@@ -1848,6 +1848,8 @@ export interface DiffConfig {
    * change must name.
    */
   allow?: DiffApproval[];
+  /** Approve an individual HTTP change by operation, kind and exact pointer. */
+  wireAllow?: import('./wire-approvals.js').WireApprovalRule[];
 }
 
 /** What each entry of `diff.allow` carries beside the change it names. */

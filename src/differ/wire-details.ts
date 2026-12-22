@@ -1,0 +1,343 @@
+import { isDeepStrictEqual as equal } from 'node:util';
+import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
+import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
+import { Source } from './schema-pointers.js';
+import { server as locateServer, servers } from './source-pointers.js';
+import { contentVerdict, parameterVerdict, type Verdict } from './wire-content.js';
+import { clientWrites, object, type BodySite, type WireObject } from './wire-schema.js';
+import type { WireChange } from './wire.js';
+
+interface Site {
+  doc: WireObject;
+  spec: ApiSpec;
+  node: Operation | Webhook;
+  operation: string;
+}
+type Compare = (a: Source, b: Source) => Verdict;
+
+function pointers(keyword: string, a?: Source, b?: Source) {
+  return { keyword, ...(a && { oldPointer: a.pointer }), ...(b && { newPointer: b.pointer }) };
+}
+
+const annotations = new Set([
+  'title',
+  'description',
+  'summary',
+  'tags',
+  'deprecated',
+  'externalDocs',
+  'example',
+  'examples',
+]);
+const maps = new Set([
+  'properties',
+  'patternProperties',
+  'dependentSchemas',
+  'headers',
+  'content',
+  'encoding',
+  'schemas',
+  'responses',
+  'parameters',
+  'requestBodies',
+  'securitySchemes',
+  '$defs',
+]);
+const nested = new Set([
+  'schema',
+  'items',
+  'additionalProperties',
+  'unevaluatedProperties',
+  'unevaluatedItems',
+  'contains',
+  'propertyNames',
+  'not',
+  'if',
+  'then',
+  'else',
+  'requestBody',
+  'components',
+  'info',
+]);
+const lists = new Set(['oneOf', 'anyOf', 'allOf', 'prefixItems']);
+
+interface Edit {
+  a: Source;
+  b: Source;
+  key: string;
+  keyword: string;
+}
+
+/** Walk paired declarations, following bundled references. A shared or
+ * recursive component contributes each edit only once per HTTP site.
+ * Keys in a property map are names, even when named "description". */
+function edits(before: Source, after: Source, documentation: boolean, bodyOnly: boolean) {
+  const found: Edit[] = [];
+  const seen = new Set<string>();
+  function visit(a: Source, b: Source, map?: string, response = false) {
+    const pair = JSON.stringify([a.pointer, b.pointer, map, response]);
+    if (seen.has(pair)) return;
+    seen.add(pair);
+    if (!map && (a.at('$ref') || b.at('$ref'))) {
+      const left = a.resolve();
+      const right = b.resolve();
+      if (left.pointer !== a.pointer || right.pointer !== b.pointer) {
+        visit(left, right, undefined, response);
+        // Inlining a reference can leave siblings on the other side.
+        // Compare those at their own source, outside the component.
+        if (!a.at('$ref') || !b.at('$ref')) {
+          const reference = a.at('$ref') ? a : b;
+          if (reference.entries().length === 1) return;
+        }
+      }
+    }
+    const keys = new Set([...a.entries(), ...b.entries()].map(([key]) => key));
+    for (const key of keys) {
+      if (bodyOnly && a === before && key !== 'content' && key !== 'required') continue;
+      if (!map && key === '$ref') continue;
+      let left = a.at(key);
+      let right = b.at(key);
+      const annotation =
+        !map && (annotations.has(key) || key.startsWith('x-') || (documentation && response && key === 'default'));
+      // An added or removed map can hold several independent edits.
+      // Empty counterparts supply a path for isolated comparisons only.
+      if (!map && maps.has(key)) {
+        left ??= new Source(a.document, undefined, {}, a.pointer + '/' + key);
+        right ??= new Source(b.document, undefined, {}, b.pointer + '/' + key);
+      }
+      const container = map || maps.has(key) || nested.has(key) || lists.has(key);
+      if (
+        container &&
+        left?.value &&
+        right?.value &&
+        typeof left.value === 'object' &&
+        typeof right.value === 'object'
+      ) {
+        if (!map && lists.has(key) && left.entries().length !== right.entries().length) {
+          if (!documentation) found.push({ a, b, key, keyword: key });
+        } else {
+          visit(
+            left,
+            right,
+            !map && (maps.has(key) || lists.has(key)) ? key : undefined,
+            response || (!map && key === 'responses'),
+          );
+        }
+      } else if (annotation === documentation && !equal(left?.value, right?.value)) {
+        found.push({ a, b, key, keyword: map ?? key });
+      }
+    }
+  }
+  visit(before, after);
+  return found;
+}
+
+const tokens = (source: Source) =>
+  source.pointer
+    .split('/')
+    .slice(1)
+    .map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
+
+/** Apply just one edit to a private copy of the path to its parent.
+ * Keep the rest of the document shared, including references and the
+ * constraints surrounding the edit. Never modify either bundled input. */
+function withEdit(site: Source, parent: Source, key: string, replacement?: Source) {
+  const root = { ...site.document };
+  let node: WireObject = root;
+  for (const token of tokens(parent)) {
+    const child = node[token];
+    node[token] = Array.isArray(child) ? child.slice() : { ...object(child) };
+    node = node[token] as WireObject;
+  }
+  if (replacement) Object.defineProperty(node, key, { value: replacement.value, enumerable: true, configurable: true });
+  else delete node[key];
+  return new Source(root).at(...tokens(site))!;
+}
+
+/** Keep the site verdict authoritative. For multiple edits check each
+ * against both surroundings: one can, for example, tighten a request
+ * field while another widens its sibling. Never downgrade a site break
+ * merely because a combination of edits resists isolation. */
+function split(change: WireChange, keyword: string, a?: Source, b?: Source, compare?: Compare): WireChange[] {
+  if (a && b && (compare || change.classification === 'documentation')) {
+    const all = edits(
+      a,
+      b,
+      change.classification === 'documentation',
+      change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
+    );
+    const details: WireChange[] = [];
+    let residual = b;
+    for (const edit of all) {
+      const left = edit.a.at(edit.key);
+      const right = edit.b.at(edit.key);
+      let classification = change.classification;
+      if (compare && all.length > 1) {
+        const first = compare(a, withEdit(a, edit.a, edit.key, right));
+        const last = compare(withEdit(b, edit.b, edit.key, left), b);
+        if (!first && !last && !edit.a.pointer.includes('/encoding/') && edit.key !== 'encoding') continue;
+        if (first || last)
+          classification =
+            change.classification === 'breaking' && (first === 'breaking' || last === 'breaking')
+              ? 'breaking'
+              : 'additive';
+      }
+      if (compare && all.length > 1 && classification === 'breaking')
+        residual = withEdit(residual, edit.b, edit.key, left);
+      details.push({ ...change, classification, ...pointers(edit.keyword, left, right) } as WireChange);
+    }
+    // Revert identified breaks together. If the remaining edits still
+    // break this site, keep every candidate visible so no single approval
+    // can suppress a second, interacting change.
+    const incomplete =
+      compare && change.classification === 'breaking' && all.length > 1 && compare(a, residual) === 'breaking';
+    if (!incomplete && details.some((detail) => detail.classification === change.classification)) return details;
+    if (all.length)
+      return all.map((edit) => ({ ...change, ...pointers(edit.keyword, edit.a.at(edit.key), edit.b.at(edit.key)) }));
+  }
+  return [{ ...change, ...pointers(keyword, a, b) }];
+}
+
+function body(side: BodySite): Compare {
+  return (a, b) => {
+    const before = a.at('required')?.value === true;
+    const after = b.at('required')?.value === true;
+    if (clientWrites(side) ? !before && after : before && !after) return 'breaking';
+    const verdict = contentVerdict(a.document, a.at('content')?.value, b.document, b.at('content')?.value, side);
+    return verdict ?? (before !== after ? 'additive' : undefined);
+  };
+}
+
+function parameter(side: BodySite): Compare {
+  return (a, b) => parameterVerdict(a.document, a.value, b.document, b.value, side);
+}
+
+function parameterAt(site: Endpoint, key: string) {
+  if (key.startsWith('path:#') && 'path' in site.node) {
+    const slots = Array.from(site.node.path.matchAll(/\{([^{}]+)\}/g), (match) => match[1]);
+    key = 'path:' + slots[Number(key.slice(6)) - 1];
+  }
+  return site.parameters.get(key);
+}
+
+function effective(site: Endpoint, status: string) {
+  return (
+    responseAt(site.method, status) ?? responseAt(site.method, status[0] + 'XX') ?? responseAt(site.method, 'default')
+  );
+}
+
+function index(input: Pick<Site, 'doc' | 'spec'>) {
+  const root = new Source(input.doc);
+  const sites = new Map([...endpoints(input.spec, root).values()].map((entry) => [entry.node, entry]));
+  return { root, sites };
+}
+
+/** Use the endpoint pairs selected by the HTTP comparison. The SDK index
+ * supplies the exact source locations, including inherited declarations. */
+export function wireDetails(
+  before: Pick<Site, 'doc' | 'spec'>,
+  after: Pick<Site, 'doc' | 'spec'>,
+  oldOps: Map<string, Site>,
+  newOps: Map<string, Site>,
+) {
+  const old = index(before);
+  const next = index(after);
+  const pairs = new Map<string, { a?: Endpoint; b?: Endpoint }>();
+  for (const key of new Set([...oldOps.keys(), ...newOps.keys()])) {
+    const left = oldOps.get(key);
+    const right = newOps.get(key);
+    const a = left && old.sites.get(left.node);
+    const b = right && next.sites.get(right.node);
+    const operation = right?.operation ?? left!.operation;
+    pairs.set(operation, { a, b });
+  }
+  return (change: WireChange): WireChange[] => {
+    if ('schemeName' in change) {
+      const at = (root: Source) => root.at('components', 'securitySchemes', change.schemeName)?.resolve();
+      const left = at(old.root);
+      const right = at(next.root);
+      const details = left && right ? edits(left, right, false, false) : [];
+      const locations = details.length
+        ? details.map(({ a, b, key, keyword }) => pointers(keyword, a.at(key), b.at(key)))
+        : [pointers('securitySchemes', left, right)];
+      const uses = [...newOps.values()].filter(({ node, spec }) =>
+        (node.security ?? spec.security ?? []).some((set) => set.some((s) => s.schemeName === change.schemeName)),
+      );
+      // One rule must not approve a changed scheme for every consumer.
+      return uses.length
+        ? uses.flatMap(({ operation }) => locations.map((location) => ({ ...change, operation, ...location })))
+        : locations.map((location) => ({ ...change, ...location }));
+    }
+    if (!change.operation) return split(change, 'documentation', old.root, next.root);
+    const { a, b } = pairs.get(change.operation) ?? {};
+    if (!a || !b) return split(change, 'operation', a?.method, b?.method);
+    const inbound = !('path' in a.node);
+    const request = inbound ? 'payload' : 'request';
+    const response = inbound ? 'reply' : 'response';
+    if ('status' in change) {
+      const left = effective(a, change.status);
+      const right = effective(b, change.status);
+      if (change.header !== undefined)
+        return split(
+          change,
+          'headers',
+          headerAt(left, change.header),
+          headerAt(right, change.header),
+          parameter(response),
+        );
+      if (change.kind === 'response-body-changed') return split(change, 'content', left, right, body(response));
+      return split(change, 'responses', left, right);
+    }
+    if (change.kind === 'parameter-changed' && change.parameter) {
+      return split(
+        change,
+        'parameters',
+        parameterAt(a, change.parameter),
+        parameterAt(b, change.parameter),
+        parameter(request),
+      );
+    }
+    if (change.kind === 'request-body-changed') {
+      return split(
+        change,
+        'requestBody',
+        a.method.at('requestBody')?.resolve(),
+        b.method.at('requestBody')?.resolve(),
+        body(request),
+      );
+    }
+    if (change.kind === 'security-changed') {
+      return split(
+        change,
+        'security',
+        a.method.at('security') ?? old.root.at('security'),
+        b.method.at('security') ?? next.root.at('security'),
+      );
+    }
+    if (change.kind === 'documentation-changed') return split(change, 'documentation', a.method, b.method);
+    if ('url' in change || change.kind === 'base-url-changed') {
+      locateServer(change, servers(old.root, a), servers(next.root, b));
+      if (change.kind === 'server-modified') {
+        return change.variableChanges.map((part) => {
+          const { oldPointer, newPointer } = part;
+          const keyword =
+            part.kind === 'variable-default-changed'
+              ? 'default'
+              : part.kind.startsWith('variable-enum-')
+                ? 'enum'
+                : 'variables';
+          return {
+            ...change,
+            oldPointer,
+            newPointer,
+            keyword,
+            classification: part.classification,
+            variableChanges: [part],
+          };
+        });
+      }
+      return [{ ...change, keyword: 'servers' }];
+    }
+    return split(change, 'operation', a.method, b.method);
+  };
+}

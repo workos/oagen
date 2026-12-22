@@ -85,7 +85,7 @@ In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons
 
 ### JSON report version
 
-Both `oagen diff` and `oagen diff --wire` print `"reportVersion": 1`. This integer identifies the CLI JSON format. The documents’ `info.version` values appear separately in `oldVersion` and `newVersion`. A reader that supports version 1 can check `report.reportVersion === 1` before reading any changes. Older, unversioned reports fail that check. Adding, removing or changing a report key or change kind in either mode requires a new report version.
+`oagen diff` prints `"reportVersion": 1` for SDK comparisons. `oagen diff --wire` prints `"reportVersion": 2` for HTTP comparisons. This integer identifies the CLI JSON format. The documents’ `info.version` values appear separately in `oldVersion` and `newVersion`. A reader that supports version 1 can check `report.reportVersion === 1` before reading any changes. Older, unversioned reports fail that check. Adding, removing or changing a report key or change kind in either mode requires a new report version.
 
 In version 1 the SDK report always includes `changes`, `behaviorChanges`, `summary` and `approvals`. The `summary` object includes every count even when it is zero. Every `model-modified` change includes `variantChanges`, which is `[]` when no variants changed. Every entry in `changes` includes `approval`, which is `null` for additive changes and when approvals are disabled. Details specific to a change, such as a pointer to an existing declaration, remain conditional. These defaults apply to CLI JSON. The library function `diffSpecs` still returns the in-memory report with optional fields.
 
@@ -107,12 +107,34 @@ Wire mode checks which requests the schema accepts. For example, an open object 
 
 When a server stops returning an error such as `403`, existing clients can keep their error handlers. Wire mode reports the removal of a 4xx or 5xx response as additive. Introducing a new error status is breaking. If a range such as `4XX` or a `default` response still covers the status, wire mode compares the effective responses. The default SDK comparison treats a removed error status as breaking because the SDK can lose an error class.
 
-The JSON report includes `reportVersion: 1`, `mode: "wire"`, `oldVersion`, `newVersion`, `changes` and `summary`. Each changed site has its own classification. For example, a new redirect produces a `response-added` change with `operation: "POST /pets"`, `status: "303"` and `classification: "breaking"`.
+The HTTP report includes `reportVersion: 2`, `mode: "wire"`, `oldVersion`, `newVersion`, `changes`, `summary` and `approvals`. Each change names the affected `keyword` and includes a JSON Pointer for each side that declares it. A new redirect, for instance, has `kind: "response-added"`, `operation: "POST /pets"`, `status: "303"`, `classification: "breaking"` and `newPointer: "/paths/~1pets/post/responses/303"`.
 
-- Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations are reported as `documentation` and counted separately in `summary.documentation`.
-- Exit `1` means there are compatible changes (`summary.additive`) and no breaks.
-- Exit `2` means there are breaking changes (`summary.breaking`).
-- Exit `3` means the comparison failed. SDK approvals refer to SDK symbols and parts, so a config with a `diff.allow` list fails in wire mode. Use a config without the list for this check.
+- Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations count separately in `summary.documentation`.
+- Exit `1` means there are compatible changes or approved breaks and no unapproved breaks.
+- Exit `2` means at least one break remains unapproved, or an approval is invalid or matches nothing.
+- Exit `3` means the comparison failed. If you use SDK approvals, add an explicit `diff.wireAllow` list, even an empty one, to use the same config for wire mode.
+
+#### Approving an HTTP change
+
+Suppose `POST /pets` starts requiring an email format for `name` and limits `tag` to ten characters. The report lists two `request-body-changed` entries. To accept only the email requirement, copy its operation, kind and `newPointer` into `oagen.config.ts`. For a removal, copy `oldPointer`.
+
+```ts
+export default {
+  diff: {
+    wireAllow: [
+      {
+        operation: "POST /pets",
+        kind: "request-body-changed",
+        pointer:
+          "/paths/~1pets/post/requestBody/content/application~1json/schema/properties/name/format",
+        reason: "The service has always validated email addresses.",
+      },
+    ],
+  },
+};
+```
+
+The limit on `tag` still fails the check. The report keeps both breaks in `summary.breaking` and counts one each in `summary.approvedBreaking` and `summary.unapprovedBreaking`. Each `approval` is either `null` or the rule's zero-based `index` and `reason`. An entry must match exactly one break. Duplicate or ambiguous entries are invalid. The `approvals` object lists `invalid` messages and `unmatched` indexes, or is `null` when approvals are disabled. SDK approvals use their own list.
 
 ### Approvals
 

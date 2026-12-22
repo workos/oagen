@@ -1,0 +1,178 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { diffCommand } from '../../src/cli/diff.js';
+import type { DiffConfig } from '../../src/differ/types.js';
+
+const operation = 'POST /pets';
+const root = '/paths/~1pets/post/requestBody/content/application~1json/schema';
+const reason = 'The API already rejects invalid addresses.';
+const approve = (pointer: string) => ({ operation, kind: 'request-body-changed', pointer, reason });
+const string = { type: 'string' };
+const email = { ...string, format: 'email' };
+const short = { ...string, maxLength: 10 };
+const body = (properties: object) => ({ type: 'object', properties });
+
+function request(schema: object, components = {}) {
+  const requestBody = { required: true, content: { 'application/json': { schema } } };
+  const post = { operationId: 'createPet', requestBody, responses: { 204: { description: 'OK' } } };
+  return { paths: { '/pets': { post } }, components };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+async function run(before: object, after: object, exitCode: number, diff?: DiffConfig, wire = true) {
+  const dir = mkdtempSync(join(tmpdir(), 'oagen-wire-'));
+  function write(name: string, content: object) {
+    const file = join(dir, name + '.json');
+    writeFileSync(file, JSON.stringify({ openapi: '3.1.0', info: { title: 'Pets', version: '1' }, ...content }));
+    return file;
+  }
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  log.mockClear();
+  try {
+    await expect(
+      diffCommand({ old: write('before', before), new: write('after', after), wire, diff }),
+    ).rejects.toMatchObject({ exitCode });
+    expect(log).toHaveBeenCalledTimes(1);
+    return JSON.parse(log.mock.calls[0][0]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+it('reports and approves each changed keyword independently (#966)', async () => {
+  const before = request(body({ name: string, tag: string }));
+  const after = request(body({ name: email, tag: short }));
+  const format = approve(root + '/properties/name/format');
+  const limit = approve(root + '/properties/tag/maxLength');
+  const report = await run(before, after, 2, { wireAllow: [format] });
+  expect(report.reportVersion).toBe(2);
+  expect(report.changes).toEqual([
+    {
+      kind: format.kind,
+      operation,
+      classification: 'breaking',
+      keyword: 'format',
+      newPointer: format.pointer,
+      approval: { index: 0, reason },
+    },
+    {
+      kind: limit.kind,
+      operation,
+      classification: 'breaking',
+      keyword: 'maxLength',
+      newPointer: limit.pointer,
+      approval: null,
+    },
+  ]);
+  expect(report.summary).toMatchObject({ breaking: 2, approvedBreaking: 1, unapprovedBreaking: 1 });
+  const allowed = await run(before, after, 1, { wireAllow: [format, limit], allow: [] });
+  expect(allowed.summary).toMatchObject({ breaking: 2, approvedBreaking: 2, unapprovedBreaking: 0 });
+  await run(before, after, 2, { wireAllow: [approve(root)] });
+  await run(before, before, 2, { wireAllow: [format] });
+  await run(before, before, 2, { wireAllow: [{ ...format, reason: ' ' }] });
+  await run(before, before, 0, { wireAllow: [format] }, false);
+});
+
+it('distinguishes tightening and widening on one property, including a removal', async () => {
+  const before = request(body({ name: short }));
+  const after = request(body({ name: email }));
+  const report = await run(before, after, 1, { wireAllow: [approve(root + '/properties/name/format')] });
+  expect(report.changes).toMatchObject([
+    { keyword: 'maxLength', oldPointer: root + '/properties/name/maxLength', classification: 'additive' },
+    { keyword: 'format', classification: 'breaking' },
+  ]);
+  expect(report.changes[0]).not.toHaveProperty('newPointer');
+});
+
+it('uses escaped component paths and terminates on recursive references', async () => {
+  const ref = { $ref: '#/components/schemas/Pet' };
+  const doc = (name: object) => request(ref, { schemas: { Pet: body({ parent: ref, 'n/~': name }) } });
+  const pointer = '/components/schemas/Pet/properties/n~1~0/maxLength';
+  const report = await run(doc(short), doc({ ...string, maxLength: 2 }), 1, { wireAllow: [approve(pointer)] });
+  expect(report.changes).toMatchObject([{ oldPointer: pointer, newPointer: pointer, keyword: 'maxLength' }]);
+});
+
+it('can approve removal of a response by its old pointer', async () => {
+  const before = request(body({}));
+  const next = request(body({}));
+  Object.assign(before.paths['/pets'].post.responses, { 200: { description: 'OK' } });
+  const rule = { ...approve('/paths/~1pets/post/responses/200'), kind: 'response-removed' };
+  const report = await run(before, next, 1, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([{ oldPointer: rule.pointer, approval: { reason } }]);
+  expect(report.changes[0]).not.toHaveProperty('newPointer');
+});
+
+it('keeps a reference sibling separate from a change in the component', async () => {
+  const ref = { $ref: '#/components/schemas/Name' };
+  const before = request(ref, { schemas: { Name: string } });
+  const after = request({ ...ref, maxLength: 10 }, { schemas: { Name: email } });
+  const rule = approve('/components/schemas/Name/format');
+  const report = await run(before, after, 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { newPointer: rule.pointer, approval: { reason } },
+    { newPointer: root + '/maxLength', approval: null },
+  ]);
+});
+
+it('keeps two properties separate when the properties map is new', async () => {
+  const before = request({ type: 'object' });
+  const after = request(body({ tag: string, name: string }));
+  const rule = approve(root + '/properties/tag');
+  const report = await run(before, after, 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { newPointer: rule.pointer, approval: { reason } },
+    { newPointer: root + '/properties/name', approval: null },
+  ]);
+});
+
+it('locates distinct response body and header edits without duplicating them', async () => {
+  function response(schema: object) {
+    const headers = { 'X-Id': { schema } };
+    const content = { 'application/json': { schema } };
+    const responses = { 200: { description: 'OK', headers, content } };
+    return { paths: { '/pets': { post: { operationId: 'createPet', responses } } } };
+  }
+  const prefix = '/paths/~1pets/post/responses/200';
+  const rule = { ...approve(prefix + '/content/application~1json/schema/maxLength'), kind: 'response-body-changed' };
+  const report = await run(response(short), response(string), 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { oldPointer: rule.pointer, kind: rule.kind, approval: { reason } },
+    { oldPointer: prefix + '/headers/X-Id/schema/maxLength', kind: 'response-header-changed', approval: null },
+  ]);
+});
+
+it('requires separate approvals for uses of a shared security scheme', async () => {
+  function spec(name: string) {
+    const securitySchemes = { apiKey: { type: 'apiKey', in: 'header', name } };
+    const doc = request(body({}));
+    const get = { operationId: 'listPets', responses: { 200: { description: 'OK' } } };
+    Object.assign(doc.paths['/pets'], { get });
+    return { ...doc, security: [{ apiKey: [] }], components: { securitySchemes } };
+  }
+  const pointer = '/components/securitySchemes/apiKey/name';
+  const rule = { ...approve(pointer), kind: 'security-scheme-modified' };
+  const report = await run(spec('X-Key'), spec('X-Api-Key'), 2, { wireAllow: [rule] });
+  expect(report.changes).toHaveLength(2);
+  expect(report.changes).toContainEqual(
+    expect.objectContaining({ operation: 'GET /pets', newPointer: pointer, approval: null }),
+  );
+  expect(report.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 1 });
+});
+
+it('matches server variable changes by exact source position', async () => {
+  function spec(values: string[]) {
+    const url = 'https://{region}.example.com';
+    const variables = { region: { default: 'eu', enum: values } };
+    return { ...request(body({})), servers: [{ url }, { url, variables }] };
+  }
+  const prefix = '/servers/1/variables/region/enum/';
+  const rule = { ...approve(prefix + '1'), kind: 'server-modified' };
+  const report = await run(spec(['eu', 'us', 'au']), spec(['eu']), 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { keyword: 'enum', oldPointer: rule.pointer, approval: { reason } },
+    { keyword: 'enum', oldPointer: prefix + '2', approval: null },
+  ]);
+});

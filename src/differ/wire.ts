@@ -1,4 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util';
+import { wireDetails } from './wire-details.js';
 import { parameterKey } from '../ir/parameter-key.js';
 import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
 import { compatibleCredentials, diffAuthSchemes, sameCredentials, scopesInUse } from './auth.js';
@@ -22,8 +23,8 @@ interface Endpoint extends WireSpec {
   inbound: boolean;
 }
 
-type WireChange =
-  | SecuritySchemeChange
+export type WireChange = { keyword?: string; oldPointer?: string; newPointer?: string } & (
+  | (SecuritySchemeChange & { operation?: string })
   | { kind: 'documentation-changed'; operation?: string; classification: 'documentation' }
   | ({ operation: string } & (
       | ServerChange
@@ -38,7 +39,8 @@ type WireChange =
           parameter?: string;
           classification: 'breaking' | 'additive';
         }
-    ));
+    ))
+);
 
 const placeholder = /\{([^{}]+)\}/g;
 
@@ -234,7 +236,9 @@ function compare(
   if ('path' in a.node && 'path' in b.node) {
     const oldServers = a.node.servers ?? a.spec.servers ?? [];
     const newServers = b.node.servers ?? b.spec.servers ?? [];
-    for (const change of effectiveServerChanges(oldServers, newServers)) changes.push({ ...change, operation });
+    // Preserve each server's identity for its paired source indices.
+    for (const change of effectiveServerChanges(oldServers, newServers))
+      changes.push(Object.assign(change, { operation }));
   }
 
   const oldParams = parameters(a);
@@ -268,7 +272,7 @@ function compare(
 
 /** One verdict per changed HTTP site, separate from SDK symbols and
  * source-compatibility approvals. Documentation never changes the exit code. */
-export function diffWire(before: WireSpec, after: WireSpec) {
+export function diffWire(before: WireSpec, after: WireSpec, detailed = false) {
   const oldOps = endpoints(before);
   const newOps = endpoints(after);
   const inUse = scopesInUse(after.spec);
@@ -308,7 +312,8 @@ export function diffWire(before: WireSpec, after: WireSpec) {
     changes.push({ kind: 'documentation-changed', classification: 'documentation' });
   }
 
+  const results = detailed ? changes.flatMap(wireDetails(before, after, oldOps, newOps)) : changes;
   const summary = { breaking: 0, additive: 0, documentation: 0 };
-  for (const change of changes) summary[change.classification]++;
-  return { mode: 'wire', oldVersion: before.spec.version, newVersion: after.spec.version, changes, summary };
+  for (const change of results) summary[change.classification]++;
+  return { mode: 'wire', oldVersion: before.spec.version, newVersion: after.spec.version, changes: results, summary };
 }
