@@ -1095,7 +1095,13 @@ export function allOfModelConstraints(
     for (const child of conjoinedSchema(member).allOf ?? []) if (isSchemaObject(child)) pending.add(child);
     for (const variants of unionAxesOf(member)) {
       const branch = nullableAxisBranch(member, variants);
-      if (branch) pending.add(branch);
+      if (!branch || pending.has(branch)) continue;
+      // extractConstraints leaves a nullable reference branch to its
+      // target. In 3.1 its siblings constrain this same object too.
+      if (branch.$ref && activeRefSiblings === 'override') {
+        limits = combineConstraints(limits, extractConstraints(branch));
+      }
+      pending.add(branch);
     }
   }
   return limits;
