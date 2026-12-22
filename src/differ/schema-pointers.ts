@@ -32,16 +32,19 @@ export class Source {
     return Object.keys(this.value).map((k) => [k, this.at(k)!]);
   }
 
+  /** One hop keeps siblings on intermediate references visible. */
+  target(): Source | undefined {
+    const ref = this.at('$ref')?.value;
+    if (typeof ref !== 'string' || !ref.startsWith('#/')) return;
+    return new Source(this.document, this.nullVariants).at(...ref.slice(2).split('/').map(unescapePointerFragment));
+  }
+
   resolve(): Source {
     const seen = new Set<unknown>();
     let node = new Source(this.document, this.nullVariants, this.value, this.pointer);
     while (!seen.has(node.value)) {
       seen.add(node.value);
-      const ref = node.at('$ref')?.value;
-      if (typeof ref !== 'string' || !ref.startsWith('#/')) break;
-      const target = new Source(this.document, this.nullVariants).at(
-        ...ref.slice(2).split('/').map(unescapePointerFragment),
-      );
+      const target = node.target();
       if (!target) break;
       node = target;
     }

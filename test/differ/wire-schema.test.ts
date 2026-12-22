@@ -9,10 +9,10 @@ const before = { components: { schemas: { Pet: model(string) } } };
 const after = { components: { schemas: { Animal: model(string) } } };
 
 describe('wire schema comparison', () => {
-  it('keeps a response default additive while a request may rely on it', () => {
+  it('keeps a string response default additive in the SDK and leaves response annotations out of wire validation', () => {
     const withDefault = model({ ...string, default: 'Rex' });
     expect(schemaVerdict({}, model(string), {}, withDefault, 'string-response')).toBe('additive');
-    expect(schemaVerdict({}, withDefault, {}, model(string), 'response')).toBe('additive');
+    expect(schemaVerdict({}, withDefault, {}, model(string), 'response')).toBeUndefined();
     expect(schemaVerdict({}, model(string), {}, withDefault, 'request')).toBe('breaking');
   });
 

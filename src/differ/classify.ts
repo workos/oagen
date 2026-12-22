@@ -364,8 +364,9 @@ function carriesRequestBody(node: RequestBodyCarrier): boolean {
 
 /**
  * Classify a change to a model's or a list envelope's field. `flag` is read
- * by three kinds: `field-added` and `field-required-changed` take the new
- * side's `required`, and `field-constraints-changed` takes whether a limit
+ * by `field-added` and `field-required-changed` for the new requiredness,
+ * by `field-default-changed` for a field required on both sides,
+ * and by `field-constraints-changed` for whether a limit
  * was tightened (`constraintsShift(...).tightened`). `direction` — which
  * side of the wire the owning model is used on — softens `field-added`,
  * `field-default-changed` and `field-constraints-changed` on a response-only
@@ -421,7 +422,7 @@ export function classifyFieldChange(
     case 'field-default-changed':
       // Omitting the field can now give a caller a different result. A
       // response-only default just documents a value the caller reads.
-      return { kind, fieldName, classification: direction === 'response' ? 'additive' : 'breaking' };
+      return { kind, fieldName, classification: flag || direction === 'response' ? 'additive' : 'breaking' };
     case 'field-access-changed':
       return { kind, fieldName, classification: 'breaking' };
     case 'field-deprecated-changed':
@@ -504,8 +505,9 @@ export function classifyResponseHeaderChange(
 
 /**
  * Classify a change to an operation's parameter, from the caller's side.
- * `flag` is read by four kinds: `param-added` and `param-required-changed`
- * take the new side's `required`, `param-content-type-changed` takes
+ * `flag` is read by five kinds: `param-added` and `param-required-changed`
+ * take the new side's `required`, `param-default-changed` takes whether it
+ * is required on both sides, `param-content-type-changed` takes
  * whether both sides are read from a JSON media type
  * (`jsonEncodedOnBothSides` in `params.ts`), and
  * `param-constraints-changed` whether a limit was tightened
@@ -535,11 +537,8 @@ export function classifyParamChange(kind: ParamChange['kind'], paramName: string
         classification: flag ? 'breaking' : 'additive',
       };
     case 'param-default-changed':
-      // Removing or changing a default that callers may have implicitly relied on
-      // changes runtime behavior for clients who never set the param explicitly.
-      // We treat this as breaking so it surfaces as a major bump rather than
-      // sliding through as a silent regression.
-      return { kind, paramName, classification: 'breaking' };
+      // A caller can rely on a default only when it can omit the parameter.
+      return { kind, paramName, classification: flag ? 'additive' : 'breaking' };
     case 'param-deprecated-changed':
       // See `field-deprecated-changed`: the parameter is still accepted with
       // the same type and requiredness, so this is additive either way.

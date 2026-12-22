@@ -1,17 +1,22 @@
 import { isDeepStrictEqual as equal } from 'node:util';
+import { wireDetails } from './wire-details.js';
 import { parameterKey } from '../ir/parameter-key.js';
+import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS } from '../utils/schema-shape.js';
 import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
 import { compatibleCredentials, diffAuthSchemes, sameCredentials, scopesInUse } from './auth.js';
 import { effectiveServerChanges } from './operations.js';
 import { securityEqual, securitySatisfied } from './security.js';
 import type { SecuritySchemeChange, ServerChange } from './types.js';
 import { contentVerdict, parameterVerdict, type Side, type Verdict } from './wire-content.js';
-import { responseChanges } from './wire-responses.js';
+import { responseChanges, responseHeaders } from './wire-responses.js';
+import { defaultShift } from './classify.js';
 import { object, resolve, type WireObject } from './wire-schema.js';
 
-interface WireSpec {
+export interface WireSpec {
   doc: WireObject;
   spec: ApiSpec;
+  /** Read the form encodings of an isolated request body edit. */
+  readContent?: (doc: WireObject, body: unknown) => Operation['requestBodyContents'];
 }
 
 interface Endpoint extends WireSpec {
@@ -22,8 +27,8 @@ interface Endpoint extends WireSpec {
   inbound: boolean;
 }
 
-type WireChange =
-  | SecuritySchemeChange
+export type WireChange = { keyword?: string; oldPointer?: string; newPointer?: string } & (
+  | (SecuritySchemeChange & { operation?: string })
   | { kind: 'documentation-changed'; operation?: string; classification: 'documentation' }
   | ({ operation: string } & (
       | ServerChange
@@ -38,7 +43,8 @@ type WireChange =
           parameter?: string;
           classification: 'breaking' | 'additive';
         }
-    ));
+    ))
+);
 
 const placeholder = /\{([^{}]+)\}/g;
 
@@ -151,23 +157,57 @@ const maps = new Set([
 /** Compare annotations at paired sites. A property called "description"
  * or "x-id" is a schema, never the annotation itself. Stay within each
  * operation and compare shared component annotations once per document. */
-function documentationChanged(before: WireObject, after: WireObject) {
+function documentationChanged(before: WireObject, after: WireObject, annotationDocs?: [WireObject, WireObject]) {
   const visited = new Map<object, Set<object>>();
-  function changed(a: WireObject, b: WireObject): boolean {
+  // Reuse the absent side of a pair so cycles through a newly introduced
+  // schema can be recognized by the visited check.
+  const absent: WireObject = {};
+  function changed(a: WireObject, b: WireObject, schema = false): boolean {
     const seen = visited.get(a) ?? new Set<object>();
     if (seen.has(b)) return false;
     seen.add(b);
     visited.set(a, seen);
+    if (annotationDocs) {
+      // Follow references without folding allOf. Each member can carry
+      // its own annotation, even when a later member has another default.
+      a = object(resolve(annotationDocs[0], a));
+      b = object(resolve(annotationDocs[1], b));
+      if (schema && defaultShift(a, b)) return true;
+    }
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
       const left = a[key];
       const right = b[key];
-      if (annotationKeys.has(key) || key.startsWith('x-')) {
-        if (!equal(left, right)) return true;
+      if (annotationDocs && schema) {
+        // Follow only schema-valued keywords. A new or removed member may
+        // contribute a default even if its entire list is absent on one side.
+        if (SCHEMA_LIST_KEYWORDS.has(key) || NAMED_SCHEMA_MAPS.has(key)) {
+          const oldEntries = (left ?? absent) as WireObject;
+          const newEntries = (right ?? absent) as WireObject;
+          for (const name of new Set([...Object.keys(oldEntries), ...Object.keys(newEntries)])) {
+            const oldChild = Object.hasOwn(oldEntries, name) ? object(oldEntries[name]) : absent;
+            const newChild = Object.hasOwn(newEntries, name) ? object(newEntries[name]) : absent;
+            if (changed(oldChild, newChild, true)) return true;
+          }
+        } else if (SCHEMA_KEYWORDS.has(key) && changed(object(left ?? absent), object(right ?? absent), true)) {
+          return true;
+        }
+        continue;
+      }
+      // Arrays in enum, const and default are data, even when an object
+      // inside them has a key that looks like a schema annotation.
+      if (schema && (key === 'enum' || key === 'const' || key === 'default')) continue;
+      if (annotationDocs && key === 'headers') {
+        const next = responseHeaders(b);
+        for (const [name, header] of responseHeaders(a)) {
+          if (next.has(name) && changed(object(header), object(next.get(name)))) return true;
+        }
+      } else if (annotationKeys.has(key) || key.startsWith('x-')) {
+        if (!annotationDocs && !equal(left, right)) return true;
       } else if (left && right && typeof left === 'object' && typeof right === 'object') {
         if (maps.has(key) || key === 'parameters' || Array.isArray(left)) {
           const entries = right as WireObject;
           for (const [name, value] of Object.entries(left)) {
-            if (Object.hasOwn(entries, name) && changed(object(value), object(entries[name]))) return true;
+            if (Object.hasOwn(entries, name) && changed(object(value), object(entries[name]), schema)) return true;
           }
         } else if (
           [
@@ -187,7 +227,7 @@ function documentationChanged(before: WireObject, after: WireObject) {
             'unevaluatedItems',
           ].includes(key)
         ) {
-          if (changed(object(left), object(right))) return true;
+          if (changed(object(left), object(right), schema || key === 'schema')) return true;
         }
       }
     }
@@ -234,7 +274,9 @@ function compare(
   if ('path' in a.node && 'path' in b.node) {
     const oldServers = a.node.servers ?? a.spec.servers ?? [];
     const newServers = b.node.servers ?? b.spec.servers ?? [];
-    for (const change of effectiveServerChanges(oldServers, newServers)) changes.push({ ...change, operation });
+    // Preserve each server's identity for its paired source indices.
+    for (const change of effectiveServerChanges(oldServers, newServers))
+      changes.push(Object.assign(change, { operation }));
   }
 
   const oldParams = parameters(a);
@@ -261,14 +303,24 @@ function compare(
   )) {
     changes.push({ ...change, operation });
   }
-  if (documentationChanged(a.raw, b.raw) || documentationChanged(a.pathItem, b.pathItem)) {
+  // For webhooks and callbacks the API sends the request. Match its
+  // parameters by location and name, as in the compatibility pass above.
+  const sentByApi = (endpoint: Endpoint, params: Map<string, WireObject>) =>
+    inbound
+      ? { requestBody: endpoint.raw.requestBody, parameters: Object.fromEntries(params) }
+      : { responses: endpoint.raw.responses };
+  if (
+    documentationChanged(a.raw, b.raw) ||
+    documentationChanged(a.pathItem, b.pathItem) ||
+    documentationChanged(sentByApi(a, oldParams), sentByApi(b, newParams), [a.doc, b.doc])
+  ) {
     changes.push({ kind: 'documentation-changed', operation, classification: 'documentation' });
   }
 }
 
 /** One verdict per changed HTTP site, separate from SDK symbols and
  * source-compatibility approvals. Documentation never changes the exit code. */
-export function diffWire(before: WireSpec, after: WireSpec) {
+export function diffWire(before: WireSpec, after: WireSpec, detailed = false) {
   const oldOps = endpoints(before);
   const newOps = endpoints(after);
   const inUse = scopesInUse(after.spec);
@@ -308,7 +360,24 @@ export function diffWire(before: WireSpec, after: WireSpec) {
     changes.push({ kind: 'documentation-changed', classification: 'documentation' });
   }
 
+  const results = detailed ? changes.flatMap(wireDetails(before, after, oldOps, newOps)) : changes;
   const summary = { breaking: 0, additive: 0, documentation: 0 };
-  for (const change of changes) summary[change.classification]++;
-  return { mode: 'wire', oldVersion: before.spec.version, newVersion: after.spec.version, changes, summary };
+  for (const change of results) summary[change.classification]++;
+  // Approvals may name the declared operationId. Use the old declaration
+  // only for removals, never a generated SDK name or a stale alias.
+  const operationIds = new Map<string, string>();
+  if (detailed) {
+    for (const site of new Map([...oldOps, ...newOps]).values()) {
+      const id = site.raw.operationId;
+      if (typeof id === 'string') operationIds.set(site.operation, id);
+    }
+  }
+  return {
+    mode: 'wire',
+    oldVersion: before.spec.version,
+    newVersion: after.spec.version,
+    changes: results,
+    summary,
+    ...(detailed && { operationIds }),
+  };
 }

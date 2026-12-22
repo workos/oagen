@@ -1,6 +1,8 @@
 import { parseSpec, type OpenApiDocument, type ParseOptions } from '../parser/parse.js';
+import { requestBodyContentEntries, type RequestBodyObject } from '../parser/operations.js';
 import type { SchemaSources } from '../ir/declared-schema.js';
 import { diffWire } from '../differ/wire.js';
+import { reviewWireChanges } from '../differ/wire-approvals.js';
 import { diffSpecs } from '../differ/diff.js';
 import { diffApprovalsFail, explainDiffApprovals, hasDiffApprovals } from '../differ/approvals.js';
 import type { DiffConfig, DiffReport, DiffReportWithApprovals, ReviewedChange } from '../differ/types.js';
@@ -9,19 +11,31 @@ import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 import type { OperationHint } from '../ir/operation-hints.js';
 
-type Report = DiffReport | DiffReportWithApprovals | ReturnType<typeof diffWire>;
-
-// Bump when either CLI format gains or changes a key or change kind.
-const REPORT_VERSION = 1;
+/** The two CLI formats evolve independently. SDK comparisons retain v1. */
+function wireReport({ operationIds, ...diff }: ReturnType<typeof diffWire>, rules: unknown) {
+  const { changes, approvals, approvedBreaking, unapprovedBreaking, failed, errors } = reviewWireChanges(
+    diff.changes,
+    rules,
+    operationIds,
+  );
+  return {
+    report: {
+      reportVersion: 2,
+      ...diff,
+      changes,
+      approvals,
+      summary: { ...diff.summary, approvedBreaking, unapprovedBreaking },
+    },
+    exit: new CommandError(errors.join('\n'), '', failed ? 2 : approvedBreaking || diff.summary.additive ? 1 : 0),
+  };
+}
 
 /** Keep the CLI's stable keys separate from the in-memory report used to
  * evaluate approvals. Without an allow list, every break fails the run. */
-function cliReport(report: Report) {
-  if ('mode' in report) return { reportVersion: REPORT_VERSION, ...report };
-
+function cliReport(report: DiffReport | DiffReportWithApprovals) {
   const reviewed = hasDiffApprovals(report) ? report : undefined;
   return {
-    reportVersion: REPORT_VERSION,
+    reportVersion: 1,
     ...report,
     changes: report.changes.map((change: ReviewedChange) => ({
       ...change,
@@ -78,7 +92,7 @@ export async function diffCommand(opts: {
     sdkBehavior: opts.sdkBehavior,
     collapseErrorBodies: opts.collapseErrorBodies,
   };
-  let diff: Report;
+  let diff: DiffReport | DiffReportWithApprovals | ReturnType<typeof wireReport>;
   try {
     if (opts.wire) {
       // Approvals name SDK symbols and their breaking parts. Applying them
@@ -88,10 +102,12 @@ export async function diffCommand(opts: {
         (!opts.diff ||
           typeof opts.diff !== 'object' ||
           Array.isArray(opts.diff) ||
-          Reflect.ownKeys(opts.diff).some((key) => key !== 'allow') ||
-          opts.diff.allow !== undefined)
+          Reflect.ownKeys(opts.diff).some((key) => key !== 'allow' && key !== 'wireAllow') ||
+          (opts.diff.allow !== undefined && opts.diff.wireAllow === undefined))
       ) {
-        throw new Error('--wire requires a config without SDK approvals (diff.allow).');
+        throw new Error(
+          '--wire expects diff.wireAllow for wire approvals. SDK approvals (diff.allow) cannot apply to HTTP changes.',
+        );
       }
     }
     const capture = opts.sourcePointers && !opts.wire;
@@ -100,7 +116,7 @@ export async function diffCommand(opts: {
       readDiffSpec(opts.new, parseOptions, capture),
     ]);
     if (opts.wire) {
-      diff = diffWire(before, after);
+      diff = wireReport(diffWire(before, after, true), opts.diff?.wireAllow);
     } else {
       let oldSpec = before.spec;
       let newSpec = after.spec;
@@ -115,15 +131,13 @@ export async function diffCommand(opts: {
         before.sources && after.sources ? { old: before.sources, new: after.sources } : undefined,
       );
     }
-    console.log(JSON.stringify(cliReport(diff), null, 2));
+    console.log(JSON.stringify('report' in diff ? diff.report : cliReport(diff), null, 2));
   } catch (err) {
     // The CLI's default error code (1) would signal a completed comparison.
     throw new CommandError(err instanceof Error ? err.toString() : `Error: ${String(err)}`, '', 3);
   }
 
-  if ('mode' in diff) {
-    throw new CommandError('', '', diff.summary.breaking ? 2 : diff.summary.additive ? 1 : 0);
-  }
+  if ('report' in diff) throw diff.exit;
 
   // With approvals, `2` is for what they leave open; without, for any
   // breaking change, as before.
@@ -155,5 +169,9 @@ async function readDiffSpec(file: string, options: ParseOptions, capture = false
       return doc;
     },
   });
-  return { doc, spec, sources };
+  function readContent(document: OpenApiDocument, body: unknown) {
+    const components = document.components as { headers?: Record<string, Record<string, unknown>> } | undefined;
+    return requestBodyContentEntries(body as RequestBodyObject, { document, componentHeaders: components?.headers });
+  }
+  return { doc, spec, sources, readContent };
 }
