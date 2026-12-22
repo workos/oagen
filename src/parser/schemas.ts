@@ -1086,18 +1086,18 @@ export function withObjectLimits<T extends { constraints?: Constraints }>(
   let closure: Constraints | undefined;
   const pending = new Set([schema]);
   for (const member of pending) {
+    if (member.$ref) {
+      if (member !== schema && schemas) {
+        const base = schemaRefTarget(member.$ref, schemas);
+        if (isSchemaObject(base)) pending.add(base);
+      }
+      if (activeRefSiblings === 'ignore') continue;
+    }
     if (namedSchema(member.additionalProperties, schemas) === false) {
       closure = combineConstraints(closure, localClosure(member));
     }
     if (!Array.isArray(member.allOf)) continue;
-    for (const child of member.allOf) {
-      if (!isSchemaObject(child)) continue;
-      pending.add(child);
-      if (child.$ref && schemas) {
-        const base = schemaRefTarget(child.$ref, schemas);
-        if (isSchemaObject(base)) pending.add(base);
-      }
-    }
+    for (const child of member.allOf) if (isSchemaObject(child)) pending.add(child);
   }
   if (closure) {
     const declared = { ...site.constraints };
