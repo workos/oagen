@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { formSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
+import { parseMediaType } from '../ir/media-type.js';
 import type { RequestBodyContent } from '../ir/types.js';
 import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
 import { formEncodingChanges } from './form-encoding.js';
@@ -11,6 +12,7 @@ export type Verdict = 'breaking' | 'additive' | undefined;
 
 interface Representation extends MediaRange {
   mediaType: string;
+  charset?: string;
   encoding?: RequestBodyContent['encoding'];
   form?: DeclaredSchema;
   media: WireObject;
@@ -21,6 +23,9 @@ function representations(content: unknown, entries?: RequestBodyContent[]): Repr
     const entry = entries?.find((candidate) => candidate.contentType === name);
     return {
       mediaType: name,
+      charset: parseMediaType(name)
+        .parameters.find((param) => param.name === 'charset')
+        ?.value.toLowerCase(),
       encoding: entry?.encoding,
       form: entry && formSchemas.get(entry),
       ...mediaRange(name),
@@ -33,11 +38,19 @@ function bestMatch(reader: Representation[], item: Representation): Representati
   let best: Representation | undefined;
   let score = -1;
   for (const entry of reader) {
-    const rank = matchRange(entry, item);
-    if (rank > score || (rank === score && best && entry.parameters.length > best.parameters.length)) {
-      score = rank;
-      best = entry;
+    // Prefer the original spelling if several keys normalize to the same
+    // type. Charset distinguishes declarations but not fallback ranges.
+    if (entry.mediaType === item.mediaType) return entry;
+    const sameType =
+      entry.essence === item.essence && entry.charset === item.charset && equal(entry.parameters, item.parameters);
+    const rank = sameType ? 3 : matchRange(entry, item);
+    if (rank < 0 || rank < score) continue;
+    if (rank === score && best) {
+      const extra = entry.parameters.length - best.parameters.length;
+      if (extra < 0 || (extra === 0 && entry.mediaType > best.mediaType)) continue;
     }
+    score = rank;
+    best = entry;
   }
   return best;
 }
