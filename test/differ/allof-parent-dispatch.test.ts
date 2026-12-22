@@ -325,3 +325,33 @@ it('reserves a distinct compatible table for each parent sharing the same tag fi
   expect(schemaVerdict(overlap, pair, overlap, reversed, 'request')).toBeUndefined();
   expect(schemaVerdict(doc(['a'], ['a']), pair, doc(['a'], ['b']), pair, 'request')).toBe('breaking');
 });
+
+it('ignores redundant dispatch requirements while preserving changes to distinct targets', () => {
+  function doc(other = type) {
+    const base = (target: string) => ({
+      ...parent,
+      discriminator: { propertyName: 'kind', mapping: { a: target } },
+    });
+    return {
+      openapi: '3.1.0',
+      components: {
+        schemas: {
+          Left: base('Target'),
+          Right: base('Target'),
+          Copy: base('Other'),
+          Target: { type: 'object', properties: { name: type } },
+          Other: { type: 'object', properties: { name: other } },
+        },
+      },
+    };
+  }
+  const single = { allOf: [ref('Left')] };
+  const copy = { allOf: [ref('Left'), ref('Copy')] };
+  for (const side of ['request', 'response'] as const) {
+    for (const double of [copy, { allOf: [ref('Right'), ref('Left')] }]) {
+      expect(schemaVerdict(doc(), single, doc(), double, side)).toBeUndefined();
+      expect(schemaVerdict(doc(), double, doc(), single, side)).toBeUndefined();
+    }
+    expect(schemaVerdict(doc(), single, doc({ type: 'integer' }), copy, side)).toBe('breaking');
+  }
+});

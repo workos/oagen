@@ -609,19 +609,17 @@ function dispatchTables(doc: WireObject, source: unknown) {
   return tables;
 }
 
-/** Pair each sender table with a distinct compatible receiver table. An
- * allOf has no member order and several parents can use the same field.
- * Reassign an earlier match if a later table has fewer choices. */
+type DispatchTable = ReturnType<typeof dispatchTables>[number];
+
+/** Every sender table must have a reader, and every receiver requirement
+ * needs a compatible sender. Equivalent requirements can share a match.
+ * Keep the direction of the schema check the same in both passes. */
 function compatibleDispatch(
-  from: ReturnType<typeof dispatchTables>,
-  to: ReturnType<typeof dispatchTables>,
+  from: DispatchTable[],
+  to: DispatchTable[],
   includes: (left: unknown, right: unknown) => boolean,
 ) {
-  if (from.length !== to.length) return false;
-  const pairs = new Map<number, number>();
-  function accepts(i: number, j: number) {
-    const a = from[i];
-    const b = to[j];
+  function accepts(a: DispatchTable, b: DispatchTable) {
     if (a.property !== b.property) return false;
     for (const [value, child] of a.mapping) {
       const target = b.mapping.get(value);
@@ -629,19 +627,7 @@ function compatibleDispatch(
     }
     return true;
   }
-  function match(i: number, seen: Set<number>): boolean {
-    for (const j of to.keys()) {
-      if (seen.has(j) || !accepts(i, j)) continue;
-      seen.add(j);
-      const previous = pairs.get(j);
-      if (previous === undefined || match(previous, seen)) {
-        pairs.set(j, i);
-        return true;
-      }
-    }
-    return false;
-  }
-  return from.every((_, i) => match(i, new Set()));
+  return from.every((a) => to.some((b) => accepts(a, b))) && to.every((b) => from.some((a) => accepts(a, b)));
 }
 
 /** Follow a nullable wrapper through its one non-null alternative. The
