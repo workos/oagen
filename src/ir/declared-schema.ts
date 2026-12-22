@@ -1,4 +1,4 @@
-import type { RequestBodyContent, ResponseContent, TypeRef, WebhookResponse } from './types.js';
+import type { Constraints, RequestBodyContent, ResponseContent, TypeRef, WebhookResponse } from './types.js';
 
 /** A schema as written and the document context needed to follow its references. */
 export interface DeclaredSchema {
@@ -61,3 +61,14 @@ export const receiverReplies = new WeakMap<
   WebhookResponse,
   { content?: Record<string, unknown>; document: Record<string, unknown> }
 >();
+
+/** The SDK represents only typed catch-alls. Remember local prohibitions
+ * for comparing them to unevaluatedProperties without adding synthetic
+ * validation keywords to the SDK model or to generated code. */
+export const closedObjectLimits = new WeakMap<object, Constraints>();
+
+export function copyObjectLimits<T extends object>(source: object, target: T): T {
+  const limits = closedObjectLimits.get(source);
+  if (limits) closedObjectLimits.set(target, limits);
+  return target;
+}

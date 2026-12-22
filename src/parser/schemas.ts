@@ -11,9 +11,10 @@ import type {
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
-import { discriminatorComponents } from '../ir/declared-schema.js';
+import { closedObjectLimits, discriminatorComponents } from '../ir/declared-schema.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
+import { localClosure } from '../utils/object-closure.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
 import { externalDocsEntry, readExternalDocs, type RawExternalDocs } from './external-docs.js';
 import { SCHEMA_CONSUMED_EXTENSIONS, extensionsOf, schemaExtensionsEntry } from './extensions.js';
@@ -1069,6 +1070,44 @@ export function extractConstraints(schema: SchemaObject): Constraints | undefine
     }
     return limits;
   }
+}
+
+/**
+ * Capture each prohibition before merging any fields. A schema can see
+ * the fields of an allOf sibling for unevaluatedProperties, but that
+ * sibling never adds exceptions to its additionalProperties.
+ */
+export function withObjectLimits<T extends { constraints?: Constraints }>(
+  site: T,
+  schema: SchemaObject,
+  schemas?: Record<string, SchemaObject>,
+): T {
+  if (schema.additionalProperties === undefined && !schema.allOf) return site;
+  let closure: Constraints | undefined;
+  const pending = new Set([schema]);
+  for (const member of pending) {
+    if (namedSchema(member.additionalProperties, schemas) === false) {
+      closure = combineConstraints(closure, localClosure(member));
+    }
+    if (!Array.isArray(member.allOf)) continue;
+    for (const child of member.allOf) {
+      if (!isSchemaObject(child)) continue;
+      pending.add(child);
+      if (child.$ref && schemas) {
+        const base = schemaRefTarget(child.$ref, schemas);
+        if (isSchemaObject(base)) pending.add(base);
+      }
+    }
+  }
+  if (closure) {
+    const declared = { ...site.constraints };
+    if (declared.unevaluatedPropertiesScope === true) {
+      delete declared.unevaluatedProperties;
+      delete declared.unevaluatedPropertiesScope;
+    }
+    closedObjectLimits.set(site, combineConstraints(declared, closure)!);
+  }
+  return site;
 }
 
 /**
@@ -6467,7 +6506,7 @@ export function buildFieldFromSchema(
   const { settings, constraints } = fieldReading(fieldSchema, componentSchemas);
   const externalDocs = readExternalDocs(settings.externalDocs);
   const extensions = extensionsOf(settings, SCHEMA_CONSUMED_EXTENSIONS);
-  return {
+  const field: Field = {
     name: fieldName,
     type: schemaToTypeRef(fieldSchema, fieldName, contextName, siblingProperties),
     required: requiredSet.has(fieldName),
@@ -6489,6 +6528,7 @@ export function buildFieldFromSchema(
     ...(constraints ? { constraints } : {}),
     ...(extensions ? { extensions } : {}),
   };
+  return withObjectLimits(field, fieldSchema, componentSchemas);
 }
 
 /**
@@ -7527,7 +7567,7 @@ function extractModel(name: string, schema: SchemaObject, schemas?: Record<strin
   // 'A new pet.', oneOf: [...] }` is, and the members' limits conjoin with
   // the component's own (`extractConstraints`).
   const layer = allOfWrapperLayer(schema);
-  return {
+  const model: Model = {
     name,
     description: layer.description,
     ...externalDocsEntry(layer.externalDocs),
@@ -7537,6 +7577,7 @@ function extractModel(name: string, schema: SchemaObject, schemas?: Record<strin
     ...constraintsEntry(schema),
     ...schemaExtensionsEntry(layer),
   };
+  return withObjectLimits(model, schema, schemas);
 }
 
 /** One non-null variant of a `oneOf`/`anyOf`, a named union component's or an inline union's alike (see `unionMembers`). */
@@ -11383,7 +11424,7 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
   // The bases the `$ref` members land on, and the fields taken from one
   // unchanged (`provenanceOf`), as the model of the same `allOf` written
   // inline names them (`buildMergedModel`; #755).
-  return withProvenance(model, provenanceOf(reading.ledger, reading));
+  return withObjectLimits(withProvenance(model, provenanceOf(reading.ledger, reading)), schema, schemas);
 }
 
 /**

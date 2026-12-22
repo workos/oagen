@@ -11,6 +11,7 @@ import type {
 } from '../ir/types.js';
 import { collectModelRefs, collectModelTypeRefs, renameTypeRefModels, walkTypeRef } from '../ir/types.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS, schemaShape } from '../utils/schema-shape.js';
+import { copyObjectLimits } from '../ir/declared-schema.js';
 import { isCatchAllField } from '../ir/body-field.js';
 import { toPascalCase, stripListItemMarkers, singularizeTrailingWord } from '../utils/naming.js';
 import type { ComponentCatchAll, ComponentOrigin, ModelProvenance, SchemaObject } from './schemas.js';
@@ -47,6 +48,7 @@ import {
   deprecatedEntry,
   extractConstraints,
   allOfModelConstraints,
+  withObjectLimits,
   isComponentModelRef,
   markComponentModelRef,
   nullVote,
@@ -7337,7 +7339,7 @@ export function mergeAllOfMembers(
   // own). A typing member's stay on that member, a `$ref` member's on its
   // component.
   const layer = allOfWrapperLayer(schema);
-  return {
+  const merged: MergedAllOf = {
     properties,
     additionalProperties: catchAllValuesOf(schema, componentSchemas),
     required: [...noted.required],
@@ -7350,6 +7352,7 @@ export function mergeAllOfMembers(
     deprecated: layer.deprecated === true || undefined,
     extensions: extensionsOf(layer, SCHEMA_CONSUMED_EXTENSIONS),
   };
+  return withObjectLimits(merged, schema, componentSchemas);
 }
 
 /**
@@ -7936,7 +7939,7 @@ function typedOutsideMerges<T>(build: () => T): T {
  * while `CreatePetRequest` did).
  */
 export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
-  return {
+  return copyObjectLimits(merged, {
     type: 'object',
     properties: Object.fromEntries(merged.properties.map((p) => [p.name, p.schema])),
     ...(merged.additionalProperties ? { additionalProperties: merged.additionalProperties } : {}),
@@ -7946,7 +7949,7 @@ export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
     ...merged.constraints,
     ...(merged.externalDocs ? { externalDocs: merged.externalDocs } : {}),
     ...merged.extensions,
-  };
+  });
 }
 
 /**
@@ -7993,7 +7996,7 @@ function buildMergedModel(
     ...(merged.constraints ? { constraints: merged.constraints } : {}),
     ...(merged.extensions ? { extensions: merged.extensions } : {}),
   };
-  return withProvenance(model, merged.provenance);
+  return copyObjectLimits(merged, withProvenance(model, merged.provenance));
 }
 
 /**
@@ -8074,7 +8077,7 @@ export function buildInlineModel(
   const catchAll = catchAllFieldOf(name, schema, componentSchemas, siblings);
   if (catchAll) fields.push(catchAll);
 
-  return {
+  const model: Model = {
     name,
     description: schema.description,
     ...externalDocsEntry(schema.externalDocs),
@@ -8083,4 +8086,5 @@ export function buildInlineModel(
     ...constraintsEntry(schema),
     ...schemaExtensionsEntry(schema),
   };
+  return copyObjectLimits(schema, withObjectLimits(model, schema, componentSchemas));
 }
