@@ -72,6 +72,3 @@ export function copyObjectLimits<T extends object>(source: object, target: T): T
   if (limits) closedObjectLimits.set(target, limits);
   return target;
 }
-
-/** Mappings that dispatch to allOf children of an ordinary object. */
-export const parentMappings = new WeakSet<Record<string, string>>();

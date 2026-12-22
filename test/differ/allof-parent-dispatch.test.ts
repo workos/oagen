@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { unionVariantsOf } from '../../src/ir/union-component.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { diffSpecs } from '../../src/differ/diff.js';
 import { diffWire } from '../../src/differ/wire.js';
@@ -8,8 +9,8 @@ import { schemaVerdict } from '../../src/differ/wire-schema.js';
 const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
 const type = { type: 'string' };
 const parent = { type: 'object', properties: { kind: type, name: type }, required: ['kind', 'name'] };
-const child = (name: string) => ({
-  allOf: [ref('Pet'), { type: 'object', properties: { [name]: type }, required: [name] }],
+const child = (name: string, base = 'Pet') => ({
+  allOf: [ref(base), { type: 'object', properties: { [name]: type }, required: [name] }],
 });
 
 async function pets(
@@ -17,13 +18,17 @@ async function pets(
   names: string[],
   mapping?: Record<string, string>,
   openapi = '3.1.0',
+  alias?: 'body' | 'base',
 ) {
   const schemas = {
     Pet: { ...parent, discriminator: { propertyName: 'kind', ...(mapping && { mapping }) } },
-    ...Object.fromEntries(names.map((name) => [name, child(name === 'Dog' ? 'bark' : 'meow')])),
+    ...Object.fromEntries(
+      names.map((name) => [name, child(name === 'Dog' ? 'bark' : 'meow', alias === 'base' ? 'Alias' : 'Pet')]),
+    ),
+    ...(alias && { Alias: { ...ref('PetAlias'), description: 'Pets' }, PetAlias: ref('Pet') }),
     Other: { ...parent },
   };
-  const content = { 'application/json': { schema: ref('Pet') } };
+  const content = { 'application/json': { schema: ref(alias === 'body' ? 'Alias' : 'Pet') } };
   const post = {
     operationId: 'createPet',
     ...(side === 'request' && { requestBody: { content } }),
@@ -42,11 +47,30 @@ it('keeps the parent fields, completes partial mappings and preserves raw tags (
   const model = spec.models.find((m) => m.name === 'Pet')!;
   expect(model.fields.map((f) => f.name)).toEqual(['kind', 'name']);
   expect(model.variants).toBeUndefined();
-  expect(model.discriminator).toEqual({ property: 'kind', mapping: { pet_cat: 'Kitten', dog: 'Dog', puppy: 'Dog' } });
+  expect(unionVariantsOf(structuredClone(model))).toBeUndefined();
+  expect(model.discriminator).toEqual({
+    allOfParent: true,
+    property: 'kind',
+    mapping: { pet_cat: 'Kitten', dog: 'Dog', puppy: 'Dog' },
+  });
   expect(spec.models.find((m) => m.name === 'Dog')?.discriminator).toBeUndefined();
 });
 
 describe.each(['request', 'response'] as const)('parent dispatch on a %s', (side) => {
+  it.each(['body', 'base'] as const)('follows an annotated alias at the %s', async (alias) => {
+    const before = await pets(side, ['Cat', 'Dog'], { cat: ref('Cat').$ref }, '3.1.0', alias);
+    const after = await pets(side, ['Cat', 'Dog'], { kitty: ref('Cat').$ref }, '3.1.0', alias);
+    expect(before.spec.models.find((m) => m.name === 'Pet')?.discriminator?.mapping).toEqual({
+      cat: 'Cat',
+      Dog: 'Dog',
+    });
+    expect(diffSpecs(before.spec, after.spec).changes).toContainEqual(
+      expect.objectContaining({ name: 'Pet', kind: 'model-modified', classification: 'breaking' }),
+    );
+    expect(diffWire(before, after).changes).toMatchObject([
+      { kind: side + '-body-changed', classification: 'breaking' },
+    ]);
+  });
   it.each(['3.0.3', '3.1.0'])('reports a changed explicit value and an implicit rename under %s', async (openapi) => {
     const a = await pets(side, ['Cat', 'Dog'], { cat: ref('Cat').$ref }, openapi);
     const b = await pets(side, ['Cat', 'Dog'], { kitty: ref('Cat').$ref }, openapi);
@@ -115,4 +139,16 @@ it('follows a mapping alias and compares the selected child, including recursive
   const changed = doc(before, { type: 'number' });
   expect(schemaVerdict(old, ref('Pet'), after, ref('Pet'), 'request')).toBeUndefined();
   expect(schemaVerdict(old, ref('Pet'), changed, ref('Pet'), 'request')).toBe('breaking');
+});
+
+it('recognizes a named child through a nested allOf wrapper', () => {
+  const doc = (tag: string) => ({
+    components: {
+      schemas: {
+        Pet: { ...parent, discriminator: { propertyName: 'kind', mapping: { [tag]: 'Cat' } } },
+        Cat: { allOf: [{ allOf: [ref('Pet')] }, { properties: { sound: type } }] },
+      },
+    },
+  });
+  expect(schemaVerdict(doc('cat'), ref('Pet'), doc('kitty'), ref('Pet'), 'request')).toBe('breaking');
 });

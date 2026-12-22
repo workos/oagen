@@ -1,4 +1,3 @@
-import { parentMappings } from '../ir/declared-schema.js';
 import { isCatchAllField } from '../ir/body-field.js';
 import { catchAllFields, indexed } from './source-indices.js';
 import type { Field, Model, TypeRef, UnionType } from '../ir/types.js';
@@ -219,13 +218,7 @@ function diffVariants(
   // Parent dispatch changes the tags an SDK reads or writes, without
   // changing the parent's validation variants. Report one mapping change
   // so an added response tag can be approved as a discriminator change.
-  if (
-    oldDisc &&
-    newDisc &&
-    oldDisc.property === newDisc.property &&
-    parentMappings.has(oldDisc.mapping) &&
-    parentMappings.has(newDisc.mapping)
-  ) {
+  if (oldDisc && newDisc && oldDisc.property === newDisc.property && oldDisc.allOfParent && newDisc.allOfParent) {
     const keys = [
       ...mapping.changed,
       ...[...mapping.added.values()].flat(),

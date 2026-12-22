@@ -477,8 +477,15 @@ const dispatchIndexes = new WeakMap<WireObject, ReturnType<typeof parentDispatch
 function parentDispatch(doc: WireObject, source: unknown) {
   const schema = object(source);
   if (typeof schema.$ref !== 'string' && !schema.discriminator) return undefined;
-  const raw = typeof schema.$ref === 'string' ? resolve(doc, { $ref: schema.$ref }) : source;
-  const parent = object(raw);
+  // A 3.1 reference with siblings resolves to a combined declaration.
+  // Follow its raw targets instead so the index sees the component itself.
+  let parent = schema;
+  const seen = new Set<WireObject>();
+  while (typeof parent.$ref === 'string' && !seen.has(parent)) {
+    if (parent.discriminator && String(doc.openapi).startsWith('3.1')) break;
+    seen.add(parent);
+    parent = object(pointer(doc, parent.$ref));
+  }
   if (!parent.discriminator || parent.oneOf || parent.anyOf) return undefined;
   const schemas = object(object(doc.components).schemas);
   let parents = dispatchIndexes.get(doc);
@@ -486,7 +493,7 @@ function parentDispatch(doc: WireObject, source: unknown) {
     parents = parentDispatches(schemas, String(doc.openapi).startsWith('3.1'));
     dispatchIndexes.set(doc, parents);
   }
-  const dispatch = parents.get(raw);
+  const dispatch = parents.get(parent);
   return dispatch && { ...dispatch, schemas };
 }
 

@@ -60,21 +60,37 @@ interface ParentDispatch {
  * assertions on instances of the parent.
  */
 export function parentDispatches(schemas: Record<string, unknown>, siblings: boolean) {
+  const parents = new Set<string>();
+  const entries = Object.entries(schemas);
+  for (const [key, schema] of entries) {
+    if (object(schema) && !schema.oneOf && !schema.anyOf && (!schema.$ref || siblings) && object(schema.discriminator))
+      parents.add(key);
+  }
+  const result = new Map<unknown, ParentDispatch>();
+  if (!parents.size) return result;
   const children = new Map<string, Set<string>>();
-  for (const [key, schema] of Object.entries(schemas)) {
+  for (const [key, schema] of entries) {
     if (!object(schema) || !Array.isArray(schema.allOf) || (schema.$ref && !siblings)) continue;
-    for (const member of schema.allOf) {
-      const parent = object(member) ? componentKey(member.$ref) : undefined;
-      if (!parent || parent === key || !Object.hasOwn(schemas, parent)) continue;
+    const members = new Set(schema.allOf);
+    for (const member of members) {
+      if (!object(member)) continue;
+      if (Array.isArray(member.allOf) && (!member.$ref || siblings)) {
+        for (const nested of member.allOf) members.add(nested);
+      }
+      const base = componentKey(member.$ref);
+      if (!base) continue;
+      // As with a mapping target, a child can name its parent via an alias.
+      const parent = mappedBranch(schemas, base, parents);
+      if (parent === key || !parents.has(parent)) continue;
       const keys = children.get(parent) ?? new Set<string>();
       keys.add(key);
       children.set(parent, keys);
     }
   }
 
-  const result = new Map<unknown, ParentDispatch>();
-  for (const [key, schema] of Object.entries(schemas)) {
-    if (!object(schema) || schema.oneOf || schema.anyOf || !object(schema.discriminator)) continue;
+  for (const key of parents) {
+    const schema = schemas[key];
+    if (!object(schema) || !object(schema.discriminator)) continue;
     const { propertyName, mapping } = schema.discriminator;
     if (typeof propertyName !== 'string' || !propertyName) continue;
     const keys = children.get(key) ?? new Set<string>();

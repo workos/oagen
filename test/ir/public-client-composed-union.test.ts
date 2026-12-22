@@ -768,7 +768,7 @@ const LEFT_ROWS: LeftRow[] = [
       Hound: { allOf: [schemaRef('W'), object({ bark: { type: 'boolean' } })], ...MARK },
       Tabby: { allOf: [schemaRef('W'), object({ purr: { type: 'boolean' } })] },
     },
-    model: 'W {type}',
+    model: 'W {type} mapping {hound: Hound, tabby: Tabby}',
   },
   {
     name: 'an allOf of two union components',
