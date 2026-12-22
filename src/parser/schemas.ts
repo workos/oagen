@@ -1072,6 +1072,43 @@ export function extractConstraints(schema: SchemaObject): Constraints | undefine
 }
 
 /**
+ * A merged model has to satisfy the limits on each of its bases as well as
+ * the rules written inline. Follow only references at the same instance
+ * level. Field references and distinct union branches have their own rules.
+ * Each declaration is read once even through a cycle or a diamond.
+ */
+export function allOfModelConstraints(
+  schema: SchemaObject,
+  schemas: Record<string, SchemaObject> | undefined,
+): Constraints | undefined {
+  let limits = extractConstraints(schema);
+  if (!schemas) return limits;
+  const pending = new Set([schema]);
+  for (const member of pending) {
+    if (member.$ref) {
+      const base = schemaRefTarget(member.$ref, schemas);
+      if (isSchemaObject(base) && !pending.has(base) && buildsComponentModel(base, schemas)) {
+        limits = combineConstraints(limits, extractConstraints(base));
+        pending.add(base);
+      }
+      if (activeRefSiblings === 'ignore') continue;
+    }
+    for (const child of conjoinedSchema(member).allOf ?? []) if (isSchemaObject(child)) pending.add(child);
+    for (const variants of unionAxesOf(member)) {
+      const branch = nullableAxisBranch(member, variants);
+      if (!branch || pending.has(branch)) continue;
+      // extractConstraints leaves a nullable reference branch to its
+      // target. In 3.1 its siblings constrain this same object too.
+      if (branch.$ref && activeRefSiblings === 'override') {
+        limits = combineConstraints(limits, extractConstraints(branch));
+      }
+      pending.add(branch);
+    }
+  }
+  return limits;
+}
+
+/**
  * What `schema` and the schemas it conjoins write between them, read by
  * `own` at each and settled by `combine` in document order: the schema's
  * own keywords, then each member of its `allOf` as every reader reads them
@@ -11318,6 +11355,7 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
   const siblings = collectProperties(schema, schemas);
   const reading = newComponentReading();
   const discriminator = readComponentAllOf(name, schema, schemas, reading);
+  const constraints = allOfModelConstraints(schema, schemas);
   const requiredSet = reading.required;
   const fields = [...reading.ledger.values()].map((entry) =>
     buildFieldFromSchema(entry.name, declaredComponentProperty(entry), name, requiredSet, schemas, siblings),
@@ -11349,9 +11387,7 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
     fields,
     ...(discriminator ? { discriminator } : {}),
     ...deprecatedEntry(layer),
-    // The wrapper's own keywords conjoined with its inline members'; `$ref`
-    // members keep theirs on the referenced model.
-    ...constraintsEntry(schema),
+    ...(constraints && { constraints }),
     ...schemaExtensionsEntry(layer),
   };
   // The bases the `$ref` members land on, and the fields taken from one

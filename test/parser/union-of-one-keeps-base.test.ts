@@ -721,17 +721,17 @@ describe('#793 limits: the union is read under the limits it writes itself, as i
       };
       rows.push(`${label}: union ${await read('union')}, list ${await read('list')}`);
     }
-    // The last row is as before. A model that composes a component carries none of its limits, so
-    // the type-list model has none to ask for, and the union is read through `Limited`, which has one.
+    // The type-list model now carries the limits of the component it composes
+    // (#990). A named union still leaves a referenced branch's limits on its model.
     expect(rows.join('\n')).toMatchInlineSnapshot(`
       "on the union (minProperties: 1) around TagOutput, over $ref Tag: union PetOutput bases [Pet], list PetOutput bases [Pet]
       on the union, over a nullable union of Tag: union PetOutput bases [Pet], list PetOutput bases [Pet]
-      on the base field's component (Limited), the union around a component that composes it: union PetOutput bases [], list PetOutput bases []
-      on the base field's component (Limited), the union around that component: union PetOutput bases [], list PetOutput bases []
+      on the base field's component (Limited), the union around a component that composes it: union PetOutput bases [], list PetOutput bases [Pet]
+      on the base field's component (Limited), the union around that component: union PetOutput bases [], list PetOutput bases [Pet]
       on both: the union writes minProperties: 2 around a component that composes Limited: union PetOutput bases [Pet], list PetOutput bases [Pet]
-      on both, the union (minProperties: 1) looser than the field of the base (2): union PetOutput bases [], list PetOutput bases []
+      on both, the union (minProperties: 1) looser than the field of the base (2): union PetOutput bases [], list PetOutput bases [Pet]
       on the union, the union on the side of the base (Pet.tag: $ref N, declared again as $ref Tag): union PetOutput bases [Pet], list PetOutput bases [Pet]
-      on the wrapped component, the union on the side of the base (Pet.tag: $ref N around Limited, declared again as $ref LimitedOutput): union PetOutput bases [], list PetOutput bases [Pet]"
+      on the wrapped component, the union on the side of the base (Pet.tag: $ref N around Limited, declared again as $ref LimitedOutput): union PetOutput bases [Pet], list PetOutput bases [Pet]"
     `);
   });
 });

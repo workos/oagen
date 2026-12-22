@@ -46,6 +46,7 @@ import {
   constraintsEntry,
   deprecatedEntry,
   extractConstraints,
+  allOfModelConstraints,
   isComponentModelRef,
   markComponentModelRef,
   nullVote,
@@ -7330,7 +7331,7 @@ export function mergeAllOfMembers(
       : { name, schema: unionOfDeclarations(conditional), origin: null, conditional: true },
   );
   // Limits conjoin the way properties merge, so the merged model declares what
-  // an instance must satisfy; a `$ref` member's target keeps its own limits.
+  // an instance must satisfy, including the limits of referenced members.
   // The text, link, flag and extensions are the wrapper layer's: the
   // wrapper's own, with an annotating member's — one that declares no type
   // — where it declares none (`allOfWrapperLayer`; #555 review: `allOf:
@@ -7348,7 +7349,7 @@ export function mergeAllOfMembers(
     provenance: provenanceOf(declared, noted),
     description: layer.description,
     externalDocs: readExternalDocs(layer.externalDocs),
-    constraints: extractConstraints(schema),
+    constraints: allOfModelConstraints(schema, componentSchemas),
     deprecated: layer.deprecated === true || undefined,
     extensions: extensionsOf(layer, SCHEMA_CONSUMED_EXTENSIONS),
   };
@@ -7945,7 +7946,7 @@ export function mergedObjectSchema(merged: MergedAllOf): SchemaObject {
     required: merged.required,
     ...(merged.description !== undefined ? { description: merged.description } : {}),
     ...(merged.deprecated ? { deprecated: true } : {}),
-    ...merged.constraints,
+    ...combinedKeywords(merged.constraints, undefined),
     ...(merged.externalDocs ? { externalDocs: merged.externalDocs } : {}),
     ...merged.extensions,
   };
