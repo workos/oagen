@@ -260,3 +260,10 @@ export function pickRequestBodyContent(
 export function requestBodyContentHasSchema(content: RequestBodyContent): boolean {
   return content.untypedSchema === true || !(content.type.kind === 'primitive' && content.type.type === 'unknown');
 }
+
+/**
+ * The media types a response body is typed as a binary string under, by
+ * essence, in the order the fixed-order pick tries them
+ * (`primaryBodySchema`). Their schema is never read.
+ */
+export const BINARY_RESPONSE_MEDIA_TYPES: readonly string[] = ['application/octet-stream', 'application/pdf'];

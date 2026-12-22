@@ -59,5 +59,5 @@ export const discriminatorComponents = new WeakMap<
  */
 export const receiverReplies = new WeakMap<
   WebhookResponse,
-  { content?: Record<string, unknown>; document: Record<string, unknown> }
+  { content?: Record<string, unknown>; headers?: unknown; document: Record<string, unknown> }
 >();

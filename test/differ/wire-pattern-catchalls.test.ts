@@ -42,3 +42,32 @@ it('preserves a compatible typed catch-all', () => {
   const { together, apart } = schemas('^x-', '^y-', string);
   expect(schemaVerdict({}, together, {}, apart, 'request')).toBeUndefined();
 });
+
+it.each([
+  ['^x', '^x-'],
+  ['^x', '^xy$'],
+  ['^x-', '-y$'],
+  ['x$', '-x$'],
+  ['^x', '^x$'],
+])('applies a catch-all to the part of %s outside %s', (first, other) => {
+  const left = { patternProperties: { [first]: string } };
+  const right = { patternProperties: { [other]: string }, additionalProperties: false };
+  const together = {
+    type: 'object',
+    patternProperties: { ...left.patternProperties, ...right.patternProperties },
+    additionalProperties: false,
+  };
+  const apart = { type: 'object', allOf: [left, right] };
+  expect(schemaVerdict({}, together, {}, apart, 'request')).toBe('breaking');
+  expect(schemaVerdict({}, apart, {}, together, 'request')).toBe('additive');
+  expect(schemaVerdict({}, together, {}, apart, 'response')).toBe('additive');
+  expect(schemaVerdict({}, apart, {}, together, 'response')).toBe('breaking');
+});
+
+it('still compares the shared portion of two overlapping patterns', () => {
+  const split = (rule: unknown) => ({
+    type: 'object',
+    allOf: [{ patternProperties: { '^x': rule } }, { patternProperties: { '^x-': {} }, additionalProperties: false }],
+  });
+  expect(schemaVerdict({}, split(string), {}, split(integer), 'request')).toBe('breaking');
+});
