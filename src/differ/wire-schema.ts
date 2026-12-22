@@ -3,6 +3,7 @@ import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
 import { assertionShape, isDocumentationKeyword } from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
+import { localClosure } from '../utils/object-closure.js';
 import { defaultShift } from './classify.js';
 import { admits, constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
 import { filterMultiples, retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
@@ -93,6 +94,17 @@ function intersectTypes(a: WireObject, b: WireObject, combined: WireObject) {
 const catchAlls = Symbol('local catch-alls');
 function localRules(schema: WireObject & { [catchAlls]?: WireObject[] }): WireObject[] {
   return schema[catchAlls] ?? (schema.additionalProperties === undefined ? [] : [schema]);
+}
+
+// A name outside every declared scope must satisfy either form of closure.
+function catchAll(schema: WireObject, doc: WireObject) {
+  if (
+    [schema, ...(extraRules(schema) ?? [])].some(
+      (rule) => rule.unevaluatedPropertiesScope !== true && resolve(doc, rule.unevaluatedProperties) === false,
+    )
+  )
+    return false;
+  return schema.additionalProperties;
 }
 
 function fallbackRules(schema: WireObject, name: string): unknown[] {
@@ -838,10 +850,18 @@ function parameterTypes(a: WireObject, b: WireObject, sent: ReturnType<typeof ap
   };
 }
 
+function evaluatesRemainder(schema: WireObject) {
+  return (
+    schema.unevaluatedProperties !== undefined ||
+    extraRules(schema)?.some((r) => r.unevaluatedProperties !== undefined) === true
+  );
+}
+
 function limits(
   schema: WireObject,
   doc: WireObject,
   applicable: ReturnType<typeof applicableTypes>,
+  compareClosures: boolean,
 ): Constraints | undefined {
   const result: Constraints = { ...numericBounds(schema), allOf: extraRules(schema) };
   const read = (value: unknown) =>
@@ -863,6 +883,12 @@ function limits(
   }
   bind(result);
   if (result.allOf) result.allOf = result.allOf.map((rule) => bind({ ...rule }));
+  // Keep each catch-all's original exceptions. The merged schema can
+  // contain properties that an allOf sibling alone declared.
+  if (compareClosures && applicable.object) {
+    const closed = localRules(schema).filter((member) => resolve(doc, member.additionalProperties) === false);
+    if (closed.length) result.allOf = [...(result.allOf ?? []), ...closed.map(localClosure)];
+  }
   delete result.maxItems; // Compared with implicit tuple caps below.
   delete result.multipleOf; // Each divisor is checked independently.
   delete result.pattern; // Compared as a set of assertions, below.
@@ -1109,7 +1135,14 @@ function accepted(
     if ((side === 'request' || (checkReverse && !response)) && defaultShift(wireDefault(a, url), wireDefault(b, url)))
       return false;
     if (b.format && a.format !== b.format) return false;
-    if (constraintsTightened(limits(a, sender, applicable), limits(b, receiver, received))) return false;
+    const compareClosures = evaluatesRemainder(a) || evaluatesRemainder(b);
+    if (
+      constraintsTightened(
+        limits(a, sender, applicable, compareClosures),
+        limits(b, receiver, received, compareClosures),
+      )
+    )
+      return false;
     if (applicable.array) {
       const left = arrayItems(a, (ref) => pointer(sender, ref), pair, fromSender);
       const right = arrayItems(b, (ref) => pointer(receiver, ref), pair, byReceiver);
@@ -1153,7 +1186,7 @@ function accepted(
         if (!includes(prior.rule, field)) return false;
       }
     }
-    if (!includes(a.additionalProperties, b.additionalProperties)) return false;
+    if (!includes(catchAll(a, sender), catchAll(b, receiver))) return false;
     const aPatterns = object(a.patternProperties);
     for (const [key, schema] of Object.entries(object(b.patternProperties))) {
       // Both visible fields already include the matching patterns and
