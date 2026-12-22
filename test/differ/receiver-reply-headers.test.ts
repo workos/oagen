@@ -45,6 +45,11 @@ describe.each(['webhook', 'callback'])('%s reply headers (#989)', (kind) => {
     }
     expect(diffSpecs(absent, may).summary.additive).toBe(1);
     expect(diffSpecs(must, may).summary.additive).toBe(1);
+    for (const before of [must, may]) {
+      expect(diffSpecs(before, absent).changes).toMatchObject([
+        { kind: kind + '-modified', responsesChanged: true, classification: 'additive' },
+      ]);
+    }
   });
 
   it('follows header references and detects a narrower schema', async () => {

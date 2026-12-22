@@ -39,7 +39,7 @@ for (let i = 2; i < process.argv.length; i++) {
   if (arg === '--') break;
   if (arg === '--config') explicitConfigPath = process.argv[++i];
   else if (arg.startsWith('--config=')) explicitConfigPath = arg.slice('--config='.length);
-  else command ??= arg;
+  else if (!arg.startsWith('-')) command ??= arg;
 }
 // Exit 1 means a completed diff with compatible changes.
 const startupFailure = command === 'diff' ? 3 : 1;

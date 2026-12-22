@@ -214,6 +214,7 @@ export function evaluatedProperties(
 
 const GROUPS = [
   ['contains', 'minContains', 'maxContains'],
+  ['unevaluatedItems', 'unevaluatedItemsScope'],
   ['if', 'then', 'else'],
   ['not'],
   ['propertyNames'],
