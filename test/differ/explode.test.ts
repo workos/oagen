@@ -64,3 +64,23 @@ describe('explode on parameters, headers and form parts (#983)', () => {
     expect(parameterVerdict({}, before, {}, { ...before, explode: true }, 'request')).toBe(expected);
   });
 });
+
+it.each([
+  ['spaceDelimited', array],
+  ['pipeDelimited', array],
+  ['deepObject', object],
+] as const)('reports an explode change on a %s query in both modes', async (style, schema) => {
+  async function query(explode: boolean) {
+    const parameters = [{ name: 'tags', in: 'query', style, schema, explode }];
+    const get = { operationId: 'listPets', parameters, responses: { 200: { description: 'OK' } } };
+    const doc = { openapi: '3.1.0', info: { title: 'Pets', version: '1' }, paths: { '/pets': { get } } };
+    const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), { transformSpec: () => doc });
+    return { doc, spec };
+  }
+  const before = await query(style === 'deepObject');
+  const after = await query(style !== 'deepObject');
+  expect(diffSpecs(before.spec, after.spec).changes).toMatchObject([
+    { classification: 'breaking', paramChanges: [{ kind: 'param-serialization-changed' }] },
+  ]);
+  expect(diffWire(before, after).changes).toMatchObject([{ classification: 'breaking' }]);
+});
