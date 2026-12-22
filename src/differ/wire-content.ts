@@ -80,6 +80,21 @@ export function contentVerdict(
   return changed ? 'additive' : undefined;
 }
 
+// A required parameter supplies the entire representation. Drop only the
+// schema's outer default, preserving its JSON types and nested defaults.
+function parameterContent(doc: WireObject, param: WireObject, required: boolean) {
+  if (!required) return param.content;
+  return Object.fromEntries(
+    Object.entries(object(param.content)).map(([media, entry]) => {
+      const schema = object(resolve(doc, object(entry).schema));
+      if (schema.default === undefined) return [media, entry];
+      const supplied = { ...schema };
+      delete supplied.default;
+      return [media, { ...object(entry), schema: supplied }];
+    }),
+  );
+}
+
 /** A parameter or header using content is encoded according to that
  * representation. A schema parameter instead uses the location defaults. */
 export function parameterVerdict(
@@ -94,11 +109,12 @@ export function parameterVerdict(
   const requiredA = a.required === true,
     requiredB = b.required === true;
   if (clientWrites(side) ? !requiredA && requiredB : requiredA && !requiredB) return 'breaking';
+  const supplied = side === 'request' && (a.in === 'path' || (requiredA && requiredB));
   if (Boolean(a.content) !== Boolean(b.content)) return 'breaking';
   const location = a.in === 'query' || a.in === 'cookie' || a.in === 'path' ? a.in : 'header';
   if (!a.content && styleShift(a, b, location)) return 'breaking';
   const verdict = a.content
-    ? contentVerdict(oldDoc, a.content, newDoc, b.content, side)
+    ? contentVerdict(oldDoc, parameterContent(oldDoc, a, supplied), newDoc, parameterContent(newDoc, b, supplied), side)
     : schemaVerdict(oldDoc, a.schema, newDoc, b.schema, side, {
         style: a.style,
         required: location === 'path' || (requiredA && requiredB),
