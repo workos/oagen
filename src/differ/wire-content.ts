@@ -1,11 +1,20 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { formSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
-import { parseMediaType } from '../ir/media-type.js';
+import { BINARY_RESPONSE_MEDIA_TYPES, parseMediaType } from '../ir/media-type.js';
 import type { RequestBodyContent } from '../ir/types.js';
+import { assertionShape } from '../utils/schema-shape.js';
 import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
 import { formEncodingChanges } from './form-encoding.js';
 import { styleShift } from './params.js';
-import { clientWrites, object, resolve, schemaVerdict, type BodySite, type WireObject } from './wire-schema.js';
+import {
+  clientWrites,
+  declarations,
+  object,
+  resolve,
+  schemaVerdict,
+  type BodySite,
+  type WireObject,
+} from './wire-schema.js';
 
 export type Side = 'request' | 'response';
 export type Verdict = 'breaking' | 'additive' | undefined;
@@ -55,6 +64,71 @@ function bestMatch(reader: Representation[], item: Representation): Representati
   return best;
 }
 
+// OpenAPI 3.0 uses the string format to describe base64-encoded bytes.
+function binaryDeclaration(document: WireObject, resolved: unknown) {
+  const { format } = object(resolved);
+  if (String(document.openapi).startsWith('3.0.') && (format === 'byte' || format === 'base64')) {
+    const encoded: WireObject = { ...object(resolved), contentEncoding: 'base64' };
+    delete encoded.format;
+    return encoded;
+  }
+  return resolved;
+}
+
+// These image bodies carry bytes on the wire even when the SDK does not
+// select them as the primary response. Keep text formats such as SVG out.
+const binaryImages = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
+
+/** OpenAPI 3.1 allows a binary body to omit its schema. The media
+ * type comes from the content key. Keep restrictions on the bytes and
+ * normalize only the outer declaration, never nested string fields. */
+function binarySchema(resolved: unknown) {
+  if (resolved === false) return false;
+  const schema = { ...object(resolved) };
+  delete schema.contentMediaType;
+  if (schema.format === 'binary') delete schema.format;
+  if (schema.type === undefined) {
+    const keys = Object.keys(object(assertionShape(schema)));
+    if (keys.every((key) => ['minLength', 'maxLength', 'pattern', 'contentEncoding'].includes(key))) {
+      schema.type = 'string';
+    }
+  }
+  return schema;
+}
+
+export function bodySchemaVerdict(
+  before: DeclaredSchema,
+  after: DeclaredSchema,
+  essence: string,
+  side: BodySite | 'string-response',
+): Verdict {
+  let a = before.schema;
+  let b = after.schema;
+  if (BINARY_RESPONSE_MEDIA_TYPES.includes(essence) || binaryImages.has(essence)) {
+    const original = declarations(before.document)(a);
+    const updated = declarations(after.document)(b);
+    const left = binaryDeclaration(before.document, original);
+    const right = binaryDeclaration(after.document, updated);
+    // Switching between raw bytes and encoded text changes what the client
+    // has to decode, whichever direction the schema comparison runs.
+    if (object(left).contentEncoding !== object(right).contentEncoding) return 'breaking';
+    // When both declarations already describe the same string format,
+    // preserve references so the SDK still recognizes named enums.
+    if (
+      object(left).type !== 'string' ||
+      object(right).type !== 'string' ||
+      object(left).format !== object(right).format ||
+      object(left).contentMediaType !== object(right).contentMediaType ||
+      left !== original ||
+      right !== updated
+    ) {
+      a = binarySchema(left);
+      b = binarySchema(right);
+    }
+  }
+  return schemaVerdict(before.document, a, after.document, b, side);
+}
+
 /** Compare every content type the caller can send or the service can
  * return, including a range split by a more specific representation. */
 export function contentVerdict(
@@ -86,7 +160,12 @@ export function contentVerdict(
     const encodings = formEncodingChanges(a, b, clientWrites(side) ? 'caller' : 'receiver');
     if (encodings.some((change) => change.classification === 'breaking')) return 'breaking';
     if (encodings.length) changed = true;
-    const verdict = schemaVerdict(oldDoc, a.media.schema, newDoc, b.media.schema, side);
+    const verdict = bodySchemaVerdict(
+      { document: oldDoc, schema: a.media.schema },
+      { document: newDoc, schema: b.media.schema },
+      item.essence,
+      side,
+    );
     if (verdict === 'breaking') return verdict;
     if (verdict === 'additive') changed = true;
   }
