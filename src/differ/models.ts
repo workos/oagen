@@ -1,3 +1,4 @@
+import { parentMappings } from '../ir/declared-schema.js';
 import { isCatchAllField } from '../ir/body-field.js';
 import { catchAllFields, indexed } from './source-indices.js';
 import type { Field, Model, TypeRef, UnionType } from '../ir/types.js';
@@ -214,6 +215,35 @@ function diffVariants(
     oldDisc && newDisc && oldDisc.property === newDisc.property
       ? diffMapping(oldDisc.mapping, newDisc.mapping, oldVariants, newVariants)
       : { added: new Map<string, string[]>(), removed: new Map<string, string[]>(), changed: [] };
+
+  // Parent dispatch changes the tags an SDK reads or writes, without
+  // changing the parent's validation variants. Report one mapping change
+  // so an added response tag can be approved as a discriminator change.
+  if (
+    oldDisc &&
+    newDisc &&
+    oldDisc.property === newDisc.property &&
+    parentMappings.has(oldDisc.mapping) &&
+    parentMappings.has(newDisc.mapping)
+  ) {
+    const keys = [
+      ...mapping.changed,
+      ...[...mapping.added.values()].flat(),
+      ...[...mapping.removed.values()].flat(),
+    ].sort();
+    if (!keys.length) return changes;
+    const breaking =
+      mapping.changed.length > 0 ||
+      (mapping.added.size > 0 && direction !== 'request') ||
+      (mapping.removed.size > 0 && direction !== 'response');
+    changes.push({
+      kind: 'discriminator-changed',
+      variant: newDisc.property,
+      classification: breaking ? 'breaking' : 'additive',
+      details: `mapping changed for ${quoteKeys(keys)}`,
+    });
+    return changes;
+  }
 
   changes.push(...variantEntries('added', added, newVariants, newDisc, mapping.added));
   changes.push(...variantEntries('removed', removed, oldVariants, oldDisc, mapping.removed));

@@ -1890,7 +1890,11 @@ export interface Model {
   /** Which composition keyword produced `variants`. Present exactly when `variants` is. */
   compositionKind?: 'oneOf' | 'anyOf';
   /**
-   * When set, this model is a discriminated union — over its `variants` (a
+   * A parent with named `allOf` children retains its own fields and uses
+   * this mapping for dispatch. Explicit values override the implicit raw
+   * component keys. The children are not validation variants of the parent.
+   *
+   * Otherwise, this model is a discriminated union — over its `variants` (a
    * named `oneOf`/`anyOf` with a `discriminator:` keyword or a const-pinned
    * property shared by every variant, a `$ref` variant's read from its
    * component as `UnionType.discriminator` reads it) or over allOf+oneOf variants (where

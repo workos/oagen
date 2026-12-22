@@ -381,7 +381,9 @@ export interface VariantChange extends SourcePointers {
   /**
    * `variant-added` is additive and `variant-removed` breaking, from either
    * side of the wire. `discriminator-changed` and `composition-changed` are
-   * breaking. A mapping entry that comes with an added variant or goes with a
+   * breaking, except for an allOf parent's dispatch table. Adding a child to
+   * a request-only parent or removing one from a response-only parent is
+   * additive. A mapping entry that comes with an added variant or goes with a
    * removed one is part of that variant's entry (see `details`), not a
    * `discriminator-changed` of its own. `variant-constraints-changed` is
    * breaking when a keyword was tightened and the union is request-facing,

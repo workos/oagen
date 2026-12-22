@@ -8,7 +8,7 @@ import { defaultShift } from './classify.js';
 import { admits, constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
 import { filterMultiples, retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
 import { arrayItems, retainItemScopes, scopeItems, selectItems } from './wire-items.js';
-import { completeMapping } from './discriminator.js';
+import { completeMapping, componentKey, mappedBranch, parentDispatches } from '../utils/discriminator.js';
 
 // Keep additional rules separate from raw allOf members still awaiting resolution.
 const repeated = Symbol('conjoined rules');
@@ -471,28 +471,23 @@ function unnamedField(schema: WireObject, key: string, read: (value: unknown) =>
   return { covered: false, rule: unknown ? undefined : (schema.additionalProperties ?? schema.unevaluatedProperties) };
 }
 
-function componentKey(ref: unknown): string | undefined {
-  const key = typeof ref === 'string' && /^#\/components\/schemas\/([^/]+)$/.exec(ref)?.[1];
-  return key ? unescapePointerFragment(key) : undefined;
-}
-
-/**
- * A mapping may name a component alias. Stop at the first key in the
- * union, even when that component itself references another variant.
- * Leave a missing or cyclic target unmatched.
- */
-function mappedBranch(doc: WireObject, target: string, keys: ReadonlySet<string | undefined>): string {
+// Resolve a parent where it is referenced, never through the flattened
+// child. An inherited discriminator on Cat does not make Cat another Pet.
+const dispatchIndexes = new WeakMap<WireObject, ReturnType<typeof parentDispatches>>();
+function parentDispatch(doc: WireObject, source: unknown) {
+  const schema = object(source);
+  if (typeof schema.$ref !== 'string' && !schema.discriminator) return undefined;
+  const raw = typeof schema.$ref === 'string' ? resolve(doc, { $ref: schema.$ref }) : source;
+  const parent = object(raw);
+  if (!parent.discriminator || parent.oneOf || parent.anyOf) return undefined;
   const schemas = object(object(doc.components).schemas);
-  const first = componentKey(target) ?? target;
-  const seen = new Set<string>();
-  let key: string | undefined = first;
-  while (key !== undefined && !seen.has(key)) {
-    if (keys.has(key)) return key;
-    if (!Object.hasOwn(schemas, key)) break;
-    seen.add(key);
-    key = componentKey(object(schemas[key]).$ref);
+  let parents = dispatchIndexes.get(doc);
+  if (!parents) {
+    parents = parentDispatches(schemas, String(doc.openapi).startsWith('3.1'));
+    dispatchIndexes.set(doc, parents);
   }
-  return first;
+  const dispatch = parents.get(raw);
+  return dispatch && { ...dispatch, schemas };
 }
 
 /** Follow a nullable wrapper through its one non-null alternative. The
@@ -566,7 +561,8 @@ function branches(
     const branchKeys = new Set(keys);
     const explicit = new Map<string, string>();
     for (const [value, target] of Object.entries(object(mapping))) {
-      if (typeof target === 'string') explicit.set(value, mappedBranch(doc, target, branchKeys));
+      if (typeof target === 'string')
+        explicit.set(value, mappedBranch(object(object(doc.components).schemas), target, branchKeys));
     }
     const defaults: [string, string][] = [];
     for (const [i, key] of keys.entries()) {
@@ -789,6 +785,20 @@ function accepted(
         object(right).enum === undefined &&
         Array.isArray(object(a).enum) &&
         Array.isArray(object(b).enum);
+      // Check the dispatch table independently. A receiver must be able
+      // to decode each sender tag using a compatible child. The parent
+      // remains an ordinary object, with no union validation imposed.
+      if (object(a).discriminator || object(b).discriminator) {
+        const from = parentDispatch(sender, left);
+        const to = parentDispatch(receiver, right);
+        if (from || to) {
+          if (!from || !to || from.property !== to.property) return false;
+          for (const [value, child] of from.mapping) {
+            const target = to.mapping.get(value);
+            if (target === undefined || !includes(from.schemas[child], to.schemas[target], url)) return false;
+          }
+        }
+      }
       const result = compare(object(a), object(b), url, namedEnum);
       if (!url && previousCycles === cycles) {
         const row = completed.get(left) ?? new Map();
