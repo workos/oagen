@@ -1075,19 +1075,22 @@ export function extractConstraints(schema: SchemaObject): Constraints | undefine
 /**
  * Capture each prohibition before merging any fields. A schema can see
  * the fields of an allOf sibling for unevaluatedProperties, but that
- * sibling never adds exceptions to its additionalProperties.
+ * sibling never adds exceptions to its additionalProperties. Follow a
+ * root reference only for models that inherit the target’s constraints
+ * through allOfModelConstraints. A field leaves them on the model.
  */
 export function withObjectLimits<T extends { constraints?: Constraints }>(
   site: T,
   schema: SchemaObject,
   schemas?: Record<string, SchemaObject>,
+  followRoot = false,
 ): T {
-  if (schema.additionalProperties === undefined && !schema.allOf) return site;
+  if (schema.additionalProperties === undefined && !schema.allOf && !(followRoot && schema.$ref)) return site;
   let closure: Constraints | undefined;
   const pending = new Set([schema]);
   for (const member of pending) {
     if (member.$ref) {
-      if (member !== schema && schemas) {
+      if ((followRoot || member !== schema) && schemas) {
         const base = schemaRefTarget(member.$ref, schemas);
         if (isSchemaObject(base)) pending.add(base);
       }
@@ -11424,7 +11427,7 @@ function extractAllOfModel(name: string, schema: SchemaObject, schemas?: Record<
   // The bases the `$ref` members land on, and the fields taken from one
   // unchanged (`provenanceOf`), as the model of the same `allOf` written
   // inline names them (`buildMergedModel`; #755).
-  return withObjectLimits(withProvenance(model, provenanceOf(reading.ledger, reading)), schema, schemas);
+  return withObjectLimits(withProvenance(model, provenanceOf(reading.ledger, reading)), schema, schemas, true);
 }
 
 /**

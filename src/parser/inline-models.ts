@@ -7352,7 +7352,7 @@ export function mergeAllOfMembers(
     deprecated: layer.deprecated === true || undefined,
     extensions: extensionsOf(layer, SCHEMA_CONSUMED_EXTENSIONS),
   };
-  return withObjectLimits(merged, schema, componentSchemas);
+  return withObjectLimits(merged, schema, componentSchemas, true);
 }
 
 /**
