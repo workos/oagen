@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import * as path from 'node:path';
-import { Command, Option } from 'commander';
+import { Command } from 'commander';
 import { parseCommand } from './parse.js';
 import { generateCommand } from './generate.js';
 import { diffCommand } from './diff.js';
@@ -196,8 +196,9 @@ program
   .requiredOption('--old <path>', 'Path to old spec')
   .requiredOption('--new <path>', 'Path to new spec')
   .option('--wire', 'Compare HTTP requests and responses (default)')
-  .addOption(new Option('--sdk', 'Compare the SDK models and operations generated from the specs').conflicts('wire'))
+  .option('--sdk', 'Compare the SDK models and operations generated from the specs')
   .action((opts) => {
+    if (opts.wire && opts.sdk) program.error('error: --sdk and --wire cannot be used together');
     diffCommand({
       old: opts.old,
       new: opts.new,
