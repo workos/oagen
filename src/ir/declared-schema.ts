@@ -76,3 +76,10 @@ export function copyObjectLimits<T extends object>(source: object, target: T): T
 /** A direct alias reaches its parent's dispatch table. Unlike an allOf
  * child it can carry any of the parent tags in an operation body. */
 export const dispatchAliases = new WeakMap<Model, string>();
+
+/** Retain parser-only metadata when making a documentation copy. */
+export function copyModelSchema(model: Model, copy: Model): Model {
+  const parent = dispatchAliases.get(model);
+  if (parent !== undefined) dispatchAliases.set(copy, parent);
+  return copyObjectLimits(model, copy);
+}

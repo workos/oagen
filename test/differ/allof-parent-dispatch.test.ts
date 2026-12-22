@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { unionVariantsOf } from '../../src/ir/union-component.js';
+import { expandDocUrls } from '../../src/utils/expand-doc-urls.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { diffSpecs } from '../../src/differ/diff.js';
 import { diffWire } from '../../src/differ/wire.js';
@@ -77,6 +78,10 @@ describe.each(['request', 'response'] as const)('parent dispatch on a %s', (side
     const [before, after] = side === 'request' ? [fewer, more] : [more, fewer];
     expect(diffSpecs(before.spec, after.spec).changes).toContainEqual(
       expect.objectContaining({ name: 'Pet', kind: 'model-modified', classification: 'additive' }),
+    );
+    const url = 'https://example.com/docs';
+    expect(diffSpecs(expandDocUrls(before.spec, url), expandDocUrls(after.spec, url)).changes).toEqual(
+      diffSpecs(before.spec, after.spec).changes,
     );
     expect(diffWire(before, after).changes).toMatchObject([
       { kind: side + '-body-changed', classification: 'additive' },

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { diffSpecs } from '../../src/differ/diff.js';
 import { schemaVerdict } from '../../src/differ/wire-schema.js';
+import { expandDocUrls } from '../../src/utils/expand-doc-urls.js';
 import { parseSpec } from '../../src/parser/parse.js';
 
 const local = { additionalProperties: false };
@@ -33,6 +34,20 @@ async function parse(schema: object, side: 'request' | 'response', inline = fals
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+it('preserves model and field closures when expanding documentation URLs', async () => {
+  const read = async (closure: object) =>
+    expandDocUrls(
+      await parse(
+        { ...fields, properties: { name: { type: 'string' }, child: { ...fields, ...closure } }, ...closure },
+        'request',
+      ),
+      'https://example.com/docs',
+    );
+  const [before, after] = await Promise.all([read(local), read(inherited)]);
+  expect(diffSpecs(before, after).changes).toEqual([]);
+  expect(diffSpecs(after, before).changes).toEqual([]);
+});
 
 it.each(['request', 'response'] as const)('compares equivalent %s closures both ways (#987)', async (side) => {
   for (const inline of [false, true]) {

@@ -1,4 +1,4 @@
-import { copyFormSchema, receiverReplies } from '../ir/declared-schema.js';
+import { copyFormSchema, copyModelSchema, copyObjectLimits, receiverReplies } from '../ir/declared-schema.js';
 import type {
   ApiSpec,
   Callback,
@@ -90,7 +90,9 @@ export function expandDocUrls(spec: ApiSpec, docUrl: string): ApiSpec {
 
   /** A parameter, field or response header: prose and link by the two rules above. */
   function documented<T extends { description?: string; externalDocs?: ExternalDocs }>(node: T): T {
-    return once(node, () => ({ ...node, ...expandText(node, 'description'), ...expandExternalDocs(node) }));
+    return once(node, () =>
+      copyObjectLimits(node, { ...node, ...expandText(node, 'description'), ...expandExternalDocs(node) }),
+    );
   }
   const parameters = (list: Parameter[]): Parameter[] => once(list, () => list.map(documented));
   const fields = (list: Field[]): Field[] => once(list, () => list.map(documented));
@@ -217,12 +219,14 @@ export function expandDocUrls(spec: ApiSpec, docUrl: string): ApiSpec {
       ...expandExternalDocs(service),
       operations: service.operations.map(operation),
     })),
-    models: spec.models.map((model) => ({
-      ...model,
-      ...expandText(model, 'description'),
-      ...expandExternalDocs(model),
-      fields: fields(model.fields),
-    })),
+    models: spec.models.map((model) =>
+      copyModelSchema(model, {
+        ...model,
+        ...expandText(model, 'description'),
+        ...expandExternalDocs(model),
+        fields: fields(model.fields),
+      }),
+    ),
     enums: spec.enums.map((e) => ({
       ...e,
       ...expandText(e, 'description'),
