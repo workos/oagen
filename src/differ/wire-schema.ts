@@ -103,13 +103,18 @@ function fallbackRules(schema: WireObject, name: string): unknown[] {
   return rules;
 }
 
-// For names matched only by a pattern, every member without any patterns
-// imposes its catch-all. Named exceptions are checked as properties.
-function patternRule(schema: WireObject, rule: unknown, pair: typeof conjunction): unknown {
-  const extra = localRules(schema)
-    .filter((member) => !Object.keys(object(member.patternProperties)).length)
-    .map((member) => member.additionalProperties);
-  return extra.reduce(pair, rule);
+// A catch-all applies across the whole pattern if the local patterns
+// are disjoint, and only on the uncovered portion if they overlap.
+function patternRules(schema: WireObject, pattern: string, rule: unknown, pair: typeof conjunction) {
+  let shared = rule;
+  let remainder = rule;
+  for (const member of localRules(schema)) {
+    const local = Object.keys(object(member.patternProperties));
+    if (local.some((other) => coversPattern(other, pattern))) continue;
+    if (local.every((other) => disjointPatterns(pattern, other))) shared = pair(shared, member.additionalProperties);
+    remainder = pair(remainder, member.additionalProperties);
+  }
+  return { shared, remainder };
 }
 
 function conjoinFields(a: WireObject, b: WireObject, combined: WireObject, pair: typeof conjunction) {
@@ -427,7 +432,7 @@ function sameAlternatives(sender: WireObject, before: WireObject, receiver: Wire
 
 /** Recognize literal property patterns without executing a regex from the
  * document. Unknown patterns cannot prove that a new field is redundant. */
-function matchesName(pattern: string, key: string): boolean | undefined {
+function literalPattern(pattern: string) {
   const anchoredStart = pattern.startsWith('^');
   const anchoredEnd = pattern.endsWith('$');
   let text = pattern.slice(anchoredStart ? 1 : 0, anchoredEnd ? -1 : undefined);
@@ -436,6 +441,46 @@ function matchesName(pattern: string, key: string): boolean | undefined {
   const trailing = text.endsWith('.*');
   if (trailing) text = text.slice(0, -2);
   if (/[.*+?^$(){}|[\]\\]/.test(text)) return undefined;
+  return {
+    text,
+    anchoredStart,
+    anchoredEnd,
+    leading,
+    trailing,
+    start: anchoredStart && !leading,
+    end: anchoredEnd && !trailing,
+  };
+}
+
+// Unknown expressions may cover the whole pattern. Only apply a local
+// catch-all when a literal comparison establishes an uncovered portion.
+function coversPattern(local: string, pattern: string): boolean {
+  if (local === pattern) return true;
+  const a = literalPattern(local);
+  const b = literalPattern(pattern);
+  if (!a || !b) return true;
+  if (b.start && b.end) return matchesName(local, b.text) !== false;
+  if (a.start && a.end) return false;
+  if (a.start) return b.start && b.text.startsWith(a.text);
+  if (a.end) return b.end && b.text.endsWith(a.text);
+  return b.text.includes(a.text);
+}
+
+function disjointPatterns(first: string, second: string): boolean {
+  const a = literalPattern(first);
+  const b = literalPattern(second);
+  if (!a || !b) return false;
+  if (a.start && a.end) return matchesName(second, a.text) === false;
+  if (b.start && b.end) return matchesName(first, b.text) === false;
+  if (a.start && b.start) return !a.text.startsWith(b.text) && !b.text.startsWith(a.text);
+  if (a.end && b.end) return !a.text.endsWith(b.text) && !b.text.endsWith(a.text);
+  return false;
+}
+
+function matchesName(pattern: string, key: string): boolean | undefined {
+  const literal = literalPattern(pattern);
+  if (!literal) return undefined;
+  const { text, anchoredStart, anchoredEnd, leading, trailing, start, end } = literal;
   // An anchored wildcard cannot cross an ECMAScript line terminator.
   // Without the anchor it can match zero characters beside the literal.
   const lines = /[\n\r\u2028\u2029]/;
@@ -445,8 +490,6 @@ function matchesName(pattern: string, key: string): boolean | undefined {
     const parts = key.split(lines);
     return (anchoredStart ? parts[0] : parts[parts.length - 1]).includes(text);
   }
-  const start = anchoredStart && !leading;
-  const end = anchoredEnd && !trailing;
   if (start && end) return key === text;
   if (start) return key.startsWith(text);
   if (end) return key.endsWith(text);
@@ -1009,10 +1052,14 @@ function accepted(
     if (!includes(a.additionalProperties, b.additionalProperties)) return false;
     const aPatterns = object(a.patternProperties);
     for (const [key, schema] of Object.entries(object(b.patternProperties))) {
-      if (
-        !Object.hasOwn(aPatterns, key) ||
-        !includes(patternRule(a, aPatterns[key], pair), patternRule(b, schema, pair))
-      )
+      // Both visible fields already include the matching patterns and
+      // each member's local catch-all. An exact literal has no other keys.
+      const literal = literalPattern(key);
+      if (literal?.start && literal.end && Object.hasOwn(ap, literal.text) && Object.hasOwn(bp, literal.text)) continue;
+      if (!Object.hasOwn(aPatterns, key)) return false;
+      const oldRules = patternRules(a, key, aPatterns[key], pair);
+      const newRules = patternRules(b, key, schema, pair);
+      if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
         return false;
     }
     return true;
