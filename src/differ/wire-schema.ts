@@ -647,6 +647,17 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
 // its constraints and only the enum values of that type.
 function sentTypes(schema: WireObject): Branch[] {
   const declared = types(schema, false);
+  // With no declared type, the enum itself tells us which types can be sent.
+  // Group by actual type so a number branch doesn't also pick up integers.
+  if (!declared.length && Array.isArray(schema.enum) && !Object.hasOwn(schema, 'const')) {
+    const members = schema.enum;
+    const kinds = new Set(members.map(valueType));
+    if (kinds.size > 1) {
+      return Array.from(kinds, (type) => ({
+        schema: { ...schema, type, nullable: false, enum: members.filter((value) => valueType(value) === type) },
+      }));
+    }
+  }
   if (declared.length < 2) return [{ schema }];
   return declared.map((type) => ({ schema: conjoin(schema, { type }) }));
 }
