@@ -65,6 +65,7 @@ function conjunction(a: unknown, b: unknown): unknown {
 // A conjunction of patterns is a set of separate assertions. Never
 // evaluate a regular expression supplied by the document.
 const patterns = Symbol('patterns');
+const nullSpelling = Symbol('empty parameter value from null');
 function assertedPatterns(schema: WireObject & { [patterns]?: string[] }): string[] {
   return schema[patterns] ?? (typeof schema.pattern === 'string' ? [schema.pattern] : []);
 }
@@ -693,7 +694,7 @@ function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unkno
     });
   }
   if (!candidates || candidates.some((v) => v !== null && typeof v === 'object')) return schema;
-  const result: WireObject & { [patterns]?: string[] } = { ...numericBounds(schema) };
+  const result: WireObject & { [patterns]?: string[]; [nullSpelling]?: boolean } = { ...numericBounds(schema) };
   const bounds = result as Constraints;
   let included = candidates.filter(
     (v) =>
@@ -715,6 +716,7 @@ function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unkno
   // Apply constraints to JSON values first. A string's minLength cannot
   // exclude a null in the same enum, even though null is sent as empty.
   if (emptyNull && included.includes(null)) {
+    result[nullSpelling] = true;
     if (declared.length) result.type = declared.map((type) => (type === 'null' ? 'string' : type));
     delete result.nullable;
     included = included.map((v) => (v === null ? '' : v));
@@ -955,6 +957,15 @@ function accepted(
       }
       a = finiteParameter(a, emptyNull);
       b = finiteParameter(b, emptyNull, values(a, true));
+      // A string pattern never constrained a JSON null. If only the
+      // sender can use null, its empty spelling must pass the receiver's
+      // remaining patterns independently, even when those patterns match.
+      if (
+        nullSpelling in a &&
+        !(nullSpelling in b) &&
+        assertedPatterns(b).some((pattern) => matchesName(pattern, '') !== true)
+      )
+        return false;
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
     const applicable = applicableTypes(a);
