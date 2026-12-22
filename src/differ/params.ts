@@ -67,7 +67,7 @@ type Serialization = Pick<Parameter, 'style' | 'explode' | 'allowReserved' | 'co
  * spelling in simple style. Scalars never change with explode. */
 function explodes(kind: unknown, style: string) {
   if (style === 'simple') return kind === 'object';
-  return (kind === 'object' || kind === 'array') && ['form', 'label', 'matrix'].includes(style);
+  return kind === 'object' || kind === 'array';
 }
 
 function typeExplodes(type: TypeRef, style: string, doc?: DocumentTypes, seen = new Map<string, boolean>()): boolean {

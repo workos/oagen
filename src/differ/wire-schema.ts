@@ -1,8 +1,9 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
-import { assertionShape } from '../utils/schema-shape.js';
+import { assertionShape, isDocumentationKeyword } from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
+import { localClosure } from '../utils/object-closure.js';
 import { defaultShift } from './classify.js';
 import { admits, constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
 import { filterMultiples, retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
@@ -65,6 +66,7 @@ function conjunction(a: unknown, b: unknown): unknown {
 // A conjunction of patterns is a set of separate assertions. Never
 // evaluate a regular expression supplied by the document.
 const patterns = Symbol('patterns');
+const nullSpelling = Symbol('empty parameter value from null');
 function assertedPatterns(schema: WireObject & { [patterns]?: string[] }): string[] {
   return schema[patterns] ?? (typeof schema.pattern === 'string' ? [schema.pattern] : []);
 }
@@ -94,6 +96,17 @@ function localRules(schema: WireObject & { [catchAlls]?: WireObject[] }): WireOb
   return schema[catchAlls] ?? (schema.additionalProperties === undefined ? [] : [schema]);
 }
 
+// A name outside every declared scope must satisfy either form of closure.
+function catchAll(schema: WireObject, doc: WireObject) {
+  if (
+    [schema, ...(extraRules(schema) ?? [])].some(
+      (rule) => rule.unevaluatedPropertiesScope !== true && resolve(doc, rule.unevaluatedProperties) === false,
+    )
+  )
+    return false;
+  return schema.additionalProperties;
+}
+
 function fallbackRules(schema: WireObject, name: string): unknown[] {
   const rules: unknown[] = [];
   for (const member of localRules(schema)) {
@@ -103,13 +116,18 @@ function fallbackRules(schema: WireObject, name: string): unknown[] {
   return rules;
 }
 
-// For names matched only by a pattern, every member without any patterns
-// imposes its catch-all. Named exceptions are checked as properties.
-function patternRule(schema: WireObject, rule: unknown, pair: typeof conjunction): unknown {
-  const extra = localRules(schema)
-    .filter((member) => !Object.keys(object(member.patternProperties)).length)
-    .map((member) => member.additionalProperties);
-  return extra.reduce(pair, rule);
+// A catch-all applies across the whole pattern if the local patterns
+// are disjoint, and only on the uncovered portion if they overlap.
+function patternRules(schema: WireObject, pattern: string, rule: unknown, pair: typeof conjunction) {
+  let shared = rule;
+  let remainder = rule;
+  for (const member of localRules(schema)) {
+    const local = Object.keys(object(member.patternProperties));
+    if (local.some((other) => coversPattern(other, pattern))) continue;
+    if (local.every((other) => disjointPatterns(pattern, other))) shared = pair(shared, member.additionalProperties);
+    remainder = pair(remainder, member.additionalProperties);
+  }
+  return { shared, remainder };
 }
 
 function conjoinFields(a: WireObject, b: WireObject, combined: WireObject, pair: typeof conjunction) {
@@ -312,7 +330,8 @@ function types(schema: WireObject, parameter: boolean): unknown[] {
 }
 
 function acceptsValues(a: WireObject, b: WireObject, parameter: boolean, namedEnum: boolean): boolean {
-  const sent = values(a, parameter);
+  // A null branch offers a single value even without an explicit enum.
+  const sent = values(a, parameter) ?? (a.type === 'null' ? [null] : undefined);
   const allowed = values(b, parameter);
   const target = types(b, parameter);
   const acceptsType = (type: unknown) => allowsType(target, type);
@@ -352,9 +371,9 @@ function distinctValues(a: WireObject, b: WireObject, parameter: boolean): boole
   return !!left.length && !!right.length && !left.some((x) => right.some((y) => family(x) === family(y)));
 }
 
-// A required discriminator field can itself be nullable or a union.
+// A branch or its discriminator field can itself be a union.
 // Every possible value on one side must exclude every value on the other.
-function fieldChoices(value: unknown, read: (input: unknown) => unknown): WireObject[] {
+function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObject[] {
   const queue = [value];
   const seen = new Set<unknown>();
   const result: WireObject[] = [];
@@ -372,6 +391,46 @@ function fieldChoices(value: unknown, read: (input: unknown) => unknown): WireOb
   return result.length ? result : [{}];
 }
 
+// With two branches whose assertions only apply to objects, every
+// non-object matches at least twice and therefore fails oneOf.
+const objectRules = new Set<PropertyKey>([
+  '$comment',
+  'default',
+  'deprecated',
+  'readOnly',
+  'writeOnly',
+  'nullable',
+  'properties',
+  'required',
+  'patternProperties',
+  'additionalProperties',
+  ...KEYWORDS_BY_TYPE.object,
+]);
+function oneOfRequiresObject(schema: WireObject, read: (value: unknown) => unknown): boolean {
+  if (!Array.isArray(schema.oneOf) || schema.nullable === true) return false;
+  let matches = 0;
+  for (const member of schema.oneOf) {
+    const branch = read(member);
+    if (branch === false) continue;
+    const keys = Reflect.ownKeys(object(branch));
+    if (!keys.every((key) => objectRules.has(key) || (typeof key === 'string' && isDocumentationKeyword(key))))
+      continue;
+    if (++matches === 2) return true;
+  }
+  return false;
+}
+
+// Strip only top-level annotations. Keep enum values, request defaults
+// and symbol-keyed assertions carried over from conjunctions.
+function enumShape(value: unknown, response: boolean) {
+  const schema = { ...object(value) };
+  if (response) delete schema.default;
+  for (const key of Object.keys(schema)) {
+    if (isDocumentationKeyword(key) || key === 'deprecated') delete schema[key];
+  }
+  return schema;
+}
+
 function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
   if (!Array.isArray(before.oneOf) || !Array.isArray(after.oneOf)) return false;
   const keys = (doc: WireObject, members: unknown[], nullable: unknown) =>
@@ -387,7 +446,7 @@ function sameAlternatives(sender: WireObject, before: WireObject, receiver: Wire
 
 /** Recognize literal property patterns without executing a regex from the
  * document. Unknown patterns cannot prove that a new field is redundant. */
-function matchesName(pattern: string, key: string): boolean | undefined {
+function literalPattern(pattern: string) {
   const anchoredStart = pattern.startsWith('^');
   const anchoredEnd = pattern.endsWith('$');
   let text = pattern.slice(anchoredStart ? 1 : 0, anchoredEnd ? -1 : undefined);
@@ -396,6 +455,46 @@ function matchesName(pattern: string, key: string): boolean | undefined {
   const trailing = text.endsWith('.*');
   if (trailing) text = text.slice(0, -2);
   if (/[.*+?^$(){}|[\]\\]/.test(text)) return undefined;
+  return {
+    text,
+    anchoredStart,
+    anchoredEnd,
+    leading,
+    trailing,
+    start: anchoredStart && !leading,
+    end: anchoredEnd && !trailing,
+  };
+}
+
+// Unknown expressions may cover the whole pattern. Only apply a local
+// catch-all when a literal comparison establishes an uncovered portion.
+function coversPattern(local: string, pattern: string): boolean {
+  if (local === pattern) return true;
+  const a = literalPattern(local);
+  const b = literalPattern(pattern);
+  if (!a || !b) return true;
+  if (b.start && b.end) return matchesName(local, b.text) !== false;
+  if (a.start && a.end) return false;
+  if (a.start) return b.start && b.text.startsWith(a.text);
+  if (a.end) return b.end && b.text.endsWith(a.text);
+  return b.text.includes(a.text);
+}
+
+function disjointPatterns(first: string, second: string): boolean {
+  const a = literalPattern(first);
+  const b = literalPattern(second);
+  if (!a || !b) return false;
+  if (a.start && a.end) return matchesName(second, a.text) === false;
+  if (b.start && b.end) return matchesName(first, b.text) === false;
+  if (a.start && b.start) return !a.text.startsWith(b.text) && !b.text.startsWith(a.text);
+  if (a.end && b.end) return !a.text.endsWith(b.text) && !b.text.endsWith(a.text);
+  return false;
+}
+
+function matchesName(pattern: string, key: string): boolean | undefined {
+  const literal = literalPattern(pattern);
+  if (!literal) return undefined;
+  const { text, anchoredStart, anchoredEnd, leading, trailing, start, end } = literal;
   // An anchored wildcard cannot cross an ECMAScript line terminator.
   // Without the anchor it can match zero characters beside the literal.
   const lines = /[\n\r\u2028\u2029]/;
@@ -405,8 +504,6 @@ function matchesName(pattern: string, key: string): boolean | undefined {
     const parts = key.split(lines);
     return (anchoredStart ? parts[0] : parts[parts.length - 1]).includes(text);
   }
-  const start = anchoredStart && !leading;
-  const end = anchoredEnd && !trailing;
   if (start && end) return key === text;
   if (start) return key.startsWith(text);
   if (end) return key.endsWith(text);
@@ -422,6 +519,17 @@ function matchingPatterns(schema: WireObject, key: string) {
     else if (matched) rules.push(rule);
   }
   return { rules, unknown };
+}
+
+// A required name cannot appear in a closed object unless a declaration
+// or a pattern covers it. Unknown patterns may still cover the name.
+function forbidsRequired(schema: WireObject, required: unknown[]): boolean {
+  if (schema.additionalProperties !== false) return false;
+  return required.some((key) => {
+    if (typeof key !== 'string' || Object.hasOwn(object(schema.properties), key)) return false;
+    const { rules, unknown } = matchingPatterns(schema, key);
+    return !unknown && !rules.length;
+  });
 }
 
 /** Check declarations that necessarily apply when the key is present.
@@ -601,6 +709,26 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
   return { allOf: [schema, { properties: { [property]: { const: value } } }] };
 }
 
+// A type list can send values to different alternatives of a union.
+// Intersect each type with the original schema so each branch retains
+// its constraints and only the enum values of that type.
+function sentTypes(schema: WireObject): Branch[] {
+  const declared = types(schema, false);
+  // With no declared type, the enum itself tells us which types can be sent.
+  // Group by actual type so a number branch doesn't also pick up integers.
+  if (!declared.length && Array.isArray(schema.enum) && !Object.hasOwn(schema, 'const')) {
+    const members = schema.enum;
+    const kinds = new Set(members.map(valueType));
+    if (kinds.size > 1) {
+      return Array.from(kinds, (type) => ({
+        schema: { ...schema, type, nullable: false, enum: members.filter((value) => valueType(value) === type) },
+      }));
+    }
+  }
+  if (declared.length < 2) return [{ schema }];
+  return declared.map((type) => ({ schema: conjoin(schema, { type }) }));
+}
+
 // After value inclusion, only the types the sender can produce can be
 // affected by a restriction. An untyped schema still allows every type.
 function applicableTypes(schema: WireObject) {
@@ -618,20 +746,33 @@ function applicableTypes(schema: WireObject) {
 // A bound on a finite parameter only matters if it excludes a value.
 // Apply decidable assertions on the original JSON types before comparing
 // HTTP spellings. Keep every other assertion for the ordinary comparison.
-function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
+function finiteParameter(
+  schema: WireObject,
+  emptyNull: boolean,
+  read: (input: unknown) => unknown,
+  offered?: unknown[],
+): WireObject {
   const declared = types(schema, false);
   let candidates = values(schema, false);
+  if (!candidates && emptyNull && declared.length === 1 && declared[0] === 'null') candidates = [null];
   if (!candidates && declared.includes('boolean') && declared.every((t) => t === 'boolean' || t === 'null')) {
     candidates = declared.includes('null') ? [true, false, null] : [true, false];
   }
   if (!candidates && offered) {
     // An open receiver need only admit the spellings the sender offers.
-    candidates = offered.map((v) =>
-      typeof v === 'number' && !allowsType(declared, valueType(v)) && allowsType(declared, 'string') ? String(v) : v,
-    );
+    candidates = offered.map((v) => {
+      if (emptyNull && v === '' && declared.includes('null')) return null;
+      return typeof v === 'number' && !allowsType(declared, valueType(v)) && allowsType(declared, 'string')
+        ? String(v)
+        : v;
+    });
+    // A receiver may reject null yet accept the identical empty string.
+    if (emptyNull && declared.includes('string') && declared.includes('null') && offered.includes('')) {
+      candidates.push('');
+    }
   }
   if (!candidates || candidates.some((v) => v !== null && typeof v === 'object')) return schema;
-  const result: WireObject & { [patterns]?: string[] } = { ...numericBounds(schema) };
+  const result: WireObject & { [patterns]?: string[]; [nullSpelling]?: boolean } = { ...numericBounds(schema) };
   const bounds = result as Constraints;
   let included = candidates.filter(
     (v) =>
@@ -641,6 +782,37 @@ function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
     delete result[key];
   }
   included = filterMultiples(result, included);
+  // A negated string value can exclude '' without excluding null. Apply
+  // decidable exclusions before those two values share an HTTP spelling.
+  if (schema.not !== undefined) {
+    const excluded = read(schema.not);
+    const rule = object(excluded);
+    const pattern = rule.pattern;
+    const keys = Reflect.ownKeys(rule);
+    if (
+      (pattern === undefined ||
+        (typeof pattern === 'string' &&
+          included.every((value) => typeof value !== 'string' || matchesName(pattern, value) !== undefined))) &&
+      keys.every(
+        (key) =>
+          typeof key === 'string' &&
+          (['const', 'enum', 'type', 'nullable', 'minLength', 'maxLength', 'pattern'].includes(key) ||
+            isDocumentationKeyword(key)),
+      )
+    ) {
+      const choices = values(rule, false);
+      const kinds = types(rule, false);
+      included = included.filter(
+        (value) =>
+          excluded === false ||
+          !allowsType(kinds, valueType(value)) ||
+          (choices && !choices.some((choice) => equal(choice, value))) ||
+          (typeof value === 'string' && typeof pattern === 'string' && !matchesName(pattern, value)) ||
+          (typeof value === 'string' && !admits(rule as Constraints, value)),
+      );
+      delete result.not;
+    }
+  }
   const pending: string[] = [];
   for (const pattern of assertedPatterns(schema)) {
     const matches = included.map((v) => typeof v !== 'string' || matchesName(pattern, v));
@@ -650,6 +822,14 @@ function finiteParameter(schema: WireObject, offered?: unknown[]): WireObject {
   delete result.pattern;
   result[patterns] = pending;
   delete result.const;
+  // Apply constraints to JSON values first. A string's minLength cannot
+  // exclude a null in the same enum, even though null is sent as empty.
+  if (emptyNull && included.includes(null)) {
+    result[nullSpelling] = true;
+    if (declared.length) result.type = declared.map((type) => (type === 'null' ? 'string' : type));
+    delete result.nullable;
+    included = included.map((v) => (v === null ? '' : v));
+  }
   result.enum = included;
   return result;
 }
@@ -670,15 +850,24 @@ function parameterTypes(a: WireObject, b: WireObject, sent: ReturnType<typeof ap
   };
 }
 
+function evaluatesRemainder(schema: WireObject) {
+  return (
+    schema.unevaluatedProperties !== undefined ||
+    extraRules(schema)?.some((r) => r.unevaluatedProperties !== undefined) === true
+  );
+}
+
 function limits(
   schema: WireObject,
   doc: WireObject,
   applicable: ReturnType<typeof applicableTypes>,
+  compareClosures: boolean,
 ): Constraints | undefined {
   const result: Constraints = { ...numericBounds(schema), allOf: extraRules(schema) };
   const read = (value: unknown) =>
     constraintSchema(value, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'));
   function bind(rules: Constraints) {
+    delete rules.unevaluatedItems; // Compared at each position by arrayItems.
     for (const key of Object.keys(applicable) as (keyof typeof applicable)[]) {
       if (!applicable[key]) for (const keyword of KEYWORDS_BY_TYPE[key]) delete rules[keyword];
     }
@@ -694,6 +883,12 @@ function limits(
   }
   bind(result);
   if (result.allOf) result.allOf = result.allOf.map((rule) => bind({ ...rule }));
+  // Keep each catch-all's original exceptions. The merged schema can
+  // contain properties that an allOf sibling alone declared.
+  if (compareClosures && applicable.object) {
+    const closed = localRules(schema).filter((member) => resolve(doc, member.additionalProperties) === false);
+    if (closed.length) result.allOf = [...(result.allOf ?? []), ...closed.map(localClosure)];
+  }
   delete result.maxItems; // Compared with implicit tuple caps below.
   delete result.multipleOf; // Each divisor is checked independently.
   delete result.pattern; // Compared as a set of assertions, below.
@@ -705,6 +900,7 @@ function limits(
 // which endpoint writes the body.
 export type BodySite = 'request' | 'response' | 'payload' | 'reply';
 type SchemaSide = BodySite | 'string-response';
+type ParameterMode = boolean | { style?: unknown; required?: boolean };
 
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
@@ -722,9 +918,22 @@ function accepted(
   receiver: WireObject,
   read: unknown,
   side: SchemaSide,
-  parameter: boolean,
+  parameter: ParameterMode,
   checkReverse: boolean,
 ): boolean {
+  const response = side === 'response' || side === 'payload';
+  const style = typeof parameter === 'object' ? parameter.style : undefined;
+  const emptyNull =
+    style === undefined || style === 'form' || style === 'simple' || style === 'label' || style === 'matrix';
+
+  // Structured defaults and parameters with JSON content retain JSON types.
+  function wireDefault(schema: WireObject, url: boolean) {
+    if (!url) return schema;
+    const value = schema.default;
+    if (value === null && emptyNull) return { default: '' };
+    return typeof value === 'boolean' || typeof value === 'number' ? { default: String(value) } : schema;
+  }
+
   const active = new Map<unknown, Set<unknown>>();
   // A component may reference the same child through several fields at
   // every level. Cache completed comparisons so a DAG stays linear. A
@@ -734,6 +943,21 @@ function accepted(
   const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
+  // A required value cannot be omitted. Ignore only its own default,
+  // keeping nested defaults and optional uses of the same reference intact.
+  const supplied = new Map<unknown, WireObject>();
+  function requiredValue(value: unknown, read: (input: unknown) => unknown) {
+    if (side !== 'request') return value;
+    const schema = object(read(value));
+    if (schema.default === undefined) return value;
+    let copy = supplied.get(schema);
+    if (!copy) {
+      copy = { ...schema };
+      delete copy.default;
+      supplied.set(schema, copy);
+    }
+    return copy;
+  }
   function includes(left: unknown, right: unknown, url = false): boolean {
     const cached = !url ? completed.get(left)?.get(right) : undefined;
     if (cached !== undefined) return cached;
@@ -792,23 +1016,40 @@ function accepted(
     const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
     return { properties, required, hidden };
   }
-  function disjoint(x: unknown, y: unknown, url: boolean): boolean {
+  function disjoint(x: unknown, y: unknown, url: boolean, objectsOnly: boolean): boolean {
     const left = fromSender(x);
     const right = byReceiver(y);
     if (left === false || right === false) return true;
     const a = object(left);
     const b = object(right);
+    if (excludes(a, b, url, objectsOnly)) return true;
+    if (!a.oneOf && !a.anyOf && !b.oneOf && !b.anyOf) return false;
+    // Dropping the wrapper's constraints can only widen a member. If
+    // every pair of leaves still excludes each other, so do the unions.
+    const targets = leafChoices(y, byReceiver);
+    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, url, objectsOnly)));
+  }
+  function excludes(a: WireObject, b: WireObject, url: boolean, objectsOnly: boolean): boolean {
     if (distinctValues(a, b, url)) return true;
     const original = visible(a, fromSender);
     const target = visible(b, byReceiver);
+    // Required keys only distinguish objects. Nullable alternatives, for
+    // example, can still share null even when their keys are exclusive.
+    const objectOnly = (schema: WireObject) => {
+      const declared = types(schema, false);
+      if (declared.length === 1 && declared[0] === 'object') return true;
+      return values(schema, false)?.every((value) => valueType(value) === 'object') ?? false;
+    };
+    if (!objectsOnly && !objectOnly(a) && !objectOnly(b)) return false;
+    if (forbidsRequired(a, target.required) || forbidsRequired(b, original.required)) return true;
     return original.required.some(
       (key) =>
         typeof key === 'string' &&
         target.required.includes(key) &&
         Object.hasOwn(original.properties, key) &&
         Object.hasOwn(target.properties, key) &&
-        fieldChoices(original.properties[key], fromSender).every((v) =>
-          fieldChoices(target.properties[key], byReceiver).every((w) => distinctValues(v, w, false)),
+        leafChoices(original.properties[key], fromSender).every((v) =>
+          leafChoices(target.properties[key], byReceiver).every((w) => distinctValues(v, w, false)),
         ),
     );
   }
@@ -827,21 +1068,22 @@ function accepted(
     const branchesB = branches(receiver, b, byReceiver);
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
       if (Array.isArray(branchesA) && Array.isArray(branchesB) && !!a.oneOf !== !!b.oneOf) return false;
-      const from = branchesA ?? [{ schema: a }];
+      const from = branchesA ?? sentTypes(a);
       const to = branchesB ?? [{ schema: b }];
       // Keep a closed enum written beside its own primitive in anyOf as the
       // same documented values. An enum member added explicitly still counts.
-      const openEnum =
-        from.length === 2 &&
-        Array.isArray(a.anyOf) &&
-        Array.isArray(b.enum) &&
-        from.some((x) => equal(fromSender(x.schema), b)) &&
-        from.some((x) => equal(fromSender(x.schema), { type: b.type }));
-      if (openEnum) return true;
+      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum) && b.type !== undefined) {
+        const alternatives = from.map((branch) => enumShape(fromSender(branch.schema), response));
+        const closed = enumShape(b, response);
+        const primitive = { ...closed };
+        delete primitive.enum;
+        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive))) return true;
+      }
       // When both unions dispatch, an untagged alternative (such as null)
       // must not stand in for a lost tag on an otherwise identical branch.
       const dispatch = branchesA && branchesB && a.discriminator && b.discriminator;
       const targets = to.map((branch) => (dispatch ? branch.schema : branchSchema(branch)));
+      const objectsOnly = oneOfRequiresObject(a, fromSender);
       let unchanged: boolean | undefined;
       return from.every((branch) => {
         const x = dispatch ? branch.schema : branchSchema(branch);
@@ -855,13 +1097,30 @@ function accepted(
         if (!Array.isArray(b.oneOf)) return true;
         const index = to[match].aliasOf ?? match;
         if (index >= b.oneOf.length) return true; // Synthetic nullable alternative.
-        if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, url))) return true;
+        if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, url, objectsOnly)))
+          return true;
         return (unchanged ??= sameAlternatives(sender, a, receiver, b));
       });
     }
     if (url) {
-      a = finiteParameter(a);
-      b = finiteParameter(b, values(a, true));
+      // The OpenAPI style examples give null an empty value for the
+      // primitive styles. Check it separately from an open string or
+      // number so that a receiver must accept the empty spelling too.
+      const declared = types(a, false);
+      if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
+        return sentTypes(a).every(({ schema }) => includes(schema, b, true));
+      }
+      a = finiteParameter(a, emptyNull, fromSender);
+      b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
+      // A string pattern never constrained a JSON null. If only the
+      // sender can use null, its empty spelling must pass the receiver's
+      // remaining patterns independently, even when those patterns match.
+      if (
+        nullSpelling in a &&
+        !(nullSpelling in b) &&
+        assertedPatterns(b).some((pattern) => matchesName(pattern, '') !== true)
+      )
+        return false;
     }
     if (!acceptsValues(a, b, url, namedEnum)) return false;
     const applicable = applicableTypes(a);
@@ -871,12 +1130,19 @@ function accepted(
       const imposed = applicable.string ? assertedPatterns(a) : [];
       if (assertedPatterns(b).some((pattern) => !imposed.includes(pattern))) return false;
     }
-    // A request can rely on an omitted field's default. A default on a
-    // response only documents the value, so it counts on the reverse
-    // check for any change, never as a break.
-    if ((side === 'request' || checkReverse) && defaultShift(a, b)) return false;
+    // Defaults sent by the API describe responses and inbound payloads.
+    // The SDK still reports changes to a declared string response schema.
+    if ((side === 'request' || (checkReverse && !response)) && defaultShift(wireDefault(a, url), wireDefault(b, url)))
+      return false;
     if (b.format && a.format !== b.format) return false;
-    if (constraintsTightened(limits(a, sender, applicable), limits(b, receiver, received))) return false;
+    const compareClosures = evaluatesRemainder(a) || evaluatesRemainder(b);
+    if (
+      constraintsTightened(
+        limits(a, sender, applicable, compareClosures),
+        limits(b, receiver, received, compareClosures),
+      )
+    )
+      return false;
     if (applicable.array) {
       const left = arrayItems(a, (ref) => pointer(sender, ref), pair, fromSender);
       const right = arrayItems(b, (ref) => pointer(receiver, ref), pair, byReceiver);
@@ -900,7 +1166,10 @@ function accepted(
     if (!clientWrites(side) && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
     for (const [key, field] of Object.entries(ap)) {
       if (Object.hasOwn(bp, key)) {
-        if (!includes(field, bp[key])) return false;
+        const required = requiredA.includes(key) && requiredB.includes(key);
+        if (required) {
+          if (!includes(requiredValue(field, fromSender), requiredValue(bp[key], byReceiver))) return false;
+        } else if (!includes(field, bp[key])) return false;
       } else {
         const other = unnamedField(b, key, byReceiver, pair);
         if (checkReverse && !other.covered) return false;
@@ -917,18 +1186,25 @@ function accepted(
         if (!includes(prior.rule, field)) return false;
       }
     }
-    if (!includes(a.additionalProperties, b.additionalProperties)) return false;
+    if (!includes(catchAll(a, sender), catchAll(b, receiver))) return false;
     const aPatterns = object(a.patternProperties);
     for (const [key, schema] of Object.entries(object(b.patternProperties))) {
-      if (
-        !Object.hasOwn(aPatterns, key) ||
-        !includes(patternRule(a, aPatterns[key], pair), patternRule(b, schema, pair))
-      )
+      // Both visible fields already include the matching patterns and
+      // each member's local catch-all. An exact literal has no other keys.
+      const literal = literalPattern(key);
+      if (literal?.start && literal.end && Object.hasOwn(ap, literal.text) && Object.hasOwn(bp, literal.text)) continue;
+      if (!Object.hasOwn(aPatterns, key)) return false;
+      const oldRules = patternRules(a, key, aPatterns[key], pair);
+      const newRules = patternRules(b, key, schema, pair);
+      if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
         return false;
     }
     return true;
   }
-  return includes(sent, read, parameter);
+  if (typeof parameter === 'object' && parameter.required) {
+    return includes(requiredValue(sent, fromSender), requiredValue(read, byReceiver), true);
+  }
+  return includes(sent, read, !!parameter);
 }
 
 /**
@@ -942,7 +1218,7 @@ export function schemaVerdict(
   newDoc: WireObject,
   after: unknown,
   side: SchemaSide,
-  parameter = false,
+  parameter: ParameterMode = false,
 ): 'breaking' | 'additive' | undefined {
   const [sender, sent, receiver, read] = clientWrites(side)
     ? [oldDoc, before, newDoc, after]

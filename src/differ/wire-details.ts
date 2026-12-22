@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { Operation, Webhook } from '../ir/types.js';
+import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS as lists } from '../utils/schema-shape.js';
 import { compatibleCredentials } from './auth.js';
 import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { Source } from './schema-pointers.js';
@@ -29,9 +30,7 @@ const annotations = new Set([
   'examples',
 ]);
 const maps = new Set([
-  'properties',
-  'patternProperties',
-  'dependentSchemas',
+  ...NAMED_SCHEMA_MAPS,
   'headers',
   'content',
   'encoding',
@@ -42,25 +41,8 @@ const maps = new Set([
   'securitySchemes',
   'flows',
   'scopes',
-  '$defs',
 ]);
-const nested = new Set([
-  'schema',
-  'items',
-  'additionalProperties',
-  'unevaluatedProperties',
-  'unevaluatedItems',
-  'contains',
-  'propertyNames',
-  'not',
-  'if',
-  'then',
-  'else',
-  'requestBody',
-  'components',
-  'info',
-]);
-const lists = new Set(['oneOf', 'anyOf', 'allOf', 'prefixItems']);
+const nested = new Set([...SCHEMA_KEYWORDS, 'schema', 'requestBody', 'components', 'info']);
 
 interface Edit {
   a: Source;
@@ -68,19 +50,58 @@ interface Edit {
   key: string;
   keyword: string;
   member?: { left?: Source; right?: Source };
+  retained?: [number, number][];
 }
 
 function location({ a, b, key, keyword, member }: Edit) {
   return member ? pointers(keyword, member.left, member.right) : pointers(keyword, a.at(key), b.at(key));
 }
 
+// Tuple slots are positional. For unions, match unchanged variants and
+// recognizable declarations before pairing remaining edits in order.
+// This keeps a prepended variant from displacing a referenced schema.
+function retainedMembers(left: Source, right: Source, positional: boolean) {
+  const before = left.entries().map(([, source]) => source);
+  const after = right.entries().map(([, source]) => source);
+  const oldSlots = new Set(before.keys());
+  const newSlots = new Set(after.keys());
+  const pairs: [number, number][] = [];
+  function pair(matches: (a: Source, b: Source) => boolean) {
+    for (const i of oldSlots) {
+      for (const j of newSlots) {
+        if (!matches(before[i], after[j])) continue;
+        pairs.push([i, j]);
+        oldSlots.delete(i);
+        newSlots.delete(j);
+        break;
+      }
+    }
+  }
+  if (!positional) {
+    pair((a, b) => equal(a.value, b.value));
+    for (const field of ['$ref', 'properties']) {
+      pair((a, b) => !!a.at(field) && equal(a.at(field)?.value, b.at(field)?.value));
+    }
+  }
+  pair(() => true);
+  return pairs;
+}
+
 /** Walk paired declarations, following bundled references. A shared or
  * recursive component contributes each edit only once per HTTP site.
  * Keys in a property map are names, even when named "description". */
-function edits(before: Source, after: Source, documentation: boolean, bodyOnly: boolean) {
+function edits(
+  before: Source,
+  after: Source,
+  documentation: boolean,
+  bodyOnly: boolean,
+  inbound?: [Endpoint, Endpoint],
+) {
   const found: Edit[] = [];
   const seen = new Set<string>();
-  function visit(a: Source, b: Source, map?: string, response = false, excluded?: Set<string>) {
+  const absentBefore = new Source(before.document, undefined, {});
+  const absentAfter = new Source(after.document, undefined, {});
+  function visit(a: Source, b: Source, map?: string, response: boolean | 'schema' = false, excluded?: Set<string>) {
     const pair = JSON.stringify([a.pointer, b.pointer, map, response]);
     if (seen.has(pair)) return;
     seen.add(pair);
@@ -103,8 +124,18 @@ function edits(before: Source, after: Source, documentation: boolean, bodyOnly: 
       if (!map && key === '$ref') continue;
       let left = a.at(key);
       let right = b.at(key);
+      if (documentation && inbound && a === before && key === 'parameters') continue;
+      if (documentation && response === true && !map && key === 'headers') {
+        for (const [name] of left?.entries() ?? []) {
+          const oldHeader = headerAt(a, name);
+          const newHeader = headerAt(b, name);
+          if (oldHeader && newHeader) visit(oldHeader, newHeader, undefined, true);
+        }
+        continue;
+      }
       const annotation =
-        !map && (annotations.has(key) || key.startsWith('x-') || (documentation && response && key === 'default'));
+        !map &&
+        (annotations.has(key) || key.startsWith('x-') || (documentation && response === 'schema' && key === 'default'));
       // Membership changes name individual properties. Array positions
       // belong to their own side, and reordering is not an edit.
       if (!map && !documentation && key === 'required' && (Array.isArray(left?.value) || Array.isArray(right?.value))) {
@@ -121,11 +152,19 @@ function edits(before: Source, after: Source, documentation: boolean, bodyOnly: 
       }
       // An added or removed map can hold several independent edits.
       // Empty counterparts supply a path for isolated comparisons only.
-      if (!map && maps.has(key)) {
-        left ??= new Source(a.document, undefined, {}, a.pointer + '/' + key);
-        right ??= new Source(b.document, undefined, {}, b.pointer + '/' + key);
+      if (!map && (maps.has(key) || key === 'allOf')) {
+        const empty = key === 'allOf' ? [] : {};
+        left ??= new Source(a.document, undefined, empty, a.pointer + '/' + key);
+        right ??= new Source(b.document, undefined, empty, b.pointer + '/' + key);
       }
       const container = map || maps.has(key) || nested.has(key) || lists.has(key);
+      // A new or removed response schema member can carry an annotation,
+      // including a default on a nested allOf. Pair it with one stable
+      // empty schema so following recursive references still terminates.
+      if (documentation && response === 'schema' && container) {
+        left ??= absentBefore;
+        right ??= absentAfter;
+      }
       if (
         container &&
         left?.value &&
@@ -133,14 +172,25 @@ function edits(before: Source, after: Source, documentation: boolean, bodyOnly: 
         typeof left.value === 'object' &&
         typeof right.value === 'object'
       ) {
-        if (!map && lists.has(key) && left.entries().length !== right.entries().length) {
-          if (!documentation) found.push({ a, b, key, keyword: key });
+        if (
+          !documentation &&
+          !map &&
+          key !== 'allOf' &&
+          lists.has(key) &&
+          left.entries().length !== right.entries().length
+        ) {
+          const retained = retainedMembers(left, right, key === 'prefixItems');
+          for (const [i, j] of retained) visit(left.at(i)!, right.at(j)!, undefined, response);
+          // Revert membership last so nested edits still use their own indices.
+          found.push({ a, b, key, keyword: key, retained });
         } else {
           visit(
             left,
             right,
             !map && (maps.has(key) || lists.has(key)) ? key : undefined,
-            response || (!map && key === 'responses'),
+            response && !map && key === 'schema'
+              ? 'schema'
+              : response || (!map && key === (inbound ? 'requestBody' : 'responses')),
           );
         }
       } else if (annotation === documentation && !equal(left?.value, right?.value)) {
@@ -149,6 +199,13 @@ function edits(before: Source, after: Source, documentation: boolean, bodyOnly: 
     }
   }
   visit(before, after);
+  if (documentation && inbound) {
+    // Pair inherited and reordered parameters just as the wire verdict does.
+    for (const [name, param] of inbound[0].parameters) {
+      const next = inbound[1].parameters.get(name);
+      if (next) visit(param, next, undefined, true);
+    }
+  }
   return found;
 }
 
@@ -161,22 +218,35 @@ const tokens = (source: Source) =>
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
  * constraints surrounding the edit. Never modify either bundled input. */
-function withEdit(site: Source, { a, b, key, member }: Edit, reverse = false) {
+function withEdit(site: Source, { a, b, key, member, retained }: Edit, reverse = false) {
   const parent = reverse ? b : a;
   const replacement = (reverse ? a : b).at(key);
   const root = { ...site.document };
   let node: WireObject = root;
   for (const token of tokens(parent)) {
     const child = node[token];
-    node[token] = Array.isArray(child) ? child.slice() : { ...object(child) };
+    if (Array.isArray(child)) node[token] = child.slice();
+    else if (child === undefined && token === 'allOf' && Array.isArray(parent.value)) node[token] = [];
+    else node[token] = { ...object(child) };
     node = node[token] as WireObject;
   }
-  if (member) {
+  if (retained && Array.isArray(replacement?.value) && Array.isArray(node[key])) {
+    // Isolate the change in membership without replacing edits inside
+    // retained schemas, including edits already reverted on the residual.
+    const list = replacement.value.slice();
+    for (const [i, j] of retained) list[reverse ? i : j] = node[key][reverse ? j : i];
+    node[key] = list;
+  } else if (member) {
     const added = reverse ? member.left : member.right;
     const removed = reverse ? member.right : member.left;
     const list = node[key];
     const values = Array.isArray(list) ? list : [];
     node[key] = added ? [...values, added.value] : values.filter((name) => name !== removed?.value);
+  } else if (Array.isArray(node)) {
+    // An empty allOf member imposes no constraints. Keep indices stable
+    // across multiple edits, including a newly introduced list.
+    while (node.length < Number(key)) node.push({});
+    node[Number(key)] = replacement?.value ?? {};
   } else if (replacement)
     Object.defineProperty(node, key, { value: replacement.value, enumerable: true, configurable: true });
   else delete node[key];
@@ -187,13 +257,21 @@ function withEdit(site: Source, { a, b, key, member }: Edit, reverse = false) {
  * against both surroundings: one can, for example, tighten a request
  * field while another widens its sibling. Never downgrade a site break
  * merely because a combination of edits resists isolation. */
-function split(change: WireChange, keyword: string, a?: Source, b?: Source, compare?: Compare): WireChange[] {
+function split(
+  change: WireChange,
+  keyword: string,
+  a?: Source,
+  b?: Source,
+  compare?: Compare,
+  inbound?: [Endpoint, Endpoint],
+): WireChange[] {
   if (a && b && (compare || change.classification === 'documentation')) {
     const all = edits(
       a,
       b,
       change.classification === 'documentation',
       change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
+      inbound,
     );
     const details: WireChange[] = [];
     let residual = b;
@@ -217,8 +295,20 @@ function split(change: WireChange, keyword: string, a?: Source, b?: Source, comp
     // can suppress a second, interacting change.
     const incomplete =
       compare && change.classification === 'breaking' && all.length > 1 && compare(a, residual) === 'breaking';
-    if (!incomplete && details.some((detail) => detail.classification === change.classification)) return details;
-    if (all.length) return all.map((edit) => ({ ...change, ...location(edit) }));
+    if (all.length) {
+      const candidates =
+        !incomplete && details.some((detail) => detail.classification === change.classification)
+          ? details
+          : all.map((edit) => ({ ...change, ...location(edit) }));
+      // Multiple paths through this site can reach the exact same added
+      // or removed keyword. Deduplicate only after comparing every path.
+      const distinct = new Map<string, WireChange>();
+      for (const detail of candidates) {
+        const key = JSON.stringify([detail.classification, detail.keyword, detail.oldPointer, detail.newPointer]);
+        distinct.set(key, detail);
+      }
+      return [...distinct.values()];
+    }
   }
   return [{ ...change, ...pointers(keyword, a, b) }];
 }
@@ -356,7 +446,8 @@ export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<strin
         b.method.at('security') ?? next.root.at('security'),
       );
     }
-    if (change.kind === 'documentation-changed') return split(change, 'documentation', a.method, b.method);
+    if (change.kind === 'documentation-changed')
+      return split(change, 'documentation', a.method, b.method, undefined, inbound ? [a, b] : undefined);
     if ('url' in change || change.kind === 'base-url-changed') {
       locateServer(change, servers(old.root, a), servers(next.root, b));
       if (change.kind === 'server-modified') {

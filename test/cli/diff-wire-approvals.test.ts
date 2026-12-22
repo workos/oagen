@@ -255,3 +255,177 @@ it('checks each OAuth flow URL independently of additive settings', async () => 
     { keyword: 'refreshUrl', newPointer: prefix + 'refreshUrl', classification: 'additive' },
   ]);
 });
+
+it('locates a response default inside an added allOf member behind a reference', async () => {
+  function spec(add: boolean) {
+    const Status = {
+      type: 'string',
+      maxLength: add ? 20 : 10,
+      ...(add && { allOf: [{ allOf: [{ default: 'ok' }] }] }),
+    };
+    const schema = { $ref: '#/components/schemas/Status' };
+    const content = { 'application/json': { schema } };
+    const response = { description: 'OK', content };
+    const get = { operationId: 'listPets', summary: add ? 'New' : 'Old', responses: { default: response } };
+    return { paths: { '/pets': { get } }, components: { schemas: { Status } } };
+  }
+  const report = await run(spec(false), spec(true), 2);
+  expect(
+    report.changes.filter((change: { classification: string }) => change.classification === 'documentation'),
+  ).toMatchObject([
+    { keyword: 'summary', newPointer: '/paths/~1pets/get/summary' },
+    { keyword: 'default', newPointer: '/components/schemas/Status/allOf/0/allOf/0/default' },
+  ]);
+});
+
+it('separates constraints on added allOf members from edits to existing members', async () => {
+  const before = request({ allOf: [string] });
+  const after = request({ allOf: [email, { maxLength: 10 }] });
+  const rule = approve(root + '/allOf/0/format');
+  const report = await run(before, after, 2, { wireAllow: [rule] });
+  expect(report.changes).toMatchObject([
+    { newPointer: rule.pointer, approval: { reason } },
+    { newPointer: root + '/allOf/1', classification: 'breaking', approval: null },
+  ]);
+  const added = await run(request(string), request({ ...string, allOf: [{ format: 'email' }, { maxLength: 10 }] }), 2, {
+    wireAllow: [approve(root + '/allOf/0')],
+  });
+  expect(added.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 1 });
+});
+
+it('matches only the declared operationId of the current operation, or the old one on removal', async () => {
+  const before = request(string);
+  const after = request(short);
+  const rule = { ...approve(root + '/maxLength'), operation: 'createPet' };
+  await run(before, after, 1, { wireAllow: [rule] });
+  after.paths['/pets'].post.operationId = 'savePet';
+  await run(before, after, 2, { wireAllow: [rule] });
+  await run(before, after, 1, { wireAllow: [{ ...rule, operation: 'savePet' }] });
+  await run(before, { paths: {} }, 1, {
+    wireAllow: [{ ...rule, kind: 'operation-removed', pointer: '/paths/~1pets/post' }],
+  });
+});
+
+it('requires one approval per response status and header for a shared declaration', async () => {
+  function spec(Name: object) {
+    const schema = { $ref: '#/components/schemas/Name' };
+    const headers = { 'X-Id': { schema }, 'X-Tag': { schema } };
+    const content = { 'application/json': { schema } };
+    const response = { description: 'OK', content, headers };
+    const post = { operationId: 'createPet', responses: { 200: response, 201: response } };
+    return { paths: { '/pets': { post } }, components: { schemas: { Name } } };
+  }
+  const rule = { ...approve('/components/schemas/Name/maxLength'), kind: 'response-body-changed' };
+  const ambiguous = await run(spec(short), spec(string), 2, { wireAllow: [rule] });
+  expect(ambiguous.approvals.invalid[0]).toContain('matches more than one break');
+  const rules = ['200', '201'].flatMap((status) => [
+    { ...rule, status },
+    ...['x-id', 'x-tag'].map((header) => ({ ...rule, kind: 'response-header-changed', status, header })),
+  ]);
+  const report = await run(spec(short), spec(string), 1, { wireAllow: rules });
+  expect(report.summary.approvedBreaking).toBe(6);
+  await run(spec(short), spec(string), 2, { wireAllow: rules.slice(1) });
+});
+
+it('distinguishes query parameters using the same schema', async () => {
+  function spec(Age: object) {
+    const schema = { $ref: '#/components/schemas/Age' };
+    const parameters = ['minAge', 'maxAge'].map((name) => ({ name, in: 'query', schema }));
+    const doc = request(string, { schemas: { Age } });
+    Object.assign(doc.paths['/pets'].post, { parameters });
+    return doc;
+  }
+  const rule = { ...approve('/components/schemas/Age/maximum'), kind: 'parameter-changed' };
+  const wireAllow = ['query:minAge', 'query:maxAge'].map((parameter) => ({ ...rule, parameter }));
+  const age = { type: 'integer' };
+  await run(spec(age), spec({ ...age, maximum: 30 }), 1, { wireAllow });
+});
+
+it.each(['oneOf', 'anyOf'])('keeps an existing response break visible when extending %s', async (keyword) => {
+  function spec(added: boolean, inline: boolean, front: boolean) {
+    const variant = (name: string, required = ['kind']) => ({
+      ...body({ kind: { ...string, enum: [name] }, name: string }),
+      required,
+    });
+    const schemas = {
+      Cat: variant('cat', added ? ['kind'] : ['kind', 'name']),
+      Dog: variant('dog'),
+      Fish: variant('fish'),
+    };
+    const names = ['Cat', 'Dog'] as (keyof typeof schemas)[];
+    if (added) names.splice(front ? 0 : 2, 0, 'Fish');
+    const schema = {
+      [keyword]: names.map((name) => (inline ? schemas[name] : { $ref: '#/components/schemas/' + name })),
+    };
+    const content = { 'application/json': { schema } };
+    const post = { operationId: 'createPet', responses: { 200: { description: 'OK', content } } };
+    return { paths: { '/pets': { post } }, components: inline ? {} : { schemas } };
+  }
+  const pointer = '/paths/~1pets/post/responses/200/content/application~1json/schema/' + keyword;
+  const rule = { ...approve(pointer), kind: 'response-body-changed' };
+  for (const inline of [false, true]) {
+    for (const front of [false, true]) {
+      const report = await run(spec(false, inline, front), spec(true, inline, front), 2, { wireAllow: [rule] });
+      const oldPointer = (inline ? pointer + '/0' : '/components/schemas/Cat') + '/required/1';
+      expect(report.changes).toContainEqual(
+        expect.objectContaining({ oldPointer, classification: 'breaking', approval: null }),
+      );
+      expect(report.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 1 });
+    }
+  }
+});
+
+it('keeps tuple slot constraints separate from prefix length changes', async () => {
+  const base = { type: 'array', items: { type: 'integer' } };
+  const before = request({ ...base, prefixItems: [string] });
+  const after = request({ ...base, prefixItems: [short, string] });
+  const report = await run(before, after, 2, { wireAllow: [approve(root + '/prefixItems')] });
+  expect(report.changes).toContainEqual(
+    expect.objectContaining({ newPointer: root + '/prefixItems/0/maxLength', approval: null }),
+  );
+  expect(report.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 1 });
+});
+
+it('locates defaults on the API-sent side and preserves each header spelling', async () => {
+  function spec(name: string, value: string) {
+    const schema = { ...string, default: value };
+    const content = { 'application/json': { schema } };
+    const response = { description: 'OK', headers: { [name]: { schema } } };
+    const get = { operationId: 'listPets', responses: { 200: response } };
+    const post = { requestBody: { content }, responses: { 204: { description: 'OK' } } };
+    return { paths: { '/pets': { get } }, webhooks: { adopted: { post } } };
+  }
+  const report = await run(spec('X-Id', 'old'), spec('x-id', 'new'), 0);
+  const headers = '/paths/~1pets/get/responses/200/headers/';
+  expect(report.changes).toMatchObject([
+    { keyword: 'default', oldPointer: headers + 'X-Id/schema/default', newPointer: headers + 'x-id/schema/default' },
+    { keyword: 'default', newPointer: '/webhooks/adopted/post/requestBody/content/application~1json/schema/default' },
+  ]);
+});
+
+it('can approve each original constraint when two fields move into one shared declaration', async () => {
+  const before = request(body({ name: short, tag: short }));
+  const ref = { $ref: '#/components/schemas/Name' };
+  const after = request(body({ name: ref, tag: ref }), { schemas: { Name: { ...string, maxLength: 5 } } });
+  const rule = approve('/components/schemas/Name/maxLength');
+  const ambiguous = await run(before, after, 2, { wireAllow: [rule] });
+  expect(ambiguous.approvals.invalid[0]).toContain('matches more than one break');
+  const wireAllow = ['name', 'tag'].map((name) => ({
+    ...rule,
+    oldPointer: root + '/properties/' + name + '/maxLength',
+  }));
+  const partial = await run(before, after, 2, { wireAllow: wireAllow.slice(0, 1) });
+  expect(partial.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 1 });
+  await run(before, after, 1, { wireAllow });
+  const added = await run(request(body({ name: string, tag: string })), after, 1, { wireAllow: [rule] });
+  expect(added.summary).toMatchObject({ approvedBreaking: 1, unapprovedBreaking: 0 });
+});
+
+it('distinguishes a new keyword from a modified one at the same target', async () => {
+  const before = request(body({ name: short, tag: string }));
+  const ref = { $ref: '#/components/schemas/Name' };
+  const after = request(body({ name: ref, tag: ref }), { schemas: { Name: { ...string, maxLength: 5 } } });
+  const rule = approve('/components/schemas/Name/maxLength');
+  const wireAllow = [root + '/properties/name/maxLength', null].map((oldPointer) => ({ ...rule, oldPointer }));
+  await run(before, after, 1, { wireAllow });
+});

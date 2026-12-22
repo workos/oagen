@@ -13,10 +13,11 @@ import type { SchemaNameTransform } from '../parser/schemas.js';
 import type { OperationHint } from '../ir/operation-hints.js';
 
 /** The two CLI formats evolve independently. SDK comparisons retain v1. */
-function wireReport(diff: ReturnType<typeof diffWire>, rules: unknown, path: string) {
+function wireReport({ operationIds, ...diff }: ReturnType<typeof diffWire>, rules: unknown, path: string) {
   const { changes, approvals, approvedBreaking, unapprovedBreaking, failed, errors } = reviewWireChanges(
     diff.changes,
     rules,
+    operationIds,
     path,
   );
   return {

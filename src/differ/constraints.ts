@@ -1,5 +1,6 @@
 import type { Constraints, TypeRef } from '../ir/types.js';
 import { assertNever, typeRefConstraints } from '../ir/types.js';
+import { closedObjectLimits } from '../ir/declared-schema.js';
 import { SCHEMA_CONSTRAINTS, renderSchema, schemaConstraintsTightened } from './schema-constraints.js';
 import { addedUnionVariants, typeRefsEqual } from './models.js';
 
@@ -307,8 +308,20 @@ export function constraintsShift(
 ): ConstraintsShift | undefined {
   const memo: PairMemo = new WeakMap();
   const levels: LevelShift[] = [];
-  const oldConstraints = siteLimits(oldSite);
-  const newConstraints = siteLimits(newSite);
+  let oldConstraints = siteLimits(oldSite);
+  let newConstraints = siteLimits(newSite);
+  // Only compare a local catch-all as an unevaluatedProperties rule when
+  // a declaration on either side actually uses that keyword.
+  if (
+    [oldConstraints, newConstraints].some(
+      (limits) =>
+        limits?.unevaluatedProperties !== undefined ||
+        limits?.allOf?.some((r) => r.unevaluatedProperties !== undefined),
+    )
+  ) {
+    oldConstraints = closedObjectLimits.get(oldSite) ?? oldConstraints;
+    newConstraints = closedObjectLimits.get(newSite) ?? newConstraints;
+  }
   const paired = pairEvaluationScopes(oldConstraints, newConstraints, oldSite.variants, newSite.variants, memo);
   if (!sameConstraints(paired, newConstraints)) {
     levels.push(levelShift('', paired, newConstraints, oldSite.type, newSite.type));
@@ -572,6 +585,8 @@ const ARRAY_KEYWORDS: ReadonlySet<keyof Constraints> = new Set([
   'maxItems',
   'uniqueItems',
   'contains',
+  'unevaluatedItems',
+  'unevaluatedItemsScope',
   'minContains',
   'maxContains',
 ]);
