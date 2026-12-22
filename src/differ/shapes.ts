@@ -349,6 +349,10 @@ function fitWithin(fit: Fit, compositionKind: 'allOf' | 'oneOf' | 'anyOf' | unde
   return fit === 'writer' && compositionKind !== 'anyOf' ? 'exact' : fit;
 }
 
+function unconstrainedTail(item: TypeRef): boolean {
+  return item.kind === 'primitive' && item.type === 'unknown' && !item.constraints && !item.format;
+}
+
 /**
  * Match tuple positions by index. A writer can keep sending a shorter tuple,
  * and a reader can accept a shorter reply. Closing the tail rules out extra
@@ -368,7 +372,10 @@ function arrayFits(a: ArrayType, b: ArrayType, fit: Fit, fits: (x: TypeRef, y: T
   for (let i = 0; i < Math.max(before.length, after.length); i++) {
     const oldItem = before[i] ?? (a.closed ? undefined : a.items);
     const newItem = after[i] ?? (b.closed ? undefined : b.items);
-    if (oldItem && newItem && !fits(oldItem, newItem)) return false;
+    if (!oldItem || !newItem) continue;
+    if (fit === 'reader' && i >= before.length && unconstrainedTail(oldItem)) continue;
+    if (fit === 'writer' && i >= after.length && unconstrainedTail(newItem)) continue;
+    if (!fits(oldItem, newItem)) return false;
   }
   return !!a.closed || !!b.closed || fits(a.items, b.items);
 }
