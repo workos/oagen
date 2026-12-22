@@ -168,3 +168,56 @@ it('recognizes a named child through a nested allOf wrapper', () => {
   });
   expect(schemaVerdict(doc('cat'), ref('Pet'), doc('kitty'), ref('Pet'), 'request')).toBe('breaking');
 });
+
+async function hierarchy(side: 'request' | 'response', openapi: string, descendant?: string, explicitTag?: string) {
+  const mapping = explicitTag ? { cat: 'Cat', [explicitTag]: ref('Fish').$ref } : undefined;
+  const schemas = {
+    ...(descendant && { [descendant]: child('tiny', 'CatAlias') }),
+    CatAlias: ref('Cat'),
+    Cat: child('meow'),
+    Dog: child('bark'),
+    Fish: { type: 'object', properties: { kind: type, fins: type } },
+    Pet: { ...parent, discriminator: { propertyName: 'kind', ...(mapping && { mapping }) } },
+  };
+  const content = { 'application/json': { schema: ref('Pet') } };
+  const post = {
+    operationId: 'createPet',
+    ...(side === 'request' && { requestBody: { content } }),
+    responses: { 201: { description: 'Created', ...(side === 'response' && { content }) } },
+  };
+  const doc = { openapi, info: { title: 'Pets', version: '1' }, paths: { '/pets': { post } }, components: { schemas } };
+  const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), { transformSpec: () => doc });
+  return { doc, spec };
+}
+
+describe.each(['request', 'response'] as const)('descendant and explicit mappings on a %s', (side) => {
+  it.each(['3.0.3', '3.1.0'])('compares all levels of the hierarchy under %s', async (openapi) => {
+    const base = await hierarchy(side, openapi);
+    const kitten = await hierarchy(side, openapi, 'Kitten');
+    const cub = await hierarchy(side, openapi, 'Cub');
+    const fish = await hierarchy(side, openapi, 'Kitten', 'fish');
+    const trout = await hierarchy(side, openapi, 'Kitten', 'trout');
+    expect(fish.spec.models.find((model) => model.name === 'Pet')?.discriminator?.mapping).toEqual({
+      cat: 'Cat',
+      Dog: 'Dog',
+      Kitten: 'Kitten',
+      fish: 'Fish',
+    });
+    for (const [before, after, classification] of [
+      [base, kitten, side === 'request' ? 'additive' : 'breaking'],
+      [kitten, base, side === 'request' ? 'breaking' : 'additive'],
+      [kitten, cub, 'breaking'],
+      [fish, trout, 'breaking'],
+    ] as const) {
+      expect(diffSpecs(before.spec, after.spec).changes).toContainEqual(
+        expect.objectContaining({
+          name: 'Pet',
+          kind: 'model-modified',
+          classification,
+          variantChanges: [expect.objectContaining({ kind: 'discriminator-changed', classification })],
+        }),
+      );
+      expect(diffWire(before, after, true).changes).toMatchObject([{ kind: side + '-body-changed', classification }]);
+    }
+  });
+});

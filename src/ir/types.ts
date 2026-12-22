@@ -1931,7 +1931,7 @@ export interface Model {
   discriminator?: {
     property: string;
     mapping: Record<string, string>;
-    /** Dispatches to named children that reference this parent through allOf. */
+    /** Dispatches to named allOf descendants and explicitly mapped components. */
     allOfParent?: true;
   };
   /**

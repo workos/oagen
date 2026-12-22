@@ -48,6 +48,19 @@ export function mappedBranch(
   return first;
 }
 
+function containsUnion(schema: unknown, schemas: Record<string, unknown>, siblings: boolean) {
+  const members = new Set([schema]);
+  for (const member of members) {
+    if (!object(member)) continue;
+    const base = componentKey(member.$ref);
+    if (base && Object.hasOwn(schemas, base)) members.add(schemas[base]);
+    if (member.$ref && !siblings) continue;
+    if (member.oneOf || member.anyOf) return true;
+    if (Array.isArray(member.allOf)) for (const part of member.allOf) members.add(part);
+  }
+  return false;
+}
+
 interface ParentDispatch {
   key: string;
   property: string;
@@ -69,6 +82,12 @@ export function parentDispatches(schemas: Record<string, unknown>, siblings: boo
   }
   const result = new Map<unknown, ParentDispatch>();
   if (!parents.size) return result;
+  // A base may itself be a child. Resolve aliases to the nearest such
+  // declaration, then walk the complete graph in a separate pass.
+  const bases = new Set(parents);
+  for (const [key, schema] of entries) {
+    if (object(schema) && Array.isArray(schema.allOf) && (!schema.$ref || siblings)) bases.add(key);
+  }
   const children = new Map<string, Set<string>>();
   for (const [key, schema] of entries) {
     if (!object(schema) || !Array.isArray(schema.allOf) || (schema.$ref && !siblings)) continue;
@@ -81,8 +100,8 @@ export function parentDispatches(schemas: Record<string, unknown>, siblings: boo
       const base = componentKey(member.$ref);
       if (!base) continue;
       // As with a mapping target, a child can name its parent via an alias.
-      const parent = mappedBranch(schemas, base, parents);
-      if (parent === key || !parents.has(parent)) continue;
+      const parent = mappedBranch(schemas, base, bases);
+      if (parent === key || !bases.has(parent)) continue;
       const keys = children.get(parent) ?? new Set<string>();
       keys.add(key);
       children.set(parent, keys);
@@ -94,19 +113,36 @@ export function parentDispatches(schemas: Record<string, unknown>, siblings: boo
     if (!object(schema) || !object(schema.discriminator)) continue;
     const { propertyName, mapping } = schema.discriminator;
     if (typeof propertyName !== 'string' || !propertyName) continue;
-    const keys = children.get(key) ?? new Set<string>();
-    if (!keys.size && (!object(schema.properties) || !Object.hasOwn(schema.properties, propertyName))) continue;
+    // A fresh set per parent deduplicates diamonds and terminates cycles.
+    // Pure aliases can be bases but do not introduce implicit tag values.
+    const keys = new Set(children.get(key));
+    for (const child of keys) {
+      for (const descendant of children.get(child) ?? []) {
+        if (descendant !== key) keys.add(descendant);
+      }
+    }
     const explicit = new Map<string, string>();
     if (object(mapping)) {
       for (const [value, target] of Object.entries(mapping)) {
         if (typeof target !== 'string') continue;
         const name = mappedBranch(schemas, target, keys);
-        if (keys.has(name)) explicit.set(value, name);
+        // Explicit tags can select a named schema outside the hierarchy.
+        // Only descendants receive an implicit tag.
+        if (Object.hasOwn(schemas, name) && object(schemas[name])) explicit.set(value, name);
       }
     }
+    if (!keys.size && !explicit.size && (!object(schema.properties) || !Object.hasOwn(schema.properties, propertyName)))
+      continue;
     // A composed component can carry a mapping for a union in one of
     // its members. Do not reinterpret that union's targets as descendants.
-    if (schema.allOf && !explicit.size && object(mapping) && Object.keys(mapping).length) continue;
+    if (
+      schema.allOf &&
+      object(mapping) &&
+      Object.keys(mapping).length &&
+      ![...explicit.values()].some((name) => keys.has(name)) &&
+      containsUnion(schema, schemas, siblings)
+    )
+      continue;
     result.set(schema, {
       key,
       property: propertyName,
