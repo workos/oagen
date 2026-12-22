@@ -8,7 +8,7 @@ import {
   declaredMediaType,
   jsonEncodedOnBothSides,
   parameterContentTypeShift,
-  serializationShift,
+  schemaExplodes,
   styleShift,
 } from './params.js';
 import type { FormEncodingChange } from './types.js';
@@ -111,7 +111,14 @@ export function formEncodingChanges(
     if ((from === null) !== (to === null)) {
       change(`serialization ${from ?? 'query fields'} → ${to ?? 'query fields'}`, true);
     } else {
-      const style = styleShift(left, right, 'query');
+      const style = styleShift(
+        left,
+        right,
+        'query',
+        (value) =>
+          schemaExplodes(oldForm?.document ?? {}, prior?.properties.get(property), value) ||
+          schemaExplodes(newForm?.document ?? {}, updated?.properties.get(property), value),
+      );
       if (style) change(style, true);
       if (from !== null && to !== null) {
         const formats = partFormats(from, to, caller);
@@ -133,15 +140,27 @@ export function formEncodingChanges(
       if (old.required !== next.required) {
         change(next.required ? 'optional → required' : 'required → optional', caller === next.required, next.name);
       }
-      const serialization = parameterContentTypeShift(old, next) ?? serializationShift(old, next, 'header');
-      if (serialization) change(serialization.details, !jsonEncodedOnBothSides(old, next), next.name);
+      const content = parameterContentTypeShift(old, next);
+      if (content) change(content.details, !jsonEncodedOnBothSides(old, next), next.name);
+      const parameter = !declaredMediaType(old) && !declaredMediaType(next);
+      if (parameter) {
+        const style = styleShift(
+          old,
+          next,
+          'header',
+          (value) =>
+            schemaExplodes(oldForm?.document ?? {}, old.schema, value) ||
+            schemaExplodes(newForm?.document ?? {}, next.schema, value),
+        );
+        if (style) change(style, true, next.name);
+      }
       const verdict = schemaVerdict(
         oldForm?.document ?? {},
         old.schema,
         newForm?.document ?? {},
         next.schema,
         caller ? 'request' : 'payload',
-        !declaredMediaType(old) && !declaredMediaType(next),
+        parameter,
       );
       if (verdict) change('header schema changed', verdict === 'breaking', next.name);
     }
