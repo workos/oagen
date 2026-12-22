@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { parameterKey } from '../ir/parameter-key.js';
+import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS } from '../utils/schema-shape.js';
 import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
 import { compatibleCredentials, diffAuthSchemes, sameCredentials, scopesInUse } from './auth.js';
 import { effectiveServerChanges } from './operations.js';
@@ -154,6 +155,9 @@ const maps = new Set([
  * operation and compare shared component annotations once per document. */
 function documentationChanged(before: WireObject, after: WireObject, responseDocs?: [WireObject, WireObject]) {
   const visited = new Map<object, Set<object>>();
+  // Reuse the absent side of a pair so cycles through a newly introduced
+  // schema can be recognized by the visited check.
+  const absent: WireObject = {};
   function changed(a: WireObject, b: WireObject, schema = false): boolean {
     const seen = visited.get(a) ?? new Set<object>();
     if (seen.has(b)) return false;
@@ -169,6 +173,22 @@ function documentationChanged(before: WireObject, after: WireObject, responseDoc
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
       const left = a[key];
       const right = b[key];
+      if (responseDocs && schema) {
+        // Follow only schema-valued keywords. A new or removed member may
+        // contribute a default even if its entire list is absent on one side.
+        if (SCHEMA_LIST_KEYWORDS.has(key) || NAMED_SCHEMA_MAPS.has(key)) {
+          const oldEntries = (left ?? absent) as WireObject;
+          const newEntries = (right ?? absent) as WireObject;
+          for (const name of new Set([...Object.keys(oldEntries), ...Object.keys(newEntries)])) {
+            const oldChild = Object.hasOwn(oldEntries, name) ? object(oldEntries[name]) : absent;
+            const newChild = Object.hasOwn(newEntries, name) ? object(newEntries[name]) : absent;
+            if (changed(oldChild, newChild, true)) return true;
+          }
+        } else if (SCHEMA_KEYWORDS.has(key) && changed(object(left ?? absent), object(right ?? absent), true)) {
+          return true;
+        }
+        continue;
+      }
       // Arrays in enum, const and default are data, even when an object
       // inside them has a key that looks like a schema annotation.
       if (schema && (key === 'enum' || key === 'const' || key === 'default')) continue;

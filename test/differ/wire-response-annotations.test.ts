@@ -36,3 +36,18 @@ it('does not mistake enum data for a response default', async () => {
   const after = await service({ enum: [{ default: 'new' }] });
   expect(diffWire(before, after).summary.documentation).toBe(0);
 });
+
+it.each([false, true])('reports defaults on added or removed allOf members (component %s)', async (ref) => {
+  const base = { type: 'string' };
+  const before = await service({ allOf: [base] }, ref);
+  const after = await service({ allOf: [base, { default: 'x' }] }, ref);
+  const summary = { breaking: 0, additive: 0, documentation: 1 };
+  expect(diffWire(before, after).summary).toEqual(summary);
+  expect(diffWire(after, before).summary).toEqual(summary);
+});
+
+it('finds a nested default when the whole allOf is added', async () => {
+  const before = await service({ type: 'string' });
+  const after = await service({ type: 'string', allOf: [{ allOf: [{ default: 'x' }] }] });
+  expect(diffWire(before, after).summary).toEqual({ breaking: 0, additive: 0, documentation: 1 });
+});
