@@ -2070,9 +2070,10 @@ export interface Field {
    */
   deprecated?: boolean;
   /**
-   * The field schema's own `default`, including an explicit `null`. A bare
-   * `$ref` with no default inherits the nearest one on an array, primitive
-   * or enum component, including any alias on the way.
+   * The field schema's own `default`, an explicit `null` included; for a
+   * bare `$ref` to an array or primitive component that declares none, or to
+   * an alias of an enum component, the nearest the reference passes (see
+   * `description`).
    */
   default?: unknown;
   /**

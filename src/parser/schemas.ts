@@ -6457,8 +6457,9 @@ export function buildFieldFromSchema(
   // What the field reads from an array or primitive component, or an alias
   // of an enum component, it references (`componentReference`): every
   // entry's limits, and a bare `$ref`'s documentation too. A `$ref` to a
-  // model, named union or enum also reads examples from the referenced
-  // component, and a default for enums, including through aliases. An enum
+  // model, named union or enum leaves all of it on that node but the
+  // `example` and `examples` a field takes from any component a bare `$ref`
+  // names — the enum an alias resolves to included (#560). An enum
   // component is read on the schema it declares its members on
   // (`enumComponentDeclaration`), its `allOf` wrapper's examples included,
   // and any other on its wrapper layer, an annotating member's examples
@@ -6521,8 +6522,9 @@ function fieldReading(
   // What the field reads from an array or primitive component, or an alias
   // of an enum component, it references (`componentReference`): every
   // entry's limits, and a bare `$ref`'s documentation too. A `$ref` to a
-  // model, named union or enum also reads examples from the referenced
-  // component, and a default for enums, including through aliases. An enum
+  // model, named union or enum leaves all of it on that node but the
+  // `example` and `examples` a field takes from any component a bare `$ref`
+  // names — the enum an alias resolves to included (#560). An enum
   // component is read on the schema it declares its members on
   // (`enumComponentDeclaration`), its `allOf` wrapper's examples included,
   // and any other on its wrapper layer (`referencedComponentLayer`; #679:
@@ -6555,11 +6557,7 @@ function fieldReading(
     return own ? { ...keys, ...own } : keys;
   }, undefined);
   const description = levels.map((level) => level.description).find((text) => text !== undefined && text !== null);
-  // A field referencing an enum inherits the same default as an inline
-  // declaration. Site and alias defaults, including null, take precedence.
-  const defaulted =
-    levels.find((level) => level.default !== undefined) ??
-    (bare && refTarget?.default !== undefined && isEnumComponentSchema(refTarget) ? refTarget : undefined);
+  const defaulted = levels.find((level) => level.default !== undefined);
   const settings: SchemaObject = {
     ...(description !== undefined ? { description } : {}),
     ...(linked ? { externalDocs: linked.externalDocs } : {}),

@@ -14,6 +14,8 @@ async function parse(value: string | undefined, side: 'request' | 'response' = '
       name: { type: 'string' },
       size: ref('Size'),
       alias: ref('Alias'),
+      nullable: { anyOf: [ref('Size'), { type: 'null' }] },
+      explicitlyNull: { anyOf: [ref('Size'), { type: 'null' }], default: null },
       overridden: { ...ref('Size'), default: 'large' },
       fromAlias: ref('DefaultAlias'),
       inline: { type: 'string', enum: ['small', 'large'], default: value },
@@ -55,7 +57,7 @@ it.each(['request', 'response'] as const)('compares the effective enum default o
   const classification = side === 'request' ? 'breaking' : 'additive';
   const before = await parse('small', side);
   const after = await parse('large', side);
-  const changes = ['size', 'alias', 'inline'].map((fieldName) => ({
+  const changes = ['size', 'alias', 'nullable', 'inline'].map((fieldName) => ({
     kind: 'field-default-changed',
     fieldName,
     classification,
@@ -75,6 +77,6 @@ it('detects adding and removing the component default without overriding the fie
     [some, none],
   ]) {
     const changes = diffSpecs(before, after).behaviorChanges;
-    expect(changes).toMatchObject(['size', 'alias', 'inline'].map((fieldName) => ({ fieldName })));
+    expect(changes).toMatchObject(['size', 'alias', 'nullable', 'inline'].map((fieldName) => ({ fieldName })));
   }
 });
