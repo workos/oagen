@@ -733,7 +733,12 @@ function applicableTypes(schema: WireObject) {
 // A bound on a finite parameter only matters if it excludes a value.
 // Apply decidable assertions on the original JSON types before comparing
 // HTTP spellings. Keep every other assertion for the ordinary comparison.
-function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unknown[]): WireObject {
+function finiteParameter(
+  schema: WireObject,
+  emptyNull: boolean,
+  read: (input: unknown) => unknown,
+  offered?: unknown[],
+): WireObject {
   const declared = types(schema, false);
   let candidates = values(schema, false);
   if (!candidates && emptyNull && declared.length === 1 && declared[0] === 'null') candidates = [null];
@@ -748,6 +753,10 @@ function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unkno
         ? String(v)
         : v;
     });
+    // A receiver may reject null yet accept the identical empty string.
+    if (emptyNull && declared.includes('string') && declared.includes('null') && offered.includes('')) {
+      candidates.push('');
+    }
   }
   if (!candidates || candidates.some((v) => v !== null && typeof v === 'object')) return schema;
   const result: WireObject & { [patterns]?: string[]; [nullSpelling]?: boolean } = { ...numericBounds(schema) };
@@ -760,6 +769,37 @@ function finiteParameter(schema: WireObject, emptyNull: boolean, offered?: unkno
     delete result[key];
   }
   included = filterMultiples(result, included);
+  // A negated string value can exclude '' without excluding null. Apply
+  // decidable exclusions before those two values share an HTTP spelling.
+  if (schema.not !== undefined) {
+    const excluded = read(schema.not);
+    const rule = object(excluded);
+    const pattern = rule.pattern;
+    const keys = Reflect.ownKeys(rule);
+    if (
+      (pattern === undefined ||
+        (typeof pattern === 'string' &&
+          included.every((value) => typeof value !== 'string' || matchesName(pattern, value) !== undefined))) &&
+      keys.every(
+        (key) =>
+          typeof key === 'string' &&
+          (['const', 'enum', 'type', 'nullable', 'minLength', 'maxLength', 'pattern'].includes(key) ||
+            isDocumentationKeyword(key)),
+      )
+    ) {
+      const choices = values(rule, false);
+      const kinds = types(rule, false);
+      included = included.filter(
+        (value) =>
+          excluded === false ||
+          !allowsType(kinds, valueType(value)) ||
+          (choices && !choices.some((choice) => equal(choice, value))) ||
+          (typeof value === 'string' && typeof pattern === 'string' && !matchesName(pattern, value)) ||
+          (typeof value === 'string' && !admits(rule as Constraints, value)),
+      );
+      delete result.not;
+    }
+  }
   const pending: string[] = [];
   for (const pattern of assertedPatterns(schema)) {
     const matches = included.map((v) => typeof v !== 'string' || matchesName(pattern, v));
@@ -1017,8 +1057,8 @@ function accepted(
       if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
         return sentTypes(a).every(({ schema }) => includes(schema, b, true));
       }
-      a = finiteParameter(a, emptyNull);
-      b = finiteParameter(b, emptyNull, values(a, true));
+      a = finiteParameter(a, emptyNull, fromSender);
+      b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
       // A string pattern never constrained a JSON null. If only the
       // sender can use null, its empty spelling must pass the receiver's
       // remaining patterns independently, even when those patterns match.
