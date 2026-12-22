@@ -1,6 +1,6 @@
 import { isCatchAllField } from '../ir/body-field.js';
 import { catchAllFields, indexed } from './source-indices.js';
-import type { Model, TypeRef, UnionType } from '../ir/types.js';
+import type { Field, Model, TypeRef, UnionType } from '../ir/types.js';
 import { assertNever, sameArrayPrefix } from '../ir/types.js';
 import type { Change, FieldChange, ModelModified, ModelRemoved, ModelRenamed, VariantChange } from './types.js';
 import { MODEL_MODIFIED, WHOLE, classified, flagParts, listParts } from './breaking-parts.js';
@@ -19,7 +19,13 @@ import { effectiveDiscriminator, matchingDiscriminators } from './discriminator.
 import type { DirectionIndex, ModelDirection } from './direction.js';
 import { directionOf } from './direction.js';
 import type { Renames } from './renames.js';
-import { compatibleTupleChange, oneShape, renamedFieldType, type DocumentShapes } from './shapes.js';
+import {
+  compatibleTupleChange,
+  oneShape,
+  renamedFieldType,
+  type DocumentShapes,
+  type DocumentTypes,
+} from './shapes.js';
 
 /**
  * `directions` (from `buildDirectionIndex`) lets requiredness, default and limits
@@ -536,6 +542,18 @@ function variantLabel(ref: TypeRef): string {
   return assertNever(ref);
 }
 
+/** The parser keeps a referenced enum's default on its definition. A
+ * field or alias can supply a nearer default, including an explicit null.
+ * Inline enums carry their own values and may share a component's name. */
+function effectiveField(field: Field, document?: DocumentTypes): Field {
+  if (field.default !== undefined || !document) return field;
+  let type = field.type;
+  while (type.kind === 'nullable') type = type.inner;
+  if (type.kind !== 'enum' || type.values !== undefined) return field;
+  const fallback = document.enums.get(type.name)?.default;
+  return fallback === undefined ? field : { ...field, default: fallback };
+}
+
 /**
  * What changed between two field lists, matched by name: a model's fields, or
  * a list envelope's (`PaginationMeta.envelopeFields`, which `diffOperations`
@@ -564,8 +582,8 @@ export function diffFields(
   shapes?: DocumentShapes,
 ): FieldChange[] {
   const changes: FieldChange[] = [];
-  const oldByName = new Map(oldModel.fields.map((f) => [f.name, f]));
-  const newByName = new Map(newModel.fields.map((f) => [f.name, f]));
+  const oldByName = new Map(oldModel.fields.map((f) => [f.name, effectiveField(f, shapes?.old)]));
+  const newByName = new Map(newModel.fields.map((f) => [f.name, effectiveField(f, shapes?.new)]));
 
   for (const [name, field] of newByName) {
     if (!oldByName.has(name)) {
