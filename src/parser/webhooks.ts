@@ -2281,8 +2281,8 @@ function buildWebhook(
  * could return, and an `x-` key is a specification extension, so those are
  * skipped silently; a key OpenAPI does not define (`error`, `6XX`, `600`) is
  * warned about and ignored, as on an operation. A response written as a
- * `$ref` into `components/responses` is followed for its description and
- * content, chains included; a description written beside the `$ref` wins over the
+ * `$ref` into `components/responses` is followed for its description,
+ * headers and content, chains included; a description written beside the `$ref` wins over the
  * component's under `siblingDocs: 'override'` (OpenAPI 3.1) and is ignored
  * under `'ignore'` (3.0), as beside every Reference Object
  * (`followReference`). A ref that leads nowhere, or anywhere else, keeps the
@@ -2319,6 +2319,7 @@ function extractWebhookResponses(
     const entry = { statusCode: responseKey.code, ...(description !== undefined ? { description } : {}) };
     receiverReplies.set(entry, {
       content: mediaTypesOf(read.content),
+      headers: read.headers,
       document: components.document ?? { openapi: siblingDocs === 'override' ? '3.1.0' : '3.0.3', components },
     });
     result.push(entry);
@@ -2327,7 +2328,7 @@ function extractWebhookResponses(
 }
 
 /**
- * The description and content of a response, following a `components/responses` `$ref`
+ * The description, headers and content of a response, following a `components/responses` `$ref`
  * chain through `followReference`, the walk every Reference Object takes:
  * the outermost sibling description with content wins under `'override'`
  * and the component's own is read under `'ignore'`. A chain that loops, a
@@ -2347,8 +2348,8 @@ function resolveReceiverReply(
   code: string,
   label: string,
   siblingDocs: SiblingDocs,
-): { skip: true } | { skip?: undefined; description?: string; content?: unknown } {
-  const followed = followReference<{ description?: unknown; content?: unknown }>(
+): { skip: true } | { skip?: undefined; description?: string; content?: unknown; headers?: unknown } {
+  const followed = followReference<{ description?: unknown; content?: unknown; headers?: unknown }>(
     raw,
     'responses',
     componentResponses,
@@ -2373,5 +2374,5 @@ function resolveReceiverReply(
         `no matching entry under components/responses. Keeping ${keeping}.`,
     );
   }
-  return { description: text, content: followed.value.content };
+  return { description: text, content: followed.value.content, headers: followed.value.headers };
 }
