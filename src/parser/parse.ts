@@ -224,10 +224,9 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   // read from here on is that document, or a copy of it where a step
   // writes.
   //
-  // Then each array schema that declares no `items` gets `items: {}`, which
-  // says the same thing: an array of any value. Thus no reader below meets
-  // an array without `items` (`arraysWithItems`; #866). This step does not
-  // write to the document of the caller either.
+  // Then arraysWithItems supplies a missing tail from unevaluatedItems
+  // where possible (#988), or {} for an unconstrained tail (#866).
+  // This step does not write to the caller's document either.
   //
   // Last, each `oneOf`/`anyOf` variant that is a `$ref` to a schema of
   // nothing but `null` (`Nothing: { type: 'null' }`) is written as that

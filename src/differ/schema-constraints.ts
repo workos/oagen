@@ -12,6 +12,7 @@ export const SCHEMA_CONSTRAINTS = [
   'unevaluatedProperties',
   'unevaluatedPropertiesScope',
   'contains',
+  'unevaluatedItems',
   'minContains',
   'maxContains',
   'contentEncoding',
@@ -128,11 +129,9 @@ function uncoveredRule(prior: Constraints[], after: Constraints): boolean {
   if (after.not !== undefined && prior.every((old) => narrower(rule(after.not), rule(old.not ?? false)))) return true;
   if (after.if !== undefined && prior.every((old) => conditionalTightened(old, after))) return true;
   if (after.contains !== undefined && prior.every((old) => containsTightened(old, after))) return true;
-  if (
-    after.propertyNames !== undefined &&
-    prior.every((old) => narrower(rule(old.propertyNames), rule(after.propertyNames)))
-  )
-    return true;
+  for (const key of ['propertyNames', 'unevaluatedItems'] as const) {
+    if (after[key] !== undefined && prior.every((old) => narrower(rule(old[key]), rule(after[key])))) return true;
+  }
   if (after.unevaluatedProperties !== undefined && prior.every((old) => unevaluatedTightened(old, after))) return true;
   for (const [property, schema] of Object.entries(after.dependentSchemas ?? {})) {
     if (

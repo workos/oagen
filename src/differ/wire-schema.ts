@@ -679,6 +679,7 @@ function limits(
   const read = (value: unknown) =>
     constraintSchema(value, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'));
   function bind(rules: Constraints) {
+    delete rules.unevaluatedItems; // Compared at each position by arrayItems.
     for (const key of Object.keys(applicable) as (keyof typeof applicable)[]) {
       if (!applicable[key]) for (const keyword of KEYWORDS_BY_TYPE[key]) delete rules[keyword];
     }
