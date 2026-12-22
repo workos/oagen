@@ -94,7 +94,9 @@ export function responseHeaderChanges(
           ? 'breaking'
           : 'additive'
         : newValue === undefined
-          ? 'breaking'
+          ? site === 'reply'
+            ? 'additive'
+            : 'breaking'
           : parameterVerdict(oldDoc, oldValue, newDoc, newValue, site);
     if (classification) changes.push({ header, classification });
   }
