@@ -1095,7 +1095,13 @@ export function allOfModelConstraints(
     for (const child of conjoinedSchema(member).allOf ?? []) if (isSchemaObject(child)) pending.add(child);
     for (const variants of unionAxesOf(member)) {
       const branch = nullableAxisBranch(member, variants);
-      if (branch) pending.add(branch);
+      if (!branch || pending.has(branch)) continue;
+      // extractConstraints leaves a nullable reference branch to its
+      // target. In 3.1 its siblings constrain this same object too.
+      if (branch.$ref && activeRefSiblings === 'override') {
+        limits = combineConstraints(limits, extractConstraints(branch));
+      }
+      pending.add(branch);
     }
   }
   return limits;
@@ -1177,6 +1183,24 @@ function readConstraintSchema(value: unknown): ConstraintSchema | undefined {
   );
 }
 
+// Even with minContains: 0, a matching item is evaluated. Save these
+// exemptions before combining members so sibling rules stay independent.
+function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScope'] {
+  const pending = new Set([schema]);
+  const contains: ConstraintSchema[] = [];
+  let prefixLength = 0;
+  for (const member of pending) {
+    prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
+    const match = readConstraintSchema(member.contains);
+    if (match !== undefined && match !== false) contains.push(match);
+    const target = member.$ref && schemaRefTarget(member.$ref, activeComponentSchemas);
+    if (isSchemaObject(target)) pending.add(target);
+    for (const child of member.allOf ?? []) if (isSchemaObject(child)) pending.add(child);
+  }
+  if (!prefixLength && !contains.length) return;
+  return { ...(prefixLength && { prefixLength }), ...(contains.length && { contains }) };
+}
+
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
 function ownConstraints(schema: SchemaObject): Constraints | undefined {
   const out: Constraints = {};
@@ -1206,7 +1230,11 @@ function ownConstraints(schema: SchemaObject): Constraints | undefined {
   // normalizer also fills items for rules represented by a typed tail.
   if (schema.items === undefined && schema.unevaluatedItems !== undefined) {
     const rule = readConstraintSchema(schema.unevaluatedItems);
-    if (rule !== undefined && rule !== true) out.unevaluatedItems = rule;
+    if (rule !== undefined && rule !== true) {
+      out.unevaluatedItems = rule;
+      const scope = evaluatedItems(schema);
+      if (scope) out.unevaluatedItemsScope = scope;
+    }
   }
   if (out.unevaluatedProperties !== undefined && out.unevaluatedProperties !== true) {
     const scope =

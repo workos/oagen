@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { diffSpecs } from '../../src/differ/diff.js';
+import { settleBases } from '../../src/parser/settle-bases.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { clearSchemaNameTransform, extractSchemas } from '../../src/parser/schemas.js';
 
@@ -14,11 +15,12 @@ const pet = (key: string) => ({ allOf: [ref(key), fields] });
 
 afterEach(() => clearSchemaNameTransform());
 
-async function parse(base: string, site: 'request' | 'response') {
+async function parse(base: string, site: 'request' | 'response', extra: Record<string, unknown> = {}) {
   const schemas = {
     Named: named,
     Limited: { ...named, maxProperties: 2 },
     Pet: pet(base),
+    ...extra,
     Owner: { type: 'object', properties: { a: ref('Named'), b: ref('Limited') } },
   };
   const json = (key: string) => ({ content: { 'application/json': { schema: ref(key) } } });
@@ -74,4 +76,42 @@ it('follows shared and recursive bases once, retaining the scope of a rule on th
     unevaluatedProperties: false,
     unevaluatedPropertiesScope: { names: ['name'] },
   });
+});
+
+it('includes limits beside the reference in a nullable base', async () => {
+  const model = async (maxProperties: number) =>
+    parse('Alias', 'request', {
+      Alias: { anyOf: [{ ...ref('Named'), maxProperties }, { type: 'null' }] },
+      Named: { ...named, maxProperties: 5 },
+    });
+  const before = await model(2);
+  const after = await model(1);
+  expect(diffSpecs(before, after).changes).toContainEqual(
+    expect.objectContaining({
+      name: 'Pet',
+      kind: 'model-modified',
+      classification: 'breaking',
+      oldConstraints: { maxProperties: 2 },
+      newConstraints: { maxProperties: 1 },
+    }),
+  );
+});
+
+it.each([
+  ['Limited', true],
+  ['Named', false],
+] as const)('only keeps the base when the field composed from %s meets its limits', async (base, kept) => {
+  const spec = await parse(base, 'response', {
+    Named: { type: 'object', properties: { a: string } },
+    Limited: { type: 'object', properties: { a: string }, minProperties: 2 },
+    Parent: { type: 'object', properties: { name: string, tag: ref('Limited') } },
+    Copy: { type: ['object', 'null'], allOf: [ref(base)] },
+    Pet: { allOf: [ref('Parent'), { properties: { tag: ref('Copy') } }] },
+  });
+  const child = spec.models.find((m) => m.name === 'Pet')!;
+  // Without this substitution the parser builds a new type conjoining both
+  // declarations. Compare the copy alone to isolate the inherited limit.
+  child.fields.find((f) => f.name === 'tag')!.type = { kind: 'model', name: 'Copy' };
+  settleBases(spec.models);
+  expect(child.bases ?? []).toEqual(kept ? [{ kind: 'model', name: 'Parent' }] : []);
 });
