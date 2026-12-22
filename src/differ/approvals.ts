@@ -451,6 +451,20 @@ function compileEntry(raw: unknown, index: number, path: string): CompiledEntry 
   };
 }
 
+/** Check the section in both modes without evaluating the inactive list. */
+export function readApprovalList(config: unknown, listKey: 'allow' | 'sdkAllow', fromFile: boolean) {
+  const errors: string[] = [];
+  if (!isRecord(config)) {
+    errors.push(`\`diff\` must be an object, not ${inWords(config)}.`);
+    return { rules: undefined, errors };
+  }
+  const otherKey = fromFile ? 'sdkAllow' : 'wireAllow';
+  for (const key of Reflect.ownKeys(config)) {
+    if (key !== 'allow' && key !== otherKey) errors.push(`diff: unknown key ${keyInWords(key)}.`);
+  }
+  return { rules: Object.hasOwn(config, listKey) ? config[listKey] : undefined, errors };
+}
+
 /**
  * The entries of a `diff` section, checked. `undefined` when the section
  * gives no list: there are no approvals, and the report stays as it is. A
@@ -465,17 +479,8 @@ function compileConfig(
   const entries: CompiledEntry[] = [];
   const invalid: InvalidDiffApproval[] = [];
   try {
-    if (!isRecord(config)) {
-      return { entries, invalid: [{ errors: [`\`diff\` must be an object, not ${inWords(config)}.`] }] };
-    }
     const path = `diff.${listKey}`;
-    const wireKey = listKey === 'allow' ? 'wireAllow' : 'allow';
-    const errors: string[] = [];
-    for (const key of Reflect.ownKeys(config)) {
-      if (key !== wireKey && key !== listKey) errors.push(`diff: unknown key ${keyInWords(key)}.`);
-    }
-    // Never evaluate the inactive wire list, even if the file uses getters.
-    const allow = Object.hasOwn(config, listKey) ? config[listKey] : undefined;
+    const { rules: allow, errors } = readApprovalList(config, listKey, listKey === 'sdkAllow');
     // A section without a list, or with `allow: undefined`, approves
     // nothing and asks for nothing: the report is the plain one.
     if (allow === undefined && errors.length === 0) return undefined;

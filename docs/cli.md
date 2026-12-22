@@ -83,7 +83,7 @@ oagen diff --sdk --old v1.yml --new v2.yml
 - `2` means the report shows breaking changes.
 - `3` means the comparison failed, for example because either document was missing or could not be parsed. The command writes the error to stderr and no report to stdout.
 
-With [HTTP approvals](#approving-an-http-change) or [SDK approvals](#approvals), approved breaking changes alone give `1`. An unapproved breaking change gives `2`. An invalid entry or an active entry that approves nothing also gives `2`, even if the documents are identical.
+With [HTTP approvals](#approving-an-http-change) or [SDK approvals](#approvals), approved breaking changes alone give `1`. An unapproved breaking change gives `2`. An invalid entry or an active entry that approves nothing also gives `2`, even if the documents are identical. Both modes report a non-object `diff` section or an unknown key in `approvals.invalid` and exit with `2`.
 
 In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons.
 

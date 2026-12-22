@@ -73,9 +73,9 @@ it('identifies the active list when an old SDK approval appears under diff.allow
 
 it('rejects unknown configuration keys', () => {
   const result = run([], { allow: [rule], sdkAlow: [] });
-  expect(result.status).toBe(3);
+  expect(result.status).toBe(2);
   expect(result.stderr).toContain('sdkAlow');
-  expect(result.stdout).toBe('');
+  expect(JSON.parse(result.stdout).approvals.invalid).toEqual(['diff: unknown key "sdkAlow".']);
 });
 
 it('rejects unknown keys with SDK approvals too', () => {
@@ -110,4 +110,20 @@ it('generates a working SDK diff script for new emitter projects', () => {
   });
   expect(result.status, result.stderr).toBe(1);
   expect(JSON.parse(result.stdout).reportVersion).toBe(1);
+});
+
+it.each([{ flags: [] }, { flags: ['--wire'] }, { flags: ['--sdk'] }])(
+  'reports a malformed diff section as invalid approval configuration with $flags',
+  ({ flags }) => {
+    const result = run(flags, []);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('must be an object');
+    expect(JSON.parse(result.stdout).approvals.invalid).toHaveLength(1);
+  },
+);
+
+it('accepts the declared operationId in the HTTP list after the mode switch', () => {
+  const result = run([], { allow: [{ ...rule, operation: 'createPet' }] });
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout).summary.approvedBreaking).toBe(1);
 });

@@ -269,6 +269,17 @@ describe('oagen diff --sdk --config — approvals (#754)', () => {
   // One run of the CLI for each test: a run takes seconds on a loaded machine.
   const diff = (configPath: string, oldSpec = oldPath, newSpec = newPath) =>
     cli(['diff', '--sdk', '--old', oldSpec, '--new', newSpec, '--config', configPath]);
+  it.each([{ flags: [] }, { flags: ['--wire'] }, { flags: ['--sdk'] }])(
+    'explains how to migrate old SDK approvals with $flags',
+    async ({ flags }) => {
+      const file = config('legacy.config.mjs', { diff: { allow: [issueEntry] } });
+      const result = await cli(['diff', ...flags, '--old', oldPath, '--new', newPath, '--config', file]);
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain('move them to diff.sdkAllow');
+      expect(JSON.parse(result.stdout).summary.approvedBreaking).toBe(0);
+    },
+  );
+
   /** The CLI adds locations to the unapproved IR report (#941). */
   const plain = async () => {
     const report = diffSpecs(await parseSpec(oldPath), await parseSpec(newPath));

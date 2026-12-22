@@ -4,7 +4,13 @@ import type { SchemaSources } from '../ir/declared-schema.js';
 import { diffWire } from '../differ/wire.js';
 import { reviewWireChanges } from '../differ/wire-approvals.js';
 import { diffSpecs } from '../differ/diff.js';
-import { applyDiffApprovals, diffApprovalsFail, explainDiffApprovals, hasDiffApprovals } from '../differ/approvals.js';
+import {
+  applyDiffApprovals,
+  diffApprovalsFail,
+  explainDiffApprovals,
+  hasDiffApprovals,
+  readApprovalList,
+} from '../differ/approvals.js';
 import type { DiffConfig, DiffReport, DiffReportWithApprovals, ReviewedChange } from '../differ/types.js';
 import type { OagenConfig } from './config-loader.js';
 import { CommandError } from '../errors.js';
@@ -12,13 +18,15 @@ import { expandDocUrls } from '../utils/expand-doc-urls.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 import type { OperationHint } from '../ir/operation-hints.js';
 
+const migrationHint =
+  'If diff.allow contains SDK approvals, move them to diff.sdkAllow and run oagen diff --sdk. Use diff.allow for HTTP approvals.';
+
 /** The two CLI formats evolve independently. SDK comparisons retain v1. */
-function wireReport({ operationIds, ...diff }: ReturnType<typeof diffWire>, rules: unknown, path: string) {
+function wireReport({ operationIds, ...diff }: ReturnType<typeof diffWire>, config: ReturnType<typeof wireConfig>) {
   const { changes, approvals, approvedBreaking, unapprovedBreaking, failed, errors } = reviewWireChanges(
     diff.changes,
-    rules,
-    operationIds,
-    path,
+    config.rules,
+    { operationIds, path: config.path, configErrors: config.errors },
   );
   return {
     report: {
@@ -28,17 +36,17 @@ function wireReport({ operationIds, ...diff }: ReturnType<typeof diffWire>, rule
       approvals,
       summary: { ...diff.summary, approvedBreaking, unapprovedBreaking },
     },
-    exit: new CommandError(errors.join('\n'), '', failed ? 2 : approvedBreaking || diff.summary.additive ? 1 : 0),
+    exit: new CommandError(
+      errors.join('\n'),
+      approvals?.invalid.some((message) => message.startsWith('diff.allow[')) ? migrationHint : '',
+      failed ? 2 : approvedBreaking || diff.summary.additive ? 1 : 0,
+    ),
   };
 }
 
 function wireConfig(config?: DiffConfig, file?: OagenConfig['diff']) {
   if (file !== undefined) {
-    if (!file || typeof file !== 'object' || Array.isArray(file)) throw new Error('Expected an object in diff.');
-    for (const key of Reflect.ownKeys(file)) {
-      if (key !== 'allow' && key !== 'sdkAllow') throw new Error(`Unknown diff key ${String(key)}.`);
-    }
-    return { rules: Object.hasOwn(file, 'allow') ? file.allow : undefined, path: 'diff.allow' };
+    return { ...readApprovalList(file, 'allow', true), path: 'diff.allow' };
   }
 
   // Programmatic callers still pass SDK rules under allow. Refuse a
@@ -55,7 +63,7 @@ function wireConfig(config?: DiffConfig, file?: OagenConfig['diff']) {
       '--wire expects diff.wireAllow for wire approvals. SDK approvals (diff.allow) cannot apply to HTTP changes.',
     );
   }
-  return { rules: config?.wireAllow, path: 'diff.wireAllow' };
+  return { rules: config?.wireAllow, path: 'diff.wireAllow', errors: [] };
 }
 
 /** Keep the CLI's stable keys separate from the in-memory report used to
@@ -132,7 +140,7 @@ export async function diffCommand(opts: {
       readDiffSpec(opts.new, parseOptions, capture),
     ]);
     if (wire) {
-      diff = wireReport(diffWire(before, after, true), wire.rules, wire.path);
+      diff = wireReport(diffWire(before, after, true), wire);
     } else {
       let oldSpec = before.spec;
       let newSpec = after.spec;
@@ -164,7 +172,7 @@ export async function diffCommand(opts: {
   // of `summary`, so a change of a new kind cannot give `0` (#868).
   throw new CommandError(
     approvals && failed ? explainDiffApprovals(approvals, file === undefined ? 'allow' : 'sdkAllow').join('\n') : '',
-    '',
+    failed && !approvals && file && Object.hasOwn(file, 'allow') ? migrationHint : '',
     failed ? 2 : diff.changes.length > 0 ? 1 : 0,
   );
 }

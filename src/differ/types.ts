@@ -1847,7 +1847,11 @@ export interface DiffConfig {
    * change must name.
    */
   allow?: DiffApproval[];
-  /** Approve an individual HTTP change by operation, kind and exact pointer. */
+  /**
+   * @deprecated Internal compatibility option for direct calls to diffCommand only.
+   * diffSpecs compares SDK changes and ignores this list. Configure HTTP
+   * approvals in OagenConfig["diff"].allow for the CLI.
+   */
   wireAllow?: import('./wire-approvals.js').WireApprovalRule[];
 }
 
