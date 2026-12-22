@@ -64,7 +64,22 @@ function bestMatch(reader: Representation[], item: Representation): Representati
   return best;
 }
 
-/** OpenAPI 3.1 allows a binary response to omit its schema. The media
+// OpenAPI 3.0 uses the string format to describe base64-encoded bytes.
+function binaryDeclaration(document: WireObject, resolved: unknown) {
+  const { format } = object(resolved);
+  if (String(document.openapi).startsWith('3.0.') && (format === 'byte' || format === 'base64')) {
+    const encoded: WireObject = { ...object(resolved), contentEncoding: 'base64' };
+    delete encoded.format;
+    return encoded;
+  }
+  return resolved;
+}
+
+// These image bodies carry bytes on the wire even when the SDK does not
+// select them as the primary response. Keep text formats such as SVG out.
+const binaryImages = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
+
+/** OpenAPI 3.1 allows a binary body to omit its schema. The media
  * type comes from the content key. Keep restrictions on the bytes and
  * normalize only the outer declaration, never nested string fields. */
 function binarySchema(resolved: unknown) {
@@ -89,12 +104,11 @@ export function bodySchemaVerdict(
 ): Verdict {
   let a = before.schema;
   let b = after.schema;
-  if (
-    (side === 'response' || side === 'reply' || side === 'string-response') &&
-    BINARY_RESPONSE_MEDIA_TYPES.includes(essence)
-  ) {
-    const left = declarations(before.document)(a);
-    const right = declarations(after.document)(b);
+  if (BINARY_RESPONSE_MEDIA_TYPES.includes(essence) || binaryImages.has(essence)) {
+    const original = declarations(before.document)(a);
+    const updated = declarations(after.document)(b);
+    const left = binaryDeclaration(before.document, original);
+    const right = binaryDeclaration(after.document, updated);
     // Switching between raw bytes and encoded text changes what the client
     // has to decode, whichever direction the schema comparison runs.
     if (object(left).contentEncoding !== object(right).contentEncoding) return 'breaking';
@@ -103,7 +117,10 @@ export function bodySchemaVerdict(
     if (
       object(left).type !== 'string' ||
       object(right).type !== 'string' ||
-      object(left).format !== object(right).format
+      object(left).format !== object(right).format ||
+      object(left).contentMediaType !== object(right).contentMediaType ||
+      left !== original ||
+      right !== updated
     ) {
       a = binarySchema(left);
       b = binarySchema(right);

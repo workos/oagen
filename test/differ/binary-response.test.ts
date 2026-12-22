@@ -70,3 +70,36 @@ it('keeps a non-binary response schema significant', async () => {
   const plain = await response('text/plain', undefined);
   expect(compare(file, plain)).toEqual({ sdk: ['breaking'], wire: 'breaking' });
 });
+
+it.each([undefined, 'binary'])('ignores contentMediaType with unchanged format %s', async (format) => {
+  const file = (contentMediaType: string) =>
+    response('application/octet-stream', { type: 'string', format, contentMediaType });
+  const png = await file('image/png');
+  const jpeg = await file('image/jpeg');
+  expect(compare(png, jpeg)).toEqual({ sdk: [], wire: undefined });
+  expect(compare(jpeg, png)).toEqual({ sdk: [], wire: undefined });
+});
+
+it.each(['byte', 'base64'])('detects a change to OpenAPI 3.0 format %s in either direction', async (format) => {
+  const file = (schema: unknown) => response('application/octet-stream', schema, '3.0.3');
+  const raw = await file(binary);
+  const encoded = await file({ type: 'string', format });
+  expect(compare(raw, encoded)).toEqual({ sdk: ['breaking'], wire: 'breaking' });
+  expect(compare(encoded, raw)).toEqual({ sdk: ['breaking'], wire: 'breaking' });
+});
+
+it.each(['request', 'response', 'payload', 'reply'] as const)('recognizes an omitted binary %s schema', (side) => {
+  for (const media of ['application/octet-stream', 'image/png']) {
+    const file = { [media]: { schema: binary } };
+    const plain = { [media]: {} };
+    expect(contentVerdict({}, file, {}, plain, side)).toBeUndefined();
+    expect(contentVerdict({}, plain, {}, file, side)).toBeUndefined();
+  }
+});
+
+it('matches the same base64 transfer encoding across versions', async () => {
+  const old = await response('application/octet-stream', { type: 'string', format: 'byte' }, '3.0.3');
+  const next = await response('application/octet-stream', { type: 'string', contentEncoding: 'base64' });
+  expect(compare(old, next)).toEqual({ sdk: [], wire: undefined });
+  expect(compare(next, old)).toEqual({ sdk: [], wire: undefined });
+});
