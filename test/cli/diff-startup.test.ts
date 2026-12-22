@@ -30,6 +30,13 @@ describe('oagen diff startup failures (#984)', () => {
     expect(result.stderr).toContain(error);
   });
 
+  it('reports an unknown global option before diff as a startup failure', () => {
+    const result = run(['--bogus', 'diff', ...specs]);
+    expect(result.status).toBe(3);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain("unknown option '--bogus'");
+  });
+
   it('returns 3 when the discovered config throws', () => {
     const dir = mkdtempSync(join(tmpdir(), 'oagen-diff-config-'));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
