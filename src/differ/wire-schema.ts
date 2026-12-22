@@ -103,16 +103,18 @@ function fallbackRules(schema: WireObject, name: string): unknown[] {
   return rules;
 }
 
-// A member imposes its catch-all on another pattern when none of its
-// own patterns can match those names. Check named exceptions separately.
-function patternRule(schema: WireObject, pattern: string, rule: unknown, pair: typeof conjunction): unknown {
-  const extra = localRules(schema)
-    .filter((member) => {
-      const local = object(member.patternProperties);
-      return !Object.hasOwn(local, pattern) && Object.keys(local).every((other) => disjointPatterns(pattern, other));
-    })
-    .map((member) => member.additionalProperties);
-  return extra.reduce(pair, rule);
+// A catch-all applies across the whole pattern if the local patterns
+// are disjoint, and only on the uncovered portion if they overlap.
+function patternRules(schema: WireObject, pattern: string, rule: unknown, pair: typeof conjunction) {
+  let shared = rule;
+  let remainder = rule;
+  for (const member of localRules(schema)) {
+    const local = Object.keys(object(member.patternProperties));
+    if (local.some((other) => coversPattern(other, pattern))) continue;
+    if (local.every((other) => disjointPatterns(pattern, other))) shared = pair(shared, member.additionalProperties);
+    remainder = pair(remainder, member.additionalProperties);
+  }
+  return { shared, remainder };
 }
 
 function conjoinFields(a: WireObject, b: WireObject, combined: WireObject, pair: typeof conjunction) {
@@ -448,6 +450,20 @@ function literalPattern(pattern: string) {
     start: anchoredStart && !leading,
     end: anchoredEnd && !trailing,
   };
+}
+
+// Unknown expressions may cover the whole pattern. Only apply a local
+// catch-all when a literal comparison establishes an uncovered portion.
+function coversPattern(local: string, pattern: string): boolean {
+  if (local === pattern) return true;
+  const a = literalPattern(local);
+  const b = literalPattern(pattern);
+  if (!a || !b) return true;
+  if (b.start && b.end) return matchesName(local, b.text) !== false;
+  if (a.start && a.end) return false;
+  if (a.start) return b.start && b.text.startsWith(a.text);
+  if (a.end) return b.end && b.text.endsWith(a.text);
+  return b.text.includes(a.text);
 }
 
 function disjointPatterns(first: string, second: string): boolean {
@@ -1040,10 +1056,10 @@ function accepted(
       // each member's local catch-all. An exact literal has no other keys.
       const literal = literalPattern(key);
       if (literal?.start && literal.end && Object.hasOwn(ap, literal.text) && Object.hasOwn(bp, literal.text)) continue;
-      if (
-        !Object.hasOwn(aPatterns, key) ||
-        !includes(patternRule(a, key, aPatterns[key], pair), patternRule(b, key, schema, pair))
-      )
+      if (!Object.hasOwn(aPatterns, key)) return false;
+      const oldRules = patternRules(a, key, aPatterns[key], pair);
+      const newRules = patternRules(b, key, schema, pair);
+      if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
         return false;
     }
     return true;
