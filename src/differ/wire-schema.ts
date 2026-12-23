@@ -515,13 +515,32 @@ function literalPattern(pattern: string) {
   };
 }
 
-// Unknown expressions may cover the whole pattern. Only apply a local
-// catch-all when a literal comparison establishes an uncovered portion.
+// A fixed prefix with simple character classes can cover a literal
+// prefix. Read one token per character, never executing a document regex.
+// Ranges, negation, quantifiers and other expressions remain unknown.
+function coversLiteralPrefix(pattern: string, prefix: string): boolean {
+  if (!pattern.startsWith('^')) return false;
+  for (let i = 1, j = 0; i < pattern.length; i++, j++) {
+    if (j >= prefix.length) return false;
+    if (pattern[i] === '[') {
+      const end = pattern.indexOf(']', i + 1);
+      if (end < 0) return false;
+      const choices = pattern.slice(i + 1, end);
+      if (!/^[a-zA-Z0-9_]+$/.test(choices) || !choices.includes(prefix[j])) return false;
+      i = end;
+    } else if (/[.*+?^$(){}|[\]\\]/.test(pattern[i]) || pattern[i] !== prefix[j]) return false;
+  }
+  return true;
+}
+
+// Unknown overlap leaves the catch-all on the possibly uncovered part.
+// Only skip it when the local pattern covers every matching name.
 function coversPattern(local: string, pattern: string): boolean {
   if (local === pattern) return true;
   const a = literalPattern(local);
   const b = literalPattern(pattern);
-  if (!a || !b) return true;
+  if (!b) return a?.text === '' && !(a.anchoredStart && a.anchoredEnd);
+  if (!a) return b.start && coversLiteralPrefix(local, b.text);
   if (b.start && b.end) return matchesName(local, b.text) !== false;
   if (a.start && a.end) return false;
   if (a.start) return b.start && b.text.startsWith(a.text);
