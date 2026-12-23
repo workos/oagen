@@ -66,3 +66,23 @@ it.each([
   );
   expect(reverse).toContainEqual(expect.objectContaining({ keyword: 'oneOf', classification: 'breaking' }));
 });
+
+it.each([false, true])('resolves a nested variant pointer (existing owner %s)', async (existing) => {
+  const before = await request(false, true, '3.1.0');
+  const after = await request(true, true, '3.1.0');
+  if (existing) Object.assign(before.doc.components!.schemas, { New: { type: 'object', properties: {} } });
+  const original = structuredClone(before.doc);
+  const schemas = after.doc.components!.schemas;
+  const union = after.doc.paths['/pets'].post.requestBody.content['application/json'].schema;
+  const ref = '#/components/schemas/New/properties/bird';
+  Object.assign(schemas, { New: { type: 'object', properties: { bird: schemas.bird } } });
+  delete schemas.bird;
+  union.oneOf[0] = { $ref: ref };
+  union.discriminator!.mapping.bird = ref;
+  const changes = diffWire(before, after, true).changes;
+  expect(changes).toContainEqual(expect.objectContaining({ keyword: 'oneOf', classification: 'additive' }));
+  expect(before.doc).toEqual(original);
+  expect(changes.filter(({ classification }) => classification === 'breaking')).toMatchObject([
+    { oldPointer: '/components/schemas/dog/properties/collar' },
+  ]);
+});

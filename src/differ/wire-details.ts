@@ -1,5 +1,4 @@
 import { isDeepStrictEqual as equal } from 'node:util';
-import { componentKey } from '../utils/discriminator.js';
 import type { Operation, Webhook } from '../ir/types.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS as lists } from '../utils/schema-shape.js';
 import { compatibleCredentials } from './auth.js';
@@ -279,18 +278,34 @@ const tokens = (source: Source) =>
 // document. Bring along only the missing declarations it depends on.
 // Existing components retain their own edits for separate comparison.
 function supplyReferences(root: WireObject, donor: WireObject, variants: unknown[]) {
-  const components = object(root.components);
-  const schemas = object(components.schemas);
-  const sources = object(object(donor.components).schemas);
-  const additions = new Map<string, unknown>();
   const pending = new Set(variants);
+  const destination = new Source(root);
+  // A variant may point inside an existing component. Copy only the
+  // first missing declaration and keep the surrounding edits intact.
+  function supply(target: Source) {
+    const path = tokens(target);
+    if (destination.at(...path)) return;
+    let node = root;
+    let source = new Source(donor);
+    for (const [i, key] of path.entries()) {
+      source = source.at(key)!;
+      const local = Object.hasOwn(node, key) ? node[key] : undefined;
+      // Create the components and schemas maps without unrelated entries.
+      if (i >= 2 && local === undefined) {
+        Object.defineProperty(node, key, { value: source.value, enumerable: true, configurable: true });
+        pending.add(source.value);
+        pending.add(target.value);
+        return;
+      }
+      if (local !== undefined && (!local || typeof local !== 'object')) return;
+      node[key] = Array.isArray(local) ? local.slice() : { ...object(local) };
+      node = node[key] as WireObject;
+    }
+  }
   for (const entry of pending) {
     const schema = object(entry);
-    const key = componentKey(schema.$ref);
-    if (key && !Object.hasOwn(schemas, key) && Object.hasOwn(sources, key)) {
-      additions.set(key, sources[key]);
-      pending.add(sources[key]);
-    }
+    const target = new Source(donor, undefined, schema).target();
+    if (target?.pointer.startsWith('/components/schemas/')) supply(target);
     for (const [name, value] of Object.entries(schema)) {
       if (SCHEMA_KEYWORDS.has(name)) pending.add(value);
       if (lists.has(name) || NAMED_SCHEMA_MAPS.has(name)) {
@@ -298,7 +313,6 @@ function supplyReferences(root: WireObject, donor: WireObject, variants: unknown
       }
     }
   }
-  if (additions.size) root.components = { ...components, schemas: { ...schemas, ...Object.fromEntries(additions) } };
 }
 
 /** Apply just one edit to a private copy of the path to its parent.
