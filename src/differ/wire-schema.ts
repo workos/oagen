@@ -432,6 +432,45 @@ function enumShape(value: unknown, response: boolean) {
   return schema;
 }
 
+// Extract the string members only when the enum also permits null.
+// A sibling assertion on the whole type list can still reject null.
+function nullableStringEnum(schema: WireObject): WireObject | undefined {
+  if (!Array.isArray(schema.enum) || (!schema.enum.includes(null) && schema.nullable !== true)) return;
+  if (schema.const !== undefined || schema.not !== undefined || schema.if !== undefined || extraRules(schema)) return;
+  const declared = types(schema, false);
+  if (declared.length !== 2 || !declared.includes('null') || !declared.includes('string')) return;
+  const result: WireObject = { ...schema, type: 'string', enum: schema.enum.filter((value) => value !== null) };
+  delete result.nullable;
+  return result;
+}
+
+function sameOpenMembers(alternatives: WireObject[], closed: WireObject) {
+  if (!Array.isArray(closed.enum) || closed.type === undefined) return false;
+  const primitive = { ...closed };
+  delete primitive.enum;
+  return alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive));
+}
+
+// Opening an enum keeps the same documented values. Both sides can
+// declare null separately or include it in the enum itself.
+function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
+  if (!targets.length) return false;
+  if (targets.length === 1 && alternatives.length === 2 && sameOpenMembers(alternatives, targets[0])) return true;
+  const nil = { type: 'null' };
+  const pair = alternatives.filter((branch) => !equal(branch, nil));
+  if (pair.length !== 2) return false;
+  const normalized = pair.map(nullableStringEnum);
+  if (alternatives.length === 2 && !normalized.some(Boolean)) return false;
+  const members = pair.map((branch, i) => normalized[i] ?? branch);
+  if (targets.length === 2) {
+    if (!targets.some((branch) => equal(branch, nil))) return false;
+    const closed = targets.find((branch) => branch.type === 'string' && branch.nullable !== true);
+    return !!closed && sameOpenMembers(members, closed);
+  }
+  const closed = nullableStringEnum(targets[0]);
+  return !!closed && sameOpenMembers(members, closed);
+}
+
 function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
   if (!Array.isArray(before.oneOf) || !Array.isArray(after.oneOf)) return false;
   const keys = (doc: WireObject, members: unknown[], nullable: unknown) =>
@@ -1124,14 +1163,10 @@ function accepted(
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
       const from = branchesA ?? sentTypes(a);
       const to = branchesB ?? [{ schema: b }];
-      // Keep a closed enum written beside its own primitive in anyOf as the
-      // same documented values. An enum member added explicitly still counts.
-      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum) && b.type !== undefined) {
+      if (Array.isArray(a.anyOf) && (from.length === 2 || from.length === 3) && to.length <= 2) {
         const alternatives = from.map((branch) => enumShape(fromSender(branch.schema), response));
-        const closed = enumShape(b, response);
-        const primitive = { ...closed };
-        delete primitive.enum;
-        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive))) return true;
+        const targets = to.map((branch) => enumShape(byReceiver(branch.schema), response));
+        if (opensEnum(alternatives, targets)) return true;
       }
       // When both unions dispatch, an untagged alternative (such as null)
       // must not stand in for a lost tag on an otherwise identical branch.
