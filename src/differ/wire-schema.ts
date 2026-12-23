@@ -759,7 +759,7 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
 // A type list can send values to different alternatives of a union.
 // Intersect each type with the original schema so each branch retains
 // its constraints and only the enum values of that type.
-function sentTypes(schema: WireObject): Branch[] {
+function sentTypes(schema: WireObject, source?: unknown): Branch[] {
   const declared = types(schema, false);
   // With no declared type, the enum itself tells us which types can be sent.
   // Group by actual type so a number branch doesn't also pick up integers.
@@ -773,7 +773,11 @@ function sentTypes(schema: WireObject): Branch[] {
     }
   }
   if (declared.length < 2) return [{ schema }];
-  return declared.map((type) => ({ schema: conjoin(schema, { type }) }));
+  // Keep the original union member in the intersection. A resolved copy
+  // alone loses the parent identity dispatchTables needs to find its children.
+  return declared.map((type) => ({
+    schema: source === undefined ? conjoin(schema, { type }) : conjunction(source, { type }),
+  }));
 }
 
 // After value inclusion, only the types the sender can produce can be
@@ -1148,7 +1152,7 @@ function accepted(
           ? from.flatMap((branch) => {
               const member = object(fromSender(branch.schema));
               if (member.anyOf || member.oneOf) return branch;
-              const parts = sentTypes(member);
+              const parts = sentTypes(member, branch.schema);
               return parts.length === 1 ? branch : parts.map(({ schema }) => ({ ...branch, schema }));
             })
           : from;
