@@ -1112,7 +1112,7 @@ interface Model {
     mapping: Record<string, string>;
     allOfParent?: true;
   }; // Dispatch property and value → IR model name
-  constraints?: Constraints; // The object schema's own minProperties / maxProperties / dependentRequired; a model reference carries none (see Type constraints)
+  constraints?: Constraints; // Includes limits from inline and referenced allOf members, even indirect bases. A model reference carries none (see Type constraints).
   extensions?: Extensions; // The x-* keys of the schema the model was built from, less x-enum-descriptions / x-enumDescriptions (see Extensions)
 }
 
