@@ -5196,7 +5196,8 @@ export function arraysWithItems<T>(document: T): T {
   const { copy, sources } = copyOfDocument(document, written);
   const read = schemasReadIn(copy);
   for (const twin of read.schemas) {
-    if (!bare.has(sources.get(twin))) continue;
+    const source = sources.get(twin);
+    if (!isSchemaObject(source) || !bare.has(source)) continue;
     const tail = twin.unevaluatedItems;
     if (tail === undefined || tail === true || twin.contains === true) {
       twin.items = {};
@@ -5206,11 +5207,36 @@ export function arraysWithItems<T>(document: T): T {
     // A composition, conditional or contains can evaluate positions beyond
     // our prefix. Leave the rule on Constraints in that case. With no
     // prefix the IR has no closed tuple to carry a false tail either.
-    if (twin.allOf || twin.oneOf || twin.anyOf || twin.if !== undefined || twin.contains !== undefined) continue;
+    if (canEvaluateTail(source, written.components)) continue;
     if (!tuplePrefix(twin).length && namedSchema(tail, read.components) === false) continue;
     if (tail === false || isSchemaObject(tail)) Object.assign(twin, { items: tail });
   }
   return copy;
+}
+
+// Check the original declarations before this pass fills in missing items.
+// An allOf member that adds a title or a length limit cannot evaluate an
+// item beyond the tuple's prefix. A longer prefix or its own tail can.
+function canEvaluateTail(schema: SchemaObject, components: Record<string, SchemaObject>): boolean {
+  const length = tuplePrefix(schema).length;
+  const pending = new Set([schema]);
+  for (const member of pending) {
+    if (member.oneOf || member.anyOf || member.if !== undefined || member.contains !== undefined) return true;
+    if (
+      member !== schema &&
+      (member.items !== undefined || member.unevaluatedItems !== undefined || tuplePrefix(member).length > length)
+    )
+      return true;
+    if (member.$ref) {
+      const target = schemaRefTarget(member.$ref, components);
+      if (!isSchemaObject(target)) return true;
+      pending.add(target);
+    }
+    if (Array.isArray(member.allOf)) {
+      for (const child of member.allOf) if (isSchemaObject(child)) pending.add(child);
+    }
+  }
+  return false;
 }
 
 /**
