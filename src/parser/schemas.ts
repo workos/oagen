@@ -5520,7 +5520,20 @@ const TYPING_KEYWORDS: readonly string[] = [
 function allOfTypesSchema(members: readonly SchemaObject[], owner: SchemaObject | undefined): boolean {
   members = splicedAllOfMembers(members, undefined, owner).members;
   if (members.some((member) => member.$ref !== undefined || declaresInlineProperties(member))) return true;
-  return allOfTypingMember(members) !== undefined || members.some((member) => conjoinsObjectMember(member));
+  const typing = allOfTypingMember(members);
+  // A member that only repeats the wrapper's array type gets synthetic
+  // items. Unwrapping it would discard the actual tuple and its tail.
+  if (
+    owner?.type === 'array' &&
+    tuplePrefix(owner).length &&
+    typing?.type === 'array' &&
+    typing.items &&
+    implicitArrayItems.has(typing.items) &&
+    !tuplePrefix(typing).length &&
+    !declaresType({ ...typing, type: undefined })
+  )
+    return false;
+  return typing !== undefined || members.some((member) => conjoinsObjectMember(member));
 }
 
 /**

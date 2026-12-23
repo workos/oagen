@@ -5229,7 +5229,9 @@ function canEvaluateTail(schema: SchemaObject, components: Record<string, Schema
       return true;
     if (member.$ref) {
       const target = schemaRefTarget(member.$ref, components);
-      if (!isSchemaObject(target)) return true;
+      // A reference to a typed component can replace the wrapper's
+      // tuple type. Keep the wrapper's rule on the field in that case.
+      if (!isSchemaObject(target) || typesItself(target)) return true;
       pending.add(target);
     }
     if (Array.isArray(member.allOf)) {

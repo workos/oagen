@@ -66,3 +66,10 @@ it('still reports an independent limit on a closed tuple', async () => {
     },
   ]);
 });
+
+it('preserves the tuple when an annotation repeats the array type', async () => {
+  const before = await parse(closed, 'request');
+  const after = await parse({ ...closed, allOf: [{ type: 'array', title: 'Labels' }] }, 'request');
+  expect(diffSpecs(before, after).changes).toEqual([]);
+  expect(diffSpecs(after, before).changes).toEqual([]);
+});
