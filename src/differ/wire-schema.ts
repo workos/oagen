@@ -524,7 +524,13 @@ function matchingPatterns(schema: WireObject, key: string) {
 // A required name cannot appear in a closed object unless a declaration
 // or a pattern covers it. Unknown patterns may still cover the name.
 function forbidsRequired(schema: WireObject, required: unknown[]): boolean {
-  if (schema.additionalProperties !== false) return false;
+  // An unevaluated rule closes the same keys only if its full set of
+  // exemptions matches the local properties and patterns. A conditional
+  // or a sibling applicator can otherwise admit the required name.
+  const locallyClosed =
+    schema.unevaluatedProperties === false &&
+    equal(schema.unevaluatedPropertiesScope, localClosure(schema).unevaluatedPropertiesScope);
+  if (schema.additionalProperties !== false && !locallyClosed) return false;
   return required.some((key) => {
     if (typeof key !== 'string' || Object.hasOwn(object(schema.properties), key)) return false;
     const { rules, unknown } = matchingPatterns(schema, key);
