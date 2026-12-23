@@ -398,6 +398,8 @@ So for the `Pet` of #599 — `name: { type: string, maxLength: 100 }`, `id: { ty
 
 Callers must supply path parameters and any request field or parameter required in both versions. A change to their defaults is additive in the SDK report, stays out of `behaviorChanges`, and produces no change in wire mode. Defaults on optional fields inside a required object still matter.
 
+For an optional query parameter declared with `schema`, wire mode compares numeric and boolean defaults by their HTTP spelling. For example, `1` and `"1"` both serialize as `1`. With the default `form` style, `null` and the empty string also compare equal. Object and array defaults retain their JSON types because a server can use the typed default directly when the parameter is absent. Changing `{ "age": 1 }` to `{ "age": "1" }` or `[1]` to `["1"]` is therefore breaking, even if the supplied parameter would look identical in the URL. Parameters declared with `content` and request bodies also retain JSON types for scalar defaults.
+
 A response-only default documents the value a caller receives, so its change is additive and stays out of `behaviorChanges`. Webhook and callback payloads count as responses. A list envelope also follows the response rule and carries the entry in `envelopeFieldChanges`.
 
 For fields and parameters, `oldDefault` and `newDefault` hold serialized values. An absent default is `null` in the report and `<unset>` in `details`. An explicit null is the string `"null"` in the report. The comparison ignores object key order and preserves array order. When a string and another value would print alike, the report quotes the string, as in `default 10 → "10"`.
