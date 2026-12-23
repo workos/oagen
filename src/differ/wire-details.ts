@@ -1,4 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util';
+import { componentKey } from '../utils/discriminator.js';
 import type { Operation, Webhook } from '../ir/types.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS as lists } from '../utils/schema-shape.js';
 import { compatibleCredentials } from './auth.js';
@@ -58,6 +59,25 @@ function location({ a, b, key, keyword, member }: Edit) {
   return member ? pointers(keyword, member.left, member.right) : pointers(keyword, a.at(key), b.at(key));
 }
 
+// A required constant can identify a variant whose other fields changed.
+// A value shared by multiple variants (such as a version) is not a tag.
+function uniqueTags(members: Source[]) {
+  const tags = new Map<string, Source | undefined>();
+  for (const member of members) {
+    const required = member.at('required')?.value;
+    if (!Array.isArray(required)) continue;
+    for (const [name, field] of member.at('properties')?.entries() ?? []) {
+      if (!required.includes(name)) continue;
+      const values = field.at('enum')?.value;
+      const pin = field.at('const') ?? (Array.isArray(values) && values.length === 1 ? field.at('enum', 0) : undefined);
+      if (!pin || typeof pin.value === 'object') continue;
+      const tag = JSON.stringify([name, pin.value]);
+      tags.set(tag, tags.has(tag) ? undefined : member);
+    }
+  }
+  return tags;
+}
+
 // Tuple slots are positional. For unions, match unchanged variants and
 // recognizable declarations before pairing remaining edits in order.
 // This keeps a prepended variant from displacing a referenced schema.
@@ -83,6 +103,19 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
     for (const field of ['$ref', 'properties']) {
       pair((a, b) => !!a.at(field) && equal(a.at(field)?.value, b.at(field)?.value));
     }
+    const tags = uniqueTags(after);
+    const matches = new Map<Source, Source | undefined>();
+    function link(a: Source, b: Source) {
+      matches.set(a, matches.has(a) && matches.get(a) !== b ? undefined : b);
+    }
+    for (const [tag, a] of uniqueTags(before)) {
+      const b = tags.get(tag);
+      if (!a || !b) continue;
+      link(a, b);
+      link(b, a);
+    }
+    // Conflicting pins do not identify a unique counterpart.
+    pair((a, b) => matches.get(a) === b && matches.get(b) === a);
   }
   pair(() => true);
   return pairs;
@@ -242,6 +275,32 @@ const tokens = (source: Source) =>
     .slice(1)
     .map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
 
+// An added variant can reference components absent from the original
+// document. Bring along only the missing declarations it depends on.
+// Existing components retain their own edits for separate comparison.
+function supplyReferences(root: WireObject, donor: WireObject, variants: unknown[]) {
+  const components = object(root.components);
+  const schemas = object(components.schemas);
+  const sources = object(object(donor.components).schemas);
+  const additions = new Map<string, unknown>();
+  const pending = new Set(variants);
+  for (const entry of pending) {
+    const schema = object(entry);
+    const key = componentKey(schema.$ref);
+    if (key && !Object.hasOwn(schemas, key) && Object.hasOwn(sources, key)) {
+      additions.set(key, sources[key]);
+      pending.add(sources[key]);
+    }
+    for (const [name, value] of Object.entries(schema)) {
+      if (SCHEMA_KEYWORDS.has(name)) pending.add(value);
+      if (lists.has(name) || NAMED_SCHEMA_MAPS.has(name)) {
+        for (const child of Object.values(value ?? {})) pending.add(child);
+      }
+    }
+  }
+  if (additions.size) root.components = { ...components, schemas: { ...schemas, ...Object.fromEntries(additions) } };
+}
+
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
  * constraints surrounding the edit. Never modify either bundled input. */
@@ -267,6 +326,12 @@ function withEdit(site: Source, { a, b, key, member, retained, wrapsReference }:
     const list = replacement.value.slice();
     for (const [i, j] of retained) list[reverse ? i : j] = node[key][reverse ? j : i];
     node[key] = list;
+    const kept = new Set(retained.map(([i, j]) => (reverse ? i : j)));
+    supplyReferences(
+      root,
+      replacement.document,
+      list.filter((_, i) => !kept.has(i)),
+    );
   } else if (member) {
     const added = reverse ? member.left : member.right;
     const removed = reverse ? member.right : member.left;
