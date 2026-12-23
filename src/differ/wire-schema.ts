@@ -423,9 +423,9 @@ function oneOfRequiresObject(schema: WireObject, read: (value: unknown) => unkno
 
 // Strip only top-level annotations. Keep enum values, request defaults
 // and symbol-keyed assertions carried over from conjunctions.
-function enumShape(value: unknown, response: boolean) {
+function enumShape(value: unknown, ignoreDefault: boolean) {
   const schema = { ...object(value) };
-  if (response) delete schema.default;
+  if (ignoreDefault) delete schema.default;
   for (const key of Object.keys(schema)) {
     if (isDocumentationKeyword(key) || key === 'deprecated') delete schema[key];
   }
@@ -976,7 +976,7 @@ function limits(
 // which endpoint writes the body.
 export type BodySite = 'request' | 'response' | 'payload' | 'reply';
 type SchemaSide = BodySite | 'string-response';
-type ParameterMode = boolean | { style?: unknown; required?: boolean };
+type ParameterMode = boolean | { style?: unknown; required?: boolean; content?: boolean };
 
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
@@ -1010,31 +1010,21 @@ function accepted(
     return typeof value === 'boolean' || typeof value === 'number' ? { default: String(value) } : schema;
   }
 
-  const active = new Map<unknown, Set<unknown>>();
-  // A component may reference the same child through several fields at
-  // every level. Cache completed comparisons so a DAG stays linear. A
-  // recursive result that depends on an in-progress pair is provisional.
-  const completed = new Map<unknown, Map<unknown, boolean>>();
+  // A required request value always arrives, whichever branch matches.
+  // The same reference can also occur in an optional field, where its
+  // default matters. Cache these comparisons separately, including cycles.
+  const cache = () => ({
+    active: new Map<unknown, Set<unknown>>(),
+    completed: new Map<unknown, Map<unknown, boolean>>(),
+  });
+  const ordinary = cache();
+  const required = cache();
   let cycles = 0;
   const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
-  // A required value cannot be omitted. Ignore only its own default,
-  // keeping nested defaults and optional uses of the same reference intact.
-  const supplied = new Map<unknown, WireObject>();
-  function requiredValue(value: unknown, read: (input: unknown) => unknown) {
-    if (side !== 'request') return value;
-    const schema = object(read(value));
-    if (schema.default === undefined) return value;
-    let copy = supplied.get(schema);
-    if (!copy) {
-      copy = { ...schema };
-      delete copy.default;
-      supplied.set(schema, copy);
-    }
-    return copy;
-  }
-  function includes(left: unknown, right: unknown, url = false): boolean {
+  function includes(left: unknown, right: unknown, url = false, supplied = false): boolean {
+    const { active, completed } = supplied ? required : ordinary;
     const cached = !url ? completed.get(left)?.get(right) : undefined;
     if (cached !== undefined) return cached;
     const a = fromSender(left);
@@ -1069,9 +1059,9 @@ function accepted(
       if (object(a).discriminator || object(b).discriminator) {
         const from = dispatchTables(sender, left);
         const to = dispatchTables(receiver, right);
-        if (!compatibleDispatch(from, to, (x, y) => includes(x, y, url))) return false;
+        if (!compatibleDispatch(from, to, (x, y) => includes(x, y, url, supplied))) return false;
       }
-      const result = compare(object(a), object(b), url, namedEnum);
+      const result = compare(object(a), object(b), url, namedEnum, supplied);
       if (!url && previousCycles === cycles) {
         const row = completed.get(left) ?? new Map();
         row.set(right, result);
@@ -1137,7 +1127,7 @@ function accepted(
         ),
     );
   }
-  function compare(a: WireObject, b: WireObject, url: boolean, namedEnum: boolean): boolean {
+  function compare(a: WireObject, b: WireObject, url: boolean, namedEnum: boolean, supplied: boolean): boolean {
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
@@ -1145,7 +1135,7 @@ function accepted(
     const groupsB = unionConjuncts(b);
     if (groupsA || groupsB) {
       return (groupsB ?? [b]).every((target) =>
-        (groupsA ?? [a]).some((source) => compare(source, target, url, namedEnum)),
+        (groupsA ?? [a]).some((source) => compare(source, target, url, namedEnum, supplied)),
       );
     }
     const branchesA = branches(sender, a, fromSender);
@@ -1154,8 +1144,8 @@ function accepted(
       const from = branchesA ?? sentTypes(a);
       const to = branchesB ?? [{ schema: b }];
       if (Array.isArray(a.anyOf) && (from.length === 2 || from.length === 3) && to.length <= 2) {
-        const alternatives = from.map((branch) => enumShape(fromSender(branch.schema), response));
-        const targets = to.map((branch) => enumShape(byReceiver(branch.schema), response));
+        const alternatives = from.map((branch) => enumShape(fromSender(branch.schema), response || supplied));
+        const targets = to.map((branch) => enumShape(byReceiver(branch.schema), response || supplied));
         if (opensEnum(alternatives, targets)) return true;
       }
       // When both unions dispatch, an untagged alternative (such as null)
@@ -1180,7 +1170,8 @@ function accepted(
         const x = dispatch ? branch.schema : branchSchema(branch);
         const match = targets.findIndex(
           (y, i) =>
-            (!dispatch || (branch.property === to[i].property && branch.value === to[i].value)) && includes(x, y, url),
+            (!dispatch || (branch.property === to[i].property && branch.value === to[i].value)) &&
+            includes(x, y, url, supplied),
         );
         if (match < 0) return false;
         // Dispatch chooses a branch, but oneOf must still match exactly
@@ -1199,7 +1190,7 @@ function accepted(
       // number so that a receiver must accept the empty spelling too.
       const declared = types(a, false);
       if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
-        return sentTypes(a).every(({ schema }) => includes(schema, b, true));
+        return sentTypes(a).every(({ schema }) => includes(schema, b, true, supplied));
       }
       a = finiteParameter(a, emptyNull, fromSender);
       b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
@@ -1223,7 +1214,11 @@ function accepted(
     }
     // Defaults sent by the API describe responses and inbound payloads.
     // The SDK still reports changes to a declared string response schema.
-    if ((side === 'request' || (checkReverse && !response)) && defaultShift(wireDefault(a, url), wireDefault(b, url)))
+    if (
+      !supplied &&
+      (side === 'request' || (checkReverse && !response)) &&
+      defaultShift(wireDefault(a, url), wireDefault(b, url))
+    )
       return false;
     if (b.format && a.format !== b.format) return false;
     const compareClosures = evaluatesRemainder(a) || evaluatesRemainder(b);
@@ -1257,10 +1252,8 @@ function accepted(
     if (!clientWrites(side) && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
     for (const [key, field] of Object.entries(ap)) {
       if (Object.hasOwn(bp, key)) {
-        const required = requiredA.includes(key) && requiredB.includes(key);
-        if (required) {
-          if (!includes(requiredValue(field, fromSender), requiredValue(bp[key], byReceiver))) return false;
-        } else if (!includes(field, bp[key])) return false;
+        const alwaysSent = side === 'request' && requiredA.includes(key) && requiredB.includes(key);
+        if (!includes(field, bp[key], false, alwaysSent)) return false;
       } else {
         const other = unnamedField(b, key, byReceiver, pair);
         if (checkReverse && !other.covered) return false;
@@ -1292,10 +1285,10 @@ function accepted(
     }
     return true;
   }
-  if (typeof parameter === 'object' && parameter.required) {
-    return includes(requiredValue(sent, fromSender), requiredValue(read, byReceiver), true);
+  if (typeof parameter === 'object') {
+    return includes(sent, read, !parameter.content, side === 'request' && parameter.required);
   }
-  return includes(sent, read, !!parameter);
+  return includes(sent, read, parameter);
 }
 
 /**
