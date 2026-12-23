@@ -33,16 +33,14 @@ function handleError(err: unknown): never {
 // Config loads before Commander dispatches. Skip global option values
 // when finding the command, since even a config path can be named "diff".
 let explicitConfigPath: string | undefined;
-let command: string | undefined;
+const commandCandidates: string[] = [];
 for (let i = 2; i < process.argv.length; i++) {
   const arg = process.argv[i];
   if (arg === '--') break;
   if (arg === '--config') explicitConfigPath = process.argv[++i];
   else if (arg.startsWith('--config=')) explicitConfigPath = arg.slice('--config='.length);
-  else if (!arg.startsWith('-')) command ??= arg;
+  else if (!arg.startsWith('-')) commandCandidates.push(arg);
 }
-// Exit 1 means a completed diff with compatible changes.
-const startupFailure = command === 'diff' ? 3 : 1;
 
 // The directory of the config file that `loadConfig` reads: the directory of
 // `--config`, or the working directory, where it looks for a config without
@@ -70,6 +68,7 @@ let configEmitterOptions: Record<string, Record<string, unknown>> | undefined;
 let configCompat: import('../compat/config.js').CompatConfig | undefined;
 let configDiff: import('./config-loader.js').OagenConfig['diff'];
 let configPublicClientOmitFields: string[] | undefined;
+let configFailure: { error: unknown } | undefined;
 try {
   const config = await loadConfig(explicitConfigPath);
   if (config) {
@@ -91,8 +90,9 @@ try {
     configCompat = config.compat;
     configDiff = config.diff;
   }
-} catch (err) {
-  handleError(err);
+} catch (error) {
+  // Wait for command registration to determine the failure exit code.
+  configFailure = { error };
 }
 
 /**
@@ -336,4 +336,11 @@ program
     initCommand(opts).catch(handleError);
   });
 
+// A misspelled option before the command may have a separate value. Only
+// a registered command determines the exit code, so a later option value
+// named "diff" cannot turn a generate error into a diff error.
+const command = commandCandidates.find((arg) => program.commands.some((cmd) => cmd.name() === arg));
+// Exit 1 means a completed diff with compatible changes.
+const startupFailure = command === 'diff' ? 3 : 1;
+if (configFailure) handleError(configFailure.error);
 program.parse();
