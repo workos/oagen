@@ -96,6 +96,25 @@ function localRules(schema: WireObject & { [catchAlls]?: WireObject[] }): WireOb
   return schema[catchAlls] ?? (schema.additionalProperties === undefined ? [] : [schema]);
 }
 
+function hasLocalScope(schema: WireObject) {
+  return equal(schema.unevaluatedPropertiesScope, localClosure(schema).unevaluatedPropertiesScope);
+}
+
+// After selecting alternatives and combining allOf, an unevaluated rule
+// with exactly the visible names and patterns as exemptions can use the
+// regular additionalProperties comparison, including nested value limits.
+function localCatchAll(schema: WireObject): WireObject {
+  if (
+    schema.unevaluatedProperties === undefined ||
+    schema.additionalProperties !== undefined ||
+    extraRules(schema)?.some((rule) => rule.unevaluatedProperties !== undefined) ||
+    !hasLocalScope(schema)
+  )
+    return schema;
+  const { unevaluatedProperties, unevaluatedPropertiesScope: _scope, ...rest } = schema;
+  return { ...rest, additionalProperties: unevaluatedProperties };
+}
+
 // A name outside every declared scope must satisfy either form of closure.
 function catchAll(schema: WireObject, doc: WireObject) {
   if (
@@ -557,9 +576,7 @@ function forbidsRequired(schema: WireObject, required: unknown[]): boolean {
   // An unevaluated rule closes the same keys only if its full set of
   // exemptions matches the local properties and patterns. A conditional
   // or a sibling applicator can otherwise admit the required name.
-  const locallyClosed =
-    schema.unevaluatedProperties === false &&
-    equal(schema.unevaluatedPropertiesScope, localClosure(schema).unevaluatedPropertiesScope);
+  const locallyClosed = schema.unevaluatedProperties === false && hasLocalScope(schema);
   if (schema.additionalProperties !== false && !locallyClosed) return false;
   return required.some((key) => {
     if (typeof key !== 'string' || Object.hasOwn(object(schema.properties), key)) return false;
@@ -1221,6 +1238,10 @@ function accepted(
     )
       return false;
     if (b.format && a.format !== b.format) return false;
+    if (applicable.object) {
+      a = localCatchAll(a);
+      b = localCatchAll(b);
+    }
     const compareClosures = evaluatesRemainder(a) || evaluatesRemainder(b);
     if (
       constraintsTightened(
