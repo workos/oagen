@@ -89,7 +89,14 @@ In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons
 
 ### JSON report version
 
-`oagen diff` and `oagen diff --wire` print `"reportVersion": 2` for HTTP comparisons. `oagen diff --sdk` prints `"reportVersion": 1`. This integer identifies the CLI JSON format. The documents’ `info.version` values appear separately in `oldVersion` and `newVersion`. A reader that supports version 1 can check `report.reportVersion === 1` before reading any changes. Older, unversioned reports fail that check. Adding, removing or changing a report key or change kind in either mode requires a new report version.
+The HTTP and SDK reports have independent version numbers. Adding, removing or changing a report key or change kind requires a new `reportVersion` for the affected mode. The documents’ `info.version` values appear separately in `oldVersion` and `newVersion`.
+
+Check both the mode and the version before reading changes. Older HTTP reports also used version 1, so the number alone cannot identify the format.
+
+- For the current HTTP format (`oagen diff` or `oagen diff --wire`), check `report.mode === "wire" && report.reportVersion === 2`.
+- For the current SDK format (`oagen diff --sdk`), check `!("mode" in report) && report.reportVersion === 1`. SDK version 1 omits the `mode` key.
+
+Reject unversioned reports and any combination your reader does not support.
 
 In version 1 the SDK report always includes `changes`, `behaviorChanges`, `summary` and `approvals`. The `summary` object includes every count even when it is zero. Every `model-modified` change includes `variantChanges`, which is `[]` when no variants changed. Every entry in `changes` includes `approval`, which is `null` for additive changes and when approvals are disabled. Details specific to a change, such as a pointer to an existing declaration, remain conditional. These defaults apply to CLI JSON. The library function `diffSpecs` still returns the in-memory report with optional fields.
 
