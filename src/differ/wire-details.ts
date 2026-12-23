@@ -6,7 +6,7 @@ import { compatibleCredentials } from './auth.js';
 import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { Source } from './schema-pointers.js';
 import { server as locateServer, servers } from './source-pointers.js';
-import { contentVerdict, parameterVerdict, type Verdict } from './wire-content.js';
+import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from './wire-content.js';
 import { clientWrites, dispatchTables, object, type BodySite, type WireObject } from './wire-schema.js';
 import type { WireChange, WireSpec } from './wire.js';
 
@@ -183,6 +183,12 @@ function edits(
     const pair = JSON.stringify([a.pointer, b.pointer, map, response]);
     if (seen.has(pair)) return;
     seen.add(pair);
+    if (documentation && map === 'content') {
+      for (const [oldMedia, newMedia] of pairedMediaTypes(a.value, b.value)) {
+        visit(a.at(oldMedia.mediaType)!, b.at(newMedia.mediaType)!, undefined, response);
+      }
+      return;
+    }
     const leftTarget = !map && a.target();
     const rightTarget = !map && b.target();
     // Follow a chain one hop at a time. Each intermediate reference

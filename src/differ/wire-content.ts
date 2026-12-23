@@ -65,6 +65,23 @@ function bestMatch(reader: Representation[], item: Representation): Representati
   return best;
 }
 
+// Keep the original keys for pointers while pairing annotations by the
+// same effective representations as the HTTP compatibility check.
+export function* pairedMediaTypes(oldContent: unknown, newContent: unknown) {
+  const before = representations(oldContent);
+  const after = representations(newContent);
+  const seen = new Set<string>();
+  for (const item of [...before, ...after]) {
+    const left = bestMatch(before, item);
+    const right = bestMatch(after, item);
+    if (!left || !right) continue;
+    const key = JSON.stringify([left.mediaType, right.mediaType]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    yield [left, right] as const;
+  }
+}
+
 // OpenAPI 3.0 uses the string format to describe base64-encoded bytes.
 function binaryDeclaration(document: WireObject, resolved: unknown) {
   const { format } = object(resolved);

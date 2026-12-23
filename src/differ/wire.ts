@@ -7,7 +7,7 @@ import { compatibleCredentials, diffAuthSchemes, sameCredentials, scopesInUse } 
 import { effectiveServerChanges } from './operations.js';
 import { securityEqual, securitySatisfied } from './security.js';
 import type { SecuritySchemeChange, ServerChange } from './types.js';
-import { contentVerdict, parameterVerdict, type Side, type Verdict } from './wire-content.js';
+import { contentVerdict, pairedMediaTypes, parameterVerdict, type Side, type Verdict } from './wire-content.js';
 import { responseChanges, responseHeaders } from './wire-responses.js';
 import { defaultShift } from './classify.js';
 import { object, resolve, type WireObject } from './wire-schema.js';
@@ -204,7 +204,11 @@ function documentationChanged(before: WireObject, after: WireObject, annotationD
       } else if (annotationKeys.has(key) || key.startsWith('x-')) {
         if (!annotationDocs && !equal(left, right)) return true;
       } else if (left && right && typeof left === 'object' && typeof right === 'object') {
-        if (maps.has(key) || key === 'parameters' || Array.isArray(left)) {
+        if (key === 'content' && !schema) {
+          for (const [oldMedia, newMedia] of pairedMediaTypes(left, right)) {
+            if (changed(oldMedia.media, newMedia.media)) return true;
+          }
+        } else if (maps.has(key) || key === 'parameters' || Array.isArray(left)) {
           const entries = right as WireObject;
           for (const [name, value] of Object.entries(left)) {
             if (Object.hasOwn(entries, name) && changed(object(value), object(entries[name]), schema)) return true;
