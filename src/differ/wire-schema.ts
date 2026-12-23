@@ -1140,7 +1140,19 @@ function accepted(
       const targets = to.map((branch) => (dispatch ? branch.schema : branchSchema(branch)));
       const objectsOnly = oneOfRequiresObject(a, fromSender);
       let unchanged: boolean | undefined;
-      return from.every((branch) => {
+      // A union member may itself send several types. Let each type
+      // find its own receiver, preserving the original dispatch tag and
+      // retaining reference identity for members that need no split.
+      const sources =
+        branchesA && branchesB
+          ? from.flatMap((branch) => {
+              const member = object(fromSender(branch.schema));
+              if (member.anyOf || member.oneOf) return branch;
+              const parts = sentTypes(member);
+              return parts.length === 1 ? branch : parts.map(({ schema }) => ({ ...branch, schema }));
+            })
+          : from;
+      return sources.every((branch) => {
         const x = dispatch ? branch.schema : branchSchema(branch);
         const match = targets.findIndex(
           (y, i) =>
