@@ -1051,11 +1051,10 @@ export interface PaginationMeta {
 export type HttpMethod = 'get' | 'post' | 'put' | 'patch' | 'delete' | 'head' | 'options' | 'trace';
 
 /**
- * JSON Schema validation keywords declared directly on a schema, carried so an
- * emitter can document a value's limits ("at most 100"), check a value before
- * sending it, or keep a generated example within range. Every member is
- * optional and present only when the document declares it; a schema with no
- * validation keyword has no `constraints` at all.
+ * JSON Schema validation keywords let an emitter document a value's limits
+ * ("at most 100"), check it before sending it, or keep a generated example
+ * within range. Every member is optional. The parser omits `constraints`
+ * when it finds no applicable keywords.
  *
  * Numeric bounds use the OpenAPI 3.1 / JSON Schema 2020-12 shape, where
  * `exclusiveMinimum` / `exclusiveMaximum` are the bound itself. OpenAPI 3.0
@@ -1064,13 +1063,13 @@ export type HttpMethod = 'get' | 'post' | 'put' | 'patch' | 'delete' | 'head' | 
  * arrives as `{ exclusiveMinimum: 0 }` with no `minimum`, and a `false` is
  * dropped. Emitters read one shape whichever version produced it.
  *
- * The keywords on the field, parameter or model schema itself are carried,
- * conjoined with those of its inline `allOf` members (a single-member
- * `allOf` is unwrapped by the parser, so its limit is the value's own; a
- * `$ref` member contributes the keywords written beside the reference while
- * the referenced model keeps its own). A nullable wrapper — `oneOf`/`anyOf`
- * with a single non-null, non-`$ref` branch — conjoins that branch's
- * keywords with its own.
+ * Fields, parameters and models conjoin their own keywords with those of
+ * their inline `allOf` members. For a field or parameter, a member that
+ * references a model contributes only the keywords beside the `$ref`.
+ * A model built from `allOf` also takes the limits of referenced models,
+ * including indirect bases. A nullable `oneOf` or `anyOf` wrapper with a
+ * single non-null, non-`$ref` branch conjoins that branch's keywords with
+ * its own.
  *
  * The types carry them too (#545). Every `TypeRef` the parser builds from a
  * schema it types in place — a `primitive`, `literal`, `array`, `map` or
@@ -1935,9 +1934,10 @@ export interface Model {
     allOfParent?: true;
   };
   /**
-   * Validation keywords declared on the model's own schema — for an object
-   * schema, `minProperties`, `maxProperties` and `dependentRequired`. Absent
-   * when the schema declares none.
+   * Validation keywords such as `minProperties`, `maxProperties` and
+   * `dependentRequired`. An `allOf` model combines its own limits with those
+   * of inline members and referenced bases, including indirect bases.
+   * Absent when no limits apply.
    */
   constraints?: Constraints;
   /**
