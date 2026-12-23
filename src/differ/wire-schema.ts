@@ -432,6 +432,35 @@ function enumShape(value: unknown, response: boolean) {
   return schema;
 }
 
+// Opening an enum keeps the same documented values. A separate null
+// alternative must have a counterpart in the closed declaration, whether
+// written as a union, a type list with a null member or a nullable flag.
+function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
+  if (!targets.length) return false;
+  let closed = targets[0];
+  if (alternatives.length === 3) {
+    const nil = { type: 'null' };
+    if (!alternatives.some((branch) => equal(branch, nil))) return false;
+    if (targets.length === 2) {
+      if (!targets.some((branch) => equal(branch, nil))) return false;
+      closed = targets.find((branch) => branch.type === 'string' && branch.nullable !== true) ?? {};
+    } else if (Array.isArray(closed.enum)) {
+      // A sibling assertion on the whole type list can still reject null.
+      if (closed.const !== undefined || closed.not !== undefined || closed.if !== undefined || extraRules(closed))
+        return false;
+      const declared = types(closed, false);
+      if (declared.length !== 2 || !declared.includes('null') || !declared.includes('string')) return false;
+      if (!closed.enum.includes(null) && closed.nullable !== true) return false;
+      closed = { ...closed, type: 'string', enum: closed.enum.filter((value) => value !== null) };
+      delete closed.nullable;
+    } else return false;
+  } else if (targets.length !== 1) return false;
+  if (!Array.isArray(closed.enum) || closed.type === undefined) return false;
+  const primitive = { ...closed };
+  delete primitive.enum;
+  return alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive));
+}
+
 function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
   if (!Array.isArray(before.oneOf) || !Array.isArray(after.oneOf)) return false;
   const keys = (doc: WireObject, members: unknown[], nullable: unknown) =>
@@ -1124,14 +1153,10 @@ function accepted(
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
       const from = branchesA ?? sentTypes(a);
       const to = branchesB ?? [{ schema: b }];
-      // Keep a closed enum written beside its own primitive in anyOf as the
-      // same documented values. An enum member added explicitly still counts.
-      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum) && b.type !== undefined) {
+      if (Array.isArray(a.anyOf) && (from.length === 2 || from.length === 3) && to.length <= 2) {
         const alternatives = from.map((branch) => enumShape(fromSender(branch.schema), response));
-        const closed = enumShape(b, response);
-        const primitive = { ...closed };
-        delete primitive.enum;
-        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive))) return true;
+        const targets = to.map((branch) => enumShape(byReceiver(branch.schema), response));
+        if (opensEnum(alternatives, targets)) return true;
       }
       // When both unions dispatch, an untagged alternative (such as null)
       // must not stand in for a lost tag on an otherwise identical branch.
