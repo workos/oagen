@@ -284,6 +284,28 @@ function withEdit(site: Source, { a, b, key, member, retained, wrapsReference }:
   return new Source(root).at(...tokens(site))!;
 }
 
+// A rewrite can span several keywords of the same declaration. Applying
+// only half of it can look like a break (for example, adding anyOf before
+// removing enum). Check the complete rewrite in both surroundings first.
+function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare) {
+  const groups = new Map<Source, Edit[]>();
+  for (const edit of all) {
+    if (edit.member || edit.keyword !== edit.key) continue;
+    const group = groups.get(edit.a) ?? [];
+    group.push(edit);
+    groups.set(edit.a, group);
+  }
+  const unchanged = new Set<Edit>();
+  for (const group of groups.values()) {
+    if (group.length < 2 || group.length === all.length) continue;
+    const forward = group.reduce((site, edit) => withEdit(site, edit), a);
+    if (compare(a, forward)) continue;
+    const backward = group.reduce((site, edit) => withEdit(site, edit, true), b);
+    if (!compare(backward, b)) for (const edit of group) unchanged.add(edit);
+  }
+  return unchanged;
+}
+
 /** Keep the site verdict authoritative. For multiple edits check each
  * against both surroundings: one can, for example, tighten a request
  * field while another widens its sibling. Never downgrade a site break
@@ -304,9 +326,11 @@ function split(
       change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
       inbound,
     );
+    const unchanged = compare && all.length > 2 ? equivalentRewrites(a, b, all, compare) : undefined;
     const details: WireChange[] = [];
     let residual = b;
     for (const edit of all) {
+      if (unchanged?.has(edit)) continue;
       let classification = change.classification;
       if (compare && all.length > 1) {
         const first = compare(a, withEdit(a, edit));
