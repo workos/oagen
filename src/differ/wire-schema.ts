@@ -577,7 +577,7 @@ const dispatchIndexes = new WeakMap<
   }
 >();
 
-function dispatchTables(doc: WireObject, source: unknown) {
+export function dispatchTables(doc: WireObject, source: unknown) {
   const schemas = object(object(doc.components).schemas);
   let index = dispatchIndexes.get(doc);
   if (!index) {
