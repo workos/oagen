@@ -1234,22 +1234,49 @@ export const implicitArrayItems = new WeakSet<object>();
 // Even with minContains: 0, a matching item is evaluated. Save these
 // exemptions before combining members so sibling rules stay independent.
 function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScope'] | 'all' {
-  const pending = new Set([schema]);
-  const contains: ConstraintSchema[] = [];
-  let prefixLength = 0;
-  for (const member of pending) {
-    if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
-    if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
-    if (member.contains === true) return 'all';
-    prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
-    const match = readConstraintSchema(member.contains);
-    if (match !== undefined && match !== false) contains.push(match);
-    const target = member.$ref && schemaRefTarget(member.$ref, activeComponentSchemas);
-    if (isSchemaObject(target)) pending.add(target);
-    for (const child of member.allOf ?? []) if (isSchemaObject(child)) pending.add(child);
+  // A recursive branch cannot establish coverage through its own back
+  // edge. Cache completed branches too, since references can be shared.
+  const covered = new Map<SchemaObject, boolean>();
+  function coversAll(branch: unknown): boolean {
+    if (!isSchemaObject(branch)) return branch === false;
+    const known = covered.get(branch);
+    if (known !== undefined) return known;
+    covered.set(branch, false);
+    const all = walk(branch) === 'all';
+    covered.set(branch, all);
+    return all;
   }
-  if (!prefixLength && !contains.length) return;
-  return { ...(prefixLength && { prefixLength }), ...(contains.length && { contains }) };
+
+  function walk(root: SchemaObject): Constraints['unevaluatedItemsScope'] | 'all' {
+    const pending = new Set([root]);
+    const contains: ConstraintSchema[] = [];
+    let prefixLength = 0;
+    for (const member of pending) {
+      if (member.$ref) {
+        const target = schemaRefTarget(member.$ref, activeComponentSchemas);
+        if (isSchemaObject(target)) pending.add(target);
+        if (activeRefSiblings === 'ignore') continue;
+      }
+      // A branch that cannot match an array leaves no positions to check.
+      if (typeof member.type === 'string' && member.type !== 'array') return 'all';
+      if (Array.isArray(member.type) && !member.type.includes('array')) return 'all';
+      if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
+      if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
+      if (member.contains === true) return 'all';
+      prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
+      const match = readConstraintSchema(member.contains);
+      if (match !== undefined && match !== false) contains.push(match);
+      for (const child of member.allOf ?? []) if (isSchemaObject(child)) pending.add(child);
+      // Only positions guaranteed to be evaluated in every alternative
+      // can exempt the union. Keep partial branch scopes separate.
+      for (const variants of unionAxesOf(member)) {
+        if (Array.isArray(variants) && variants.every(coversAll)) return 'all';
+      }
+    }
+    if (!prefixLength && !contains.length) return;
+    return { ...(prefixLength && { prefixLength }), ...(contains.length && { contains }) };
+  }
+  return walk(schema);
 }
 
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
