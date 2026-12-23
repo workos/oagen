@@ -399,6 +399,7 @@ const objectRules = new Set<PropertyKey>([
   'deprecated',
   'readOnly',
   'writeOnly',
+  'xml',
   'nullable',
   'properties',
   'required',
