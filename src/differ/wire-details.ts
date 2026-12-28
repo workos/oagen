@@ -88,6 +88,30 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
   return pairs;
 }
 
+const compositions = ['oneOf', 'anyOf', 'allOf'];
+
+/** Find a reference to one component in a list of members. Look through
+ * nested unions and allOf lists, and through the components between them. */
+function wrappedReference(
+  members: Source | undefined,
+  component: string,
+  seen = new Set<unknown>(),
+): Source | undefined {
+  for (const [, member] of members?.entries() ?? []) {
+    const child = member.target();
+    if (child?.resolve().pointer === component) return child;
+    for (const schema of child ? [member, child] : [member]) {
+      if (seen.has(schema.value)) continue;
+      seen.add(schema.value);
+      for (const key of compositions) {
+        const found = wrappedReference(schema.at(key), component, seen);
+        if (found) return found;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Walk paired declarations, following bundled references. A shared or
  * recursive component contributes each edit only once per HTTP site.
  * Keys in a property map are names, even when named "description". */
@@ -111,20 +135,17 @@ function edits(
     // Follow a chain one hop at a time. Each intermediate reference
     // can impose its own constraints beside the referenced schema.
     let reference = leftTarget && !rightTarget ? a : rightTarget && !leftTarget ? b : undefined;
-    // Wrapping a reference in a union changes its use site. Applying the
-    // wrapper to the component itself would make it refer back to itself
-    // during isolation. Still compare the component on both sides.
+    // Wrapping a reference in a union changes its use site, at any depth.
+    // Applying the wrapper to the component itself would make it refer
+    // back to itself during isolation. Still compare the component on
+    // both sides.
     let wrapper: string | undefined;
     if (reference) {
       const inline = reference === a ? b : a;
       const target = reference.resolve();
-      for (const key of ['oneOf', 'anyOf', 'allOf']) {
+      for (const key of compositions) {
         if (reference.at(key)) continue;
-        const other = inline
-          .at(key)
-          ?.entries()
-          .map(([, member]) => member.target())
-          .find((child) => child?.resolve().pointer === target.pointer);
+        const other = wrappedReference(inline.at(key), target.pointer);
         if (!other) continue;
         if (leftTarget) visit(leftTarget, other, undefined, response);
         else if (rightTarget) visit(other, rightTarget, undefined, response);
