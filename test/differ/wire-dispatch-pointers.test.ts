@@ -72,3 +72,22 @@ it('does not dispatch through the inherited base when returning a named child di
   const next = await pets(['black', 'white'], 'integer', false, false, 'Cat');
   expect(diffWire(old, next, true).changes).toMatchObject([{ keyword: 'enum', newPointer: color }]);
 });
+
+it('keeps a new property that refers to a new child apart from the membership edit', async () => {
+  // The response refers to the child directly, and the parent dispatches to it.
+  // The isolated membership edit removes the child as before.
+  const home = async (bird: boolean) => {
+    const base = await pets(['black'], 'string', bird);
+    const properties = { pet: ref('Pet'), ...(bird && { best: ref('Bird') }) };
+    Object.assign(base.doc.components.schemas, { Home: { type: 'object', properties } });
+    base.doc.paths['/pets'].get.responses[200].content['application/json'].schema = ref('Home');
+    return base;
+  };
+  const changes = diffWire(await home(false), await home(true), true).changes;
+  expect(changes.map((change) => [change.classification, change.keyword, change.newPointer])).toEqual([
+    ['breaking', 'schemas', '/components/schemas/Bird'],
+    ['additive', 'properties', '/components/schemas/Home/properties/best'],
+  ]);
+  const child = { ...rule, pointer: '/components/schemas/Bird' };
+  expect(reviewWireChanges(changes, [child])).toMatchObject({ failed: false, approvedBreaking: 1 });
+});
