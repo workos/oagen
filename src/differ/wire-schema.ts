@@ -412,13 +412,20 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
 
 // With two branches whose assertions only apply to objects, every
 // non-object matches at least twice and therefore fails oneOf.
+// The scope symbol records where unevaluatedProperties applies. It is not
+// an assertion, so a branch that has it can still be an object-only branch.
 const objectRules = new Set<PropertyKey>([
+  scopedRule,
   '$comment',
   'default',
   'deprecated',
   'readOnly',
   'writeOnly',
   'xml',
+  '$anchor',
+  '$defs',
+  '$id',
+  '$schema',
   'nullable',
   'properties',
   'required',
@@ -451,33 +458,49 @@ function enumShape(value: unknown, ignoreDefault: boolean) {
   return schema;
 }
 
-// Opening an enum keeps the same documented values. A separate null
-// alternative must have a counterpart in the closed declaration, whether
-// written as a union, a type list with a null member or a nullable flag.
-function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
-  if (!targets.length) return false;
-  let closed = targets[0];
-  if (alternatives.length === 3) {
-    const nil = { type: 'null' };
-    if (!alternatives.some((branch) => equal(branch, nil))) return false;
-    if (targets.length === 2) {
-      if (!targets.some((branch) => equal(branch, nil))) return false;
-      closed = targets.find((branch) => branch.type === 'string' && branch.nullable !== true) ?? {};
-    } else if (Array.isArray(closed.enum)) {
-      // A sibling assertion on the whole type list can still reject null.
-      if (closed.const !== undefined || closed.not !== undefined || closed.if !== undefined || extraRules(closed))
-        return false;
-      const declared = types(closed, false);
-      if (declared.length !== 2 || !declared.includes('null') || !declared.includes('string')) return false;
-      if (!closed.enum.includes(null) && closed.nullable !== true) return false;
-      closed = { ...closed, type: 'string', enum: closed.enum.filter((value) => value !== null) };
-      delete closed.nullable;
-    } else return false;
-  } else if (targets.length !== 1) return false;
+// Read a string that also permits null as its string part. An open string
+// permits null through its type list or the 3.0 flag. An enum must list
+// null too, or have the flag. A sibling assertion on the whole type list
+// can still reject null.
+function nullableString(schema: WireObject): WireObject | undefined {
+  const members = schema.enum;
+  if (members !== undefined && (!Array.isArray(members) || (!members.includes(null) && schema.nullable !== true)))
+    return;
+  if (schema.const !== undefined || schema.not !== undefined || schema.if !== undefined || extraRules(schema)) return;
+  const declared = types(schema, false);
+  if (declared.length !== 2 || !declared.includes('null') || !declared.includes('string')) return;
+  const result: WireObject = { ...schema, type: 'string' };
+  if (Array.isArray(members)) result.enum = members.filter((value) => value !== null);
+  delete result.nullable;
+  return result;
+}
+
+function sameOpenMembers(alternatives: WireObject[], closed: WireObject) {
   if (!Array.isArray(closed.enum) || closed.type === undefined) return false;
   const primitive = { ...closed };
   delete primitive.enum;
   return alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive));
+}
+
+// Opening an enum keeps the same documented values. Both sides can
+// declare null separately or include it in the enum itself. The open
+// side can also put null on its open string.
+function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
+  if (!targets.length) return false;
+  if (targets.length === 1 && alternatives.length === 2 && sameOpenMembers(alternatives, targets[0])) return true;
+  const nil = { type: 'null' };
+  const pair = alternatives.filter((branch) => !equal(branch, nil));
+  if (pair.length !== 2) return false;
+  const normalized = pair.map(nullableString);
+  if (alternatives.length === 2 && !normalized.some(Boolean)) return false;
+  const members = pair.map((branch, i) => normalized[i] ?? branch);
+  if (targets.length === 2) {
+    if (!targets.some((branch) => equal(branch, nil))) return false;
+    const closed = targets.find((branch) => branch.type === 'string' && branch.nullable !== true);
+    return !!closed && sameOpenMembers(members, closed);
+  }
+  const closed = nullableString(targets[0]);
+  return !!closed && sameOpenMembers(members, closed);
 }
 
 function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
@@ -824,7 +847,7 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
 // A type list can send values to different alternatives of a union.
 // Intersect each type with the original schema so each branch retains
 // its constraints and only the enum values of that type.
-function sentTypes(schema: WireObject): Branch[] {
+function sentTypes(schema: WireObject, source?: unknown): Branch[] {
   const declared = types(schema, false);
   // With no declared type, the enum itself tells us which types can be sent.
   // Group by actual type so a number branch doesn't also pick up integers.
@@ -838,7 +861,11 @@ function sentTypes(schema: WireObject): Branch[] {
     }
   }
   if (declared.length < 2) return [{ schema }];
-  return declared.map((type) => ({ schema: conjoin(schema, { type }) }));
+  // Keep the original union member in the intersection. A resolved copy
+  // alone loses the parent identity dispatchTables needs to find its children.
+  return declared.map((type) => ({
+    schema: source === undefined ? conjoin(schema, { type }) : conjunction(source, { type }),
+  }));
 }
 
 // After value inclusion, only the types the sender can produce can be
@@ -1198,7 +1225,7 @@ function accepted(
           ? from.flatMap((branch) => {
               const member = object(fromSender(branch.schema));
               if (member.anyOf || member.oneOf) return branch;
-              const parts = sentTypes(member);
+              const parts = sentTypes(member, branch.schema);
               return parts.length === 1 ? branch : parts.map(({ schema }) => ({ ...branch, schema }));
             })
           : from;
