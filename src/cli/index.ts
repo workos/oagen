@@ -33,6 +33,9 @@ function handleError(err: unknown): never {
 // Config loads before Commander dispatches. Skip global option values
 // when finding the command, since even a config path can be named "diff".
 let explicitConfigPath: string | undefined;
+// The value of a `--config` that is a separate argument. Only that form can
+// take the command as its path.
+let separateConfigValue: string | undefined;
 const commandCandidates: string[] = [];
 for (let i = 2; i < process.argv.length; i++) {
   const arg = process.argv[i];
@@ -41,9 +44,13 @@ for (let i = 2; i < process.argv.length; i++) {
     if (process.argv[i + 1] !== undefined) commandCandidates.push(process.argv[i + 1]);
     break;
   }
-  if (arg === '--config') explicitConfigPath = process.argv[++i];
-  else if (arg.startsWith('--config=')) explicitConfigPath = arg.slice('--config='.length);
-  else if (!arg.startsWith('-')) commandCandidates.push(arg);
+  if (arg === '--config') explicitConfigPath = separateConfigValue = process.argv[++i];
+  else if (arg.startsWith('--config=')) {
+    // The last --config gives the config path. An earlier separate value is
+    // then not the path that the loader reads.
+    explicitConfigPath = arg.slice('--config='.length);
+    separateConfigValue = undefined;
+  } else if (!arg.startsWith('-')) commandCandidates.push(arg);
 }
 
 // The directory of the config file that `loadConfig` reads: the directory of
@@ -344,8 +351,9 @@ program
 // a registered command determines the exit code, so a later option value
 // named "diff" cannot turn a generate error into a diff error.
 // A --config without a value takes the command as its path. Use that path
-// only when no other argument names a command.
-const command = [...commandCandidates, explicitConfigPath].find((arg) =>
+// only when no other argument names a command. A `--config=<path>` holds its
+// own value, so that path is never the command.
+const command = [...commandCandidates, separateConfigValue].find((arg) =>
   program.commands.some((cmd) => cmd.name() === arg),
 );
 // Exit 1 means a completed diff with compatible changes.
