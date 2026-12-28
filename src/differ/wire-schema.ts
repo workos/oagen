@@ -137,14 +137,18 @@ function fallbackRules(schema: WireObject, name: string): unknown[] {
 
 // A catch-all applies across the whole pattern if the local patterns
 // are disjoint, and only on the uncovered portion if they overlap.
+// Without a rule for the pattern itself, the catch-alls are the only
+// rules. Do not make a new schema object for that case. A recursive
+// schema ends only when each visit gives the same objects to includes.
 function patternRules(schema: WireObject, pattern: string, rule: unknown, pair: typeof conjunction) {
+  const join = (current: unknown, extra: unknown) => (current === undefined ? extra : pair(current, extra));
   let shared = rule;
   let remainder = rule;
   for (const member of localRules(schema)) {
     const local = Object.keys(object(member.patternProperties));
     if (local.some((other) => coversPattern(other, pattern))) continue;
-    if (local.every((other) => disjointPatterns(pattern, other))) shared = pair(shared, member.additionalProperties);
-    remainder = pair(remainder, member.additionalProperties);
+    if (local.every((other) => disjointPatterns(pattern, other))) shared = join(shared, member.additionalProperties);
+    remainder = join(remainder, member.additionalProperties);
   }
   return { shared, remainder };
 }
@@ -1433,7 +1437,7 @@ function accepted(
       const literal = literalPattern(key);
       if (literal?.start && literal.end && Object.hasOwn(bp, literal.text)) continue;
       const oldRules = patternRules(a, key, schema, pair);
-      const newRules = patternRules(b, key, {}, pair);
+      const newRules = patternRules(b, key, undefined, pair);
       if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
         return false;
     }

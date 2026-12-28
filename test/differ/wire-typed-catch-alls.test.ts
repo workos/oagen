@@ -133,3 +133,100 @@ it('keeps the direction for a pattern entry removed from an open object', () => 
   expect(schemaVerdict({}, withEntry, {}, without, 'response')).toBe('breaking');
   expect(schemaVerdict({}, without, {}, withEntry, 'response')).toBe('additive');
 });
+
+// A value schema that refers to its own component. The comparison of a
+// one-sided pattern entry must come back to a pair that is already active.
+const node = { $ref: '#/components/schemas/Node' };
+const withNode = (openapi: string, Node: object, others: object = {}) => ({
+  openapi,
+  components: { schemas: { Node, ...others } },
+});
+
+function expectWiderRequest(before: Record<string, unknown>, after: Record<string, unknown>, body: object = node) {
+  expect(schemaVerdict(before, body, after, body, 'request')).toBe('additive');
+  expect(schemaVerdict(after, body, before, body, 'request')).toBe('breaking');
+  expect(schemaVerdict(before, body, after, body, 'response')).toBe('breaking');
+  expect(schemaVerdict(after, body, before, body, 'response')).toBe('additive');
+}
+
+describe.each(['3.0.3', '3.1.0'])('a recursive pattern entry on OAS %s', (openapi) => {
+  it.each([
+    ['additionalProperties', 'additionalProperties'],
+    ['unevaluatedProperties', 'unevaluatedProperties'],
+    ['additionalProperties', 'unevaluatedProperties'],
+  ])('ends when the entry beside a closed %s becomes a recursive %s', (closed, open) => {
+    const before = withNode(openapi, { type: 'object', patternProperties: { '^x-': node }, [closed]: false });
+    const after = withNode(openapi, { type: 'object', [open]: node });
+    expectWiderRequest(before, after);
+  });
+
+  it('ends for two components that refer to each other', () => {
+    const a = { $ref: '#/components/schemas/A' };
+    const b = { $ref: '#/components/schemas/B' };
+    const schemas = (A: object, B: object) => ({ openapi, components: { schemas: { A, B } } });
+    const before = schemas(
+      { type: 'object', patternProperties: { '^x-': b }, additionalProperties: false },
+      { type: 'object', patternProperties: { '^y-': a }, additionalProperties: false },
+    );
+    const after = schemas({ type: 'object', additionalProperties: b }, { type: 'object', additionalProperties: a });
+    expectWiderRequest(before, after, a);
+  });
+
+  it('ends for a nullable wrapper around the recursive value', () => {
+    const value = openapi.startsWith('3.1') ? { anyOf: [node, { type: 'null' }] } : { allOf: [node], nullable: true };
+    const before = withNode(openapi, {
+      type: 'object',
+      patternProperties: { '^x-': value },
+      additionalProperties: false,
+    });
+    const after = withNode(openapi, { type: 'object', additionalProperties: value });
+    expectWiderRequest(before, after);
+  });
+
+  it('ends when an allOf member has the rule', () => {
+    const before = withNode(openapi, {
+      type: 'object',
+      allOf: [{ type: 'object', patternProperties: { '^x-': node }, additionalProperties: false }],
+    });
+    const after = withNode(openapi, { type: 'object', allOf: [{ type: 'object', additionalProperties: node }] });
+    expectWiderRequest(before, after);
+  });
+
+  it('ends beside a named recursive field', () => {
+    const fields = { type: 'object', properties: { child: node } };
+    const before = withNode(openapi, { ...fields, patternProperties: { '^x-': node }, additionalProperties: false });
+    const after = withNode(openapi, { ...fields, additionalProperties: node });
+    expectWiderRequest(before, after);
+  });
+
+  it('ends when a recursive entry goes away beside a recursive catch-all', () => {
+    const before = withNode(openapi, {
+      type: 'object',
+      patternProperties: { '^x-': node },
+      additionalProperties: node,
+    });
+    const after = withNode(openapi, { type: 'object', additionalProperties: node });
+    expect(schemaVerdict(before, node, after, node, 'request')).not.toBe('breaking');
+    expect(schemaVerdict(after, node, before, node, 'response')).not.toBe('breaking');
+  });
+
+  it('reports no change for a recursive entry that stays on the two sides', () => {
+    const entry = { type: 'object', patternProperties: { '^x-': node } };
+    const before = withNode(openapi, { ...entry, additionalProperties: false });
+    const after = withNode(openapi, { ...entry, unevaluatedProperties: false });
+    for (const side of sides) {
+      expect(schemaVerdict(before, node, after, node, side)).toBeUndefined();
+      expect(schemaVerdict(after, node, before, node, side)).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ['a recursive entry beside a string catch-all', { '^x-': node }, string],
+    ['an integer entry beside a recursive catch-all', { '^x-': integer }, node],
+  ])('reports the removal of %s as a break for the sender of its keys', (_name, patterns, value) => {
+    const before = withNode(openapi, { type: 'object', patternProperties: patterns, additionalProperties: value });
+    const after = withNode(openapi, { type: 'object', additionalProperties: value });
+    expect(schemaVerdict(before, node, after, node, 'request')).toBe('breaking');
+    expect(schemaVerdict(after, node, before, node, 'response')).toBe('breaking');
+  });
+});
