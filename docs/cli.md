@@ -94,7 +94,7 @@ The HTTP and SDK reports have independent version numbers. Adding, removing or c
 Check both the mode and the version before reading changes. Older HTTP reports also used version 1, so the number alone cannot identify the format.
 
 - For the current HTTP format (`oagen diff` or `oagen diff --wire`), check `report.mode === "wire" && report.reportVersion === 2`.
-- For the current SDK format (`oagen diff --sdk`), check `!("mode" in report) && report.reportVersion === 1`. SDK version 1 omits the `mode` key.
+- For the current SDK format (`oagen diff --sdk`), check `!("mode" in report) && report.reportVersion === 1`. SDK version 1 omits the `mode` key. Every HTTP report includes `mode`, so a report without it is an SDK report.
 
 Reject unversioned reports and any combination your reader does not support.
 
@@ -398,7 +398,9 @@ So for the `Pet` of #599 — `name: { type: string, maxLength: 100 }`, `id: { ty
 
 Callers must supply path parameters and any request field or parameter required in both versions. A change to their defaults is additive in the SDK report, stays out of `behaviorChanges`, and produces no change in wire mode. Defaults on optional fields inside a required object still matter.
 
-For an optional query parameter declared with `schema`, wire mode compares numeric and boolean defaults by their HTTP spelling. For example, `1` and `"1"` both serialize as `1`. With the default `form` style, `null` and the empty string also compare equal. Object and array defaults retain their JSON types because a server can use the typed default directly when the parameter is absent. Changing `{ "age": 1 }` to `{ "age": "1" }` or `[1]` to `["1"]` is therefore breaking, even if the supplied parameter would look identical in the URL. Parameters declared with `content` and request bodies also retain JSON types for scalar defaults.
+For an optional query, header or cookie parameter declared with `schema`, wire mode compares numeric and boolean defaults by their HTTP spelling. For example, `1` and `"1"` both serialize as `1`. With the default style (`form`, or `simple` for a header), `null` and the empty string also compare equal. Object and array defaults retain their JSON types because a server can use the typed default directly when the parameter is absent. Changing `{ "age": 1 }` to `{ "age": "1" }` or `[1]` to `["1"]` is therefore breaking, even if the supplied parameter would look identical in the URL. Parameters declared with `content` and request bodies also retain JSON types for scalar defaults.
+
+Wire mode also compares the type of a scalar parameter by its HTTP spelling, so `{ "type": "boolean" }` and `{ "type": "string", "enum": ["false", "true"] }` are the same parameter. An author who changes the type in this way also changes the default from `false` to `"false"`. The rule for scalar defaults reports no change for that edit. Wire mode compares array items and object properties by their JSON types, so their defaults keep their JSON types too.
 
 A response-only default documents the value a caller receives, so its change is additive and stays out of `behaviorChanges`. Webhook and callback payloads count as responses. A list envelope also follows the response rule and carries the entry in `envelopeFieldChanges`.
 
