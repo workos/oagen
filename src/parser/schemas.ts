@@ -1258,8 +1258,12 @@ function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScop
         if (activeRefSiblings === 'ignore') continue;
       }
       // A branch that cannot match an array leaves no positions to check.
+      // An enum with no array value and a const that is not an array are
+      // such branches too.
       if (typeof member.type === 'string' && member.type !== 'array') return 'all';
       if (Array.isArray(member.type) && !member.type.includes('array')) return 'all';
+      if (Array.isArray(member.enum) && !member.enum.some(Array.isArray)) return 'all';
+      if (Object.hasOwn(member, 'const') && !Array.isArray(member.const)) return 'all';
       if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
       if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
       if (member.contains === true) return 'all';

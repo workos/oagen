@@ -393,12 +393,20 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
 
 // With two branches whose assertions only apply to objects, every
 // non-object matches at least twice and therefore fails oneOf.
+// The scope symbol records where unevaluatedProperties applies. It is not
+// an assertion, so a branch that has it can still be an object-only branch.
 const objectRules = new Set<PropertyKey>([
+  scopedRule,
   '$comment',
   'default',
   'deprecated',
   'readOnly',
   'writeOnly',
+  'xml',
+  '$anchor',
+  '$defs',
+  '$id',
+  '$schema',
   'nullable',
   'properties',
   'required',
@@ -524,7 +532,13 @@ function matchingPatterns(schema: WireObject, key: string) {
 // A required name cannot appear in a closed object unless a declaration
 // or a pattern covers it. Unknown patterns may still cover the name.
 function forbidsRequired(schema: WireObject, required: unknown[]): boolean {
-  if (schema.additionalProperties !== false) return false;
+  // An unevaluated rule closes the same keys only if its full set of
+  // exemptions matches the local properties and patterns. A conditional
+  // or a sibling applicator can otherwise admit the required name.
+  const locallyClosed =
+    schema.unevaluatedProperties === false &&
+    equal(schema.unevaluatedPropertiesScope, localClosure(schema).unevaluatedPropertiesScope);
+  if (schema.additionalProperties !== false && !locallyClosed) return false;
   return required.some((key) => {
     if (typeof key !== 'string' || Object.hasOwn(object(schema.properties), key)) return false;
     const { rules, unknown } = matchingPatterns(schema, key);
@@ -752,7 +766,7 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
 // A type list can send values to different alternatives of a union.
 // Intersect each type with the original schema so each branch retains
 // its constraints and only the enum values of that type.
-function sentTypes(schema: WireObject): Branch[] {
+function sentTypes(schema: WireObject, source?: unknown): Branch[] {
   const declared = types(schema, false);
   // With no declared type, the enum itself tells us which types can be sent.
   // Group by actual type so a number branch doesn't also pick up integers.
@@ -766,7 +780,11 @@ function sentTypes(schema: WireObject): Branch[] {
     }
   }
   if (declared.length < 2) return [{ schema }];
-  return declared.map((type) => ({ schema: conjoin(schema, { type }) }));
+  // Keep the original union member in the intersection. A resolved copy
+  // alone loses the parent identity dispatchTables needs to find its children.
+  return declared.map((type) => ({
+    schema: source === undefined ? conjoin(schema, { type }) : conjunction(source, { type }),
+  }));
 }
 
 // After value inclusion, only the types the sender can produce can be
@@ -1115,7 +1133,6 @@ function accepted(
     const branchesA = branches(sender, a, fromSender);
     const branchesB = branches(receiver, b, byReceiver);
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
-      if (Array.isArray(branchesA) && Array.isArray(branchesB) && !!a.oneOf !== !!b.oneOf) return false;
       const from = branchesA ?? sentTypes(a);
       const to = branchesB ?? [{ schema: b }];
       // Keep a closed enum written beside its own primitive in anyOf as the
@@ -1133,7 +1150,19 @@ function accepted(
       const targets = to.map((branch) => (dispatch ? branch.schema : branchSchema(branch)));
       const objectsOnly = oneOfRequiresObject(a, fromSender);
       let unchanged: boolean | undefined;
-      return from.every((branch) => {
+      // A union member may itself send several types. Let each type
+      // find its own receiver, preserving the original dispatch tag and
+      // retaining reference identity for members that need no split.
+      const sources =
+        branchesA && branchesB
+          ? from.flatMap((branch) => {
+              const member = object(fromSender(branch.schema));
+              if (member.anyOf || member.oneOf) return branch;
+              const parts = sentTypes(member, branch.schema);
+              return parts.length === 1 ? branch : parts.map(({ schema }) => ({ ...branch, schema }));
+            })
+          : from;
+      return sources.every((branch) => {
         const x = dispatch ? branch.schema : branchSchema(branch);
         const match = targets.findIndex(
           (y, i) =>
