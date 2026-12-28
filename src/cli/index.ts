@@ -36,7 +36,11 @@ let explicitConfigPath: string | undefined;
 const commandCandidates: string[] = [];
 for (let i = 2; i < process.argv.length; i++) {
   const arg = process.argv[i];
-  if (arg === '--') break;
+  // Commander reads the first argument after "--" as the command.
+  if (arg === '--') {
+    if (process.argv[i + 1] !== undefined) commandCandidates.push(process.argv[i + 1]);
+    break;
+  }
   if (arg === '--config') explicitConfigPath = process.argv[++i];
   else if (arg.startsWith('--config=')) explicitConfigPath = arg.slice('--config='.length);
   else if (!arg.startsWith('-')) commandCandidates.push(arg);
@@ -339,7 +343,11 @@ program
 // A misspelled option before the command may have a separate value. Only
 // a registered command determines the exit code, so a later option value
 // named "diff" cannot turn a generate error into a diff error.
-const command = commandCandidates.find((arg) => program.commands.some((cmd) => cmd.name() === arg));
+// A --config without a value takes the command as its path. Use that path
+// only when no other argument names a command.
+const command = [...commandCandidates, explicitConfigPath].find((arg) =>
+  program.commands.some((cmd) => cmd.name() === arg),
+);
 // Exit 1 means a completed diff with compatible changes.
 const startupFailure = command === 'diff' ? 3 : 1;
 if (configFailure) handleError(configFailure.error);
