@@ -57,3 +57,33 @@ it('does not use a recursive branch to prove its own coverage', () => {
     unevaluatedItems: false,
   });
 });
+
+it.each(['oneOf', 'anyOf'])(
+  'ignores a tail rule when the enum or const of a %s branch holds no array',
+  async (keyword) => {
+    const array = { type: 'array', ...strings };
+    for (const other of [{ enum: [null] }, { const: null }, { enum: ['a', 1, null] }, { const: { a: 1 } }]) {
+      const tags = { [keyword]: [array, other] };
+      for (const side of ['request', 'response'] as const) {
+        const before = await parse(tags, side);
+        const after = await parse({ ...tags, unevaluatedItems: false }, side);
+        expect(diffSpecs(before, after).changes).toEqual([]);
+        expect(diffSpecs(after, before).changes).toEqual([]);
+      }
+    }
+  },
+);
+
+it.each(['oneOf', 'anyOf'])(
+  'keeps a tail rule when the enum or const of a %s branch holds an array',
+  async (keyword) => {
+    const array = { type: 'array', ...strings };
+    for (const other of [{ enum: [null, ['a', 1]] }, { const: ['a', 1] }]) {
+      const tags = { [keyword]: [array, other] };
+      const before = await parse(tags, 'request');
+      const after = await parse({ ...tags, unevaluatedItems: false }, 'request');
+      expect(diffSpecs(before, after).summary.breaking).toBe(1);
+      expect(diffSpecs(after, before).summary.breaking).toBe(0);
+    }
+  },
+);
