@@ -73,3 +73,68 @@ it('preserves the tuple when an annotation repeats the array type', async () => 
   expect(diffSpecs(before, after).changes).toEqual([]);
   expect(diffSpecs(after, before).changes).toEqual([]);
 });
+
+it.each(['request', 'response'] as const)(
+  'keeps a %s tuple closed beside union branches that evaluate no later item',
+  async (side) => {
+    for (const tags of [
+      { ...closed, anyOf: [{ maxItems: 5 }, { minItems: 0 }] },
+      { ...closed, anyOf: [{ contains: false, minContains: 0 }, { prefixItems: [string] }] },
+    ]) {
+      const united = await parse(tags, side);
+      for (const plain of [closed, { ...tuple, items: false }]) {
+        const other = await parse(plain, side);
+        expect(diffSpecs(other, united).changes).toEqual([]);
+        expect(diffSpecs(united, other).changes).toEqual([]);
+      }
+    }
+  },
+);
+
+it.each(['request', 'response'] as const)(
+  'reports only the keywords of a %s conditional or contains that evaluates no item',
+  async (side) => {
+    const plain = await parse(closed, side);
+    for (const keywords of [
+      // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema's then keyword holds a schema.
+      { if: { minItems: 1 }, then: { title: 'Labels' } },
+      { contains: false, minContains: 0 },
+    ]) {
+      const extended = await parse({ ...closed, ...keywords }, side);
+      const change = { kind: 'field-constraints-changed', fieldName: 'tags', classification: 'additive' };
+      expect(diffSpecs(plain, extended).changes).toMatchObject([
+        { classification: 'additive', fieldChanges: [{ ...change, newConstraints: keywords }] },
+      ]);
+      expect(diffSpecs(extended, plain).changes).toMatchObject([
+        { classification: 'additive', fieldChanges: [{ ...change, oldConstraints: keywords }] },
+      ]);
+    }
+  },
+);
+
+it.each(['request', 'response'] as const)(
+  'keeps a wider %s tuple open when a branch can evaluate a later item',
+  async (side) => {
+    const short = await parse(closed, side);
+    for (const tags of [
+      { ...closed, anyOf: [{ prefixItems: [string, integer] }, { maxItems: 1 }] },
+      { ...closed, oneOf: [{ contains: integer }, { maxItems: 1 }] },
+      { ...closed, if: { items: string } },
+    ]) {
+      const wide = await parse(tags, side);
+      const [before, after] = side === 'request' ? [short, wide] : [wide, short];
+      expect(diffSpecs(before, after).changes).toMatchObject([{ classification: 'additive' }]);
+      expect(diffSpecs(after, before).changes).toMatchObject([{ classification: 'breaking' }]);
+    }
+  },
+);
+
+it('reads then and else only beside an if', async () => {
+  const plain = await parse(closed, 'request');
+  // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema's then keyword holds a schema.
+  for (const keywords of [{ then: { items: integer } }, { else: { prefixItems: [string, integer] } }]) {
+    const extended = await parse({ ...closed, ...keywords }, 'request');
+    expect(diffSpecs(plain, extended).summary.breaking).toBe(0);
+    expect(diffSpecs(extended, plain).summary.breaking).toBe(0);
+  }
+});

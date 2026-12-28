@@ -5217,11 +5217,24 @@ export function arraysWithItems<T>(document: T): T {
 // Check the original declarations before this pass fills in missing items.
 // An allOf member that adds a title or a length limit cannot evaluate an
 // item beyond the tuple's prefix. A longer prefix or its own tail can.
+// The same test applies to each branch of a union or a conditional.
 function canEvaluateTail(schema: SchemaObject, components: Record<string, SchemaObject>): boolean {
   const length = tuplePrefix(schema).length;
   const pending = new Set([schema]);
   for (const member of pending) {
-    if (member.oneOf || member.anyOf || member.if !== undefined || member.contains !== undefined) return true;
+    // No item matches contains: false, so it evaluates no position.
+    if (member.contains !== undefined && member.contains !== false) return true;
+    const branches: unknown[] = [];
+    for (const union of [member.oneOf, member.anyOf]) {
+      if (!union) continue;
+      // A union without a list of branches is not valid. Keep its rule
+      // on Constraints, and let the union reader report the value.
+      if (!Array.isArray(union) || !union.length) return true;
+      branches.push(...union);
+    }
+    // Without if, then and else have no effect.
+    if (member.if !== undefined) branches.push(member.if, member.then, member.else);
+    for (const branch of branches) if (isSchemaObject(branch)) pending.add(branch);
     if (
       member !== schema &&
       (member.items !== undefined || member.unevaluatedItems !== undefined || tuplePrefix(member).length > length)
