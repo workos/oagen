@@ -6,7 +6,7 @@ import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-point
 import { Source } from './schema-pointers.js';
 import { server as locateServer, servers } from './source-pointers.js';
 import { contentVerdict, parameterVerdict, type Verdict } from './wire-content.js';
-import { clientWrites, object, type BodySite, type WireObject } from './wire-schema.js';
+import { clientWrites, dispatchTables, object, type BodySite, type WireObject } from './wire-schema.js';
 import type { WireChange, WireSpec } from './wire.js';
 
 interface Site extends WireSpec {
@@ -52,10 +52,11 @@ interface Edit {
   member?: { left?: Source; right?: Source };
   retained?: [number, number][];
   wrapsReference?: boolean;
+  renamed?: string;
 }
 
-function location({ a, b, key, keyword, member }: Edit) {
-  return member ? pointers(keyword, member.left, member.right) : pointers(keyword, a.at(key), b.at(key));
+function location({ a, b, key, keyword, member, renamed }: Edit) {
+  return member ? pointers(keyword, member.left, member.right) : pointers(keyword, a.at(key), b.at(renamed ?? key));
 }
 
 // A required constant can identify a variant whose other fields changed.
@@ -158,6 +159,49 @@ function edits(
   const seen = new Set<string>();
   const absentBefore = new Source(before.document, undefined, {});
   const absentAfter = new Source(after.document, undefined, {});
+  const dispatched = new Set<string>();
+  // A parent can reach a child without a forward reference. Follow the
+  // same tables as the compatibility check at each schema use, before
+  // walking its allOf bases. A named child's base does not dispatch.
+  function children(left: Source, right: Source) {
+    if (documentation) return;
+    const before = dispatchTables(left.document, left.value);
+    if (!before.length) return;
+    const after = dispatchTables(right.document, right.value);
+    for (const from of before) {
+      const to =
+        after.find((entry) => entry.key === from.key) ??
+        (after.length === 1 && before.length === 1 ? after[0] : undefined);
+      if (!to) continue;
+      const pair = JSON.stringify([from.key, to.key]);
+      if (dispatched.has(pair)) continue;
+      dispatched.add(pair);
+      const a = new Source(left.document).at('components', 'schemas')!;
+      const b = new Source(right.document).at('components', 'schemas')!;
+      const oldNames = new Set(from.mapping.values());
+      const newNames = new Set(to.mapping.values());
+      const removed: string[] = [];
+      for (const name of oldNames) {
+        if (newNames.delete(name)) {
+          const x = a.at(name)!;
+          const y = b.at(name)!;
+          visit(x, y);
+          children(x, y);
+        } else if (!equal(a.at(name)?.value, b.at(name)?.value)) removed.push(name);
+      }
+      // An implicit rename is one change, with a pointer on each side.
+      for (const key of removed) {
+        const renamed = !b.at(key)
+          ? [...newNames].find((name) => !a.at(name) && equal(a.at(key)?.value, b.at(name)?.value))
+          : undefined;
+        if (renamed) newNames.delete(renamed);
+        found.push({ a, b, key, keyword: 'schemas', renamed });
+      }
+      for (const key of newNames) {
+        if (!equal(a.at(key)?.value, b.at(key)?.value)) found.push({ a, b, key, keyword: 'schemas' });
+      }
+    }
+  }
   function visit(a: Source, b: Source, map?: string, response: boolean | 'schema' = false, excluded?: Set<string>) {
     const pair = JSON.stringify([a.pointer, b.pointer, map, response]);
     if (seen.has(pair)) return;
@@ -260,10 +304,17 @@ function edits(
           left.entries().length !== right.entries().length
         ) {
           const retained = retainedMembers(left, right, key === 'prefixItems');
-          for (const [i, j] of retained) visit(left.at(i)!, right.at(j)!, undefined, response);
+          for (const [i, j] of retained) {
+            visit(left.at(i)!, right.at(j)!, undefined, response);
+            children(left.at(i)!, right.at(j)!);
+          }
           // Revert membership last so nested edits still use their own indices.
           found.push({ a, b, key, keyword: key, retained });
         } else {
+          const schema = map
+            ? NAMED_SCHEMA_MAPS.has(map) || (lists.has(map) && map !== 'allOf')
+            : key === 'schema' || SCHEMA_KEYWORDS.has(key);
+          if (schema) children(left, right);
           visit(
             left,
             right,
@@ -375,12 +426,13 @@ function referenced(site: Source, declaration?: Source) {
  * With `supply`, also bring the declarations that the new value refers to. */
 function withEdit(
   site: Source,
-  { a, b, key, member, retained, wrapsReference }: Edit,
+  { a, b, key, member, retained, wrapsReference, renamed, keyword }: Edit,
   reverse = false,
   supply = false,
 ) {
   const parent = reverse ? b : a;
-  const replacement = (reverse ? a : b).at(key);
+  const targetKey = reverse ? key : (renamed ?? key);
+  const replacement = (reverse ? a : b).at(targetKey);
   const root = { ...site.document };
   let node: WireObject = root;
   for (const token of tokens(parent)) {
@@ -390,6 +442,7 @@ function withEdit(
     else node[token] = { ...object(child) };
     node = node[token] as WireObject;
   }
+  if (renamed) delete node[reverse ? renamed : key];
   if (wrapsReference) {
     if (replacement) delete node.$ref;
     else node.$ref = (reverse ? a : b).at('$ref')!.value;
@@ -417,14 +470,17 @@ function withEdit(
     // across multiple edits, including a newly introduced list.
     while (node.length < Number(key)) node.push({});
     node[Number(key)] = replacement?.value ?? {};
-  } else if (replacement)
-    Object.defineProperty(node, key, { value: replacement.value, enumerable: true, configurable: true });
-  // A new variant can point into a declaration that another edit adds.
-  // Keep a declaration that a reference of this site still needs. Its
-  // removal would leave that reference with no target, and the missing
-  // target would make an additive edit look like a break.
-  else if (!wrapsReference && referenced(site, parent.at(key))) return site;
-  else delete node[key];
+  } else if (replacement) {
+    Object.defineProperty(node, targetKey, { value: replacement.value, enumerable: true, configurable: true });
+    if (keyword === 'schemas') supplyReferences(root, replacement.document, [replacement.value]);
+  } else if (!wrapsReference && keyword !== 'schemas' && referenced(site, parent.at(key))) {
+    // A new variant can point into a declaration that another edit adds.
+    // Keep a declaration that a reference of this site still needs. Its
+    // removal would leave that reference with no target, and the missing
+    // target would make an additive edit look like a break. A dispatched
+    // child is not such a declaration: its removal is the membership edit.
+    return site;
+  } else delete node[key];
   if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
   return new Source(root).at(...tokens(site))!;
 }
