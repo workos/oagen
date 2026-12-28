@@ -94,7 +94,7 @@ The HTTP and SDK reports have independent version numbers. Adding, removing or c
 Check both the mode and the version before reading changes. Older HTTP reports also used version 1, so the number alone cannot identify the format.
 
 - For the current HTTP format (`oagen diff` or `oagen diff --wire`), check `report.mode === "wire" && report.reportVersion === 2`.
-- For the current SDK format (`oagen diff --sdk`), check `!("mode" in report) && report.reportVersion === 1`. SDK version 1 omits the `mode` key.
+- For the current SDK format (`oagen diff --sdk`), check `!("mode" in report) && report.reportVersion === 1`. SDK version 1 omits the `mode` key. Every HTTP report includes `mode`, so a report without it is an SDK report.
 
 Reject unversioned reports and any combination your reader does not support.
 
