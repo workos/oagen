@@ -133,3 +133,74 @@ it.each([false, true])('keeps a rewrite when the other edits do not give the sit
     }),
   );
 });
+
+const limit = (maxLength: number) => ({ ...string, maxLength });
+const responseRoot = '/paths/~1pets/get/responses/200/content/application~1json/schema';
+
+/** The same `status` schema as a request body or as a response body. */
+async function body(site: 'request' | 'response', status: object) {
+  if (site === 'request') return request(status, false);
+  const schema = { type: 'object', required: ['status'], properties: { status } };
+  const responses = { 200: { description: 'OK', content: { 'application/json': { schema } } } };
+  const doc = {
+    openapi: '3.1.0',
+    info: { title: 'Pets', version: '1' },
+    paths: { '/pets': { get: { operationId: 'getPet', responses } } },
+  };
+  const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), { transformSpec: () => doc });
+  return { doc, spec };
+}
+
+// Each branch accepts strings of up to nine characters. Thus one branch that
+// moves into `allOf` and gets shorter is no change while a second branch
+// stays. A new limit on the union hides each move in the new document.
+const masks = { const: { const: 'z' }, enum: { enum: ['z'] }, maxLength: { maxLength: 1 } };
+const hidden = (['const', 'enum', 'maxLength'] as const).flatMap((mask) =>
+  ([2, 3] as const).flatMap((count) => (['request', 'response'] as const).map((site) => [mask, count, site] as const)),
+);
+
+it.each(hidden)(
+  'lists branch moves that break a site only together (new %s, %i branches, %s)',
+  async (mask, count, site) => {
+    const branches = Array.from({ length: count }, () => limit(9));
+    const shorter = branches.map(() => ({ allOf: [limit(2)] }));
+    const old = await body(site, { anyOf: branches });
+    const next = await body(site, { anyOf: shorter, ...masks[mask] });
+    // A request breaks when it accepts less, a response when it returns more.
+    const changes = (site === 'request' ? diffWire(old, next, true) : diffWire(next, old, true)).changes;
+    const status = (site === 'request' ? root : responseRoot) + '/properties/status';
+    const rule = {
+      operation: site === 'request' ? 'POST /pets' : 'GET /pets',
+      kind: site + '-body-changed',
+      pointer: status + '/' + mask,
+      reason: 'Accepted.',
+    };
+    const review = reviewWireChanges(changes, [rule]);
+    expect(review).toMatchObject({ failed: true, approvedBreaking: 1 });
+    const open = review.changes.filter((change) => change.classification === 'breaking' && !change.approval);
+    for (const index of branches.keys()) {
+      expect(open.map((change) => change.newPointer ?? change.oldPointer)).toContain(
+        status + '/anyOf/' + index + '/allOf/0',
+      );
+    }
+  },
+);
+
+it.each(['request', 'response'] as const)(
+  'still skips branch moves that are no change beside a new limit (%s)',
+  async (site) => {
+    const status = (site === 'request' ? root : responseRoot) + '/properties/status';
+    const old = await body(site, { anyOf: [limit(9), limit(9)] });
+    // All branches keep their limits, or one branch still accepts each string.
+    for (const branches of [
+      [{ allOf: [limit(9)] }, { allOf: [limit(9)] }],
+      [{ allOf: [limit(2)] }, limit(9)],
+    ]) {
+      const next = await body(site, { anyOf: branches, maxLength: 1 });
+      const changes = (site === 'request' ? diffWire(old, next, true) : diffWire(next, old, true)).changes;
+      expect(changes.map((change) => [change.classification, change.newPointer ?? change.oldPointer])).toEqual([
+        ['breaking', status + '/maxLength'],
+      ]);
+    }
+  },
+);
