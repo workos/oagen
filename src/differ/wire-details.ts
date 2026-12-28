@@ -58,6 +58,25 @@ function location({ a, b, key, keyword, member }: Edit) {
   return member ? pointers(keyword, member.left, member.right) : pointers(keyword, a.at(key), b.at(key));
 }
 
+// A required constant can identify a variant whose other fields changed.
+// A value shared by multiple variants (such as a version) is not a tag.
+function uniqueTags(members: Source[]) {
+  const tags = new Map<string, Source | undefined>();
+  for (const member of members) {
+    const required = member.at('required')?.value;
+    if (!Array.isArray(required)) continue;
+    for (const [name, field] of member.at('properties')?.entries() ?? []) {
+      if (!required.includes(name)) continue;
+      const values = field.at('enum')?.value;
+      const pin = field.at('const') ?? (Array.isArray(values) && values.length === 1 ? field.at('enum', 0) : undefined);
+      if (!pin || typeof pin.value === 'object') continue;
+      const tag = JSON.stringify([name, pin.value]);
+      tags.set(tag, tags.has(tag) ? undefined : member);
+    }
+  }
+  return tags;
+}
+
 // Tuple slots are positional. For unions, match unchanged variants and
 // recognizable declarations before pairing remaining edits in order.
 // This keeps a prepended variant from displacing a referenced schema.
@@ -83,6 +102,19 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
     for (const field of ['$ref', 'properties']) {
       pair((a, b) => !!a.at(field) && equal(a.at(field)?.value, b.at(field)?.value));
     }
+    const tags = uniqueTags(after);
+    const matches = new Map<Source, Source | undefined>();
+    function link(a: Source, b: Source) {
+      matches.set(a, matches.has(a) && matches.get(a) !== b ? undefined : b);
+    }
+    for (const [tag, a] of uniqueTags(before)) {
+      const b = tags.get(tag);
+      if (!a || !b) continue;
+      link(a, b);
+      link(b, a);
+    }
+    // Conflicting pins do not identify a unique counterpart.
+    pair((a, b) => matches.get(a) === b && matches.get(b) === a);
   }
   pair(() => true);
   return pairs;
@@ -300,6 +332,43 @@ function supplyReferences(root: WireObject, donor: WireObject, values: unknown[]
   }
 }
 
+/** List the pointers that the references below one site name. Do not
+ * look inside `skipped`, which can only refer to itself. */
+function referenceTargets(site: Source, skipped?: unknown) {
+  const targets = new Set<string>();
+  const pending = new Set<unknown>([site.value]);
+  for (const value of pending) {
+    if (!value || typeof value !== 'object' || value === skipped) continue;
+    const target = new Source(site.document, undefined, value).target();
+    if (target) pending.add(target.value);
+    if (target) targets.add(target.pointer);
+    for (const child of Object.values(value)) pending.add(child);
+  }
+  return targets;
+}
+
+// The split examines one site at a time, so keep one site for each document.
+const reached = new WeakMap<object, { site: string; targets: Set<string> }>();
+
+/** Tell if a reference that the site reaches points to a declaration, or
+ * into it. An isolated document adds no such reference to its original,
+ * so read the isolated document only when the original has one. */
+function referenced(site: Source, declaration?: Source) {
+  if (!declaration) return false;
+  const { document, pointer } = declaration;
+  const names = (targets: Set<string>) =>
+    [...targets].some((target) => target === pointer || target.startsWith(pointer + '/'));
+  let original = reached.get(document);
+  if (original?.site !== site.pointer) {
+    const source = new Source(document).at(...tokens(site));
+    original = { site: site.pointer, targets: source ? referenceTargets(source) : new Set() };
+    reached.set(document, original);
+  }
+  if (!names(original.targets)) return false;
+  const current = new Source(site.document).at(...tokens(declaration));
+  return names(referenceTargets(site, current?.value));
+}
+
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
  * constraints surrounding the edit. Never modify either bundled input.
@@ -331,6 +400,12 @@ function withEdit(
     const list = replacement.value.slice();
     for (const [i, j] of retained) list[reverse ? i : j] = node[key][reverse ? j : i];
     node[key] = list;
+    const kept = new Set(retained.map(([i, j]) => (reverse ? i : j)));
+    supplyReferences(
+      root,
+      replacement.document,
+      list.filter((_, i) => !kept.has(i)),
+    );
   } else if (member) {
     const added = reverse ? member.left : member.right;
     const removed = reverse ? member.right : member.left;
@@ -344,6 +419,11 @@ function withEdit(
     node[Number(key)] = replacement?.value ?? {};
   } else if (replacement)
     Object.defineProperty(node, key, { value: replacement.value, enumerable: true, configurable: true });
+  // A new variant can point into a declaration that another edit adds.
+  // Keep a declaration that a reference of this site still needs. Its
+  // removal would leave that reference with no target, and the missing
+  // target would make an additive edit look like a break.
+  else if (!wrapsReference && referenced(site, parent.at(key))) return site;
   else delete node[key];
   if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
   return new Source(root).at(...tokens(site))!;
@@ -432,6 +512,7 @@ function split(
     // site verdict without isolation, as the only edit of a site does.
     const pending = all.filter((edit) => !unchanged?.has(edit));
     const details: WireChange[] = [];
+    const needed: Edit[] = [];
     let applied = a;
     let residual = b;
     for (const edit of pending) {
@@ -451,10 +532,18 @@ function split(
         // gives the edit its value. Bring the declarations that the value
         // refers to: a reference with no target must not turn an additive
         // edit beside it into a break.
-        applied = withEdit(applied, edit, false, true);
-        residual = withEdit(residual, edit, true, true);
+        const forward = withEdit(applied, edit, false, true);
+        const reverted = withEdit(residual, edit, true, true);
+        if (forward === applied || reverted === residual) needed.push(edit);
+        applied = forward;
+        residual = reverted;
       }
       details.push({ ...change, classification, ...location(edit) } as WireChange);
+    }
+    // A later edit can revert the reference that kept a declaration.
+    for (const edit of needed) {
+      applied = withEdit(applied, edit, false, true);
+      residual = withEdit(residual, edit, true, true);
     }
     // Revert identified breaks together, and apply them together. If the
     // remaining edits still break this site in one of the two
