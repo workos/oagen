@@ -50,8 +50,7 @@ for (let i = 2; i < process.argv.length; i++) {
     // then not the path that the loader reads.
     explicitConfigPath = arg.slice('--config='.length);
     separateConfigValue = undefined;
-  }
-  else if (!arg.startsWith('-')) commandCandidates.push(arg);
+  } else if (!arg.startsWith('-')) commandCandidates.push(arg);
 }
 
 // The directory of the config file that `loadConfig` reads: the directory of
