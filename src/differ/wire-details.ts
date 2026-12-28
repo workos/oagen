@@ -212,8 +212,13 @@ function edits(
       // gets its own keyword and pointers. A different media range is a
       // change of the key: its removal and its addition are the edits.
       const kept = [new Set<string>(), new Set<string>()];
-      for (const [oldMedia, newMedia] of pairedMediaTypes(a.value, b.value)) {
-        const respelled = oldMedia.essence === newMedia.essence && equal(oldMedia.parameters, newMedia.parameters);
+      const pairs = [...pairedMediaTypes(a.value, b.value)];
+      for (const [oldMedia, newMedia] of pairs) {
+        // A new spelling has one counterpart. When one key pairs with two
+        // keys, each key keeps its own removal or addition entry.
+        const single = pairs.every(([from, to]) => (from === oldMedia) === (to === newMedia));
+        const respelled =
+          single && oldMedia.essence === newMedia.essence && equal(oldMedia.parameters, newMedia.parameters);
         if (!documentation && !respelled) continue;
         visit(a.at(oldMedia.mediaType)!, b.at(newMedia.mediaType)!, undefined, response);
         if (respelled) [oldMedia, newMedia].forEach((media, side) => kept[side].add(media.mediaType));

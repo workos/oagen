@@ -188,3 +188,67 @@ it('keeps the entries of a key that has no counterpart of the same media range',
     ['content', content + 'text~1plain'],
   ]);
 });
+
+const upper = 'Application/JSON';
+const response = '/paths/~1pets/get/responses/200/content/';
+
+it.each([charset, upper])('lists the key %s beside the key that stays as an addition', async (twin) => {
+  // The compatibility check reads the new key against `application/json`,
+  // but that declaration did not change. Thus no edit can point at it.
+  const before = await pets({ [json]: limits(5) });
+  const after = await pets({ [json]: limits(5), [twin]: limits(9) });
+  expect(located(diffWire(before, after, true).changes)).toEqual([
+    ['breaking', 'content', undefined, response + escaped(twin)],
+  ]);
+  expect(located(diffWire(after, before, true).changes)).toEqual([
+    ['additive', 'content', response + escaped(twin), undefined],
+  ]);
+  for (const kind of ['request', 'parameter'] as const) {
+    const old = await site(kind, { [json]: limits(5) });
+    const next = await site(kind, { [json]: limits(5), [twin]: limits(9) });
+    expect(located(diffWire(old, next, true).changes)).toEqual([
+      ['additive', 'content', undefined, roots[kind] + escaped(twin)],
+    ]);
+    expect(located(diffWire(next, old, true).changes)).toEqual([
+      ['breaking', 'content', roots[kind] + escaped(twin), undefined],
+    ]);
+  }
+});
+
+it('pairs a new spelling only with one key', async () => {
+  const before = await pets({ [json]: limits(5) });
+  // Two keys beside the key that stays are two additions.
+  const beside = await pets({ [json]: limits(5), [upper]: limits(9), [charset]: limits(7) });
+  expect(located(diffWire(before, beside, true).changes)).toEqual([
+    ['breaking', 'content', undefined, response + escaped(upper)],
+    ['breaking', 'content', undefined, response + escaped(charset)],
+  ]);
+  // Two spellings for one key: no key is the new spelling of the old key.
+  const split = await pets({ [upper]: limits(9), [charset]: limits(7) });
+  expect(located(diffWire(before, split, true).changes)).toEqual([
+    ['breaking', 'content', response + escaped(json), undefined],
+    ['breaking', 'content', undefined, response + escaped(upper)],
+    ['breaking', 'content', undefined, response + escaped(charset)],
+  ]);
+  // The key that stays keeps its own edit beside the addition.
+  const edited = await pets({ [json]: limits(7), [charset]: limits(9) });
+  const maximum = response + escaped(json) + '/schema/properties/age/maximum';
+  expect(located(diffWire(before, edited, true).changes)).toEqual([
+    ['breaking', 'maximum', maximum, maximum],
+    ['breaking', 'content', undefined, response + escaped(charset)],
+  ]);
+});
+
+it.each(['default', 'description'])('reports no %s edit for a key beside the key that stays', async (keyword) => {
+  const before = await pets({ [json]: media({ [keyword]: 'available' }) });
+  const after = await pets({ [json]: media({ [keyword]: 'available' }), [charset]: media({ [keyword]: 'sold' }) });
+  for (const report of [diffWire(before, after, true), diffWire(after, before, true)]) {
+    expect(report.changes).toEqual([]);
+    expect(report.summary).toEqual({ breaking: 0, additive: 0, documentation: 0 });
+  }
+  // The key that stays still reports its own annotation.
+  const edited = await pets({ [json]: media({ [keyword]: 'pending' }), [charset]: media({ [keyword]: 'sold' }) });
+  expect(diffWire(before, edited, true).changes).toMatchObject([
+    { keyword, oldPointer: pointer(json, keyword), newPointer: pointer(json, keyword) },
+  ]);
+});

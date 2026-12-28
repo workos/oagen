@@ -69,11 +69,17 @@ function bestMatch(reader: Representation[], item: Representation): Representati
 export function* pairedMediaTypes(oldContent: unknown, newContent: unknown) {
   const before = representations(oldContent);
   const after = representations(newContent);
+  const declares = (side: Representation[], key: string) => side.some((entry) => entry.mediaType === key);
   const seen = new Set<string>();
   for (const item of [...before, ...after]) {
     const left = bestMatch(before, item);
     const right = bestMatch(after, item);
     if (!left || !right) continue;
+    // A key with the same spelling on the two sides is its own
+    // counterpart. A second key beside it is an addition or a removal, and
+    // an edit must not point at the declaration that did not change.
+    if (left.mediaType !== right.mediaType && (declares(after, left.mediaType) || declares(before, right.mediaType)))
+      continue;
     const key = JSON.stringify([left.mediaType, right.mediaType]);
     if (seen.has(key)) continue;
     seen.add(key);
