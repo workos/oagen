@@ -1423,6 +1423,20 @@ function accepted(
       if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
         return false;
     }
+    // The receiver has no entry for a pattern that only the sender
+    // declares. Its catch-alls then apply to those keys, unless one of its
+    // own patterns covers them. A named field of the receiver has its
+    // comparison above.
+    const bPatterns = object(b.patternProperties);
+    for (const [key, schema] of Object.entries(aPatterns)) {
+      if (Object.hasOwn(bPatterns, key)) continue;
+      const literal = literalPattern(key);
+      if (literal?.start && literal.end && Object.hasOwn(bp, literal.text)) continue;
+      const oldRules = patternRules(a, key, schema, pair);
+      const newRules = patternRules(b, key, {}, pair);
+      if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
+        return false;
+    }
     return true;
   }
   if (typeof parameter === 'object') {
