@@ -45,7 +45,12 @@ for (let i = 2; i < process.argv.length; i++) {
     break;
   }
   if (arg === '--config') explicitConfigPath = separateConfigValue = process.argv[++i];
-  else if (arg.startsWith('--config=')) explicitConfigPath = arg.slice('--config='.length);
+  else if (arg.startsWith('--config=')) {
+    // The last --config gives the config path. An earlier separate value is
+    // then not the path that the loader reads.
+    explicitConfigPath = arg.slice('--config='.length);
+    separateConfigValue = undefined;
+  }
   else if (!arg.startsWith('-')) commandCandidates.push(arg);
 }
 
