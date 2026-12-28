@@ -21,6 +21,9 @@ it.each([
   // A --config without a value takes the next argument as its path.
   { args: ['--config', 'diff', '--old', 'old.json', '--new', 'old.json'], error: 'Config file not found', code: 3 },
   { args: ['--config', 'diff', 'parse'], error: 'Config file not found', code: 1 },
+  // A --config=<path> holds its own value, so a path named "diff" is not the command.
+  { args: ['--config=diff'], error: 'Config file not found', code: 1 },
+  { args: ['--config=diff', '--old', 'old.json', '--new', 'old.json'], error: 'Config file not found', code: 1 },
   // Commander runs the first argument after the option terminator.
   {
     args: ['--', 'diff', '--old', 'old.json', '--new', 'old.json'],
