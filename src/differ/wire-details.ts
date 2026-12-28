@@ -5,7 +5,7 @@ import { compatibleCredentials } from './auth.js';
 import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { Source } from './schema-pointers.js';
 import { server as locateServer, servers } from './source-pointers.js';
-import { contentVerdict, parameterVerdict, type Verdict } from './wire-content.js';
+import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from './wire-content.js';
 import { clientWrites, dispatchTables, object, type BodySite, type WireObject } from './wire-schema.js';
 import type { WireChange, WireSpec } from './wire.js';
 
@@ -206,6 +206,31 @@ function edits(
     const pair = JSON.stringify([a.pointer, b.pointer, map, response]);
     if (seen.has(pair)) return;
     seen.add(pair);
+    if (map === 'content') {
+      // Pair media types as the HTTP compatibility check does. A key that
+      // only has a new spelling keeps its declaration, so an edit below it
+      // gets its own keyword and pointers. A different media range is a
+      // change of the key: its removal and its addition are the edits.
+      const kept = [new Set<string>(), new Set<string>()];
+      const pairs = [...pairedMediaTypes(a.value, b.value)];
+      for (const [oldMedia, newMedia] of pairs) {
+        // A new spelling has one counterpart. When one key pairs with two
+        // keys, each key keeps its own removal or addition entry.
+        const single = pairs.every(([from, to]) => (from === oldMedia) === (to === newMedia));
+        const respelled =
+          single && oldMedia.essence === newMedia.essence && equal(oldMedia.parameters, newMedia.parameters);
+        if (!documentation && !respelled) continue;
+        visit(a.at(oldMedia.mediaType)!, b.at(newMedia.mediaType)!, undefined, response);
+        if (respelled) [oldMedia, newMedia].forEach((media, side) => kept[side].add(media.mediaType));
+      }
+      if (documentation) return;
+      for (const [side, source] of [a, b].entries()) {
+        for (const [key] of source.entries()) {
+          if (!kept[side].has(key)) found.push({ a, b, key, keyword: map });
+        }
+      }
+      return;
+    }
     const leftTarget = !map && a.target();
     const rightTarget = !map && b.target();
     // Follow a chain one hop at a time. Each intermediate reference
