@@ -430,13 +430,58 @@ function oneOfRequiresObject(schema: WireObject, read: (value: unknown) => unkno
 
 // Strip only top-level annotations. Keep enum values, request defaults
 // and symbol-keyed assertions carried over from conjunctions.
-function enumShape(value: unknown, response: boolean) {
+function enumShape(value: unknown, ignoreDefault: boolean) {
   const schema = { ...object(value) };
-  if (response) delete schema.default;
+  if (ignoreDefault) delete schema.default;
   for (const key of Object.keys(schema)) {
     if (isDocumentationKeyword(key) || key === 'deprecated') delete schema[key];
   }
   return schema;
+}
+
+// Read a string that also permits null as its string part. An open string
+// permits null through its type list or the 3.0 flag. An enum must list
+// null too, or have the flag. A sibling assertion on the whole type list
+// can still reject null.
+function nullableString(schema: WireObject): WireObject | undefined {
+  const members = schema.enum;
+  if (members !== undefined && (!Array.isArray(members) || (!members.includes(null) && schema.nullable !== true)))
+    return;
+  if (schema.const !== undefined || schema.not !== undefined || schema.if !== undefined || extraRules(schema)) return;
+  const declared = types(schema, false);
+  if (declared.length !== 2 || !declared.includes('null') || !declared.includes('string')) return;
+  const result: WireObject = { ...schema, type: 'string' };
+  if (Array.isArray(members)) result.enum = members.filter((value) => value !== null);
+  delete result.nullable;
+  return result;
+}
+
+function sameOpenMembers(alternatives: WireObject[], closed: WireObject) {
+  if (!Array.isArray(closed.enum) || closed.type === undefined) return false;
+  const primitive = { ...closed };
+  delete primitive.enum;
+  return alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive));
+}
+
+// Opening an enum keeps the same documented values. Both sides can
+// declare null separately or include it in the enum itself. The open
+// side can also put null on its open string.
+function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
+  if (!targets.length) return false;
+  if (targets.length === 1 && alternatives.length === 2 && sameOpenMembers(alternatives, targets[0])) return true;
+  const nil = { type: 'null' };
+  const pair = alternatives.filter((branch) => !equal(branch, nil));
+  if (pair.length !== 2) return false;
+  const normalized = pair.map(nullableString);
+  if (alternatives.length === 2 && !normalized.some(Boolean)) return false;
+  const members = pair.map((branch, i) => normalized[i] ?? branch);
+  if (targets.length === 2) {
+    if (!targets.some((branch) => equal(branch, nil))) return false;
+    const closed = targets.find((branch) => branch.type === 'string' && branch.nullable !== true);
+    return !!closed && sameOpenMembers(members, closed);
+  }
+  const closed = nullableString(targets[0]);
+  return !!closed && sameOpenMembers(members, closed);
 }
 
 function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
@@ -766,7 +811,7 @@ function branchSchema({ schema, property, value, pin }: Branch): unknown {
 // A type list can send values to different alternatives of a union.
 // Intersect each type with the original schema so each branch retains
 // its constraints and only the enum values of that type.
-function sentTypes(schema: WireObject): Branch[] {
+function sentTypes(schema: WireObject, source?: unknown): Branch[] {
   const declared = types(schema, false);
   // With no declared type, the enum itself tells us which types can be sent.
   // Group by actual type so a number branch doesn't also pick up integers.
@@ -780,7 +825,11 @@ function sentTypes(schema: WireObject): Branch[] {
     }
   }
   if (declared.length < 2) return [{ schema }];
-  return declared.map((type) => ({ schema: conjoin(schema, { type }) }));
+  // Keep the original union member in the intersection. A resolved copy
+  // alone loses the parent identity dispatchTables needs to find its children.
+  return declared.map((type) => ({
+    schema: source === undefined ? conjoin(schema, { type }) : conjunction(source, { type }),
+  }));
 }
 
 // After value inclusion, only the types the sender can produce can be
@@ -954,7 +1003,7 @@ function limits(
 // which endpoint writes the body.
 export type BodySite = 'request' | 'response' | 'payload' | 'reply';
 type SchemaSide = BodySite | 'string-response';
-type ParameterMode = boolean | { style?: unknown; required?: boolean };
+type ParameterMode = boolean | { style?: unknown; required?: boolean; content?: boolean };
 
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
@@ -988,31 +1037,21 @@ function accepted(
     return typeof value === 'boolean' || typeof value === 'number' ? { default: String(value) } : schema;
   }
 
-  const active = new Map<unknown, Set<unknown>>();
-  // A component may reference the same child through several fields at
-  // every level. Cache completed comparisons so a DAG stays linear. A
-  // recursive result that depends on an in-progress pair is provisional.
-  const completed = new Map<unknown, Map<unknown, boolean>>();
+  // A required request value always arrives, whichever branch matches.
+  // The same reference can also occur in an optional field, where its
+  // default matters. Cache these comparisons separately, including cycles.
+  const cache = () => ({
+    active: new Map<unknown, Set<unknown>>(),
+    completed: new Map<unknown, Map<unknown, boolean>>(),
+  });
+  const ordinary = cache();
+  const required = cache();
   let cycles = 0;
   const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
-  // A required value cannot be omitted. Ignore only its own default,
-  // keeping nested defaults and optional uses of the same reference intact.
-  const supplied = new Map<unknown, WireObject>();
-  function requiredValue(value: unknown, read: (input: unknown) => unknown) {
-    if (side !== 'request') return value;
-    const schema = object(read(value));
-    if (schema.default === undefined) return value;
-    let copy = supplied.get(schema);
-    if (!copy) {
-      copy = { ...schema };
-      delete copy.default;
-      supplied.set(schema, copy);
-    }
-    return copy;
-  }
-  function includes(left: unknown, right: unknown, url = false): boolean {
+  function includes(left: unknown, right: unknown, url = false, supplied = false): boolean {
+    const { active, completed } = supplied ? required : ordinary;
     const cached = !url ? completed.get(left)?.get(right) : undefined;
     if (cached !== undefined) return cached;
     const a = fromSender(left);
@@ -1047,9 +1086,9 @@ function accepted(
       if (object(a).discriminator || object(b).discriminator) {
         const from = dispatchTables(sender, left);
         const to = dispatchTables(receiver, right);
-        if (!compatibleDispatch(from, to, (x, y) => includes(x, y, url))) return false;
+        if (!compatibleDispatch(from, to, (x, y) => includes(x, y, url, supplied))) return false;
       }
-      const result = compare(object(a), object(b), url, namedEnum);
+      const result = compare(object(a), object(b), url, namedEnum, supplied);
       if (!url && previousCycles === cycles) {
         const row = completed.get(left) ?? new Map();
         row.set(right, result);
@@ -1115,7 +1154,7 @@ function accepted(
         ),
     );
   }
-  function compare(a: WireObject, b: WireObject, url: boolean, namedEnum: boolean): boolean {
+  function compare(a: WireObject, b: WireObject, url: boolean, namedEnum: boolean, supplied: boolean): boolean {
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
@@ -1123,23 +1162,18 @@ function accepted(
     const groupsB = unionConjuncts(b);
     if (groupsA || groupsB) {
       return (groupsB ?? [b]).every((target) =>
-        (groupsA ?? [a]).some((source) => compare(source, target, url, namedEnum)),
+        (groupsA ?? [a]).some((source) => compare(source, target, url, namedEnum, supplied)),
       );
     }
     const branchesA = branches(sender, a, fromSender);
     const branchesB = branches(receiver, b, byReceiver);
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
-      if (Array.isArray(branchesA) && Array.isArray(branchesB) && !!a.oneOf !== !!b.oneOf) return false;
       const from = branchesA ?? sentTypes(a);
       const to = branchesB ?? [{ schema: b }];
-      // Keep a closed enum written beside its own primitive in anyOf as the
-      // same documented values. An enum member added explicitly still counts.
-      if (from.length === 2 && Array.isArray(a.anyOf) && Array.isArray(b.enum) && b.type !== undefined) {
-        const alternatives = from.map((branch) => enumShape(fromSender(branch.schema), response));
-        const closed = enumShape(b, response);
-        const primitive = { ...closed };
-        delete primitive.enum;
-        if (alternatives.some((x) => equal(x, closed)) && alternatives.some((x) => equal(x, primitive))) return true;
+      if (Array.isArray(a.anyOf) && (from.length === 2 || from.length === 3) && to.length <= 2) {
+        const alternatives = from.map((branch) => enumShape(fromSender(branch.schema), response || supplied));
+        const targets = to.map((branch) => enumShape(byReceiver(branch.schema), response || supplied));
+        if (opensEnum(alternatives, targets)) return true;
       }
       // When both unions dispatch, an untagged alternative (such as null)
       // must not stand in for a lost tag on an otherwise identical branch.
@@ -1147,11 +1181,24 @@ function accepted(
       const targets = to.map((branch) => (dispatch ? branch.schema : branchSchema(branch)));
       const objectsOnly = oneOfRequiresObject(a, fromSender);
       let unchanged: boolean | undefined;
-      return from.every((branch) => {
+      // A union member may itself send several types. Let each type
+      // find its own receiver, preserving the original dispatch tag and
+      // retaining reference identity for members that need no split.
+      const sources =
+        branchesA && branchesB
+          ? from.flatMap((branch) => {
+              const member = object(fromSender(branch.schema));
+              if (member.anyOf || member.oneOf) return branch;
+              const parts = sentTypes(member, branch.schema);
+              return parts.length === 1 ? branch : parts.map(({ schema }) => ({ ...branch, schema }));
+            })
+          : from;
+      return sources.every((branch) => {
         const x = dispatch ? branch.schema : branchSchema(branch);
         const match = targets.findIndex(
           (y, i) =>
-            (!dispatch || (branch.property === to[i].property && branch.value === to[i].value)) && includes(x, y, url),
+            (!dispatch || (branch.property === to[i].property && branch.value === to[i].value)) &&
+            includes(x, y, url, supplied),
         );
         if (match < 0) return false;
         // Dispatch chooses a branch, but oneOf must still match exactly
@@ -1170,7 +1217,7 @@ function accepted(
       // number so that a receiver must accept the empty spelling too.
       const declared = types(a, false);
       if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
-        return sentTypes(a).every(({ schema }) => includes(schema, b, true));
+        return sentTypes(a).every(({ schema }) => includes(schema, b, true, supplied));
       }
       a = finiteParameter(a, emptyNull, fromSender);
       b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
@@ -1194,7 +1241,11 @@ function accepted(
     }
     // Defaults sent by the API describe responses and inbound payloads.
     // The SDK still reports changes to a declared string response schema.
-    if ((side === 'request' || (checkReverse && !response)) && defaultShift(wireDefault(a, url), wireDefault(b, url)))
+    if (
+      !supplied &&
+      (side === 'request' || (checkReverse && !response)) &&
+      defaultShift(wireDefault(a, url), wireDefault(b, url))
+    )
       return false;
     if (b.format && a.format !== b.format) return false;
     const compareClosures = evaluatesRemainder(a) || evaluatesRemainder(b);
@@ -1228,10 +1279,8 @@ function accepted(
     if (!clientWrites(side) && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
     for (const [key, field] of Object.entries(ap)) {
       if (Object.hasOwn(bp, key)) {
-        const required = requiredA.includes(key) && requiredB.includes(key);
-        if (required) {
-          if (!includes(requiredValue(field, fromSender), requiredValue(bp[key], byReceiver))) return false;
-        } else if (!includes(field, bp[key])) return false;
+        const alwaysSent = side === 'request' && requiredA.includes(key) && requiredB.includes(key);
+        if (!includes(field, bp[key], false, alwaysSent)) return false;
       } else {
         const other = unnamedField(b, key, byReceiver, pair);
         if (checkReverse && !other.covered) return false;
@@ -1263,10 +1312,10 @@ function accepted(
     }
     return true;
   }
-  if (typeof parameter === 'object' && parameter.required) {
-    return includes(requiredValue(sent, fromSender), requiredValue(read, byReceiver), true);
+  if (typeof parameter === 'object') {
+    return includes(sent, read, !parameter.content, side === 'request' && parameter.required);
   }
-  return includes(sent, read, !!parameter);
+  return includes(sent, read, parameter);
 }
 
 /**

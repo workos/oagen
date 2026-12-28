@@ -4,7 +4,6 @@ import { BINARY_RESPONSE_MEDIA_TYPES, parseMediaType } from '../ir/media-type.js
 import type { RequestBodyContent } from '../ir/types.js';
 import { assertionShape } from '../utils/schema-shape.js';
 import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
-import { parameterContent } from './wire-parameter-content.js';
 import { formEncodingChanges } from './form-encoding.js';
 import { schemaExplodes, styleShift } from './params.js';
 import {
@@ -102,6 +101,7 @@ export function bodySchemaVerdict(
   after: DeclaredSchema,
   essence: string,
   side: BodySite | 'string-response',
+  requiredParameter = false,
 ): Verdict {
   let a = before.schema;
   let b = after.schema;
@@ -127,7 +127,14 @@ export function bodySchemaVerdict(
       b = binarySchema(right);
     }
   }
-  return schemaVerdict(before.document, a, after.document, b, side);
+  return schemaVerdict(
+    before.document,
+    a,
+    after.document,
+    b,
+    side,
+    requiredParameter && { required: true, content: true },
+  );
 }
 
 /** Compare every content type the caller can send or the service can
@@ -142,8 +149,8 @@ export function contentVerdict(
   newEntries?: RequestBodyContent[],
   requiredParameter = false,
 ): Verdict {
-  const before = representations(parameterContent(oldDoc, oldContent, requiredParameter), oldEntries);
-  const after = representations(parameterContent(newDoc, newContent, requiredParameter), newEntries);
+  const before = representations(oldContent, oldEntries);
+  const after = representations(newContent, newEntries);
   const sending = clientWrites(side) ? before : after;
   const reading = clientWrites(side) ? after : before;
   let changed = false;
@@ -167,6 +174,7 @@ export function contentVerdict(
       { document: newDoc, schema: b.media.schema },
       item.essence,
       side,
+      requiredParameter,
     );
     if (verdict === 'breaking') return verdict;
     if (verdict === 'additive') changed = true;
