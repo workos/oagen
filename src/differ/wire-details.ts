@@ -51,6 +51,7 @@ interface Edit {
   keyword: string;
   member?: { left?: Source; right?: Source };
   retained?: [number, number][];
+  wrapsReference?: boolean;
 }
 
 function location({ a, b, key, keyword, member }: Edit) {
@@ -87,6 +88,30 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
   return pairs;
 }
 
+const compositions = ['oneOf', 'anyOf', 'allOf'];
+
+/** Find a reference to one component in a list of members. Look through
+ * nested unions and allOf lists, and through the components between them. */
+function wrappedReference(
+  members: Source | undefined,
+  component: string,
+  seen = new Set<unknown>(),
+): Source | undefined {
+  for (const [, member] of members?.entries() ?? []) {
+    const child = member.target();
+    if (child?.resolve().pointer === component) return child;
+    for (const schema of child ? [member, child] : [member]) {
+      if (seen.has(schema.value)) continue;
+      seen.add(schema.value);
+      for (const key of compositions) {
+        const found = wrappedReference(schema.at(key), component, seen);
+        if (found) return found;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Walk paired declarations, following bundled references. A shared or
  * recursive component contributes each edit only once per HTTP site.
  * Keys in a property map are names, even when named "description". */
@@ -109,8 +134,27 @@ function edits(
     const rightTarget = !map && b.target();
     // Follow a chain one hop at a time. Each intermediate reference
     // can impose its own constraints beside the referenced schema.
-    const reference = leftTarget && !rightTarget ? a : rightTarget && !leftTarget ? b : undefined;
-    if (leftTarget || rightTarget) {
+    let reference = leftTarget && !rightTarget ? a : rightTarget && !leftTarget ? b : undefined;
+    // Wrapping a reference in a union changes its use site, at any depth.
+    // Applying the wrapper to the component itself would make it refer
+    // back to itself during isolation. Still compare the component on
+    // both sides.
+    let wrapper: string | undefined;
+    if (reference) {
+      const inline = reference === a ? b : a;
+      const target = reference.resolve();
+      for (const key of compositions) {
+        if (reference.at(key)) continue;
+        const other = wrappedReference(inline.at(key), target.pointer);
+        if (!other) continue;
+        if (leftTarget) visit(leftTarget, other, undefined, response);
+        else if (rightTarget) visit(other, rightTarget, undefined, response);
+        wrapper = key;
+        reference = undefined;
+        break;
+      }
+    }
+    if (!wrapper && (leftTarget || rightTarget)) {
       // On inlining, match each sibling with its inline counterpart
       // here and leave the remaining keys to the referenced declaration.
       const skipped = reference ? new Set([...(excluded ?? []), ...reference.entries().map(([key]) => key)]) : excluded;
@@ -122,6 +166,10 @@ function edits(
       if (bodyOnly && a === before && key !== 'content' && key !== 'required') continue;
       if (map === 'flows' && key.startsWith('x-')) continue;
       if (!map && key === '$ref') continue;
+      if (!documentation && key === wrapper) {
+        found.push({ a, b, key, keyword: key, wrapsReference: true });
+        continue;
+      }
       let left = a.at(key);
       let right = b.at(key);
       if (documentation && inbound && a === before && key === 'parameters') continue;
@@ -218,7 +266,7 @@ const tokens = (source: Source) =>
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
  * constraints surrounding the edit. Never modify either bundled input. */
-function withEdit(site: Source, { a, b, key, member, retained }: Edit, reverse = false) {
+function withEdit(site: Source, { a, b, key, member, retained, wrapsReference }: Edit, reverse = false) {
   const parent = reverse ? b : a;
   const replacement = (reverse ? a : b).at(key);
   const root = { ...site.document };
@@ -229,6 +277,10 @@ function withEdit(site: Source, { a, b, key, member, retained }: Edit, reverse =
     else if (child === undefined && token === 'allOf' && Array.isArray(parent.value)) node[token] = [];
     else node[token] = { ...object(child) };
     node = node[token] as WireObject;
+  }
+  if (wrapsReference) {
+    if (replacement) delete node.$ref;
+    else node.$ref = (reverse ? a : b).at('$ref')!.value;
   }
   if (retained && Array.isArray(replacement?.value) && Array.isArray(node[key])) {
     // Isolate the change in membership without replacing edits inside
