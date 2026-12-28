@@ -510,6 +510,7 @@ function split(
     const pending = all.filter((edit) => !unchanged?.has(edit));
     const details: WireChange[] = [];
     const needed: Edit[] = [];
+    let applied = a;
     let residual = b;
     for (const edit of pending) {
       let classification = change.classification;
@@ -523,25 +524,37 @@ function split(
               ? 'breaking'
               : 'additive';
       }
-      if (compare && pending.length > 1 && classification === 'breaking') {
+      if (compare && all.length > 1 && classification === 'breaking') {
+        const forward = withEdit(applied, edit);
         const reverted = withEdit(residual, edit, true);
-        if (reverted === residual) needed.push(edit);
+        if (forward === applied || reverted === residual) needed.push(edit);
+        applied = forward;
         residual = reverted;
       }
       details.push({ ...change, classification, ...location(edit) } as WireChange);
     }
     // A later edit can revert the reference that kept a declaration.
-    for (const edit of needed) residual = withEdit(residual, edit, true);
-    // Revert identified breaks together. If the remaining edits still
-    // break this site, keep every candidate visible so no single approval
-    // can suppress a second, interacting change.
+    for (const edit of needed) {
+      applied = withEdit(applied, edit);
+      residual = withEdit(residual, edit, true);
+    }
+    // Revert identified breaks together, and apply them together. If the
+    // remaining edits still break this site in one of the two
+    // surroundings, keep every candidate visible so no single approval can
+    // suppress a second, interacting change. The skipped rewrites are part
+    // of the remaining edits. Two of them can break the site together
+    // while an unchanged branch, or an identified break, hides each one
+    // alone. Then list the skipped edits too.
     const incomplete =
-      compare && change.classification === 'breaking' && pending.length > 1 && compare(a, residual) === 'breaking';
-    if (pending.length) {
+      compare &&
+      change.classification === 'breaking' &&
+      all.length > 1 &&
+      (compare(a, residual) === 'breaking' || compare(applied, b) === 'breaking');
+    if (all.length) {
       const candidates =
         !incomplete && details.some((detail) => detail.classification === change.classification)
           ? details
-          : pending.map((edit) => ({ ...change, ...location(edit) }));
+          : (incomplete ? all : pending).map((edit) => ({ ...change, ...location(edit) }));
       // Multiple paths through this site can reach the exact same added
       // or removed keyword. Deduplicate only after comparing every path.
       const distinct = new Map<string, WireChange>();
