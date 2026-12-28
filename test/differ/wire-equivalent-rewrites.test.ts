@@ -204,3 +204,81 @@ it.each(['request', 'response'] as const)(
     }
   },
 );
+
+const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
+const person = { type: 'object', properties: { id: string } };
+
+/** An open object body with components, as a request or as a response. */
+async function open(site: 'request' | 'response', properties: object, schemas: object = {}) {
+  const content = { 'application/json': { schema: { type: 'object', properties } } };
+  const ok = { description: 'OK' };
+  const operation =
+    site === 'request'
+      ? { post: { operationId: 'createPet', requestBody: { content }, responses: { 204: ok } } }
+      : { get: { operationId: 'getPet', responses: { 200: { ...ok, content } } } };
+  const doc = {
+    openapi: '3.1.0',
+    info: { title: 'Pets', version: '1' },
+    paths: { '/pets': operation },
+    components: { schemas },
+  };
+  const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), { transformSpec: () => doc });
+  return { doc, spec };
+}
+
+it.each([
+  ['a new component', 'owner', { owner: ref('Owner') }, { Owner: person }],
+  [
+    'a chain of two new components',
+    'owner',
+    { owner: ref('Owner') },
+    { Owner: { type: 'object', properties: { home: ref('Address') } }, Address: person },
+  ],
+  ['a new component in its items', 'owners', { owners: { type: 'array', items: ref('Owner') } }, { Owner: person }],
+])('keeps a relaxed limit additive beside a break that refers to %s', async (_, key, property, schemas) => {
+  // A new optional property of an open object rejects requests that sent
+  // another value under that name. The longer `name` is additive.
+  const old = await open('request', { name: limit(5) });
+  const next = await open('request', { name: limit(9), ...property }, schemas);
+  const changes = diffWire(old, next, true).changes;
+  expect(located(changes)).toEqual([
+    ['additive', 'maxLength', root + '/properties/name/maxLength', root + '/properties/name/maxLength'],
+    ['breaking', 'properties', undefined, root + '/properties/' + key],
+  ]);
+  expect(reviewWireChanges(changes, [rule(root + '/properties/' + key)])).toMatchObject({
+    failed: false,
+    approvedBreaking: 1,
+  });
+  // The mirror: a response loses the property, and its `name` gets shorter.
+  const wide = await open('response', { name: limit(9), ...property }, schemas);
+  const narrow = await open('response', { name: limit(5) });
+  expect(located(diffWire(wide, narrow, true).changes)).toEqual([
+    ['additive', 'maxLength', responseRoot + '/properties/name/maxLength', responseRoot + '/properties/name/maxLength'],
+    ['breaking', 'properties', responseRoot + '/properties/' + key, undefined],
+  ]);
+});
+
+it.each(['request', 'response'] as const)(
+  'keeps a limit additive beside a variant that only one document declares (%s)',
+  async (site) => {
+    const variant = (kind: string) => ({
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind'],
+      properties: { kind: { ...string, enum: [kind] } },
+    });
+    const one = await open(site, { name: limit(9), pet: { oneOf: [ref('Cat')] } }, { Cat: variant('cat') });
+    const two = await open(
+      site,
+      { name: limit(5), pet: { oneOf: [ref('Cat'), ref('Bird')] } },
+      { Cat: variant('cat'), Bird: variant('bird') },
+    );
+    // A request breaks when the variant goes away, a response when it comes.
+    const changes = (site === 'request' ? diffWire(two, one, true) : diffWire(one, two, true)).changes;
+    const body = site === 'request' ? root : responseRoot;
+    expect(located(changes)).toEqual([
+      ['additive', 'maxLength', body + '/properties/name/maxLength', body + '/properties/name/maxLength'],
+      ['breaking', 'oneOf', body + '/properties/pet/oneOf', body + '/properties/pet/oneOf'],
+    ]);
+  },
+);

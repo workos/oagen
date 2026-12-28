@@ -96,6 +96,25 @@ function localRules(schema: WireObject & { [catchAlls]?: WireObject[] }): WireOb
   return schema[catchAlls] ?? (schema.additionalProperties === undefined ? [] : [schema]);
 }
 
+function hasLocalScope(schema: WireObject) {
+  return equal(schema.unevaluatedPropertiesScope, localClosure(schema).unevaluatedPropertiesScope);
+}
+
+// After selecting alternatives and combining allOf, an unevaluated rule
+// with exactly the visible names and patterns as exemptions can use the
+// regular additionalProperties comparison, including nested value limits.
+function localCatchAll(schema: WireObject): WireObject {
+  if (
+    schema.unevaluatedProperties === undefined ||
+    schema.additionalProperties !== undefined ||
+    extraRules(schema)?.some((rule) => rule.unevaluatedProperties !== undefined) ||
+    !hasLocalScope(schema)
+  )
+    return schema;
+  const { unevaluatedProperties, unevaluatedPropertiesScope: _scope, ...rest } = schema;
+  return { ...rest, additionalProperties: unevaluatedProperties };
+}
+
 // A name outside every declared scope must satisfy either form of closure.
 function catchAll(schema: WireObject, doc: WireObject) {
   if (
@@ -118,14 +137,18 @@ function fallbackRules(schema: WireObject, name: string): unknown[] {
 
 // A catch-all applies across the whole pattern if the local patterns
 // are disjoint, and only on the uncovered portion if they overlap.
+// Without a rule for the pattern itself, the catch-alls are the only
+// rules. Do not make a new schema object for that case. A recursive
+// schema ends only when each visit gives the same objects to includes.
 function patternRules(schema: WireObject, pattern: string, rule: unknown, pair: typeof conjunction) {
+  const join = (current: unknown, extra: unknown) => (current === undefined ? extra : pair(current, extra));
   let shared = rule;
   let remainder = rule;
   for (const member of localRules(schema)) {
     const local = Object.keys(object(member.patternProperties));
     if (local.some((other) => coversPattern(other, pattern))) continue;
-    if (local.every((other) => disjointPatterns(pattern, other))) shared = pair(shared, member.additionalProperties);
-    remainder = pair(remainder, member.additionalProperties);
+    if (local.every((other) => disjointPatterns(pattern, other))) shared = join(shared, member.additionalProperties);
+    remainder = join(remainder, member.additionalProperties);
   }
   return { shared, remainder };
 }
@@ -497,6 +520,9 @@ function sameAlternatives(sender: WireObject, before: WireObject, receiver: Wire
   return equal(keys(sender, before.oneOf, before.nullable), keys(receiver, after.oneOf, after.nullable));
 }
 
+const metacharacter = /[.*+?^$(){}|[\]\\]/;
+const lineTerminator = /[\n\r\u2028\u2029]/;
+
 /** Recognize literal property patterns without executing a regex from the
  * document. Unknown patterns cannot prove that a new field is redundant. */
 function literalPattern(pattern: string) {
@@ -507,7 +533,7 @@ function literalPattern(pattern: string) {
   if (leading) text = text.slice(2);
   const trailing = text.endsWith('.*');
   if (trailing) text = text.slice(0, -2);
-  if (/[.*+?^$(){}|[\]\\]/.test(text)) return undefined;
+  if (metacharacter.test(text)) return undefined;
   return {
     text,
     anchoredStart,
@@ -519,13 +545,103 @@ function literalPattern(pattern: string) {
   };
 }
 
-// Unknown expressions may cover the whole pattern. Only apply a local
-// catch-all when a literal comparison establishes an uncovered portion.
+// A fixed prefix with simple character classes can cover a literal
+// prefix. Read one token per character, never executing a document regex.
+// Ranges, negation, quantifiers and other expressions remain unknown.
+function coversLiteralPrefix(pattern: string, prefix: string): boolean {
+  if (!pattern.startsWith('^')) return false;
+  for (let i = 1, j = 0; i < pattern.length; i++, j++) {
+    if (j >= prefix.length) return false;
+    if (pattern[i] === '[') {
+      const end = pattern.indexOf(']', i + 1);
+      if (end < 0) return false;
+      const choices = pattern.slice(i + 1, end);
+      if (!/^[a-zA-Z0-9_]+$/.test(choices) || !choices.includes(prefix[j])) return false;
+      i = end;
+    } else if (metacharacter.test(pattern[i]) || pattern[i] !== prefix[j]) return false;
+  }
+  return true;
+}
+
+/** Read the literal text at the two ends of a pattern that
+ * literalPattern cannot read. Each match starts with the prefix and ends
+ * with the suffix. Stop at the first metacharacter, and never execute a
+ * regex from the document. */
+function literalEnds(pattern: string): { prefix?: string; suffix?: string } {
+  // An alternative does not have the anchor of the other alternative.
+  if (pattern.includes('|')) return {};
+  const ends: { prefix?: string; suffix?: string } = {};
+  if (pattern.startsWith('^')) {
+    let stop = 1;
+    while (stop < pattern.length && !metacharacter.test(pattern[stop])) stop++;
+    const literals = Array.from(pattern.slice(1, stop));
+    // A quantifier applies to the last literal, which can then be absent.
+    if (stop < pattern.length && '*+?{'.includes(pattern[stop])) literals.pop();
+    ends.prefix = literals.join('');
+  }
+  // An escaped dollar sign is a literal and not an anchor.
+  if (pattern.endsWith('$') && pattern[pattern.length - 2] !== '\\') {
+    let start = pattern.length - 1;
+    while (start > 0 && !metacharacter.test(pattern[start - 1])) start--;
+    // An escape can use one or more of the characters after the backslash.
+    ends.suffix = pattern[start - 1] === '\\' ? '' : pattern.slice(start, -1);
+  }
+  return ends;
+}
+
+/** Show that no name with a line terminator can match. Between the two
+ * anchors, each character must come from a literal, a dot or a simple
+ * class, with an optional quantifier. Other expressions remain unknown. */
+function singleLine(pattern: string): boolean {
+  if (!pattern.startsWith('^') || !pattern.endsWith('$')) return false;
+  const end = pattern.length - 1;
+  let i = 1;
+  while (i < end) {
+    if (pattern[i] === '[') {
+      const close = pattern.indexOf(']', i + 1);
+      if (close < 0 || close >= end || !/^[a-zA-Z0-9_-]+$/.test(pattern.slice(i + 1, close))) return false;
+      i = close + 1;
+    } else {
+      if (pattern[i] !== '.' && (metacharacter.test(pattern[i]) || lineTerminator.test(pattern[i]))) return false;
+      i++;
+    }
+    if (i < end && pattern[i] === '{') {
+      const close = pattern.indexOf('}', i + 1);
+      if (close < 0 || close >= end || !/^[0-9]+(,[0-9]*)?$/.test(pattern.slice(i + 1, close))) return false;
+      i = close + 1;
+    } else if (i < end && '*+?'.includes(pattern[i])) i++;
+    else continue;
+    // A lazy quantifier matches the same characters.
+    if (i < end && pattern[i] === '?') i++;
+  }
+  return true;
+}
+
+// The other pattern is unreadable, but its literal ends give a set of
+// names that contains each match. The local pattern must cover that set.
+function coversUnreadable(a: NonNullable<ReturnType<typeof literalPattern>>, pattern: string): boolean {
+  // An empty literal without the two anchors matches each name.
+  if (a.text === '' && !(a.anchoredStart && a.anchoredEnd)) return true;
+  // An anchored wildcard cannot cross a line terminator.
+  if ((a.leading && a.anchoredStart) || (a.trailing && a.anchoredEnd)) {
+    if (!singleLine(pattern)) return false;
+    if (a.text === '') return true;
+  }
+  if (a.start && a.end) return false;
+  const { prefix, suffix } = literalEnds(pattern);
+  if (a.start) return prefix !== undefined && prefix.startsWith(a.text);
+  if (a.end) return suffix !== undefined && suffix.endsWith(a.text);
+  return !!prefix?.includes(a.text) || !!suffix?.includes(a.text);
+}
+
+// Unknown overlap leaves the catch-all on the possibly uncovered part.
+// Only skip it when the local pattern covers every matching name.
 function coversPattern(local: string, pattern: string): boolean {
   if (local === pattern) return true;
   const a = literalPattern(local);
   const b = literalPattern(pattern);
-  if (!a || !b) return true;
+  if (!b) return !!a && coversUnreadable(a, pattern);
+  if (!a) return b.start && coversLiteralPrefix(local, b.text);
   if (b.start && b.end) return matchesName(local, b.text) !== false;
   if (a.start && a.end) return false;
   if (a.start) return b.start && b.text.startsWith(a.text);
@@ -550,11 +666,10 @@ function matchesName(pattern: string, key: string): boolean | undefined {
   const { text, anchoredStart, anchoredEnd, leading, trailing, start, end } = literal;
   // An anchored wildcard cannot cross an ECMAScript line terminator.
   // Without the anchor it can match zero characters beside the literal.
-  const lines = /[\n\r\u2028\u2029]/;
-  if (((leading && anchoredStart) || (trailing && anchoredEnd)) && lines.test(key)) {
-    if (lines.test(text)) return undefined;
+  if (((leading && anchoredStart) || (trailing && anchoredEnd)) && lineTerminator.test(key)) {
+    if (lineTerminator.test(text)) return undefined;
     if (anchoredStart && anchoredEnd) return false;
-    const parts = key.split(lines);
+    const parts = key.split(lineTerminator);
     return (anchoredStart ? parts[0] : parts[parts.length - 1]).includes(text);
   }
   if (start && end) return key === text;
@@ -580,9 +695,7 @@ function forbidsRequired(schema: WireObject, required: unknown[]): boolean {
   // An unevaluated rule closes the same keys only if its full set of
   // exemptions matches the local properties and patterns. A conditional
   // or a sibling applicator can otherwise admit the required name.
-  const locallyClosed =
-    schema.unevaluatedProperties === false &&
-    equal(schema.unevaluatedPropertiesScope, localClosure(schema).unevaluatedPropertiesScope);
+  const locallyClosed = schema.unevaluatedProperties === false && hasLocalScope(schema);
   if (schema.additionalProperties !== false && !locallyClosed) return false;
   return required.some((key) => {
     if (typeof key !== 'string' || Object.hasOwn(object(schema.properties), key)) return false;
@@ -1248,6 +1361,10 @@ function accepted(
     )
       return false;
     if (b.format && a.format !== b.format) return false;
+    if (applicable.object) {
+      a = localCatchAll(a);
+      b = localCatchAll(b);
+    }
     const compareClosures = evaluatesRemainder(a) || evaluatesRemainder(b);
     if (
       constraintsTightened(
@@ -1307,6 +1424,20 @@ function accepted(
       if (!Object.hasOwn(aPatterns, key)) return false;
       const oldRules = patternRules(a, key, aPatterns[key], pair);
       const newRules = patternRules(b, key, schema, pair);
+      if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
+        return false;
+    }
+    // The receiver has no entry for a pattern that only the sender
+    // declares. Its catch-alls then apply to those keys, unless one of its
+    // own patterns covers them. A named field of the receiver has its
+    // comparison above.
+    const bPatterns = object(b.patternProperties);
+    for (const [key, schema] of Object.entries(aPatterns)) {
+      if (Object.hasOwn(bPatterns, key)) continue;
+      const literal = literalPattern(key);
+      if (literal?.start && literal.end && Object.hasOwn(bp, literal.text)) continue;
+      const oldRules = patternRules(a, key, schema, pair);
+      const newRules = patternRules(b, key, undefined, pair);
       if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
         return false;
     }

@@ -346,13 +346,14 @@ const tokens = (source: Source) =>
     .slice(1)
     .map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
 
-// An added variant can reference components absent from the original
-// document. Bring along only the missing declarations it depends on.
-// Existing components retain their own edits for separate comparison.
-function supplyReferences(root: WireObject, donor: WireObject, variants: unknown[]) {
-  const pending = new Set(variants);
+// A value from one document can refer to declarations that the other
+// document does not have. Bring along only the missing declarations it
+// depends on. Existing components retain their own edits for separate
+// comparison.
+function supplyReferences(root: WireObject, donor: WireObject, values: unknown[]) {
+  const pending = new Set(values);
   const destination = new Source(root);
-  // A variant may point inside an existing component. Copy only the
+  // A reference may point inside an existing component. Copy only the
   // first missing declaration and keep the surrounding edits intact.
   function supply(target: Source) {
     const path = tokens(target);
@@ -375,15 +376,10 @@ function supplyReferences(root: WireObject, donor: WireObject, variants: unknown
     }
   }
   for (const entry of pending) {
-    const schema = object(entry);
-    const target = new Source(donor, undefined, schema).target();
+    if (!entry || typeof entry !== 'object') continue;
+    const target = new Source(donor, undefined, entry).target();
     if (target?.pointer.startsWith('/components/schemas/')) supply(target);
-    for (const [name, value] of Object.entries(schema)) {
-      if (SCHEMA_KEYWORDS.has(name)) pending.add(value);
-      if (lists.has(name) || NAMED_SCHEMA_MAPS.has(name)) {
-        for (const child of Object.values(value ?? {})) pending.add(child);
-      }
-    }
+    for (const child of Object.values(entry)) pending.add(child);
   }
 }
 
@@ -426,11 +422,13 @@ function referenced(site: Source, declaration?: Source) {
 
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
- * constraints surrounding the edit. Never modify either bundled input. */
+ * constraints surrounding the edit. Never modify either bundled input.
+ * With `supply`, also bring the declarations that the new value refers to. */
 function withEdit(
   site: Source,
   { a, b, key, member, retained, wrapsReference, renamed, keyword }: Edit,
   reverse = false,
+  supply = false,
 ) {
   const parent = reverse ? b : a;
   const targetKey = reverse ? key : (renamed ?? key);
@@ -483,6 +481,7 @@ function withEdit(
     // child is not such a declaration: its removal is the membership edit.
     return site;
   } else delete node[key];
+  if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
   return new Source(root).at(...tokens(site))!;
 }
 
@@ -585,8 +584,12 @@ function split(
               : 'additive';
       }
       if (compare && all.length > 1 && classification === 'breaking') {
-        const forward = withEdit(applied, edit);
-        const reverted = withEdit(residual, edit, true);
+        // Each of the two documents is compared with the document that
+        // gives the edit its value. Bring the declarations that the value
+        // refers to: a reference with no target must not turn an additive
+        // edit beside it into a break.
+        const forward = withEdit(applied, edit, false, true);
+        const reverted = withEdit(residual, edit, true, true);
         if (forward === applied || reverted === residual) needed.push(edit);
         applied = forward;
         residual = reverted;
@@ -595,8 +598,8 @@ function split(
     }
     // A later edit can revert the reference that kept a declaration.
     for (const edit of needed) {
-      applied = withEdit(applied, edit);
-      residual = withEdit(residual, edit, true);
+      applied = withEdit(applied, edit, false, true);
+      residual = withEdit(residual, edit, true, true);
     }
     // Revert identified breaks together, and apply them together. If the
     // remaining edits still break this site in one of the two
