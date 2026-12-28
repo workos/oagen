@@ -393,7 +393,10 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
 
 // With two branches whose assertions only apply to objects, every
 // non-object matches at least twice and therefore fails oneOf.
+// The scope symbol records where unevaluatedProperties applies. It is not
+// an assertion, so a branch that has it can still be an object-only branch.
 const objectRules = new Set<PropertyKey>([
+  scopedRule,
   '$comment',
   'default',
   'deprecated',
@@ -524,7 +527,13 @@ function matchingPatterns(schema: WireObject, key: string) {
 // A required name cannot appear in a closed object unless a declaration
 // or a pattern covers it. Unknown patterns may still cover the name.
 function forbidsRequired(schema: WireObject, required: unknown[]): boolean {
-  if (schema.additionalProperties !== false) return false;
+  // An unevaluated rule closes the same keys only if its full set of
+  // exemptions matches the local properties and patterns. A conditional
+  // or a sibling applicator can otherwise admit the required name.
+  const locallyClosed =
+    schema.unevaluatedProperties === false &&
+    equal(schema.unevaluatedPropertiesScope, localClosure(schema).unevaluatedPropertiesScope);
+  if (schema.additionalProperties !== false && !locallyClosed) return false;
   return required.some((key) => {
     if (typeof key !== 'string' || Object.hasOwn(object(schema.properties), key)) return false;
     const { rules, unknown } = matchingPatterns(schema, key);
