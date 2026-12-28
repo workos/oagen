@@ -439,14 +439,19 @@ function enumShape(value: unknown, response: boolean) {
   return schema;
 }
 
-// Extract the string members only when the enum also permits null.
-// A sibling assertion on the whole type list can still reject null.
-function nullableStringEnum(schema: WireObject): WireObject | undefined {
-  if (!Array.isArray(schema.enum) || (!schema.enum.includes(null) && schema.nullable !== true)) return;
+// Read a string that also permits null as its string part. An open string
+// permits null through its type list or the 3.0 flag. An enum must list
+// null too, or have the flag. A sibling assertion on the whole type list
+// can still reject null.
+function nullableString(schema: WireObject): WireObject | undefined {
+  const members = schema.enum;
+  if (members !== undefined && (!Array.isArray(members) || (!members.includes(null) && schema.nullable !== true)))
+    return;
   if (schema.const !== undefined || schema.not !== undefined || schema.if !== undefined || extraRules(schema)) return;
   const declared = types(schema, false);
   if (declared.length !== 2 || !declared.includes('null') || !declared.includes('string')) return;
-  const result: WireObject = { ...schema, type: 'string', enum: schema.enum.filter((value) => value !== null) };
+  const result: WireObject = { ...schema, type: 'string' };
+  if (Array.isArray(members)) result.enum = members.filter((value) => value !== null);
   delete result.nullable;
   return result;
 }
@@ -459,14 +464,15 @@ function sameOpenMembers(alternatives: WireObject[], closed: WireObject) {
 }
 
 // Opening an enum keeps the same documented values. Both sides can
-// declare null separately or include it in the enum itself.
+// declare null separately or include it in the enum itself. The open
+// side can also put null on its open string.
 function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
   if (!targets.length) return false;
   if (targets.length === 1 && alternatives.length === 2 && sameOpenMembers(alternatives, targets[0])) return true;
   const nil = { type: 'null' };
   const pair = alternatives.filter((branch) => !equal(branch, nil));
   if (pair.length !== 2) return false;
-  const normalized = pair.map(nullableStringEnum);
+  const normalized = pair.map(nullableString);
   if (alternatives.length === 2 && !normalized.some(Boolean)) return false;
   const members = pair.map((branch, i) => normalized[i] ?? branch);
   if (targets.length === 2) {
@@ -474,7 +480,7 @@ function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
     const closed = targets.find((branch) => branch.type === 'string' && branch.nullable !== true);
     return !!closed && sameOpenMembers(members, closed);
   }
-  const closed = nullableStringEnum(targets[0]);
+  const closed = nullableString(targets[0]);
   return !!closed && sameOpenMembers(members, closed);
 }
 
