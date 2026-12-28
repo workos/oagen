@@ -154,12 +154,30 @@ it.each(versions)('compares nested wrappers of two references in one body (OpenA
     );
     for (const change of report.changes) expect(change.newPointer ?? change.oldPointer).not.toContain('/components/');
   }
-  const pointers = diffWire(closed, open, true)
-    .changes.filter((entry) => entry.kind === 'response-body-changed')
-    .map((entry) => entry.newPointer ?? entry.oldPointer);
+  const response = (changes: ReturnType<typeof diffWire>['changes']) =>
+    changes
+      .filter((entry) => entry.kind === 'response-body-changed')
+      .map((entry) => entry.newPointer ?? entry.oldPointer);
+  // A nullable enum that only opens is no change alone (#1049), and an
+  // equivalent rewrite gets no entry beside a real edit (#1029). Thus only
+  // the wrapper of `color`, which adds `null`, is in the report.
+  const pointers = response(diffWire(closed, open, true).changes);
   expect(pointers).toContain(responseSchema + '/properties/color/oneOf');
-  expect(pointers).toContain(responseSchema + '/properties/size/oneOf');
-  expect(pointers).toContain(responseSchema + '/properties/size/anyOf');
+  expect(pointers.filter((pointer) => pointer?.includes('/properties/size/'))).toEqual([]);
+  // A member of a second type is a real change of the second reference.
+  const wider = await pets(
+    {
+      color: nullable(openapi, 'oneOf', [{ anyOf: [color, string] }]),
+      size: nullable(openapi, 'anyOf', [size, integer]),
+    },
+    undefined,
+    openapi,
+  );
+  const both = response(diffWire(closed, wider, true).changes);
+  expect(both).toContain(responseSchema + '/properties/color/oneOf');
+  expect(both).toContain(responseSchema + '/properties/size/oneOf');
+  expect(both).toContain(responseSchema + '/properties/size/anyOf');
+  expect(both.filter((pointer) => pointer?.includes('/components/'))).toEqual([]);
 });
 
 it.each(versions.flatMap((openapi) => [1, 2].map((depth) => [openapi, depth] as const)))(
