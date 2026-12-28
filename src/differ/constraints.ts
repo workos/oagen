@@ -147,6 +147,22 @@ interface LevelShift {
   tightened: boolean;
 }
 
+// A closed tuple already rejects every position beyond its prefix.
+// Compare that restriction with the other side's explicit tail rule
+// without adding synthetic keywords to the reported declarations.
+function comparisonLimits(limits: Constraints | undefined, type: TypeRef | undefined, other: Constraints | undefined) {
+  const read = readLimits(limits, type);
+  if (
+    !type ||
+    read?.unevaluatedItems !== undefined ||
+    (other?.unevaluatedItems === undefined && !other?.allOf?.some((r) => r.unevaluatedItems !== undefined))
+  )
+    return read;
+  const array = unwrap(type);
+  if (array.kind !== 'array' || !array.closed || !array.prefixItems) return read;
+  return { ...read, unevaluatedItems: false, unevaluatedItemsScope: { prefixLength: array.prefixItems.length } };
+}
+
 /** A `LevelShift` for two sides written `before` / `after` on types `oldType` / `newType`, each read for its own type (`readLimits`). */
 function levelShift(
   path: string,
@@ -155,8 +171,8 @@ function levelShift(
   oldType: TypeRef | undefined,
   newType: TypeRef | undefined,
 ): LevelShift {
-  const readBefore = readLimits(before, oldType);
-  const readAfter = readLimits(after, newType);
+  const readBefore = comparisonLimits(before, oldType, after);
+  const readAfter = comparisonLimits(after, newType, before);
   return {
     path,
     before,
