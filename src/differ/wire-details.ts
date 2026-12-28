@@ -263,10 +263,53 @@ const tokens = (source: Source) =>
     .slice(1)
     .map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
 
+// A value from one document can refer to declarations that the other
+// document does not have. Bring along only the missing declarations it
+// depends on. Existing components retain their own edits for separate
+// comparison.
+function supplyReferences(root: WireObject, donor: WireObject, values: unknown[]) {
+  const pending = new Set(values);
+  const destination = new Source(root);
+  // A reference may point inside an existing component. Copy only the
+  // first missing declaration and keep the surrounding edits intact.
+  function supply(target: Source) {
+    const path = tokens(target);
+    if (destination.at(...path)) return;
+    let node = root;
+    let source = new Source(donor);
+    for (const [i, key] of path.entries()) {
+      source = source.at(key)!;
+      const local = Object.hasOwn(node, key) ? node[key] : undefined;
+      // Create the components and schemas maps without unrelated entries.
+      if (i >= 2 && local === undefined) {
+        Object.defineProperty(node, key, { value: source.value, enumerable: true, configurable: true });
+        pending.add(source.value);
+        pending.add(target.value);
+        return;
+      }
+      if (local !== undefined && (!local || typeof local !== 'object')) return;
+      node[key] = Array.isArray(local) ? local.slice() : { ...object(local) };
+      node = node[key] as WireObject;
+    }
+  }
+  for (const entry of pending) {
+    if (!entry || typeof entry !== 'object') continue;
+    const target = new Source(donor, undefined, entry).target();
+    if (target?.pointer.startsWith('/components/schemas/')) supply(target);
+    for (const child of Object.values(entry)) pending.add(child);
+  }
+}
+
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
- * constraints surrounding the edit. Never modify either bundled input. */
-function withEdit(site: Source, { a, b, key, member, retained, wrapsReference }: Edit, reverse = false) {
+ * constraints surrounding the edit. Never modify either bundled input.
+ * With `supply`, also bring the declarations that the new value refers to. */
+function withEdit(
+  site: Source,
+  { a, b, key, member, retained, wrapsReference }: Edit,
+  reverse = false,
+  supply = false,
+) {
   const parent = reverse ? b : a;
   const replacement = (reverse ? a : b).at(key);
   const root = { ...site.document };
@@ -302,7 +345,66 @@ function withEdit(site: Source, { a, b, key, member, retained, wrapsReference }:
   } else if (replacement)
     Object.defineProperty(node, key, { value: replacement.value, enumerable: true, configurable: true });
   else delete node[key];
+  if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
   return new Source(root).at(...tokens(site))!;
+}
+
+/** List a group, then the group without one edit, then without two edits.
+ * A larger group gives only itself, so the search stays small. */
+function* withoutSome(group: Edit[]) {
+  yield group;
+  if (group.length > 8) return;
+  for (let i = 0; i < group.length; i++) yield group.filter((_, at) => at !== i);
+  for (let i = 0; i < group.length; i++) {
+    for (let j = i + 1; j < group.length; j++) yield group.filter((_, at) => at !== i && at !== j);
+  }
+}
+
+// A rewrite can span several keywords of one declaration and of its
+// subschemas. One half of it alone can look like a break (for example,
+// a new anyOf before the removal of enum). A real edit can change the
+// same declaration. Thus, for each declaration, find the largest group
+// of edits that is no change in both surroundings.
+function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare) {
+  const apply = (group: Edit[]) => group.reduce((site, edit) => withEdit(site, edit), a);
+  const revert = (group: Edit[]) => group.reduce((site, edit) => withEdit(site, edit, true), b);
+  const whole = compare(a, b);
+  // Each ancestor of an edited declaration is a possible scope of a rewrite.
+  const scopes = new Set<string>();
+  for (const { a: parent } of all) {
+    let scope = parent.pointer;
+    while (!scopes.has(scope)) {
+      scopes.add(scope);
+      scope = scope.slice(0, Math.max(0, scope.lastIndexOf('/')));
+    }
+  }
+  const order = new Map(all.map((edit, i) => [edit, i]));
+  const unchanged = new Set<Edit>();
+  const tried = new Set<string>();
+  // Start at the deepest declaration. Examine its own keywords before
+  // the edits of its subschemas.
+  for (const scope of [...scopes].sort((x, y) => y.length - x.length)) {
+    for (const own of [true, false]) {
+      const pending = all.filter((edit) => !unchanged.has(edit));
+      const group = pending.filter(
+        (edit) => edit.a.pointer === scope || (!own && edit.a.pointer.startsWith(scope + '/')),
+      );
+      const id = group.map((edit) => order.get(edit)).join();
+      if (group.length < 2 || tried.has(id)) continue;
+      tried.add(id);
+      for (const rewrite of withoutSome(group)) {
+        const rest = pending.filter((edit) => !rewrite.includes(edit));
+        if (rewrite.length < 2 || !rest.length) continue;
+        if (compare(a, apply(rewrite)) || compare(revert(rewrite), b)) continue;
+        // Keep the site verdict authoritative. The other edits must give
+        // that verdict without the rewrite.
+        if (compare(a, apply(rest)) !== whole || compare(revert(rest), b) !== whole) continue;
+        for (const edit of rewrite) unchanged.add(edit);
+        break;
+      }
+    }
+  }
+  return unchanged;
 }
 
 /** Keep the site verdict authoritative. For multiple edits check each
@@ -325,11 +427,16 @@ function split(
       change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
       inbound,
     );
+    const unchanged = compare && all.length > 2 ? equivalentRewrites(a, b, all, compare) : undefined;
+    // One edit beside a rewrite is the complete change. It takes the
+    // site verdict without isolation, as the only edit of a site does.
+    const pending = all.filter((edit) => !unchanged?.has(edit));
     const details: WireChange[] = [];
+    let applied = a;
     let residual = b;
-    for (const edit of all) {
+    for (const edit of pending) {
       let classification = change.classification;
-      if (compare && all.length > 1) {
+      if (compare && pending.length > 1) {
         const first = compare(a, withEdit(a, edit));
         const last = compare(withEdit(b, edit, true), b);
         if (!first && !last) continue;
@@ -339,19 +446,33 @@ function split(
               ? 'breaking'
               : 'additive';
       }
-      if (compare && all.length > 1 && classification === 'breaking') residual = withEdit(residual, edit, true);
+      if (compare && all.length > 1 && classification === 'breaking') {
+        // Each of the two documents is compared with the document that
+        // gives the edit its value. Bring the declarations that the value
+        // refers to: a reference with no target must not turn an additive
+        // edit beside it into a break.
+        applied = withEdit(applied, edit, false, true);
+        residual = withEdit(residual, edit, true, true);
+      }
       details.push({ ...change, classification, ...location(edit) } as WireChange);
     }
-    // Revert identified breaks together. If the remaining edits still
-    // break this site, keep every candidate visible so no single approval
-    // can suppress a second, interacting change.
+    // Revert identified breaks together, and apply them together. If the
+    // remaining edits still break this site in one of the two
+    // surroundings, keep every candidate visible so no single approval can
+    // suppress a second, interacting change. The skipped rewrites are part
+    // of the remaining edits. Two of them can break the site together
+    // while an unchanged branch, or an identified break, hides each one
+    // alone. Then list the skipped edits too.
     const incomplete =
-      compare && change.classification === 'breaking' && all.length > 1 && compare(a, residual) === 'breaking';
+      compare &&
+      change.classification === 'breaking' &&
+      all.length > 1 &&
+      (compare(a, residual) === 'breaking' || compare(applied, b) === 'breaking');
     if (all.length) {
       const candidates =
         !incomplete && details.some((detail) => detail.classification === change.classification)
           ? details
-          : all.map((edit) => ({ ...change, ...location(edit) }));
+          : (incomplete ? all : pending).map((edit) => ({ ...change, ...location(edit) }));
       // Multiple paths through this site can reach the exact same added
       // or removed keyword. Deduplicate only after comparing every path.
       const distinct = new Map<string, WireChange>();
