@@ -393,7 +393,10 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
 
 // With two branches whose assertions only apply to objects, every
 // non-object matches at least twice and therefore fails oneOf.
+// The scope symbol records where unevaluatedProperties applies. It is not
+// an assertion, so a branch that has it can still be an object-only branch.
 const objectRules = new Set<PropertyKey>([
+  scopedRule,
   '$comment',
   'default',
   'deprecated',
