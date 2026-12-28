@@ -263,10 +263,53 @@ const tokens = (source: Source) =>
     .slice(1)
     .map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
 
+// A value from one document can refer to declarations that the other
+// document does not have. Bring along only the missing declarations it
+// depends on. Existing components retain their own edits for separate
+// comparison.
+function supplyReferences(root: WireObject, donor: WireObject, values: unknown[]) {
+  const pending = new Set(values);
+  const destination = new Source(root);
+  // A reference may point inside an existing component. Copy only the
+  // first missing declaration and keep the surrounding edits intact.
+  function supply(target: Source) {
+    const path = tokens(target);
+    if (destination.at(...path)) return;
+    let node = root;
+    let source = new Source(donor);
+    for (const [i, key] of path.entries()) {
+      source = source.at(key)!;
+      const local = Object.hasOwn(node, key) ? node[key] : undefined;
+      // Create the components and schemas maps without unrelated entries.
+      if (i >= 2 && local === undefined) {
+        Object.defineProperty(node, key, { value: source.value, enumerable: true, configurable: true });
+        pending.add(source.value);
+        pending.add(target.value);
+        return;
+      }
+      if (local !== undefined && (!local || typeof local !== 'object')) return;
+      node[key] = Array.isArray(local) ? local.slice() : { ...object(local) };
+      node = node[key] as WireObject;
+    }
+  }
+  for (const entry of pending) {
+    if (!entry || typeof entry !== 'object') continue;
+    const target = new Source(donor, undefined, entry).target();
+    if (target?.pointer.startsWith('/components/schemas/')) supply(target);
+    for (const child of Object.values(entry)) pending.add(child);
+  }
+}
+
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
- * constraints surrounding the edit. Never modify either bundled input. */
-function withEdit(site: Source, { a, b, key, member, retained, wrapsReference }: Edit, reverse = false) {
+ * constraints surrounding the edit. Never modify either bundled input.
+ * With `supply`, also bring the declarations that the new value refers to. */
+function withEdit(
+  site: Source,
+  { a, b, key, member, retained, wrapsReference }: Edit,
+  reverse = false,
+  supply = false,
+) {
   const parent = reverse ? b : a;
   const replacement = (reverse ? a : b).at(key);
   const root = { ...site.document };
@@ -302,6 +345,7 @@ function withEdit(site: Source, { a, b, key, member, retained, wrapsReference }:
   } else if (replacement)
     Object.defineProperty(node, key, { value: replacement.value, enumerable: true, configurable: true });
   else delete node[key];
+  if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
   return new Source(root).at(...tokens(site))!;
 }
 
@@ -403,8 +447,12 @@ function split(
               : 'additive';
       }
       if (compare && all.length > 1 && classification === 'breaking') {
-        applied = withEdit(applied, edit);
-        residual = withEdit(residual, edit, true);
+        // Each of the two documents is compared with the document that
+        // gives the edit its value. Bring the declarations that the value
+        // refers to: a reference with no target must not turn an additive
+        // edit beside it into a break.
+        applied = withEdit(applied, edit, false, true);
+        residual = withEdit(residual, edit, true, true);
       }
       details.push({ ...change, classification, ...location(edit) } as WireChange);
     }
