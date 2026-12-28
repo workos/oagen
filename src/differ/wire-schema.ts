@@ -96,6 +96,25 @@ function localRules(schema: WireObject & { [catchAlls]?: WireObject[] }): WireOb
   return schema[catchAlls] ?? (schema.additionalProperties === undefined ? [] : [schema]);
 }
 
+function hasLocalScope(schema: WireObject) {
+  return equal(schema.unevaluatedPropertiesScope, localClosure(schema).unevaluatedPropertiesScope);
+}
+
+// After selecting alternatives and combining allOf, an unevaluated rule
+// with exactly the visible names and patterns as exemptions can use the
+// regular additionalProperties comparison, including nested value limits.
+function localCatchAll(schema: WireObject): WireObject {
+  if (
+    schema.unevaluatedProperties === undefined ||
+    schema.additionalProperties !== undefined ||
+    extraRules(schema)?.some((rule) => rule.unevaluatedProperties !== undefined) ||
+    !hasLocalScope(schema)
+  )
+    return schema;
+  const { unevaluatedProperties, unevaluatedPropertiesScope: _scope, ...rest } = schema;
+  return { ...rest, additionalProperties: unevaluatedProperties };
+}
+
 // A name outside every declared scope must satisfy either form of closure.
 function catchAll(schema: WireObject, doc: WireObject) {
   if (
@@ -118,14 +137,18 @@ function fallbackRules(schema: WireObject, name: string): unknown[] {
 
 // A catch-all applies across the whole pattern if the local patterns
 // are disjoint, and only on the uncovered portion if they overlap.
+// Without a rule for the pattern itself, the catch-alls are the only
+// rules. Do not make a new schema object for that case. A recursive
+// schema ends only when each visit gives the same objects to includes.
 function patternRules(schema: WireObject, pattern: string, rule: unknown, pair: typeof conjunction) {
+  const join = (current: unknown, extra: unknown) => (current === undefined ? extra : pair(current, extra));
   let shared = rule;
   let remainder = rule;
   for (const member of localRules(schema)) {
     const local = Object.keys(object(member.patternProperties));
     if (local.some((other) => coversPattern(other, pattern))) continue;
-    if (local.every((other) => disjointPatterns(pattern, other))) shared = pair(shared, member.additionalProperties);
-    remainder = pair(remainder, member.additionalProperties);
+    if (local.every((other) => disjointPatterns(pattern, other))) shared = join(shared, member.additionalProperties);
+    remainder = join(remainder, member.additionalProperties);
   }
   return { shared, remainder };
 }
@@ -580,9 +603,7 @@ function forbidsRequired(schema: WireObject, required: unknown[]): boolean {
   // An unevaluated rule closes the same keys only if its full set of
   // exemptions matches the local properties and patterns. A conditional
   // or a sibling applicator can otherwise admit the required name.
-  const locallyClosed =
-    schema.unevaluatedProperties === false &&
-    equal(schema.unevaluatedPropertiesScope, localClosure(schema).unevaluatedPropertiesScope);
+  const locallyClosed = schema.unevaluatedProperties === false && hasLocalScope(schema);
   if (schema.additionalProperties !== false && !locallyClosed) return false;
   return required.some((key) => {
     if (typeof key !== 'string' || Object.hasOwn(object(schema.properties), key)) return false;
@@ -1248,6 +1269,10 @@ function accepted(
     )
       return false;
     if (b.format && a.format !== b.format) return false;
+    if (applicable.object) {
+      a = localCatchAll(a);
+      b = localCatchAll(b);
+    }
     const compareClosures = evaluatesRemainder(a) || evaluatesRemainder(b);
     if (
       constraintsTightened(
@@ -1307,6 +1332,20 @@ function accepted(
       if (!Object.hasOwn(aPatterns, key)) return false;
       const oldRules = patternRules(a, key, aPatterns[key], pair);
       const newRules = patternRules(b, key, schema, pair);
+      if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
+        return false;
+    }
+    // The receiver has no entry for a pattern that only the sender
+    // declares. Its catch-alls then apply to those keys, unless one of its
+    // own patterns covers them. A named field of the receiver has its
+    // comparison above.
+    const bPatterns = object(b.patternProperties);
+    for (const [key, schema] of Object.entries(aPatterns)) {
+      if (Object.hasOwn(bPatterns, key)) continue;
+      const literal = literalPattern(key);
+      if (literal?.start && literal.end && Object.hasOwn(bp, literal.text)) continue;
+      const oldRules = patternRules(a, key, schema, pair);
+      const newRules = patternRules(b, key, undefined, pair);
       if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
         return false;
     }
