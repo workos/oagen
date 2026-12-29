@@ -462,18 +462,24 @@ function enumShape(value: unknown, ignoreDefault: boolean) {
   return schema;
 }
 
-// Read a string that also permits null as its string part. An open string
-// permits null through its type list or the 3.0 flag. An enum must list
-// null too, or have the flag. A sibling assertion on the whole type list
-// can still reject null.
+// A primitive type an enum can be built on and later opened to.
+function enumPrimitive(type: unknown): string | undefined {
+  return type === 'string' || type === 'integer' || type === 'number' ? type : undefined;
+}
+
+// Read one scalar type that also permits null through its type list or the
+// 3.0 flag. An enum must list null too, or have the flag. A sibling
+// assertion on the whole type list can still reject null.
 function nullableString(schema: WireObject): WireObject | undefined {
   const members = schema.enum;
   if (members !== undefined && (!Array.isArray(members) || (!members.includes(null) && schema.nullable !== true)))
     return;
   if (schema.const !== undefined || schema.not !== undefined || schema.if !== undefined || extraRules(schema)) return;
   const declared = types(schema, false);
-  if (declared.length !== 2 || !declared.includes('null') || !declared.includes('string')) return;
-  const result: WireObject = { ...schema, type: 'string' };
+  if (declared.length !== 2 || !declared.includes('null')) return;
+  const primitive = enumPrimitive(declared.find((type) => type !== 'null'));
+  if (primitive === undefined) return;
+  const result: WireObject = { ...schema, type: primitive };
   if (Array.isArray(members)) result.enum = members.filter((value) => value !== null);
   delete result.nullable;
   return result;
@@ -500,7 +506,7 @@ function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
   const members = pair.map((branch, i) => normalized[i] ?? branch);
   if (targets.length === 2) {
     if (!targets.some((branch) => equal(branch, nil))) return false;
-    const closed = targets.find((branch) => branch.type === 'string' && branch.nullable !== true);
+    const closed = targets.find((branch) => enumPrimitive(branch.type) !== undefined && branch.nullable !== true);
     return !!closed && sameOpenMembers(members, closed);
   }
   const closed = nullableString(targets[0]);
