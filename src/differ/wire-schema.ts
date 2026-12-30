@@ -464,7 +464,7 @@ function enumShape(value: unknown, ignoreDefault: boolean) {
 
 // A primitive type an enum can be built on and later opened to.
 function enumPrimitive(type: unknown): string | undefined {
-  return type === 'string' || type === 'integer' || type === 'number' ? type : undefined;
+  return type === 'string' || type === 'boolean' || type === 'integer' || type === 'number' ? type : undefined;
 }
 
 // Read one scalar type that also permits null through its type list or the

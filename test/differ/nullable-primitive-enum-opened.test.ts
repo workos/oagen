@@ -1,5 +1,5 @@
 /**
- * Issue #1065: a nullable integer or number enum opened with `anyOf`
+ * Issue #1065: a nullable integer, number or boolean enum opened with `anyOf`
  * (the enum, its primitive type, and null) is the same set of documented
  * members, so the rewrite is no change. Before the fix only nullable
  * string enums were read this way (#1049).
@@ -34,6 +34,7 @@ async function pets(property: object, component: object, openapi = '3.1.0') {
 describe('nullable integer and number enums opened with anyOf (#1065)', () => {
   const integer = { type: 'integer', enum: [1, 2] };
   const number = { type: 'number', enum: [0.5, 1.5] };
+  const boolean = { type: 'boolean', enum: [true, false] };
   it.each([
     [
       '3.1.0',
@@ -48,6 +49,13 @@ describe('nullable integer and number enums opened with anyOf (#1065)', () => {
       { anyOf: [level, { type: 'null' }] },
       { anyOf: [level, { type: 'number' }, { type: 'null' }] },
       number,
+    ],
+    [
+      '3.1.0',
+      'boolean enum with a separate null',
+      { anyOf: [level, { type: 'null' }] },
+      { anyOf: [level, { type: 'boolean' }, { type: 'null' }] },
+      boolean,
     ],
     [
       '3.1.0',
