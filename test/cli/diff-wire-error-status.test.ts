@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { diffCommand } from '../../src/cli/diff.js';
-import type { DiffConfig } from '../../src/differ/types.js';
 
 type Doc = Record<string, unknown>;
 const operation = 'GET /pets';
@@ -43,13 +42,8 @@ const removed = (status: string, classification: string) => ({
 
 afterEach(() => vi.restoreAllMocks());
 
-async function run(
-  before: Doc,
-  after: Doc,
-  exitCode: number,
-  options: { openapi?: string; wire?: boolean; diff?: DiffConfig } = {},
-) {
-  const { openapi = '3.1.0', wire = true, diff } = options;
+async function run(before: Doc, after: Doc, exitCode: number, options: { openapi?: string; wire?: boolean } = {}) {
+  const { openapi = '3.1.0', wire = true } = options;
   const dir = mkdtempSync(join(tmpdir(), 'oagen-968-'));
   function write(name: string, content: Doc) {
     const file = join(dir, name + '.json');
@@ -59,9 +53,9 @@ async function run(
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   log.mockClear();
   try {
-    await expect(
-      diffCommand({ old: write('old', before), new: write('new', after), wire, diff }),
-    ).rejects.toMatchObject({ exitCode });
+    await expect(diffCommand({ old: write('old', before), new: write('new', after), wire })).rejects.toMatchObject({
+      exitCode,
+    });
     expect(log).toHaveBeenCalledTimes(1);
     return JSON.parse(log.mock.calls[0][0]);
   } finally {
@@ -80,51 +74,49 @@ describe.each(['3.0.3', '3.1.0'])('a new error status with --wire (#968, %s)', (
     expect(reverse.changes).toEqual([removed(status, 'additive')]);
   });
 
-  it('compares a 503 beside a listed 500 with the body that the 500 handler reads', async () => {
-    const before = pets({ ...base, 500: problem });
-    const same = await run(before, pets({ ...base, 500: problem, 503: problem }), 1, { openapi });
-    expect(same.changes).toEqual([added('503', 'additive')]);
-
-    const after = pets({ ...base, 500: problem, 503: other });
-    const report = await run(before, after, 2, { openapi });
-    expect(report.changes).toEqual([added('503', 'breaking')]);
-    expect(report.summary).toMatchObject({ breaking: 1, additive: 0, unapprovedBreaking: 1 });
-    const reverse = await run(after, before, 1, { openapi });
-    expect(reverse.changes).toEqual([removed('503', 'additive')]);
-
-    const reason = 'No client reads the body of a 503.';
-    const wireAllow = [
-      { operation: 'listPets', kind: 'response-added', pointer: at + '503', oldPointer: null, reason },
-    ];
-    const approved = await run(before, after, 1, { openapi, diff: { wireAllow } });
-    expect(approved.changes).toEqual([{ ...added('503', 'breaking'), approval: { index: 0, reason } }]);
+  // The listed x00 response of the class does not cover the new status.
+  it('reports a 503 beside a listed 500 as additive, whatever its body', async () => {
+    const bare = { description: 'Response' };
+    for (const [listed, next] of [
+      [problem, problem],
+      [problem, other],
+      [problem, bare],
+      [bare, problem],
+    ]) {
+      const before = pets({ ...base, 500: listed });
+      const after = pets({ ...base, 500: listed, 503: next });
+      const forward = await run(before, after, 1, { openapi });
+      expect(forward.changes).toEqual([added('503', 'additive')]);
+      expect(forward.summary).toMatchObject({ breaking: 0, additive: 1, unapprovedBreaking: 0 });
+      const reverse = await run(after, before, 1, { openapi });
+      expect(reverse.changes).toEqual([removed('503', 'additive')]);
+    }
   });
 
-  it('compares a 404 beside the listed 400 with the headers that the 400 handler reads', async () => {
-    const limit = { 'X-Rate-Limit': { schema: { type: 'integer' } } };
-    const before = pets({ 200: base[200], 400: response(message('string'), limit) });
-    const next = (headers?: Doc) =>
-      pets({ ...before.paths['/pets'].get.responses, 404: response(message('string'), headers) });
-    expect((await run(before, next({ 'x-rate-limit': limit['X-Rate-Limit'] }), 1, { openapi })).changes).toEqual([
-      added('404', 'additive'),
-    ]);
-    expect((await run(before, next(), 2, { openapi })).changes).toEqual([added('404', 'breaking')]);
+  it('reports a 404 without a header of the listed 400 as additive', async () => {
+    const limit = { 'X-Rate-Limit': { required: true, schema: { type: 'integer' } } };
+    const listed = { 200: base[200], 400: response(message('string'), limit) };
+    const before = pets(listed);
+    for (const headers of [undefined, limit, { 'X-Request-Id': { schema: text } }]) {
+      const after = pets({ ...listed, 404: response(message('string'), headers) });
+      expect((await run(before, after, 1, { openapi })).changes).toEqual([added('404', 'additive')]);
+    }
   });
 
-  it('follows a referenced x00 response and locates a referenced new response', async () => {
+  it('locates a referenced new response', async () => {
     const ref = { $ref: '#/components/responses/Problem' };
     const components = (extra?: Doc) => ({ responses: { Problem: problem, ...extra } });
     const before = pets({ ...base, 500: ref }, components());
     const same = await run(before, pets({ ...base, 500: ref, 503: ref }, components()), 1, { openapi });
     expect(same.changes).toEqual([{ ...added('503', 'additive'), newPointer: '/components/responses/Problem' }]);
     const moved = { $ref: '#/components/responses/Other' };
-    const report = await run(before, pets({ ...base, 500: ref, 503: moved }, components({ Other: other })), 2, {
+    const report = await run(before, pets({ ...base, 500: ref, 503: moved }, components({ Other: other })), 1, {
       openapi,
     });
-    expect(report.changes).toEqual([{ ...added('503', 'breaking'), newPointer: '/components/responses/Other' }]);
+    expect(report.changes).toEqual([{ ...added('503', 'additive'), newPointer: '/components/responses/Other' }]);
   });
 
-  it('uses a range or a default of the old document before the x00 response', async () => {
+  it('compares a new 503 with a range or a default of the old document', async () => {
     for (const fallback of ['5XX', 'default']) {
       const before = pets({ ...base, 500: other, [fallback]: problem });
       await run(before, pets({ ...base, 500: other, [fallback]: problem, 503: problem }), 0, { openapi });

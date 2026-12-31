@@ -70,7 +70,7 @@ describe('a new error status on the wire (#968)', () => {
     }
   });
 
-  it('does not use the x00 response of another class', () => {
+  it('reads a new 503 beside a listed 400 as additive', () => {
     const base = { ...ok, 400: problem };
     for (const response of [problem, other, bare]) {
       expect(responseChanges({}, base, {}, { ...base, 503: response }, 'response')).toEqual(added('503', 'additive'));
@@ -78,43 +78,40 @@ describe('a new error status on the wire (#968)', () => {
     }
   });
 
-  it.each(classes)('compares a new %s with the %s that the old document lists', (status, x00) => {
+  // The x00 response of the class is not a cover. Only an exact status, a
+  // range or `default` says what the body of a status is.
+  it.each(classes)('does not compare a new %s with the listed %s', (status, x00) => {
     const base = { ...ok, [x00]: problem };
-    expect(responseChanges({}, base, {}, { ...base, [status]: problem }, 'response')).toEqual(
-      added(status, 'additive'),
-    );
-    expect(responseChanges({}, base, {}, { ...base, [status]: other }, 'response')).toEqual(added(status, 'breaking'));
-    // The handler expects a body, and a handler without a body does not read one.
-    expect(responseChanges({}, base, {}, { ...base, [status]: bare }, 'response')).toEqual(added(status, 'breaking'));
-    const empty = { ...ok, [x00]: bare };
-    expect(responseChanges({}, empty, {}, { ...empty, [status]: problem }, 'response')).toEqual(
-      added(status, 'breaking'),
-    );
-    expect(responseChanges({}, empty, {}, { ...empty, [status]: bare }, 'response')).toEqual(added(status, 'additive'));
-    // The removal does not look at the x00 response.
     for (const response of [problem, other, bare]) {
+      expect(responseChanges({}, base, {}, { ...base, [status]: response }, 'response')).toEqual(
+        added(status, 'additive'),
+      );
       expect(responseChanges({}, { ...base, [status]: response }, {}, base, 'response')).toEqual(
         removed(status, 'additive'),
       );
     }
+    const empty = { ...ok, [x00]: bare };
+    for (const response of [problem, bare]) {
+      expect(responseChanges({}, empty, {}, { ...empty, [status]: response }, 'response')).toEqual(
+        added(status, 'additive'),
+      );
+    }
   });
 
-  it.each(classes)('compares the headers of a new %s with those of the listed %s', (status, x00) => {
+  it.each(classes)('does not compare the headers of a new %s with those of the listed %s', (status, x00) => {
     const optional = { ...ok, [x00]: json(message('string'), retry(false)) };
     const required = { ...ok, [x00]: json(message('string'), retry(true)) };
     const plain = { ...ok, [x00]: problem };
     const next = (base: object, headers?: object) => ({ ...base, [status]: json(message('string'), headers) });
-    expect(responseChanges({}, optional, {}, next(optional), 'response')).toEqual(added(status, 'breaking'));
-    expect(responseChanges({}, required, {}, next(required, retry(false)), 'response')).toEqual(
-      added(status, 'breaking'),
-    );
-    expect(
-      responseChanges({}, required, {}, next(required, { 'retry-after': retry(true)['Retry-After'] }), 'response'),
-    ).toEqual(added(status, 'additive'));
-    expect(responseChanges({}, optional, {}, next(optional, retry(true)), 'response')).toEqual(
-      added(status, 'additive'),
-    );
-    expect(responseChanges({}, plain, {}, next(plain, retry(true)), 'response')).toEqual(added(status, 'additive'));
+    for (const [base, after] of [
+      [optional, next(optional)],
+      [required, next(required)],
+      [required, next(required, retry(false))],
+      [optional, next(optional, retry(true))],
+      [plain, next(plain, retry(true))],
+    ]) {
+      expect(responseChanges({}, base, {}, after, 'response')).toEqual(added(status, 'additive'));
+    }
   });
 
   it.each(['400', '500'])('reads a new %s beside another code of its class as additive', (x00) => {
@@ -124,43 +121,54 @@ describe('a new error status on the wire (#968)', () => {
     expect(responseChanges({}, { ...base, [x00]: other }, {}, base, 'response')).toEqual(removed(x00, 'additive'));
   });
 
-  it.each(['5XX', '5xx', 'default'])('prefers the %s of the old document to its 500', (fallback) => {
+  it.each(['5XX', '5xx', 'default'])('compares a new 503 with the %s of the old document', (fallback) => {
     const same = { ...ok, 500: other, [fallback]: problem };
     expect(responseChanges({}, same, {}, { ...same, 503: problem }, 'response')).toEqual([]);
     const different = { ...ok, 500: problem, [fallback]: other };
     expect(responseChanges({}, different, {}, { ...different, 503: problem }, 'response')).toEqual([
       { kind: 'response-body-changed', status: '503', classification: 'breaking' },
     ]);
+    const header = { ...ok, [fallback]: json(message('string'), retry(false)) };
+    expect(responseChanges({}, header, {}, { ...header, 503: problem }, 'response')).toEqual([
+      { kind: 'response-header-changed', status: '503', header: 'retry-after', classification: 'breaking' },
+    ]);
   });
 
-  it('compares a moved error with the old x00 response', () => {
+  it('reads a moved error as a removal and an addition', () => {
     const before = { ...ok, 500: problem };
-    expect(responseChanges({}, before, {}, { ...ok, 503: problem }, 'response')).toEqual([
-      ...removed('500', 'additive'),
-      ...added('503', 'additive'),
-    ]);
-    expect(responseChanges({}, before, {}, { ...ok, 503: other }, 'response')).toEqual([
-      ...removed('500', 'additive'),
-      ...added('503', 'breaking'),
-    ]);
+    for (const response of [problem, other, bare]) {
+      expect(responseChanges({}, before, {}, { ...ok, 503: response }, 'response')).toEqual([
+        ...removed('500', 'additive'),
+        ...added('503', 'additive'),
+      ]);
+    }
+    // The new range covers the listed 500, so the 500 has an effective response.
     expect(responseChanges({}, before, {}, { ...ok, '5XX': other }, 'response')).toEqual([
       { kind: 'response-body-changed', status: '500', classification: 'breaking' },
-      ...added('5XX', 'breaking'),
+      ...added('5XX', 'additive'),
     ]);
+    expect(responseChanges({}, before, {}, { ...ok, '5XX': problem }, 'response')).toEqual(added('5XX', 'additive'));
   });
 
-  it('follows a reference to the x00 response and to the new response', () => {
+  it('gives the same verdict for each key order', () => {
+    expect(responseChanges({}, { 500: problem, ...ok }, {}, { 503: other, 500: problem, ...ok }, 'response')).toEqual(
+      added('503', 'additive'),
+    );
+    expect(responseChanges({}, { ...ok, 500: problem }, {}, { ...ok, 500: problem, 503: other }, 'response')).toEqual(
+      added('503', 'additive'),
+    );
+  });
+
+  it('follows a reference to the new response', () => {
     const doc = (schema: unknown) => ({ components: { responses: { Problem: json(schema) } } });
     const ref = { $ref: '#/components/responses/Problem' };
     const base = { ...ok, 500: ref };
-    expect(
-      responseChanges(doc(message('string')), base, doc(message('string')), { ...base, 503: ref }, 'response'),
-    ).toEqual(added('503', 'additive'));
-    expect(
-      responseChanges(doc(message('string')), base, doc(message('integer')), { ...base, 503: ref }, 'response'),
-    ).toEqual([
+    const text = doc(message('string'));
+    const number = doc(message('integer'));
+    expect(responseChanges(text, base, text, { ...base, 503: ref }, 'response')).toEqual(added('503', 'additive'));
+    expect(responseChanges(text, base, number, { ...base, 503: ref }, 'response')).toEqual([
       { kind: 'response-body-changed', status: '500', classification: 'breaking' },
-      ...added('503', 'breaking'),
+      ...added('503', 'additive'),
     ]);
   });
 
