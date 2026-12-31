@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { formSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
-import { BINARY_RESPONSE_MEDIA_TYPES, parseMediaType } from '../ir/media-type.js';
+import { isRawBytesMediaType, parseMediaType } from '../ir/media-type.js';
 import type { RequestBodyContent } from '../ir/types.js';
 import { assertionShape } from '../utils/schema-shape.js';
 import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
@@ -98,25 +98,29 @@ function binaryDeclaration(document: WireObject, resolved: unknown) {
   return resolved;
 }
 
-// These image bodies carry bytes on the wire even when the SDK does not
-// select them as the primary response. Keep text formats such as SVG out.
-const binaryImages = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
-
 /** OpenAPI 3.1 allows a binary body to omit its schema. The media
  * type comes from the content key. Keep restrictions on the bytes and
- * normalize only the outer declaration, never nested string fields. */
+ * normalize only the outer declaration, never nested string fields.
+ * `bodySchemaVerdict` applies this under each media type whose body is
+ * raw bytes (`isRawBytesMediaType`). The function gives back the same
+ * object for a declaration that it does not rewrite. */
 function binarySchema(resolved: unknown) {
   if (resolved === false) return false;
   const schema = { ...object(resolved) };
+  let rewritten = 'contentMediaType' in schema;
   delete schema.contentMediaType;
-  if (schema.format === 'binary') delete schema.format;
+  if (schema.format === 'binary') {
+    delete schema.format;
+    rewritten = true;
+  }
   if (schema.type === undefined) {
     const keys = Object.keys(object(assertionShape(schema)));
     if (keys.every((key) => ['minLength', 'maxLength', 'pattern', 'contentEncoding'].includes(key))) {
       schema.type = 'string';
+      rewritten = true;
     }
   }
-  return schema;
+  return rewritten ? schema : resolved;
 }
 
 export function bodySchemaVerdict(
@@ -128,7 +132,10 @@ export function bodySchemaVerdict(
 ): Verdict {
   let a = before.schema;
   let b = after.schema;
-  if (BINARY_RESPONSE_MEDIA_TYPES.includes(essence) || binaryImages.has(essence)) {
+  // The body of a concrete media type that is not structured is raw bytes,
+  // even when the SDK does not type it as a binary string. A range and a
+  // structured type (`image/*`, `image/svg+xml`) keep the declared schemas.
+  if (isRawBytesMediaType(essence)) {
     const original = declarations(before.document)(a);
     const updated = declarations(after.document)(b);
     const left = binaryDeclaration(before.document, original);
@@ -136,18 +143,22 @@ export function bodySchemaVerdict(
     // Switching between raw bytes and encoded text changes what the client
     // has to decode, whichever direction the schema comparison runs.
     if (object(left).contentEncoding !== object(right).contentEncoding) return 'breaking';
+    const from = binarySchema(left);
+    const to = binarySchema(right);
     // When both declarations already describe the same string format,
     // preserve references so the SDK still recognizes named enums.
-    if (
-      object(left).type !== 'string' ||
-      object(right).type !== 'string' ||
-      object(left).format !== object(right).format ||
-      object(left).contentMediaType !== object(right).contentMediaType ||
-      left !== original ||
-      right !== updated
-    ) {
-      a = binarySchema(left);
-      b = binarySchema(right);
+    const sameFormat =
+      object(left).type === 'string' &&
+      object(right).type === 'string' &&
+      object(left).format === object(right).format &&
+      object(left).contentMediaType === object(right).contentMediaType;
+    // Preserve them also when the rule for raw bytes rewrites neither
+    // declaration. Then an object schema under `application/cbor` stays as
+    // written, so a parent keeps the children that its discriminator selects.
+    const untouched = from === left && to === right;
+    if (left !== original || right !== updated || !(sameFormat || untouched)) {
+      a = from;
+      b = to;
     }
   }
   return schemaVerdict(
