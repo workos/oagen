@@ -156,7 +156,7 @@ describe("#772 the issue's SDKs: a field of a returned type that becomes optiona
         1 breaking, 0 soft-risk, 0 additive
 
         Breaking:
-          [field_type_changed] Pet.name — Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing"
+          [field_type_changed] Pet.name — Field \`name\` became optional on \`Pet\`, which callers read through \`PetsClient.get\`: its value (\`string\`) may now be missing"
     `);
       expect(result.exitCode).toBe(1);
       // The snapshots record the change as the field's optionality, with one type text.
@@ -210,7 +210,7 @@ describe("#772 the issue's SDKs: a field of a returned type that becomes optiona
         old: { type: 'string', required: 'true' },
         new: { type: 'string', required: 'false', handedBy: 'PetsClient.get' },
         message:
-          'Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing',
+          'Field `name` became optional on `Pet`, which callers read through `PetsClient.get`: its value (`string`) may now be missing',
         remediation: undefined,
         conceptualChangeId: 'chg_field_type_changed_pet.name',
       });
@@ -218,7 +218,7 @@ describe("#772 the issue's SDKs: a field of a returned type that becomes optiona
         expect(await change(pair), pair).toEqual({
           old: { type: 'string' },
           new: { type: 'string | undefined' },
-          message: 'Type changed for "Pet.name" from "string" to "string | undefined"',
+          message: 'Type changed for `Pet.name` from `string` to `string | undefined`',
           remediation: undefined,
           conceptualChangeId: 'chg_field_type_changed_pet.name',
         });
@@ -271,7 +271,7 @@ describe("#772 the issue's SDKs: a field of a returned type that becomes optiona
             old: { type: 'string', required: 'true' },
             new: { type: 'string', required: 'false', handedBy: 'PetsClient.get' },
             message:
-              'Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing',
+              'Field `name` became optional on `Pet`, which callers read through `PetsClient.get`: its value (`string`) may now be missing',
           },
         ],
       });
@@ -2164,7 +2164,7 @@ describe('#772 the languages: where a field that is left out reads as a value th
     const nullable = await compatDiff(pythonExtractor, sdk('str'), sdk('str | None = None'));
     expect(optional(nullable)).toEqual([false, true]);
     expect(nullable.lines).toEqual(['breaking field_type_changed Pet.name']);
-    expect(nullable.diff.changes[0].message).toBe('Type changed for "Pet.name" from "str" to "str | None"');
+    expect(nullable.diff.changes[0].message).toBe('Type changed for `Pet.name` from `str` to `str | None`');
   });
 
   it('PHP, Go and Kotlin: a default or an `omitempty` tag alone is not reported', async () => {
@@ -2298,7 +2298,7 @@ describe('#772 a snapshot that does not say', () => {
         old: { required: 'true' },
         new: { required: 'false', handedBy: 'Pets.get' },
         message:
-          'Field "name" became optional on "Pet", which callers read through "Pets.get": its value may now be missing',
+          'Field `name` became optional on `Pet`, which callers read through `Pets.get`: its value may now be missing',
       },
     ]);
   });

@@ -992,10 +992,10 @@ describe('#567', () => {
     await expect(verifyCommand({ ...opts, operationHints: noPagination })).rejects.toThrow('Compat violations found');
     expect(consoleSpy).toHaveBeenCalledWith('(scoped to spec: 3/3 baseline symbols in scope)');
     expect(consoleSpy).toHaveBeenCalledWith(
-      '  [symbol_removed] breaking: ListPetsResponse — Symbol "ListPetsResponse" was removed',
+      '  [symbol_removed] breaking: ListPetsResponse — Symbol `ListPetsResponse` was removed',
     );
     expect(consoleSpy).toHaveBeenCalledWith(
-      '  [symbol_removed] breaking: ListPetsResponseListMetadata.after — Symbol "ListPetsResponseListMetadata.after" was removed',
+      '  [symbol_removed] breaking: ListPetsResponseListMetadata.after — Symbol `ListPetsResponseListMetadata.after` was removed',
     );
   });
 
@@ -1013,7 +1013,7 @@ describe('#567', () => {
     mockExtract.mockResolvedValue(makeSurface({ classes: {}, interfaces: petInterfaces }));
     const opts = { spec, oldSpec, lang: 'test-lang', output: tmpDir, apiSurface, rawResults: write('raw.json', []) };
 
-    const stalePet = '  [staleness] warning: Pet — Interface "Pet" is in the OpenAPI spec, but no operation reads it';
+    const stalePet = '  [staleness] warning: Pet — Interface `Pet` is in the OpenAPI spec, but no operation reads it';
     await verifyCommand(opts);
     expect(consoleSpy).toHaveBeenCalledWith('Found 1 stale symbol(s):');
     expect(consoleSpy).toHaveBeenCalledWith(stalePet);
@@ -1022,10 +1022,10 @@ describe('#567', () => {
     await verifyCommand({ ...opts, operationHints: noPagination });
     expect(consoleSpy).toHaveBeenCalledWith('Found 3 stale symbol(s):');
     expect(consoleSpy).toHaveBeenCalledWith(
-      '  [staleness] warning: ListPetsResponse — Interface "ListPetsResponse" is no longer defined in the OpenAPI spec',
+      '  [staleness] warning: ListPetsResponse — Interface `ListPetsResponse` is no longer defined in the OpenAPI spec',
     );
     expect(consoleSpy).toHaveBeenCalledWith(
-      '  [staleness] warning: ListPetsResponseListMetadata — Interface "ListPetsResponseListMetadata" is no longer defined in the OpenAPI spec',
+      '  [staleness] warning: ListPetsResponseListMetadata — Interface `ListPetsResponseListMetadata` is no longer defined in the OpenAPI spec',
     );
   });
 
@@ -1257,7 +1257,7 @@ describe('#600', () => {
     await expect(verifyCommand({ ...opts, ...settings })).rejects.toThrow('Compat violations found');
     expect(consoleSpy).toHaveBeenCalledWith('(scoped to spec: 2/2 baseline symbols in scope)');
     expect(consoleSpy).toHaveBeenCalledWith(
-      '  [symbol_removed] breaking: Animals.list_all — Symbol "Animals.list_all" was removed',
+      '  [symbol_removed] breaking: Animals.list_all — Symbol `Animals.list_all` was removed',
     );
   });
 
@@ -1283,7 +1283,7 @@ describe('#600', () => {
     ).rejects.toThrow('Compat violations found');
     expect(consoleSpy).toHaveBeenCalledWith('(scoped to spec: 2/2 baseline symbols in scope)');
     expect(consoleSpy).toHaveBeenCalledWith(
-      '  [symbol_removed] breaking: Animals.listAll — Symbol "Animals.listAll" was removed',
+      '  [symbol_removed] breaking: Animals.listAll — Symbol `Animals.listAll` was removed',
     );
   });
 
@@ -1304,7 +1304,7 @@ describe('#600', () => {
     await verifyCommand({ ...opts, spec, ...settings });
     expect(consoleSpy).toHaveBeenCalledWith('Found 1 stale symbol(s):');
     expect(consoleSpy).toHaveBeenCalledWith(
-      '  [staleness] warning: Animals.list_all — Method "Animals.list_all" is no longer defined in the OpenAPI spec',
+      '  [staleness] warning: Animals.list_all — Method `Animals.list_all` is no longer defined in the OpenAPI spec',
     );
 
     // The new spec dropped the `Pets` tag: the `Animals` class is dead code,
@@ -1313,7 +1313,7 @@ describe('#600', () => {
     await verifyCommand({ ...opts, spec: empty, ...settings });
     expect(consoleSpy).toHaveBeenCalledWith('Found 1 stale symbol(s):');
     expect(consoleSpy).toHaveBeenCalledWith(
-      '  [staleness] warning: Animals — Class "Animals" is no longer defined in the OpenAPI spec',
+      '  [staleness] warning: Animals — Class `Animals` is no longer defined in the OpenAPI spec',
     );
   });
 
@@ -1364,7 +1364,7 @@ describe('#600', () => {
     await expect(verifyCommand(opts)).rejects.toThrow('Compat violations found');
     expect(consoleSpy).toHaveBeenCalledWith('(scoped to spec: 2/2 baseline symbols in scope)');
     expect(consoleSpy).toHaveBeenCalledWith(
-      '  [symbol_removed] breaking: Animals.fetchAll — Symbol "Animals.fetchAll" was removed',
+      '  [symbol_removed] breaking: Animals.fetchAll — Symbol `Animals.fetchAll` was removed',
     );
     // Built as `generate --api-surface` builds it: from the baseline, the
     // manifest in `--output` (none here), the spec and the language's hints.
@@ -1559,7 +1559,7 @@ describe('#809', () => {
       expect(consoleSpy).toHaveBeenCalledWith('Compat: passed');
       expect(consoleSpy).toHaveBeenCalledWith('Found 1 stale symbol(s):');
       expect(consoleSpy).toHaveBeenCalledWith(
-        '  [staleness] warning: Toys — Class "Toys" is no longer defined in the OpenAPI spec',
+        '  [staleness] warning: Toys — Class `Toys` is no longer defined in the OpenAPI spec',
       );
       expect(mockGenerate).not.toHaveBeenCalled();
     });

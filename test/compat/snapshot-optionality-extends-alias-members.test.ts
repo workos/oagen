@@ -157,8 +157,8 @@ describe("#750 the issue's SDKs", () => {
         2 breaking, 0 soft-risk, 0 additive
 
         Breaking:
-          [field_requiredness_increased] UpdatePetOptions.ownerId — Required field "ownerId" added to "UpdatePetOptions", which callers of "PetsClient.update" pass in
-          [field_requiredness_increased] CreatePetOptions.ownerId — Required field "ownerId" added to "CreatePetOptions", which callers of "PetsClient.create" pass in"
+          [field_requiredness_increased] UpdatePetOptions.ownerId — Required field \`ownerId\` added to \`UpdatePetOptions\`, which callers of \`PetsClient.update\` pass in
+          [field_requiredness_increased] CreatePetOptions.ownerId — Required field \`ownerId\` added to \`CreatePetOptions\`, which callers of \`PetsClient.create\` pass in"
     `);
     expect(result.exitCode).toBe(1);
     // One change per field: the breaking one, not a `symbol_added` beside it.
@@ -167,7 +167,7 @@ describe("#750 the issue's SDKs", () => {
         {
           "category": "field_requiredness_increased",
           "conceptualChangeId": "chg_field_requiredness_increased_updatepetoptions.ownerid",
-          "message": "Required field "ownerId" added to "UpdatePetOptions", which callers of "PetsClient.update" pass in",
+          "message": "Required field \`ownerId\` added to \`UpdatePetOptions\`, which callers of \`PetsClient.update\` pass in",
           "new": {
             "field": "ownerId",
             "required": "true",
@@ -183,7 +183,7 @@ describe("#750 the issue's SDKs", () => {
         {
           "category": "field_requiredness_increased",
           "conceptualChangeId": "chg_field_requiredness_increased_createpetoptions.ownerid",
-          "message": "Required field "ownerId" added to "CreatePetOptions", which callers of "PetsClient.create" pass in",
+          "message": "Required field \`ownerId\` added to \`CreatePetOptions\`, which callers of \`PetsClient.create\` pass in",
           "new": {
             "field": "ownerId",
             "required": "true",
@@ -343,8 +343,8 @@ export declare class PetsError extends Error {
         0 breaking, 1 soft-risk, 0 additive
 
         Soft-risk:
-          [field_type_changed] PetsError.body — Type changed for "PetsError.body" from "ErrorBody" to "DetailedErrorBody"
-            hint: Field type swap from "ErrorBody" to "DetailedErrorBody" narrows to a declared subtype — "DetailedErrorBody" extends "ErrorBody", so every value of the new type is still a value of the old one. Code that reads the value continues to work; only code that produces one (a test double, an override) has to supply "DetailedErrorBody"."
+          [field_type_changed] PetsError.body — Type changed for \`PetsError.body\` from \`ErrorBody\` to \`DetailedErrorBody\`
+            hint: Field type swap from \`ErrorBody\` to \`DetailedErrorBody\` narrows to a declared subtype — \`DetailedErrorBody\` extends \`ErrorBody\`, so every value of the new type is still a value of the old one. Code that reads the value continues to work; only code that produces one (a test double, an override) has to supply \`DetailedErrorBody\`."
     `);
     expect(result.exitCode).toBe(0);
     expect(result.candidate.symbols.find((sym) => sym.fqName === 'DetailedErrorBody')?.extends).toEqual(['ErrorBody']);
@@ -2378,7 +2378,7 @@ export declare class OwnersClient { create(options: Omit<Owner, "ownerId">): Pro
         1 breaking, 0 soft-risk, 0 additive
 
         Breaking:
-          [field_requiredness_increased] Owner.age — Required field "age" added to "Owner", which callers of "OwnersClient.create" pass in"
+          [field_requiredness_increased] Owner.age — Required field \`age\` added to \`Owner\`, which callers of \`OwnersClient.create\` pass in"
     `);
   });
 
@@ -2404,7 +2404,7 @@ export declare class OwnersClient { create(options: ${param}): Promise<void>; }
         1 breaking, 0 soft-risk, 0 additive
 
         Breaking:
-          [field_requiredness_increased] Address.zip — Required field "zip" added to "Address", which callers of "OwnersClient.create" pass in"
+          [field_requiredness_increased] Address.zip — Required field \`zip\` added to \`Address\`, which callers of \`OwnersClient.create\` pass in"
     `);
   });
 
@@ -2421,7 +2421,7 @@ ${declaration}export declare class OwnersClient { send(options: Partial<Owner>):
         1 breaking, 0 soft-risk, 0 additive
 
         Breaking:
-          [field_requiredness_increased] Owner.ownerId — Required field "ownerId" added to "Owner", which callers of "OwnersClient.send" pass in"
+          [field_requiredness_increased] Owner.ownerId — Required field \`ownerId\` added to \`Owner\`, which callers of \`OwnersClient.send\` pass in"
     `);
 
     // TypeScript's own, where the SDK declares none: no member of Owner is required.
@@ -2533,7 +2533,7 @@ export declare class PetsClient { update(petId: string, options: UpdatePetOption
         provenance: 'unknown',
         old: { field: 'ownerId', required: 'false' },
         new: { field: 'ownerId', required: 'true', takenBy: 'PetsClient.update' },
-        message: 'Field "ownerId" became required on "UpdatePetOptions", which callers of "PetsClient.update" pass in',
+        message: 'Field `ownerId` became required on `UpdatePetOptions`, which callers of `PetsClient.update` pass in',
       },
     ]);
   });
@@ -2717,7 +2717,7 @@ export declare class PetsError extends Error { body: ${inNew(side, 'ErrorBodyWit
       'additive symbol_added ErrorBodyWithCode.code',
       'additive symbol_added ErrorBodyWithCode.message',
     ]);
-    expect(fork.diff.changes[0].remediation).toContain('Schema "ErrorBodyWithCode" looks like "ErrorBody"');
+    expect(fork.diff.changes[0].remediation).toContain('Schema `ErrorBodyWithCode` looks like `ErrorBody`');
 
     const rename = await nodeDiff(
       (
@@ -3013,7 +3013,7 @@ export declare class PetsError extends Error { body: ${inNew(side, 'DetailedErro
 `,
     );
     expect(newlyAdded.lines[0]).toBe('soft-risk field_type_changed PetsError.body');
-    expect(newlyAdded.diff.changes[0].remediation).toContain('Schema "DetailedErrorBody" looks like "ErrorBody"');
+    expect(newlyAdded.diff.changes[0].remediation).toContain('Schema `DetailedErrorBody` looks like `ErrorBody`');
   });
 
   it('keeps its severity on a field callers write; a parameter is weighed by its own rule (#752)', async () => {
