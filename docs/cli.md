@@ -87,6 +87,8 @@ With [HTTP approvals](#approving-an-http-change) or [SDK approvals](#approvals),
 
 In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons.
 
+The command writes the whole report to stdout before it exits, for each exit code. This is also true when stdout is a pipe, so `oagen diff --old v1.yml --new v2.yml | jq .summary` reads a complete report. The reason for an exit `2` goes to stderr after the report. Thus the reason follows the report when the two streams share one pipe (`2>&1`).
+
 ### JSON report version
 
 The HTTP and SDK reports have independent version numbers. Adding, removing or changing a report key or change kind requires a new `reportVersion` for the affected mode. The documents’ `info.version` values appear separately in `oldVersion` and `newVersion`.
@@ -120,10 +122,16 @@ When a server stops returning an error such as `403`, existing clients can keep 
 
 The HTTP report includes `reportVersion: 2`, `mode: "wire"`, `oldVersion`, `newVersion`, `changes`, `summary` and `approvals`. Each change names the affected `keyword` and includes a JSON Pointer for each side that declares it. A new redirect, for instance, has `kind: "response-added"`, `operation: "POST /pets"`, `status: "303"`, `classification: "breaking"` and `newPointer: "/paths/~1pets/post/responses/303"`. A media type key with only a new spelling stays one declaration, for example when `application/json` becomes `application/json; charset=utf-8`. An edit below it has its own entry: `oldPointer` uses the old key and `newPointer` uses the new key. A key that the new document adds beside the old key is an addition with only a `newPointer`.
 
+When a `oneOf` or `anyOf` list has more or fewer variants in the new document, the report pairs the variants before it compares them. It pairs equal variants first, then variants with the same tag, then variants with the same `$ref` or the same `properties`. The other variants pair in document order. A tag is a required property with one permitted value (`const`, or an `enum` of one value) that no other variant of the list has. The report reads a tag from the variant, from the target of its `$ref`, and from the members of its `allOf` together. Thus one `allOf` member can require the property while another member gives its constant.
+
+For example, each variant of the request body of `POST /pets` is a closed object with `allOf: [{ required: ["kind"], properties: { kind: { const: "dog" } } }]` and its own constant. The new document puts a `bird` variant first and removes `collar` from `dog`. The removal is a breaking entry with the `oldPointer` of `dog`, `/paths/~1pets/post/requestBody/content/application~1json/schema/oneOf/1/properties/collar`. The `oneOf` entry for the new variant is additive. Two members that give different constants to one property permit no value, so they give no tag.
+
 - Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations count separately in `summary.documentation`. An annotation below the `encoding` of a form body counts too. So does an annotation below `definitions` or `additionalItems` in a schema, and an extension of an OAuth flow. For example, a new `description` for the header `X-Trace` of the multipart part `photo` is one `documentation-changed` entry. The entry has `keyword: "description"` and a pointer that ends in `/encoding/photo/headers/X-Trace/description`.
 - Exit `1` means there are compatible changes or approved breaks and no unapproved breaks.
 - Exit `2` means at least one break remains unapproved, or an approval is invalid or matches nothing.
 - Exit `3` means the comparison failed.
+
+A component with a `discriminator` and no `oneOf` or `anyOf` is a parent. Each component that names the parent in its `allOf` list is a child. A child that the new document adds has its own entry with `keyword: "schemas"` and `newPointer: "/components/schemas/Bird"`. This entry is additive in a request and breaking in a response. A reference to the child from another edit of the same body does not change the entry. For example, a new body property `friend` with `$ref: "#/components/schemas/Bird"` has its own breaking entry, and the `Bird` entry stays additive in a request.
 
 #### Approving an HTTP change
 
