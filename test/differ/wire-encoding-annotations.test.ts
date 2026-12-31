@@ -239,6 +239,79 @@ describe.each(sites)('an encoding entry that one document does not declare (%s, 
     expect(diffWire(before, after, true).changes).toEqual([]);
     expect(diffWire(after, before, true).changes).toEqual([]);
   });
+
+  // The schema comparison reports a new part. The entry of that part in
+  // `encoding` belongs to the addition, as the text of a new property does.
+  const captioned = (schema: Doc, encoding?: Doc) => ({ [form]: { schema, ...(encoding && { encoding }) } });
+  const fields = (properties: Doc) => ({ type: 'object', properties });
+  const caption = { caption: { 'x-note': 'Shown below the photo.' } };
+  const content = `${roots[site]}/content/${escaped(form)}`;
+
+  it.each([
+    ['an inline schema', fields({ photo: binary }), fields({ photo: binary, caption: text }), 'properties'],
+    [
+      'an `allOf` member',
+      { allOf: [fields({ photo: binary })] },
+      { allOf: [fields({ photo: binary }), fields({ caption: text })] },
+      'allOf',
+    ],
+  ])('gives no documentation entry for the entry of a new part in %s', async (_, old, next, keyword) => {
+    const before = await api(site, captioned(old, { photo: {} }), openapi);
+    const after = await api(site, captioned(next, { photo: {}, ...caption }), openapi);
+    for (const report of [diffWire(before, after, true), diffWire(after, before, true)]) {
+      expect(report.summary.documentation).toBe(0);
+      expect(report.changes.map((change) => change.keyword)).toEqual([keyword]);
+    }
+    expect(diffWire(before, after).changes.map((change) => change.kind)).not.toContain('documentation-changed');
+  });
+
+  it('gives no documentation entry for the entry of a new part in a component schema', async () => {
+    const reference = { $ref: '#/components/schemas/Form' };
+    const before = await api(site, captioned(reference), openapi, { schemas: { Form: fields({ photo: binary }) } });
+    const after = await api(site, captioned(reference, caption), openapi, {
+      schemas: { Form: fields({ photo: binary, caption: text }) },
+    });
+    const part = '/components/schemas/Form/properties/caption';
+    expect(located(diffWire(before, after, true).changes).map(([, ...rest]) => rest)).toEqual([
+      ['properties', undefined, part],
+    ]);
+    expect(located(diffWire(after, before, true).changes).map(([, ...rest]) => rest)).toEqual([
+      ['properties', part, undefined],
+    ]);
+  });
+
+  it('pairs the entry with the default entry when the part is not new', async () => {
+    const at = `${content}/encoding/caption/x-note`;
+    const entry = [documentation('x-note', undefined, at, site)];
+    // The two documents declare the part.
+    const declared = fields({ photo: binary, caption: text });
+    expect(
+      diffWire(
+        await api(site, captioned(declared), openapi),
+        await api(site, captioned(declared, caption), openapi),
+        true,
+      ).changes,
+    ).toEqual(entry);
+    // No document declares the part.
+    const absent = fields({ photo: binary });
+    expect(
+      diffWire(await api(site, captioned(absent), openapi), await api(site, captioned(absent, caption), openapi), true)
+        .changes,
+    ).toEqual(entry);
+  });
+
+  it('reports an edit of the entry of a new part when the two documents have the entry', async () => {
+    const at = `${content}/encoding/caption/x-note`;
+    const before = await api(site, captioned(fields({ photo: binary }), { caption: { 'x-note': 'a' } }), openapi);
+    const after = await api(
+      site,
+      captioned(fields({ photo: binary, caption: text }), { caption: { 'x-note': 'b' } }),
+      openapi,
+    );
+    const report = diffWire(before, after, true);
+    expect(report.summary.documentation).toBe(1);
+    expect(report.changes).toContainEqual(documentation('x-note', at, at, site));
+  });
 });
 
 describe('a new encoding entry with a wire setting', () => {

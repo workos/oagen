@@ -21,6 +21,16 @@ function formProperties(form: DeclaredSchema) {
   return { read, properties, hidden };
 }
 
+/** List the parts that only one of two form schemas declares. Such a part
+ * is an addition or a removal for the schema comparison, and its entry in
+ * `encoding` belongs to that change. For each other part, an absent entry
+ * is the default entry. */
+export function unpairedParts(before: DeclaredSchema, after: DeclaredSchema): Set<string> {
+  const old = formProperties(before).properties;
+  const next = formProperties(after).properties;
+  return new Set([...old.keys(), ...next.keys()].filter((name) => old.has(name) !== next.has(name)));
+}
+
 /** The default for an array part follows its items. A schema may name
  * itself, directly or through another component. */
 function defaultContentType(form: ReturnType<typeof formProperties> | undefined, property: string): string {
