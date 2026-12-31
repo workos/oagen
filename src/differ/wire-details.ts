@@ -9,6 +9,7 @@ import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from
 import {
   DECLARATION_MAPS as maps,
   NESTED_DECLARATIONS as nested,
+  hasDefaultEntries,
   isAnnotation,
   namesDeclaration,
 } from './wire-keywords.js';
@@ -300,6 +301,13 @@ function edits(
         const empty = key === 'allOf' ? [] : {};
         left ??= new Source(a.document, undefined, empty, a.pointer + '/' + key);
         right ??= new Source(b.document, undefined, empty, b.pointer + '/' + key);
+      }
+      // A part with no entry in `encoding` has the default entry. A new
+      // entry is thus no addition, and an annotation in it is an edit.
+      if (documentation && map && hasDefaultEntries(map)) {
+        const at = '/' + key.replaceAll('~', '~0').replaceAll('/', '~1');
+        left ??= new Source(a.document, undefined, {}, a.pointer + at);
+        right ??= new Source(b.document, undefined, {}, b.pointer + at);
       }
       const container = map || maps.has(key) || nested.has(key) || lists.has(key);
       // A new or removed response schema member can carry an annotation,

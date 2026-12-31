@@ -210,6 +210,65 @@ describe('references below an encoding entry', () => {
   });
 });
 
+describe.each(sites)('an encoding entry that one document does not declare (%s, %s)', (site, openapi) => {
+  const binary = { type: 'string', format: 'binary' };
+  const media = (encoding?: Doc) => ({
+    [form]: { schema: { type: 'object', properties: { photo: binary, name: text } }, ...(encoding && { encoding }) },
+  });
+  const note = `${roots[site]}/content/${escaped(form)}/encoding/photo/x-note`;
+
+  // A part with no entry has the default entry. The new entry changes no
+  // wire setting, so its extension is the only edit.
+  it.each([
+    ['no `encoding`', undefined],
+    ['an empty `encoding`', {}],
+    ['an entry for a different part', { name: {} }],
+  ])('reports an extension of a new entry beside %s', async (_, encoding) => {
+    const before = await api(site, media(encoding), openapi);
+    const after = await api(site, media({ ...encoding, photo: { 'x-note': 'a' } }), openapi);
+    expect(diffWire(before, after, true).summary).toEqual(one);
+    expect(diffWire(before, after, true).changes).toEqual([documentation('x-note', undefined, note, site)]);
+    expect(diffWire(after, before, true).changes).toEqual([documentation('x-note', note, undefined, site)]);
+    const { kind, operation, classification } = documentation('x-note', undefined, undefined, site);
+    expect(diffWire(before, after).changes).toEqual([{ kind, operation, classification }]);
+  });
+
+  it('reports no edit for a new entry with no annotation', async () => {
+    const before = await api(site, media(), openapi);
+    const after = await api(site, media({ photo: {} }), openapi);
+    expect(diffWire(before, after, true).changes).toEqual([]);
+    expect(diffWire(after, before, true).changes).toEqual([]);
+  });
+});
+
+describe('a new encoding entry with a wire setting', () => {
+  const media = (encoding?: Doc) => ({
+    [form]: {
+      schema: { type: 'object', properties: { photo: { type: 'string', format: 'binary' } } },
+      ...(encoding && { encoding }),
+    },
+  });
+  const entry = `${roots.request}/content/${escaped(form)}/encoding/photo`;
+
+  it('keeps the annotation of a new header in the entry for the new header', async () => {
+    const before = await api('request', media());
+    const after = await api('request', media({ photo: { headers: { 'X-Trace': header } } }));
+    expect(located(diffWire(before, after, true).changes)).toEqual([['additive', 'encoding', undefined, entry]]);
+    expect(located(diffWire(after, before, true).changes)).toEqual([['breaking', 'encoding', entry, undefined]]);
+  });
+
+  it('reports an extension of the entry beside the wire change', async () => {
+    const before = await api('request', media());
+    const after = await api('request', media({ photo: { contentType: 'image/png', 'x-note': 'a' } }));
+    const report = diffWire(before, after, true);
+    expect(report.summary).toEqual({ breaking: 1, additive: 0, documentation: 1 });
+    expect(located(report.changes)).toEqual([
+      ['breaking', 'encoding', undefined, entry],
+      ['documentation', 'x-note', undefined, `${entry}/x-note`],
+    ]);
+  });
+});
+
 describe('names below an encoding entry', () => {
   it('reads a part and a header as names, not as annotations', async () => {
     const named = (contentType: string, description: string, type = 'string') => ({

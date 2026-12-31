@@ -10,7 +10,13 @@ import type { SecuritySchemeChange, ServerChange } from './types.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Side, type Verdict } from './wire-content.js';
 import { responseChanges, responseHeaders } from './wire-responses.js';
 import { defaultShift } from './classify.js';
-import { DECLARATION_MAPS, NESTED_DECLARATIONS, isAnnotation, namesDeclaration } from './wire-keywords.js';
+import {
+  DECLARATION_MAPS,
+  NESTED_DECLARATIONS,
+  hasDefaultEntries,
+  isAnnotation,
+  namesDeclaration,
+} from './wire-keywords.js';
 import { object, resolve, type WireObject } from './wire-schema.js';
 
 export interface WireSpec {
@@ -182,19 +188,29 @@ function documentationChanged(before: WireObject, after: WireObject, annotationD
         }
       } else if (isAnnotation(key)) {
         if (!annotationDocs && !equal(left, right)) return true;
-      } else if (left && right && typeof left === 'object' && typeof right === 'object') {
+      } else {
+        // An absent `encoding` map is an empty map, and an absent entry of
+        // it is an empty entry, as in the compatibility check.
+        const implied = hasDefaultEntries(key) ? absent : undefined;
+        const from = left ?? implied;
+        const to = right ?? implied;
+        if (!from || !to || typeof from !== 'object' || typeof to !== 'object') continue;
         if (key === 'content' && !schema) {
-          for (const [oldMedia, newMedia] of pairedMediaTypes(left, right)) {
+          for (const [oldMedia, newMedia] of pairedMediaTypes(from, to)) {
             if (changed(oldMedia.media, newMedia.media)) return true;
           }
-        } else if (DECLARATION_MAPS.has(key) || Array.isArray(left)) {
-          const entries = right as WireObject;
-          for (const [name, value] of Object.entries(left)) {
-            if (!namesDeclaration(key, name) || !Object.hasOwn(entries, name)) continue;
-            if (changed(object(value), object(entries[name]), schema)) return true;
+        } else if (DECLARATION_MAPS.has(key) || Array.isArray(from)) {
+          const [oldEntries, newEntries] = [from as WireObject, to as WireObject];
+          const names = implied ? new Set([...Object.keys(from), ...Object.keys(to)]) : Object.keys(from);
+          for (const name of names) {
+            if (!namesDeclaration(key, name)) continue;
+            const oldEntry = Object.hasOwn(oldEntries, name) ? oldEntries[name] : implied;
+            const newEntry = Object.hasOwn(newEntries, name) ? newEntries[name] : implied;
+            if (oldEntry === undefined || newEntry === undefined) continue;
+            if (changed(object(oldEntry), object(newEntry), schema)) return true;
           }
         } else if (NESTED_DECLARATIONS.has(key)) {
-          if (changed(object(left), object(right), schema || key === 'schema')) return true;
+          if (changed(object(from), object(to), schema || key === 'schema')) return true;
         }
       }
     }

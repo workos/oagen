@@ -51,3 +51,10 @@ export const NESTED_DECLARATIONS: ReadonlySet<string> = new Set([
 export function namesDeclaration(map: string, key: string) {
   return map !== 'flows' || !key.startsWith('x-');
 }
+
+/** Tell if an absent entry of a map is the default entry. A form part
+ * with no entry in `encoding` has the default encoding. A new entry is
+ * thus an edit of the part, not an addition. */
+export function hasDefaultEntries(map: string) {
+  return map === 'encoding';
+}
