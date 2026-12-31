@@ -333,7 +333,7 @@ function valueType(value: unknown): string {
   return Number.isInteger(value) ? 'integer' : typeof value;
 }
 
-function values(schema: WireObject, parameter: boolean): unknown[] | undefined {
+export function values(schema: WireObject, parameter: boolean): unknown[] | undefined {
   const allowed = Object.hasOwn(schema, 'const')
     ? [schema.const]
     : Array.isArray(schema.enum)

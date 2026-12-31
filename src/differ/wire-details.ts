@@ -6,7 +6,21 @@ import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-point
 import { Source } from './schema-pointers.js';
 import { server as locateServer, servers } from './source-pointers.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from './wire-content.js';
-import { clientWrites, dispatchTables, object, type BodySite, type WireObject } from './wire-schema.js';
+import {
+  DECLARATION_MAPS as maps,
+  NESTED_DECLARATIONS as nested,
+  isAnnotation,
+  namesDeclaration,
+} from './wire-keywords.js';
+import {
+  clientWrites,
+  declarations,
+  dispatchTables,
+  object,
+  values as allowedValues,
+  type BodySite,
+  type WireObject,
+} from './wire-schema.js';
 import type { WireChange, WireSpec } from './wire.js';
 
 interface Site extends WireSpec {
@@ -18,31 +32,6 @@ type Compare = (a: Source, b: Source) => Verdict;
 function pointers(keyword: string, a?: Source, b?: Source) {
   return { keyword, ...(a && { oldPointer: a.pointer }), ...(b && { newPointer: b.pointer }) };
 }
-
-const annotations = new Set([
-  'title',
-  'description',
-  'summary',
-  'tags',
-  'deprecated',
-  'externalDocs',
-  'example',
-  'examples',
-]);
-const maps = new Set([
-  ...NAMED_SCHEMA_MAPS,
-  'headers',
-  'content',
-  'encoding',
-  'schemas',
-  'responses',
-  'parameters',
-  'requestBodies',
-  'securitySchemes',
-  'flows',
-  'scopes',
-]);
-const nested = new Set([...SCHEMA_KEYWORDS, 'schema', 'requestBody', 'components', 'info']);
 
 interface Edit {
   a: Source;
@@ -61,17 +50,23 @@ function location({ a, b, key, keyword, member, renamed }: Edit) {
 
 // A required constant can identify a variant whose other fields changed.
 // A value shared by multiple variants (such as a version) is not a tag.
+// Read each variant as the compatibility check reads it: through its
+// references, with its allOf members combined. Thus one member can
+// require the property while another member gives its constant.
 function uniqueTags(members: Source[]) {
   const tags = new Map<string, Source | undefined>();
+  if (!members.length) return tags;
+  const read = declarations(members[0].document);
   for (const member of members) {
-    const required = member.at('required')?.value;
+    const { required, properties } = object(read(member.value));
     if (!Array.isArray(required)) continue;
-    for (const [name, field] of member.at('properties')?.entries() ?? []) {
+    for (const [name, field] of Object.entries(object(properties))) {
       if (!required.includes(name)) continue;
-      const values = field.at('enum')?.value;
-      const pin = field.at('const') ?? (Array.isArray(values) && values.length === 1 ? field.at('enum', 0) : undefined);
-      if (!pin || typeof pin.value === 'object') continue;
-      const tag = JSON.stringify([name, pin.value]);
+      // Two members with different constants permit no value. The
+      // combined field then has no constant, and gives no tag.
+      const pins = allowedValues(object(read(field)), false);
+      if (pins?.length !== 1 || typeof pins[0] === 'object') continue;
+      const tag = JSON.stringify([name, pins[0]]);
       tags.set(tag, tags.has(tag) ? undefined : member);
     }
   }
@@ -100,9 +95,6 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
   }
   if (!positional) {
     pair((a, b) => equal(a.value, b.value));
-    for (const field of ['$ref', 'properties']) {
-      pair((a, b) => !!a.at(field) && equal(a.at(field)?.value, b.at(field)?.value));
-    }
     const tags = uniqueTags(after);
     const matches = new Map<Source, Source | undefined>();
     function link(a: Source, b: Source) {
@@ -116,6 +108,11 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
     }
     // Conflicting pins do not identify a unique counterpart.
     pair((a, b) => matches.get(a) === b && matches.get(b) === a);
+    // A tag can be outside these two fields: in an allOf member, or
+    // beside a reference to a shared base. Thus pair by tag first.
+    for (const field of ['$ref', 'properties']) {
+      pair((a, b) => !!a.at(field) && equal(a.at(field)?.value, b.at(field)?.value));
+    }
   }
   pair(() => true);
   return pairs;
@@ -265,7 +262,7 @@ function edits(
     for (const key of keys) {
       if (excluded?.has(key) || (reference && !reference.at(key))) continue;
       if (bodyOnly && a === before && key !== 'content' && key !== 'required') continue;
-      if (map === 'flows' && key.startsWith('x-')) continue;
+      if (map && !namesDeclaration(map, key)) continue;
       if (!map && key === '$ref') continue;
       if (!documentation && key === wrapper) {
         found.push({ a, b, key, keyword: key, wrapsReference: true });
@@ -282,9 +279,7 @@ function edits(
         }
         continue;
       }
-      const annotation =
-        !map &&
-        (annotations.has(key) || key.startsWith('x-') || (documentation && response === 'schema' && key === 'default'));
+      const annotation = !map && (isAnnotation(key) || (documentation && response === 'schema' && key === 'default'));
       // Membership changes name individual properties. Array positions
       // belong to their own side, and reordering is not an edit.
       if (!map && !documentation && key === 'required' && (Array.isArray(left?.value) || Array.isArray(right?.value))) {
@@ -409,9 +404,12 @@ function supplyReferences(root: WireObject, donor: WireObject, values: unknown[]
 }
 
 /** List the pointers that the references below one site name. Do not
- * look inside `skipped`, which can only refer to itself. */
-function referenceTargets(site: Source, skipped?: unknown) {
+ * look inside `skipped`, which can only refer to itself. With `dispatched`,
+ * also read the children that a parent dispatches to, as the comparison
+ * does. Dispatch is not a reference, so a child is not a target for it. */
+function referenceTargets(site: Source, skipped?: unknown, dispatched = false) {
   const targets = new Set<string>();
+  const bases = new Set<unknown>();
   const pending = new Set<unknown>([site.value]);
   for (const value of pending) {
     if (!value || typeof value !== 'object' || value === skipped) continue;
@@ -419,41 +417,58 @@ function referenceTargets(site: Source, skipped?: unknown) {
     if (target) pending.add(target.value);
     if (target) targets.add(target.pointer);
     for (const child of Object.values(value)) pending.add(child);
+    if (!dispatched) continue;
+    // `dispatchTables` reads the allOf members of an inline wrapper, and
+    // not those of a named child. Thus, do not ask it about a member, or
+    // about the target of a member.
+    const base = bases.has(value);
+    if (base && target) bases.add(target.value);
+    const members = object(value).allOf;
+    if (Array.isArray(members)) for (const member of members) bases.add(member);
+    if (base) continue;
+    for (const { mapping, schemas } of dispatchTables(site.document, value)) {
+      for (const name of mapping.values()) pending.add(schemas[name]);
+    }
   }
   return targets;
 }
 
-// The split examines one site at a time, so keep one site for each document.
-const reached = new WeakMap<object, { site: string; targets: Set<string> }>();
+// The split examines one site at a time, so keep one site for each document,
+// without the dispatched children and with them.
+const reached = [false, true].map(() => new WeakMap<object, { site: string; targets: Set<string> }>());
 
 /** Tell if a reference that the site reaches points to a declaration, or
  * into it. An isolated document adds no such reference to its original,
  * so read the isolated document only when the original has one. */
-function referenced(site: Source, declaration?: Source) {
+function referenced(site: Source, declaration?: Source, dispatched = false) {
   if (!declaration) return false;
   const { document, pointer } = declaration;
   const names = (targets: Set<string>) =>
     [...targets].some((target) => target === pointer || target.startsWith(pointer + '/'));
-  let original = reached.get(document);
+  const cache = reached[Number(dispatched)];
+  let original = cache.get(document);
   if (original?.site !== site.pointer) {
     const source = new Source(document).at(...tokens(site));
-    original = { site: site.pointer, targets: source ? referenceTargets(source) : new Set() };
-    reached.set(document, original);
+    original = { site: site.pointer, targets: source ? referenceTargets(source, undefined, dispatched) : new Set() };
+    cache.set(document, original);
   }
   if (!names(original.targets)) return false;
   const current = new Source(site.document).at(...tokens(declaration));
-  return names(referenceTargets(site, current?.value));
+  return names(referenceTargets(site, current?.value, dispatched));
 }
 
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
  * constraints surrounding the edit. Never modify either bundled input.
- * With `supply`, also bring the declarations that the new value refers to. */
+ * With `supply`, also bring the declarations that the new value refers to.
+ * With `alone`, the caller compares the result with `site` to get the
+ * verdict of this edit only. */
 function withEdit(
   site: Source,
   { a, b, key, member, retained, wrapsReference, renamed, keyword }: Edit,
   reverse = false,
   supply = false,
+  alone = false,
 ) {
   const parent = reverse ? b : a;
   const targetKey = reverse ? key : (renamed ?? key);
@@ -504,6 +519,13 @@ function withEdit(
     // removal would leave that reference with no target, and the missing
     // target would make an additive edit look like a break. A dispatched
     // child is not such a declaration: its removal is the membership edit.
+    return site;
+  } else if (alone && keyword === 'schemas' && referenced(site, parent.at(key), true)) {
+    // The membership edit alone is a different case. A reference that the
+    // comparison reads can need the child. Then the removal gives that
+    // reference no target, and the verdict is not that of the membership
+    // edit. Give no verdict from this document. The other document gets
+    // the child and gives the verdict.
     return site;
   } else delete node[key];
   if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
@@ -599,8 +621,14 @@ function split(
     for (const edit of pending) {
       let classification = change.classification;
       if (compare && pending.length > 1) {
-        const first = compare(a, withEdit(a, edit));
-        const last = compare(withEdit(b, edit, true), b);
+        // Judge the edit alone in each document. When no document can judge
+        // a dispatched child that way, remove the child as a group does.
+        const verdicts = (alone: boolean) => [
+          compare(a, withEdit(a, edit, false, false, alone)),
+          compare(withEdit(b, edit, true, false, alone), b),
+        ];
+        let [first, last] = verdicts(true);
+        if (!first && !last && edit.keyword === 'schemas') [first, last] = verdicts(false);
         if (!first && !last) continue;
         if (first || last)
           classification =

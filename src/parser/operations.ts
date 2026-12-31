@@ -49,7 +49,7 @@ import {
   mediaTypeNameFragment,
   mediaTypeNamingOrder,
 } from '../utils/media-type.js';
-import { pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
+import { isFormMediaType, pickRequestBodyMediaType, requestBodyEncodingOf } from '../ir/media-type.js';
 import type { RequestBodyEncoding } from '../ir/media-type.js';
 import { inOperationKeyOrder } from '../ir/operation-key-order.js';
 import { isPublicClient } from '../ir/public-client.js';
@@ -4930,8 +4930,8 @@ interface EncodingContext {
 /** Read only the wire settings of a part. Header schemas here do not create
  * models. Keep references to the same components as response headers. */
 function formEncodings(media: RequestMediaType | undefined, essence: string, ctx: EncodingContext) {
+  if (!isFormMediaType(essence)) return undefined;
   const multipart = essence.startsWith('multipart/');
-  if (!multipart && essence !== 'application/x-www-form-urlencoded') return undefined;
   const entries: Array<[string, FormEncoding]> = [];
   if (!media?.encoding || typeof media.encoding !== 'object' || Array.isArray(media.encoding)) return undefined;
   for (const [property, value] of Object.entries(media.encoding)) {
@@ -5005,7 +5005,7 @@ export function requestBodyContentEntries(
       type: { kind: 'primitive', type: 'unknown' },
       ...(description !== undefined && { description }),
     };
-    if (essence.startsWith('multipart/') || essence === 'application/x-www-form-urlencoded') {
+    if (isFormMediaType(essence)) {
       formSchemas.set(entry, { schema: media?.schema, document: ctx.document });
     }
     return entry;
