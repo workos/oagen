@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { arraysWithItems } from '../../src/parser/inline-models.js';
 import { parseSpec } from '../../src/parser/parse.js';
-import { evaluatesEachItem, extractConstraints, type SchemaObject } from '../../src/parser/schemas.js';
+import { admitsNoItemFrom, extractConstraints, type SchemaObject } from '../../src/parser/schemas.js';
 
 const string = { type: 'string' };
 const integer = { type: 'integer' };
@@ -11,6 +11,8 @@ const head = { prefixItems: [string] };
 const pair = { prefixItems: [string, integer] };
 const rule = { unevaluatedItems: false };
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+// oxlint-disable-next-line unicorn/no-thenable -- JSON Schema's then keyword holds a schema.
+const then = (schema: object) => ({ then: schema });
 
 function document(schemas: Record<string, unknown>, openapi = '3.1.0') {
   const content = { 'application/json': { schema: ref('Pet') } };
@@ -19,10 +21,10 @@ function document(schemas: Record<string, unknown>, openapi = '3.1.0') {
 }
 
 /** The `tags` field of `Pet` as the parser reads it. */
-async function field(tags: unknown, schemas: Record<string, unknown> = {}) {
+async function field(tags: unknown, schemas: Record<string, unknown> = {}, openapi?: string) {
   const Pet = { type: 'object', properties: { tags } };
   const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), {
-    transformSpec: () => document({ Pet, ...schemas }),
+    transformSpec: () => document({ Pet, ...schemas }, openapi),
   });
   return spec.models.find((model) => model.name === 'Pet')?.fields.find(({ name }) => name === 'tags');
 }
@@ -55,17 +57,18 @@ describe('an unevaluatedItems rule with no position to check (#1067)', () => {
     expect(limits?.unevaluatedItemsScope ?? {}).toEqual(scope);
   });
 
-  it('reads a $ref target, and the keywords beside a $ref as the document version reads them', () => {
+  it('reads a $ref target, and the keywords beside a $ref as the document version reads them', async () => {
     const schemas = { Head: head, One: { maxItems: 1 } };
-    for (const siblings of ['override', 'ignore'] as const) {
-      expect(evaluatesEachItem({ ...head, allOf: [ref('One')] }, schemas, siblings)).toBe(true);
-      expect(evaluatesEachItem({ maxItems: 1, allOf: [ref('Head')] }, schemas, siblings)).toBe(true);
-      expect(evaluatesEachItem({ allOf: [ref('Head'), ref('One')] }, schemas, siblings)).toBe(true);
-      expect(evaluatesEachItem({ allOf: [ref('Head')] }, schemas, siblings)).toBe(false);
+    const kept = async (tags: object, openapi: string) =>
+      (await field({ ...array, ...tags, ...rule }, schemas, openapi))?.constraints?.unevaluatedItems;
+    for (const openapi of ['3.1.0', '3.0.3']) {
+      expect(await kept({ maxItems: 1, allOf: [ref('Head')] }, openapi)).toBeUndefined();
+      expect(await kept({ allOf: [ref('Head'), ref('One')] }, openapi)).toBeUndefined();
+      expect(await kept({ allOf: [ref('Head')] }, openapi)).toBe(false);
     }
     const beside = { allOf: [{ ...ref('Head'), maxItems: 1 }] };
-    expect(evaluatesEachItem(beside, schemas, 'override')).toBe(true);
-    expect(evaluatesEachItem(beside, schemas, 'ignore')).toBe(false);
+    expect(await kept(beside, '3.1.0')).toBeUndefined();
+    expect(await kept(beside, '3.0.3')).toBe(false);
   });
 
   it('answers for one branch by the prefix and the limit around it', () => {
@@ -73,10 +76,11 @@ describe('an unevaluatedItems rule with no position to check (#1067)', () => {
     const limited = { maxItems: 1 };
     const bare = { anyOf: [limited] };
     const afterHead = { ...head, anyOf: [limited] };
-    expect(evaluatesEachItem({ oneOf: [bare], anyOf: [afterHead] }, undefined, 'override')).toBe(true);
-    expect(evaluatesEachItem({ oneOf: [afterHead], anyOf: [bare] }, undefined, 'override')).toBe(true);
-    expect(evaluatesEachItem({ anyOf: [afterHead, bare] }, undefined, 'override')).toBe(false);
-    expect(evaluatesEachItem({ anyOf: [bare, afterHead] }, undefined, 'override')).toBe(false);
+    const kept = (schema: SchemaObject) => extractConstraints({ ...schema, ...rule })?.unevaluatedItems;
+    expect(kept({ oneOf: [bare], anyOf: [afterHead] })).toBeUndefined();
+    expect(kept({ oneOf: [afterHead], anyOf: [bare] })).toBeUndefined();
+    expect(kept({ anyOf: [afterHead, bare] })).toBe(false);
+    expect(kept({ anyOf: [bare, afterHead] })).toBe(false);
   });
 
   it('does not use a recursive branch to prove its own limit', () => {
@@ -87,9 +91,48 @@ describe('an unevaluatedItems rule with no position to check (#1067)', () => {
       Branch: { anyOf: [{ maxItems: 0 }, ref('Branch')] },
       Loop: { ...head, allOf: [ref('Loop'), { maxItems: 1 }] },
     };
-    expect(evaluatesEachItem({ anyOf: [ref('Branch'), { items: integer }] }, schemas, 'override')).toBe(false);
+    expect(admitsNoItemFrom({ anyOf: [ref('Branch'), { maxItems: 0 }] }, 0, schemas, 'override')).toBe(false);
     // An allOf that comes back to its schema adds no schema: each one is read one time.
-    expect(evaluatesEachItem({ allOf: [ref('Loop')] }, schemas, 'override')).toBe(true);
+    expect(admitsNoItemFrom({ allOf: [ref('Loop')] }, 1, schemas, 'override')).toBe(true);
+  });
+});
+
+describe('the length limit of an array (#1067)', () => {
+  const schemas = { One: { maxItems: 1 }, Title: { title: 'Tags' } };
+  const none = (schema: SchemaObject, from: number, siblings: 'override' | 'ignore' = 'override') =>
+    admitsNoItemFrom(schema, from, schemas, siblings);
+
+  it('is the lowest maxItems among the schema, its allOf members and their $ref targets', () => {
+    expect(none({ maxItems: 1 }, 1)).toBe(true);
+    expect(none({ maxItems: 1 }, 0)).toBe(false);
+    expect(none({ maxItems: 5, allOf: [{ maxItems: 1 }] }, 1)).toBe(true);
+    expect(none({ allOf: [ref('One')] }, 1)).toBe(true);
+    expect(none({ allOf: [{ allOf: [ref('One')] }] }, 1)).toBe(true);
+    expect(none({}, 1)).toBe(false);
+  });
+
+  it('is the highest limit among the branches of a union', () => {
+    expect(none({ anyOf: [{ maxItems: 1 }, { maxItems: 0 }] }, 1)).toBe(true);
+    expect(none({ anyOf: [{ maxItems: 1 }, { maxItems: 2 }] }, 1)).toBe(false);
+    expect(none({ oneOf: [{ maxItems: 1 }, { items: string }] }, 1)).toBe(false);
+    // A branch that matches no array admits no item.
+    expect(none({ anyOf: [{ maxItems: 1 }, { type: 'string' }] }, 1)).toBe(true);
+    expect(none({ maxItems: 1, anyOf: [{ items: string }, { minItems: 0 }] }, 1)).toBe(true);
+  });
+
+  it('does not change with the keywords that evaluate a position', () => {
+    expect(none({ items: string }, 0)).toBe(false);
+    expect(none({ contains: true }, 0)).toBe(false);
+    expect(none({ unevaluatedItems: false, allOf: [{ unevaluatedItems: false }] }, 0)).toBe(false);
+    expect(none({ maxItems: 1, contains: integer, allOf: [{ items: integer }, pair] }, 1)).toBe(true);
+    // The position is the one that the caller gives. A prefix does not move it.
+    expect(none({ maxItems: 2, allOf: [pair] }, 1)).toBe(false);
+  });
+
+  it('reads the keywords beside a $ref as the document version reads them', () => {
+    const beside = { allOf: [{ ...ref('Title'), maxItems: 1 }] };
+    expect(none(beside, 1, 'override')).toBe(true);
+    expect(none(beside, 1, 'ignore')).toBe(false);
   });
 });
 
@@ -143,12 +186,32 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     ['maxItems in each branch', { ...array, ...head, anyOf: [{ maxItems: 1 }, { maxItems: 0 }] }],
     ['maxItems below the prefix length', { ...array, ...head, maxItems: 0 }],
     ['a type list', { type: ['array', 'null'], ...head, maxItems: 1 }],
+    ['a contains beside the limit', { ...array, ...head, maxItems: 1, contains: integer, minContains: 0 }],
+    ['an if beside the limit', { ...array, ...head, maxItems: 1, if: { minItems: 1 }, ...then({ items: integer }) }],
   ])('reads %s as the closed tuple', async (_name, tags) => {
     const schemas = { One: { maxItems: 1 } };
     const plain = await field(tags, schemas);
     const type = plain?.type.kind === 'nullable' ? plain.type.inner : plain?.type;
     expect(type).toMatchObject(closed);
     expect(await field({ ...tags, ...rule }, schemas)).toEqual(plain);
+    expect(await field({ ...tags, items: false }, schemas)).toEqual(plain);
+  });
+
+  it('closes the tuple beside an allOf member with a longer prefix', async () => {
+    const tags = { ...array, ...head, maxItems: 1, allOf: [pair] };
+    const plain = await field(tags);
+    expect(plain?.type).toMatchObject({ kind: 'array', closed: true });
+    expect(await field({ ...tags, ...rule })).toEqual(plain);
+    expect(await field({ ...tags, items: false })).toEqual(plain);
+  });
+
+  it('gives one reading beside an allOf member with items', async () => {
+    // The reader takes the items of the member for the tail, as it does for a written items: false.
+    const tags = { ...array, ...head, maxItems: 1, allOf: [{ items: integer }] };
+    const plain = await field(tags);
+    for (const tail of [rule, { items: false }, { items: {} }, { unevaluatedItems: string }]) {
+      expect(await field({ ...tags, ...tail })).toEqual(plain);
+    }
   });
 
   it.each<[string, object]>([
@@ -156,8 +219,10 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     ['no maxItems', { ...array, ...head }],
     ['one branch with no limit', { ...array, ...head, anyOf: [{ maxItems: 1 }, { minItems: 0 }] }],
     ['a written items and maxItems above the prefix length', { ...array, ...head, maxItems: 2, items: integer }],
-    ['a longer prefix in an allOf member', { ...array, ...head, maxItems: 1, allOf: [pair] }],
-    ['items in an allOf member', { ...array, ...head, maxItems: 1, allOf: [{ items: integer }] }],
+    [
+      'a longer prefix in an allOf member and maxItems above the own prefix',
+      { ...array, ...head, maxItems: 2, allOf: [pair] },
+    ],
   ])('leaves the tail of a tuple with %s as written', async (_name, tags) => {
     expect((await field(tags))?.type).not.toHaveProperty('closed');
   });

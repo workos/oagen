@@ -55,7 +55,7 @@ import {
   schemaAdmitsNull,
   arraySchemaOf,
   implicitArrayItems,
-  evaluatesEachItem,
+  admitsNoItemFrom,
   tuplePrefix,
   namedArraySchemaOf,
   mapSchemaOf,
@@ -5214,8 +5214,8 @@ export function arraysWithItems<T>(document: T, siblings: SiblingDocs = document
     if (!bare.has(source)) continue;
     const tail = twin.unevaluatedItems;
     // With no prefix there is no tuple to close. Where the length limit
-    // leaves no position at all, the array reads as one without the rule.
-    if (lengthLimitLeavesNoTail(source, written.components, siblings)) {
+    // admits no item at all, the array reads as one without the rule.
+    if (admitsNoItemFrom(source, 0, written.components, siblings)) {
       implicitArrayItems.add((twin.items = {}));
       continue;
     }
@@ -5235,27 +5235,13 @@ export function arraysWithItems<T>(document: T, siblings: SiblingDocs = document
 }
 
 /**
- * Whether the length limit of the array `schema` leaves no position after
- * its own prefix. No schema that applies to the array evaluates a later
- * position (`canEvaluateTail`), and no position stays without an
- * evaluation (`evaluatesEachItem`, the one reading of `maxItems` for an
- * `unevaluatedItems` rule).
- */
-function lengthLimitLeavesNoTail(
-  schema: SchemaObject,
-  components: Record<string, SchemaObject>,
-  siblings: SiblingDocs,
-): boolean {
-  return !canEvaluateTail(schema, components) && evaluatesEachItem(schema, components, siblings);
-}
-
-/**
  * Whether `schema` is a tuple that its length limit closes: an array
- * schema with a prefix, and with no position after the prefix
- * (`lengthLimitLeavesNoTail`). The `items` that the tuple writes do not
- * count, because they have no position to apply to. Thus `{ prefixItems:
- * [A], maxItems: 1 }` is one tuple with no `items`, with `items: {}` and
- * with `items: { type: 'integer' }`, as it is with `items: false`.
+ * schema with a prefix, and with a limit that admits no item after the
+ * prefix (`admitsNoItemFrom`). What the tuple and the schemas beside it
+ * say of a later position does not count, because no array has one. Thus
+ * `{ prefixItems: [A], maxItems: 1 }` is one tuple with no `items`, with
+ * `items: {}`, with `items: { type: 'integer' }` and with a `contains`,
+ * as it is with `items: false`.
  */
 function lengthLimitClosesTuple(
   schema: SchemaObject,
@@ -5263,9 +5249,11 @@ function lengthLimitClosesTuple(
   siblings: SiblingDocs,
 ): boolean {
   const tail: unknown = schema.items;
-  if (tail === false || tuplePrefix(schema).length === 0) return false;
+  const prefix = tuplePrefix(schema).length;
+  if (tail === false || prefix === 0) return false;
+  // The test of an array schema asks for one that writes no `items`.
   const tuple = tail === undefined ? schema : { ...schema, items: undefined };
-  return isArrayWithoutItems(tuple) && lengthLimitLeavesNoTail(tuple, components, siblings);
+  return isArrayWithoutItems(tuple) && admitsNoItemFrom(schema, prefix, components, siblings);
 }
 
 // Check the original declarations before this pass fills in missing items.

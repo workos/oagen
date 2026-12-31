@@ -1253,10 +1253,16 @@ interface ItemReach {
 // array: the schema, each `allOf` member, each `$ref` target. A union
 // branch applies together with the schema that holds the union. Thus the
 // branch reads its own limit and prefix with those around it.
+//
+// With `tailFrom`, the walk answers for the length limit alone: 'all'
+// where no array that the schema admits holds an item at that position or
+// after it. The keywords that evaluate positions do not count there, and
+// neither does a prefix: the caller gives the position.
 function evaluatedItems(
   schema: SchemaObject,
   schemas: Record<string, SchemaObject> | undefined = activeComponentSchemas,
   siblings: SiblingDocs = activeRefSiblings,
+  tailFrom?: number,
 ): Constraints['unevaluatedItemsScope'] | 'all' {
   // A recursive branch cannot establish coverage through its own back
   // edge. Cache completed branches too, since references can be shared.
@@ -1280,7 +1286,7 @@ function evaluatedItems(
     const pending = new Set([root]);
     const contains: ConstraintSchema[] = [];
     const unions: SchemaObject[][] = [];
-    let prefixLength = outer?.prefixLength ?? 0;
+    let prefixLength = outer?.prefixLength ?? tailFrom ?? 0;
     let maxItems = outer?.maxItems;
     for (const member of pending) {
       if (member.$ref) {
@@ -1295,13 +1301,15 @@ function evaluatedItems(
       if (Array.isArray(member.type) && !member.type.includes('array')) return 'all';
       if (Array.isArray(member.enum) && !member.enum.some(Array.isArray)) return 'all';
       if (Object.hasOwn(member, 'const') && !Array.isArray(member.const)) return 'all';
-      if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
-      if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
-      if (member.contains === true) return 'all';
-      prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
+      if (tailFrom === undefined) {
+        if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
+        if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
+        if (member.contains === true) return 'all';
+        prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
+        const match = readConstraintSchema(member.contains, schemas, siblings);
+        if (match !== undefined && match !== false) contains.push(match);
+      }
       if (typeof member.maxItems === 'number') maxItems = Math.min(maxItems ?? Infinity, member.maxItems);
-      const match = readConstraintSchema(member.contains, schemas, siblings);
-      if (match !== undefined && match !== false) contains.push(match);
       // A reader of the composition reports an allOf that is no list.
       if (Array.isArray(member.allOf)) for (const child of member.allOf) if (isSchemaObject(child)) pending.add(child);
       for (const variants of unionAxesOf(member)) if (Array.isArray(variants)) unions.push(variants);
@@ -1318,18 +1326,20 @@ function evaluatedItems(
 }
 
 /**
- * Whether no position of an array that `schema` describes stays without
- * an evaluation, so that an `unevaluatedItems` rule on `schema` has no
- * position to check (`evaluatedItems`). For a reader that runs before the
- * schemas are extracted, and thus hands in the components and the reading
- * of the keywords beside a `$ref`.
+ * Whether no array that `schema` admits holds an item at position `from`
+ * or after it: the length limit of the array is at or below `from`
+ * (`evaluatedItems`, the one reading of `maxItems`). With the prefix
+ * length for `from`, the array has no tail. With `0`, it has no item. For
+ * a reader that runs before the schemas are extracted, and thus hands in
+ * the components and the reading of the keywords beside a `$ref`.
  */
-export function evaluatesEachItem(
+export function admitsNoItemFrom(
   schema: SchemaObject,
+  from: number,
   schemas: Record<string, SchemaObject> | undefined,
   siblings: SiblingDocs,
 ): boolean {
-  return evaluatedItems(schema, schemas, siblings) === 'all';
+  return evaluatedItems(schema, schemas, siblings, from) === 'all';
 }
 
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
