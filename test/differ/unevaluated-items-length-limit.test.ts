@@ -194,6 +194,20 @@ describe('the SDK report and the HTTP report agree on a new unevaluatedItems rul
       expect(await reports({ ...array, ...head, maxItems: 2 }, limited, side)).toEqual(counted[side]);
     }
   });
+
+  it('keeps a limited tuple closed beside a keyword that evaluates a position', async () => {
+    const limited = { ...array, ...head, maxItems: 1 };
+    // A contains that needs no match changes no value. It is a new keyword, and no new type.
+    const matched = { ...limited, contains: integer, minContains: 0 };
+    for (const side of ['request', 'response'] as const) {
+      expect((await reports(limited, matched, side)).sdk).toEqual(['additive', 'additive']);
+      expect(await reports(matched, closed(matched), side)).toEqual(unchanged);
+      expect(await reports(matched, { ...matched, items: false }, side)).toEqual(unchanged);
+      // A contains that needs a match is a new rule, and the tuple stays closed.
+      expect(await reports(limited, { ...limited, contains: integer }, side)).toEqual(counted[side]);
+      expect(await reports(limited, { ...limited, allOf: [pair] }, side)).toEqual(unchanged);
+    }
+  });
 });
 
 describe('a length-limited array at each site that holds a schema (#1067)', () => {
@@ -297,11 +311,11 @@ describe('an unevaluatedItems rule against the length limit of the other side (#
   });
 
   it('counts no rule for arrays that the other limit kept in the tuple prefix', async () => {
-    // With the limit the rule has no position, so the parser reads no rule on that side.
+    // With the limit the tuple is closed. Without it, an item that matches contains can follow the prefix.
     const tags = { ...array, ...head, contains: integer, unevaluatedItems: false };
     const limited = { ...tags, maxItems: 1 };
     expect(await reports(tags, limited, 'request')).toEqual(counted.request);
-    expect(await sdk(tags, limited, 'response')).toEqual(['additive', 'additive']);
+    expect(await reports(tags, limited, 'response')).toEqual(counted.response);
     // The rule comes while the limit rises from the prefix length.
     const before = { ...array, ...head, contains: string, maxItems: 1 };
     const after = { ...array, ...head, contains: string, maxItems: 3, unevaluatedItems: false };
