@@ -1342,6 +1342,27 @@ export function admitsNoItemFrom(
   return evaluatedItems(schema, schemas, siblings, from) === 'all';
 }
 
+/**
+ * Whether the length limit of the tuple `schema` leaves it no tail: no
+ * array that the schema admits holds an item after the prefix
+ * (`admitsNoItemFrom`; workos/oagen#1067). What the schemas beside the
+ * tuple say of a later position does not count, because no array has one.
+ * The reader of the type closes such a tuple where its tail types no item
+ * (`isUntypedTail`). Thus `{ prefixItems: [A], maxItems: 1 }` is one
+ * closed tuple with no `items`, with `items: {}`, with an
+ * `unevaluatedItems` rule and with a `contains`, as it is with `items:
+ * false`. A tail that types its items stays as written, so a `$ref` to
+ * those `items` still reads their type.
+ */
+function closedByLimit(schema: SchemaObject): boolean {
+  return admitsNoItemFrom(schema, tuplePrefix(schema).length, activeComponentSchemas, activeRefSiblings);
+}
+
+/** Whether the tail of a tuple types no item: `items` that the tuple does not write, or `items` that admit each value and carry no limit. */
+function isUntypedTail(items: TypeRef): boolean {
+  return items.kind === 'primitive' && items.type === 'unknown' && Object.keys(items).length === 2;
+}
+
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
 function ownConstraints(schema: SchemaObject): Constraints | undefined {
   const out: Constraints = {};
@@ -14396,21 +14417,23 @@ function buildTypeRef(
     const prefixItems = tupleEntries(schema, contextName, parentModelName, siblingProperties).map(([name, item]) =>
       schemaToTypeRef(item, name, parentModelName, undefined, reserved),
     );
-    const closed = prefixItems.length > 0 && namedSchema(schema.items) === false;
+    const noTail = prefixItems.length > 0 && namedSchema(schema.items) === false;
+    const items: TypeRef =
+      !noTail && schema.items
+        ? schemaToTypeRef(
+            schema.items,
+            elementContext(contextName, 'item', siblingProperties, parentModelName, schema.items),
+            parentModelName,
+            undefined,
+            reserved,
+          )
+        : { kind: 'primitive', type: 'unknown' };
+    const closed = noTail || (prefixItems.length > 0 && isUntypedTail(items) && closedByLimit(schema));
     return {
       kind: 'array',
       ...(prefixItems.length > 0 && { prefixItems }),
       ...(closed && { closed: true }),
-      items:
-        !closed && schema.items
-          ? schemaToTypeRef(
-              schema.items,
-              elementContext(contextName, 'item', siblingProperties, parentModelName, schema.items),
-              parentModelName,
-              undefined,
-              reserved,
-            )
-          : { kind: 'primitive', type: 'unknown' },
+      items,
     };
   }
 

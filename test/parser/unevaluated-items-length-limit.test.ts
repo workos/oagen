@@ -154,30 +154,30 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     }
   });
 
-  it('reads no written items where no position is left for them', async () => {
+  it('reads a written items that types no item as no items', async () => {
     const limited = { ...array, ...head, maxItems: 1 };
     const plain = await field(limited);
-    for (const items of [
-      {},
-      true,
-      { description: 'More tags.' },
-      integer,
-      { type: 'object', properties: { id: string } },
-    ]) {
+    for (const items of [{}, true, { description: 'More tags.' }]) {
       expect(await field({ ...limited, items })).toEqual(plain);
       expect(await field({ ...limited, items, ...rule })).toEqual(plain);
     }
-    // An item of the tail that is an object gets no model: no value can be one.
-    const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), {
-      transformSpec: () =>
-        document({
-          Pet: {
-            type: 'object',
-            properties: { tags: { ...limited, items: { type: 'object', properties: { id: string } } } },
-          },
-        }),
+  });
+
+  it('leaves a tail that types its items as written, for the tuple and for a $ref to the items', async () => {
+    const Tags = { ...array, ...head, maxItems: 1, items: integer, contains: string, minContains: 0 };
+    const tags = await field(ref('Tags'), { Tags });
+    expect(tags?.type).toMatchObject({ kind: 'array', items: { kind: 'primitive', type: 'integer' } });
+    expect(tags?.type).not.toHaveProperty('closed');
+    const tail = await field({ $ref: '#/components/schemas/Tags/items' }, { Tags });
+    expect(tail?.type).toEqual({ kind: 'primitive', type: 'integer' });
+    // An object in the tail keeps its model, and the tuple refers to it.
+    const typed = await field({
+      ...array,
+      ...head,
+      maxItems: 1,
+      items: { type: 'object', properties: { id: string } },
     });
-    expect(spec.models.map((model) => model.name)).toEqual(['Pet']);
+    expect(typed?.type).toMatchObject({ kind: 'array', items: { kind: 'model' } });
   });
 
   it.each<[string, object]>([
@@ -237,38 +237,41 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     expect(await field({ ...empty, unevaluatedItems: string })).toEqual(plain);
   });
 
-  it('writes the tail in the copy and not in the document of the caller', () => {
+  it('writes no tail for a rule with no position, and none over a written items', () => {
     const doc = document({
       Limited: { ...array, ...head, maxItems: 1 },
       Ruled: { ...array, ...head, maxItems: 1, ...rule },
       Typed: { ...array, ...head, maxItems: 1, items: integer },
-      Open: { ...array, ...head, maxItems: 2 },
       Empty: { ...array, maxItems: 0, ...rule },
+      EmptyTyped: { ...array, maxItems: 0, unevaluatedItems: string },
+      Open: { ...array, maxItems: 1, unevaluatedItems: string },
     });
     const before = structuredClone(doc);
     const copy = arraysWithItems(doc) as typeof doc;
     expect(doc).toEqual(before);
-    const { Limited, Ruled, Typed, Open, Empty } = copy.components.schemas as Record<string, { items: unknown }>;
-    expect([Limited.items, Ruled.items, Typed.items, Open.items, Empty.items]).toEqual([false, false, false, {}, {}]);
+    const read = copy.components.schemas as Record<string, { items: unknown }>;
+    // A rule with no position gives no tail. The reader of the type closes the tuple by its limit.
+    expect(read.Limited.items).toEqual({});
+    expect(read.Ruled.items).toEqual({});
+    expect(read.Typed.items).toEqual(integer);
+    expect(read.Empty.items).toEqual({});
+    expect(read.EmptyTyped.items).toEqual({});
+    // A rule with a position is the tail.
+    expect(read.Open.items).toEqual(string);
     // A second run finds nothing to write.
     expect(arraysWithItems(copy)).toBe(copy);
-  });
-
-  it('is the document itself where the only limited tuple writes items: false', () => {
-    const doc = document({ Limited: { ...array, ...head, maxItems: 1, items: false } });
-    expect(arraysWithItems(doc)).toBe(doc);
-    const typed = document({ Limited: { ...array, ...head, maxItems: 1, items: integer } });
-    expect(arraysWithItems(typed)).not.toBe(typed);
-    const open = document({ Limited: { ...array, ...head, maxItems: 2, items: integer } });
-    expect(arraysWithItems(open)).toBe(open);
+    const written = document({ Limited: { ...array, ...head, maxItems: 1, items: integer } });
+    expect(arraysWithItems(written)).toBe(written);
   });
 
   it('reads the keywords beside a $ref as the document version reads them', () => {
-    const tags = { ...array, ...head, allOf: [{ ...ref('Title'), maxItems: 1 }] };
-    const doc = document({ Title: { title: 'Tags' }, Tags: tags });
-    const items = (copy: unknown) =>
-      (copy as { components: { schemas: { Tags: { items: unknown } } } }).components.schemas.Tags.items;
-    expect(items(arraysWithItems(doc, 'override'))).toBe(false);
-    expect(items(arraysWithItems(doc, 'ignore'))).toEqual({});
+    const doc = document({
+      Title: { title: 'Tags' },
+      Tags: { ...array, allOf: [{ ...ref('Title'), maxItems: 0 }], unevaluatedItems: string },
+    });
+    const tags = (copy: unknown) =>
+      (copy as { components: { schemas: { Tags: { items?: unknown } } } }).components.schemas.Tags;
+    expect(tags(arraysWithItems(doc, 'override')).items).toEqual({});
+    expect(tags(arraysWithItems(doc, 'ignore')).items).toEqual(string);
   });
 });
