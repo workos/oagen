@@ -1,0 +1,357 @@
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parameterVerdict } from '../../src/differ/wire-content.js';
+import { schemaVerdict } from '../../src/differ/wire-schema.js';
+import { diffWire } from '../../src/differ/wire.js';
+import { parseSpec } from '../../src/parser/parse.js';
+
+type Schema = Record<string, unknown>;
+const doc: Schema = { openapi: '3.1.0' };
+const boolean = { type: 'boolean' };
+const words = { type: 'string', enum: ['false', 'true'] };
+const integer = { type: 'integer' };
+const string = { type: 'string' };
+const list = (items: unknown, rest: Schema = {}): Schema => ({ type: 'array', items, ...rest });
+const fields = (properties: Schema, rest: Schema = {}): Schema => ({ type: 'object', properties, ...rest });
+const map = (values: unknown): Schema => ({ type: 'object', additionalProperties: values });
+
+const noChange = [undefined, undefined];
+const breaking = ['breaking', 'breaking'];
+
+/** Give the verdict of a request parameter in the two directions. */
+function verdicts(parameter: Schema, before: unknown, after: unknown, oldDoc = doc, newDoc = doc) {
+  const [a, b] = [before, after].map((schema) => ({ ...parameter, schema }));
+  return [parameterVerdict(oldDoc, a, newDoc, b, 'request'), parameterVerdict(newDoc, b, oldDoc, a, 'request')];
+}
+
+// A style writes the value at each of these positions as text.
+const members: [string, (value: unknown) => Schema][] = [
+  ['items', (value) => list(value)],
+  ['prefixItems', (value) => ({ type: 'array', prefixItems: [value] })],
+  ['items after a tuple', (value) => ({ type: 'array', prefixItems: [integer], items: value })],
+  ['unevaluatedItems', (value) => ({ type: 'array', unevaluatedItems: value })],
+  ['properties', (value) => fields({ tame: value })],
+  ['a required property', (value) => fields({ tame: value }, { required: ['tame'] })],
+  ['additionalProperties', (value) => map(value)],
+  ['patternProperties', (value) => ({ type: 'object', patternProperties: { '^x-': value } })],
+  ['unevaluatedProperties', (value) => ({ type: 'object', unevaluatedProperties: value })],
+  ['items in an allOf member', (value) => ({ allOf: [list(value), { minItems: 1 }] })],
+  ['items of a oneOf variant', (value) => ({ oneOf: [list(value), integer] })],
+  ['an allOf member of items', (value) => list({ allOf: [value, { description: 'A flag' }] })],
+  ['a oneOf variant of items', (value) => list({ oneOf: [value, { type: 'object' }] })],
+  ['properties of a nullable object', (value) => ({ type: ['object', 'null'], properties: { tame: value } })],
+];
+
+// OpenAPI defines no text for a value at each of these positions.
+const nested: [string, (value: unknown) => Schema][] = [
+  ['items of items', (value) => list(list(value))],
+  ['properties of items', (value) => list(fields({ tame: value }))],
+  ['additionalProperties of items', (value) => list(map(value))],
+  ['items of properties', (value) => fields({ tags: list(value) })],
+  ['properties of properties', (value) => fields({ owner: fields({ tame: value }) })],
+  ['items of additionalProperties', (value) => map(list(value))],
+  ['items of a oneOf variant of items', (value) => list({ oneOf: [list(value), integer] })],
+];
+
+const parameters: [string, Schema][] = [
+  ['query', { in: 'query' }],
+  ['query (form, explode false)', { in: 'query', style: 'form', explode: false }],
+  ['query (spaceDelimited)', { in: 'query', style: 'spaceDelimited', explode: false }],
+  ['query (pipeDelimited)', { in: 'query', style: 'pipeDelimited', explode: false }],
+  ['query (deepObject)', { in: 'query', style: 'deepObject', explode: true }],
+  ['header', { in: 'header' }],
+  ['header (explode true)', { in: 'header', explode: true }],
+  ['cookie', { in: 'cookie' }],
+  ['required query', { in: 'query', required: true }],
+  ['path', { in: 'path', required: true }],
+  ['path (label)', { in: 'path', required: true, style: 'label' }],
+  ['path (matrix, explode true)', { in: 'path', required: true, style: 'matrix', explode: true }],
+];
+
+describe('items and properties of a parameter with schema (#1064)', () => {
+  it.each(parameters)('compares a member of a %s parameter by its HTTP spelling', (_, parameter) => {
+    for (const [, at] of members) {
+      expect(verdicts(parameter, at(boolean), at(words))).toEqual(noChange);
+      expect(verdicts(parameter, at(boolean), at(integer))).toEqual(breaking);
+    }
+  });
+
+  it.each(members)('gives %s the verdict of a scalar parameter', (_, at) => {
+    const query = { in: 'query' };
+    for (const [before, after, expected] of [
+      [boolean, words, noChange],
+      [{ const: true }, { const: 'true' }, noChange],
+      [{ type: 'integer', enum: [1, 2] }, { type: 'string', enum: ['1', '2'] }, noChange],
+      [{ type: 'number', const: 0.5 }, { type: 'string', enum: ['0.5'] }, noChange],
+      [{ type: 'integer', enum: [1, 2] }, { type: 'string', enum: ['1'] }, ['breaking', 'additive']],
+      [boolean, string, ['additive', 'breaking']],
+      [boolean, { type: 'string', enum: ['false', 'true', 'maybe'] }, ['additive', 'breaking']],
+      [boolean, { type: 'string', enum: ['true'] }, ['breaking', 'additive']],
+      [boolean, integer, breaking],
+      [{ type: 'integer', enum: [1, 2] }, string, ['additive', 'breaking']],
+      // An open number has no finite set of spellings to compare.
+      [integer, string, breaking],
+      [integer, { type: 'string', enum: ['1', '2'] }, breaking],
+      [integer, { type: 'string', pattern: '^[0-9]+$' }, breaking],
+      [{ type: 'integer', enum: [1, 2] }, { type: 'string', pattern: '^[0-9]+$' }, breaking],
+    ] as const) {
+      expect(verdicts(query, before, after)).toEqual(expected);
+      expect(verdicts(query, at(before), at(after))).toEqual(expected);
+    }
+  });
+
+  it.each(nested)('keeps the JSON types of %s', (_, at) => {
+    for (const [, parameter] of parameters) {
+      expect(verdicts(parameter, at(boolean), at(words))).toEqual(breaking);
+      expect(verdicts(parameter, at(boolean), at(boolean))).toEqual(noChange);
+    }
+  });
+
+  it('keeps JSON types for a parameter with content and for a request body', () => {
+    for (const [, at] of [...members, ...nested]) {
+      const [a, b] = [at(boolean), at(words)];
+      expect([schemaVerdict(doc, a, doc, b, 'request'), schemaVerdict(doc, b, doc, a, 'request')]).toEqual(breaking);
+      for (const location of ['query', 'header', 'cookie']) {
+        const content = (schema: unknown) => ({ in: location, content: { 'application/json': { schema } } });
+        expect(parameterVerdict(doc, content(a), doc, content(b), 'request')).toBe('breaking');
+        expect(parameterVerdict(doc, content(b), doc, content(a), 'request')).toBe('breaking');
+      }
+    }
+  });
+
+  it.each(['3.0.3', '3.1.0'])('reads a reference and a nullable member (OpenAPI %s)', (openapi) => {
+    const flag = { $ref: '#/components/schemas/Flag' };
+    const components = (schema: unknown) => ({ openapi, components: { schemas: { Flag: schema } } });
+    const nullable = (schema: { type: string; enum?: string[] }) => {
+      const allowed = schema.enum && { enum: [...schema.enum, null] };
+      return openapi === '3.0.3'
+        ? { ...schema, nullable: true, ...allowed }
+        : { ...schema, type: [schema.type, 'null'], ...allowed };
+    };
+    for (const [, parameter] of parameters) {
+      for (const at of [list, (value: unknown) => fields({ tame: value }), map]) {
+        expect(verdicts(parameter, at(flag), at(flag), components(boolean), components(words))).toEqual(noChange);
+        expect(verdicts(parameter, at(flag), at(flag), components(boolean), components(integer))).toEqual(breaking);
+        const [a, b] = [at(nullable(boolean)), at(nullable(words))];
+        expect(verdicts(parameter, a, b, { openapi }, { openapi })).toEqual(noChange);
+      }
+    }
+  });
+
+  it('gives no text to a null item or to a null property value', () => {
+    const nullable = { type: ['boolean', 'null'] };
+    const empty = { type: 'string', enum: ['false', 'true', ''] };
+    const optional = { type: ['string', 'null'] };
+    for (const location of ['query', 'header', 'cookie', 'path']) {
+      const parameter = { in: location, required: location === 'path' };
+      // The style examples give the empty text to a null parameter value only.
+      expect(verdicts(parameter, nullable, empty)).toEqual(noChange);
+      expect(verdicts(parameter, optional, string)).toEqual(noChange);
+      for (const at of [list, (value: unknown) => fields({ tame: value }), map]) {
+        expect(verdicts(parameter, at(nullable), at(empty))).toEqual(breaking);
+        expect(verdicts(parameter, at(optional), at(string))).toEqual(['breaking', 'additive']);
+      }
+    }
+  });
+
+  it('compares one component at a level with a text and at a level without one', () => {
+    const node = { $ref: '#/components/schemas/Node' };
+    const components = (leaf: unknown, nodes: unknown = list(node)) => ({
+      ...doc,
+      components: { schemas: { Node: { anyOf: [leaf, nodes] } } },
+    });
+    const query = { in: 'query' };
+    // The component is the parameter value, then an item, then an item of an item.
+    expect(verdicts(query, node, node, components(boolean), components(words))).toEqual(breaking);
+    expect(verdicts(query, node, node, components(boolean), components(boolean))).toEqual(noChange);
+    // Without the cycle, each use of the leaf has a text.
+    expect(verdicts(query, node, node, components(boolean, list(boolean)), components(words, list(words)))).toEqual(
+      noChange,
+    );
+    const tree = (leaf: unknown) => ({
+      ...doc,
+      components: { schemas: { Node: fields({ tame: leaf, child: node }) } },
+    });
+    expect(verdicts(query, node, node, tree(boolean), tree(words))).toEqual(breaking);
+    expect(verdicts(query, fields({ tame: boolean }), fields({ tame: words }), tree(boolean), tree(words))).toEqual(
+      noChange,
+    );
+  });
+
+  it('reads two variants with the same text as one value', () => {
+    const variant = (kind: unknown) => fields({ kind: { const: kind } }, { required: ['kind'] });
+    const [before, after] = [variant(1), { oneOf: [variant(1), variant('1')] }];
+    // `?kind=1` matches the two variants, so oneOf rejects it.
+    expect(parameterVerdict(doc, { in: 'query', schema: before }, doc, { in: 'query', schema: after }, 'request')).toBe(
+      'breaking',
+    );
+    expect(schemaVerdict(doc, before, doc, after, 'request')).toBe('additive');
+    // `?filter=1` matches the two constants in the same way.
+    const only = (value: unknown) => ({ type: 'array', const: value });
+    const [one, two] = [only([1]), { oneOf: [only([1]), only(['1'])] }];
+    expect(parameterVerdict(doc, { in: 'query', schema: one }, doc, { in: 'query', schema: two }, 'request')).toBe(
+      'breaking',
+    );
+    expect(schemaVerdict(doc, one, doc, two, 'request')).toBe('additive');
+  });
+
+  it('applies the rule to a response header and to a webhook parameter', () => {
+    const header = (schema: unknown) => ({ schema });
+    for (const [, at] of members) {
+      for (const side of ['response', 'reply', 'payload'] as const) {
+        expect(parameterVerdict(doc, header(at(boolean)), doc, header(at(words)), side)).toBeUndefined();
+        expect(parameterVerdict(doc, header(at(words)), doc, header(at(boolean)), side)).toBeUndefined();
+        expect(parameterVerdict(doc, header(at(boolean)), doc, header(at(integer)), side)).toBe('breaking');
+      }
+      // `formEncodingChanges` reads a header of a multipart part in this mode.
+      expect(schemaVerdict(doc, at(boolean), doc, at(words), 'request', true)).toBeUndefined();
+      expect(schemaVerdict(doc, at(words), doc, at(boolean), 'request', true)).toBeUndefined();
+    }
+  });
+});
+
+describe('structured values of a parameter with schema (#1064, #1036)', () => {
+  const optional = ['query', 'header', 'cookie'].map((location) => ({ in: location }));
+  const preset = (value: unknown, rest: Schema = {}) => ({ ...rest, default: value });
+
+  it.each([
+    [[1], ['1']],
+    [
+      [false, 1.5],
+      ['false', '1.5'],
+    ],
+    [{ age: 1 }, { age: '1' }],
+    [
+      { tame: true, age: 1 },
+      { age: '1', tame: 'true' },
+    ],
+  ])('compares the default %j by the spelling of its members', (before, after) => {
+    for (const parameter of optional) {
+      for (const style of [undefined, 'form', 'pipeDelimited', 'spaceDelimited', 'deepObject']) {
+        const styled = { ...parameter, ...(style && parameter.in === 'query' ? { style } : {}) };
+        expect(verdicts(styled, preset(before), preset(after))).toEqual(noChange);
+      }
+    }
+    const content = (schema: unknown) => ({ in: 'query', content: { 'application/json': { schema } } });
+    expect(parameterVerdict(doc, content(preset(before)), doc, content(preset(after)), 'request')).toBe('breaking');
+    const body = (value: unknown) => fields({ filter: preset(value) });
+    expect(schemaVerdict(doc, body(before), doc, body(after), 'request')).toBe('breaking');
+  });
+
+  it.each([
+    [[1], ['2']],
+    [[1], [1, 1]],
+    [{ age: 1 }, { age: '2' }],
+    [{ age: 1 }, { years: 1 }],
+    // OpenAPI defines no text for a value below an item or a property value.
+    [[[1]], [['1']]],
+    [{ owner: { age: 1 } }, { owner: { age: '1' } }],
+    [[{ age: 1 }], [{ age: '1' }]],
+    // No style gives a text to a null item or to a null property value.
+    [[null], ['']],
+    [{ age: null }, { age: '' }],
+    [[null], ['null']],
+  ])('keeps a change of the default %j to %j', (before, after) => {
+    for (const parameter of optional) expect(verdicts(parameter, preset(before), preset(after))).toEqual(breaking);
+  });
+
+  it('compares the default of a property by its spelling, and no deeper', () => {
+    const age = (value: unknown) => fields({ age: preset(value, integer) });
+    const tags = (value: unknown) => fields({ tags: preset(value, { type: 'array' }) });
+    for (const parameter of optional) {
+      expect(verdicts(parameter, age(1), age('1'))).toEqual(noChange);
+      expect(verdicts(parameter, age(1), age('2'))).toEqual(breaking);
+      expect(verdicts(parameter, age(null), age(''))).toEqual(breaking);
+      expect(verdicts(parameter, tags([1]), tags(['1']))).toEqual(breaking);
+      // A rewrite of the type changes the default of a property too.
+      const flag = (schema: Schema, value: unknown) => fields({ tame: preset(value, schema) });
+      expect(verdicts(parameter, flag(boolean, false), flag(words, 'false'))).toEqual(noChange);
+      expect(verdicts(parameter, flag(boolean, false), flag(words, 'true'))).toEqual(breaking);
+    }
+    expect(schemaVerdict(doc, age(1), doc, age('1'), 'request')).toBe('breaking');
+  });
+
+  it('compares a structured enum or const by the spelling of its members', () => {
+    const query = { in: 'query' };
+    for (const key of ['enum', 'const']) {
+      const allowed = (value: unknown) => ({ type: 'array', [key]: key === 'enum' ? [value] : value });
+      expect(verdicts(query, allowed([true, 1]), allowed(['true', '1']))).toEqual(noChange);
+      expect(verdicts(query, allowed([true, 1]), allowed(['true', '2']))).toEqual(breaking);
+      expect(verdicts(query, allowed([[1]]), allowed([['1']]))).toEqual(breaking);
+      expect(verdicts(query, allowed([null]), allowed(['']))).toEqual(breaking);
+      expect(schemaVerdict(doc, allowed([true, 1]), doc, allowed(['true', '1']), 'request')).toBe('breaking');
+      const shape = (value: unknown) => ({ type: 'object', [key]: key === 'enum' ? [value] : value });
+      expect(verdicts(query, shape({ tame: true }), shape({ tame: 'true' }))).toEqual(noChange);
+      expect(verdicts(query, list(allowed([1])), list(allowed(['1'])))).toEqual(breaking);
+    }
+  });
+});
+
+describe('located entries of a parameter member (#1064)', () => {
+  type Parameter = Schema & { name: string; in: string };
+  const filter = (schema: unknown, rest: Schema = {}): Parameter => ({ name: 'filter', in: 'query', schema, ...rest });
+
+  async function load(parameter: Parameter, openapi: string, webhook = false) {
+    const operation = { operationId: 'listPets', parameters: [parameter], responses: { 204: { description: 'OK' } } };
+    const document = {
+      openapi,
+      info: { title: 'Pets', version: '1' },
+      ...(webhook
+        ? { paths: {}, webhooks: { petListed: { post: operation } } }
+        : { paths: { '/pets': { get: operation } } }),
+    };
+    const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), {
+      transformSpec: () => document,
+    });
+    return { doc: document, spec };
+  }
+
+  const fixtures: [string, Parameter, Parameter][] = [
+    ['array items', filter(list(boolean)), filter(list(words))],
+    ['object properties (form)', filter(fields({ tame: boolean })), filter(fields({ tame: words }))],
+    [
+      'object properties (deepObject)',
+      filter(fields({ tame: boolean }), { style: 'deepObject', explode: true }),
+      filter(fields({ tame: words }), { style: 'deepObject', explode: true }),
+    ],
+    ['header items', filter(list(boolean), { in: 'header' }), filter(list(words), { in: 'header' })],
+    ['cookie items', filter(list(boolean), { in: 'cookie' }), filter(list(words), { in: 'cookie' })],
+    ['scalar', filter(boolean), filter(words)],
+  ];
+
+  describe.each(['3.0.3', '3.1.0'])('OpenAPI %s', (openapi) => {
+    it.each(fixtures)('reports no change for %s', async (_, before, after) => {
+      const [old, next] = [await load(before, openapi), await load(after, openapi)];
+      for (const detailed of [false, true]) {
+        expect(diffWire(old, next, detailed).changes).toEqual([]);
+        expect(diffWire(next, old, detailed).changes).toEqual([]);
+      }
+    });
+
+    it('lists only the real edit beside a rewrite of the items', async () => {
+      const root = '/paths/~1pets/get/parameters/0/schema';
+      const old = await load(filter(list(boolean)), openapi);
+      const next = await load(filter(list(words, { maxItems: 2 })), openapi);
+      const located = (changes: ReturnType<typeof diffWire>['changes']) =>
+        changes.map((change) => [change.classification, change.keyword, change.oldPointer, change.newPointer]);
+      expect(located(diffWire(old, next, true).changes)).toEqual([
+        ['breaking', 'maxItems', undefined, root + '/maxItems'],
+      ]);
+      expect(located(diffWire(next, old, true).changes)).toEqual([
+        ['additive', 'maxItems', root + '/maxItems', undefined],
+      ]);
+      const retyped = await load(filter(list(integer)), openapi);
+      expect(located(diffWire(old, retyped, true).changes)).toEqual([
+        ['breaking', 'type', root + '/items/type', root + '/items/type'],
+      ]);
+    });
+  });
+
+  it('reports no change for a webhook parameter', async () => {
+    for (const [, before, after] of fixtures) {
+      const [old, next] = [await load(before, '3.1.0', true), await load(after, '3.1.0', true)];
+      expect(diffWire(old, next, true).changes).toEqual([]);
+      expect(diffWire(next, old, true).changes).toEqual([]);
+    }
+  });
+});

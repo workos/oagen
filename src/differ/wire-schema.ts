@@ -346,13 +346,29 @@ export function values(schema: WireObject, parameter: boolean): unknown[] | unde
   return schema.type === 'boolean' ? ['true', 'false'] : undefined;
 }
 
+/** Give the HTTP text of a value of a parameter with `schema`. A style
+ * writes a boolean and a number as text. `levels` counts the levels that
+ * have a text: 0 keeps the JSON value, 1 reads the value itself, and 2
+ * also reads each item of an array and each property value of an object.
+ * Only a whole parameter value can have the empty text for null. */
+function httpText(value: unknown, levels: number, emptyNull = false): unknown {
+  if (levels < 1) return value;
+  if (value === null) return emptyNull ? '' : value;
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
+  if (levels < 2 || typeof value !== 'object') return value;
+  const member = (entry: unknown) => httpText(entry, levels - 1);
+  if (Array.isArray(value)) return value.map(member);
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, member(entry)]));
+}
+
 function types(schema: WireObject, parameter: boolean): unknown[] {
   const types = Array.isArray(schema.type) ? [...schema.type] : schema.type ? [schema.type] : [];
   if (schema.nullable === true && types.length) types.push('null');
   return parameter ? types.map((t) => (t === 'boolean' ? 'string' : t)) : types;
 }
 
-function acceptsValues(a: WireObject, b: WireObject, parameter: boolean, namedEnum: boolean): boolean {
+function acceptsValues(a: WireObject, b: WireObject, spelled: number, namedEnum: boolean): boolean {
+  const parameter = spelled > 0;
   // A null branch offers a single value even without an explicit enum.
   const sent = values(a, parameter) ?? (a.type === 'null' ? [null] : undefined);
   const allowed = values(b, parameter);
@@ -364,7 +380,7 @@ function acceptsValues(a: WireObject, b: WireObject, parameter: boolean, namedEn
     if (parameter) {
       // A finite set of parameter values is a set of HTTP spellings. Check
       // the matching receiver value against its own declared type.
-      const spelling = (v: unknown) => (typeof v === 'number' ? String(v) : v);
+      const spelling = (v: unknown) => httpText(v, spelled);
       return sent.every((v) => allowed.some((w) => acceptsType(valueType(w)) && equal(spelling(v), spelling(w))));
     }
     if (!sent.every((v) => allowed.some((w) => equal(v, w)))) return false;
@@ -380,10 +396,11 @@ function acceptsValues(a: WireObject, b: WireObject, parameter: boolean, namedEn
 
 /** Only prove exclusivity from incompatible types, disjoint finite values
  * or a shared required property with disjoint values. */
-function distinctValues(a: WireObject, b: WireObject, parameter: boolean): boolean {
+function distinctValues(a: WireObject, b: WireObject, spelled: number): boolean {
+  const parameter = spelled > 0;
   const av = values(a, parameter);
   const bv = values(b, parameter);
-  const spelling = (v: unknown) => (parameter && typeof v === 'number' ? String(v) : v);
+  const spelling = (v: unknown) => httpText(v, spelled);
   if (av && bv && !av.some((v) => bv.some((w) => equal(spelling(v), spelling(w))))) return true;
   const left = av ? av.map(valueType) : types(a, parameter);
   const right = bv ? bv.map(valueType) : types(b, parameter);
@@ -1118,6 +1135,14 @@ export type BodySite = 'request' | 'response' | 'payload' | 'reply';
 type SchemaSide = BodySite | 'string-response';
 type ParameterMode = boolean | { style?: unknown; required?: boolean; content?: boolean };
 
+// The styles of a parameter with `schema` give an HTTP text to the value,
+// to each item of an array and to each property value of an object.
+// OpenAPI does not define the text of a value below an item or a property
+// value, so that value keeps its JSON type. Count the levels that have a
+// text, from the parameter value down.
+const SPELLED_LEVELS = 2;
+const memberLevels = (spelled: number) => Math.max(spelled - 1, 0);
+
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
 }
@@ -1139,15 +1164,17 @@ function accepted(
 ): boolean {
   const response = side === 'response' || side === 'payload';
   const style = typeof parameter === 'object' ? parameter.style : undefined;
-  const emptyNull =
+  // The style examples give the empty text to a null parameter value in
+  // the primitive styles. No style gives a text to a null item or to a
+  // null property value, so null keeps its JSON type there.
+  const emptyStyle =
     style === undefined || style === 'form' || style === 'simple' || style === 'label' || style === 'matrix';
+  const emptyNullAt = (spelled: number) => spelled === SPELLED_LEVELS && emptyStyle;
 
-  // Structured defaults and parameters with JSON content retain JSON types.
-  function wireDefault(schema: WireObject, url: boolean) {
-    if (!url) return schema;
-    const value = schema.default;
-    if (value === null && emptyNull) return { default: '' };
-    return typeof value === 'boolean' || typeof value === 'number' ? { default: String(value) } : schema;
+  // A default follows the rule of the schema that declares it. Request
+  // bodies and parameters with JSON content retain JSON types.
+  function wireDefault(schema: WireObject, spelled: number) {
+    return spelled ? { default: httpText(schema.default, spelled, emptyNullAt(spelled)) } : schema;
   }
 
   // A default replaces a request value only when the caller omits that
@@ -1159,19 +1186,21 @@ function accepted(
   // A required request value always arrives, whichever branch matches.
   // The same reference can also occur in an optional field, where its
   // default matters. Cache these comparisons separately, including cycles.
+  // The same reference can also occur at two levels of a parameter, where
+  // one level has an HTTP text and the other level has JSON types. Thus
+  // each level has its own caches too.
   const cache = () => ({
     active: new Map<unknown, Set<unknown>>(),
     completed: new Map<unknown, Map<unknown, boolean>>(),
   });
-  const ordinary = cache();
-  const required = cache();
+  const caches = Array.from({ length: SPELLED_LEVELS + 1 }, () => ({ ordinary: cache(), required: cache() }));
   let cycles = 0;
   const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
-  function includes(left: unknown, right: unknown, url = false, supplied = false): boolean {
-    const { active, completed } = supplied ? required : ordinary;
-    const cached = !url ? completed.get(left)?.get(right) : undefined;
+  function includes(left: unknown, right: unknown, spelled = 0, supplied = false): boolean {
+    const { active, completed } = caches[spelled][supplied ? 'required' : 'ordinary'];
+    const cached = !spelled ? completed.get(left)?.get(right) : undefined;
     if (cached !== undefined) return cached;
     const a = fromSender(left);
     const b = byReceiver(right);
@@ -1205,10 +1234,10 @@ function accepted(
       if (object(a).discriminator || object(b).discriminator) {
         const from = dispatchTables(sender, left);
         const to = dispatchTables(receiver, right);
-        if (!compatibleDispatch(from, to, (x, y) => includes(x, y, url, supplied))) return false;
+        if (!compatibleDispatch(from, to, (x, y) => includes(x, y, spelled, supplied))) return false;
       }
-      const result = compare(object(a), object(b), url, namedEnum, supplied);
-      if (!url && previousCycles === cycles) {
+      const result = compare(object(a), object(b), spelled, namedEnum, supplied);
+      if (!spelled && previousCycles === cycles) {
         const row = completed.get(left) ?? new Map();
         row.set(right, result);
         completed.set(left, row);
@@ -1236,21 +1265,21 @@ function accepted(
     const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
     return { properties, required, hidden };
   }
-  function disjoint(x: unknown, y: unknown, url: boolean, objectsOnly: boolean): boolean {
+  function disjoint(x: unknown, y: unknown, spelled: number, objectsOnly: boolean): boolean {
     const left = fromSender(x);
     const right = byReceiver(y);
     if (left === false || right === false) return true;
     const a = object(left);
     const b = object(right);
-    if (excludes(a, b, url, objectsOnly)) return true;
+    if (excludes(a, b, spelled, objectsOnly)) return true;
     if (!a.oneOf && !a.anyOf && !b.oneOf && !b.anyOf) return false;
     // Dropping the wrapper's constraints can only widen a member. If
     // every pair of leaves still excludes each other, so do the unions.
     const targets = leafChoices(y, byReceiver);
-    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, url, objectsOnly)));
+    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, spelled, objectsOnly)));
   }
-  function excludes(a: WireObject, b: WireObject, url: boolean, objectsOnly: boolean): boolean {
-    if (distinctValues(a, b, url)) return true;
+  function excludes(a: WireObject, b: WireObject, spelled: number, objectsOnly: boolean): boolean {
+    if (distinctValues(a, b, spelled)) return true;
     const original = visible(a, fromSender);
     const target = visible(b, byReceiver);
     // Required keys only distinguish objects. Nullable alternatives, for
@@ -1269,11 +1298,11 @@ function accepted(
         Object.hasOwn(original.properties, key) &&
         Object.hasOwn(target.properties, key) &&
         leafChoices(original.properties[key], fromSender).every((v) =>
-          leafChoices(target.properties[key], byReceiver).every((w) => distinctValues(v, w, false)),
+          leafChoices(target.properties[key], byReceiver).every((w) => distinctValues(v, w, memberLevels(spelled))),
         ),
     );
   }
-  function compare(a: WireObject, b: WireObject, url: boolean, namedEnum: boolean, supplied: boolean): boolean {
+  function compare(a: WireObject, b: WireObject, spelled: number, namedEnum: boolean, supplied: boolean): boolean {
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
@@ -1281,9 +1310,14 @@ function accepted(
     const groupsB = unionConjuncts(b);
     if (groupsA || groupsB) {
       return (groupsB ?? [b]).every((target) =>
-        (groupsA ?? [a]).some((source) => compare(source, target, url, namedEnum, supplied)),
+        (groupsA ?? [a]).some((source) => compare(source, target, spelled, namedEnum, supplied)),
       );
     }
+    // A union member is the same value as the union. An item, a property
+    // value and a map value are one level below it.
+    const url = spelled > 0;
+    const below = memberLevels(spelled);
+    const emptyNull = emptyNullAt(spelled);
     const branchesA = branches(sender, a, fromSender);
     const branchesB = branches(receiver, b, byReceiver);
     if (Array.isArray(branchesA) || Array.isArray(branchesB)) {
@@ -1317,7 +1351,7 @@ function accepted(
         const match = targets.findIndex(
           (y, i) =>
             (!dispatch || (branch.property === to[i].property && branch.value === to[i].value)) &&
-            includes(x, y, url, supplied),
+            includes(x, y, spelled, supplied),
         );
         if (match < 0) return false;
         // Dispatch chooses a branch, but oneOf must still match exactly
@@ -1325,7 +1359,7 @@ function accepted(
         if (!Array.isArray(b.oneOf)) return true;
         const index = to[match].aliasOf ?? match;
         if (index >= b.oneOf.length) return true; // Synthetic nullable alternative.
-        if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, url, objectsOnly)))
+        if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, spelled, objectsOnly)))
           return true;
         return (unchanged ??= sameAlternatives(sender, a, receiver, b));
       });
@@ -1336,7 +1370,7 @@ function accepted(
       // number so that a receiver must accept the empty spelling too.
       const declared = types(a, false);
       if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
-        return sentTypes(a).every(({ schema }) => includes(schema, b, true, supplied));
+        return sentTypes(a).every(({ schema }) => includes(schema, b, spelled, supplied));
       }
       a = finiteParameter(a, emptyNull, fromSender);
       b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
@@ -1350,7 +1384,7 @@ function accepted(
       )
         return false;
     }
-    if (!acceptsValues(a, b, url, namedEnum)) return false;
+    if (!acceptsValues(a, b, spelled, namedEnum)) return false;
     const applicable = applicableTypes(a);
     const received = url ? parameterTypes(a, b, applicable) : applicable;
     if (received.number && !retainsMultiples(applicable.number ? a : {}, b)) return false;
@@ -1363,7 +1397,7 @@ function accepted(
     if (
       !supplied &&
       (side === 'request' || (checkReverse && !response)) &&
-      defaultShift(wireDefault(a, url), wireDefault(b, url))
+      defaultShift(wireDefault(a, spelled), wireDefault(b, spelled))
     )
       return false;
     if (b.format && a.format !== b.format) return false;
@@ -1388,10 +1422,10 @@ function accepted(
       // makes a slot required, as the required list does for a field.
       const filled = Math.min(...[a, b].map(({ minItems }) => (typeof minItems === 'number' ? minItems : 0)));
       for (let i = 0; i < Math.min(end, left.capacity); i++) {
-        if (!includes(left.prefix[i] ?? left.tail, right.prefix[i] ?? right.tail, false, alwaysSent(i < filled)))
+        if (!includes(left.prefix[i] ?? left.tail, right.prefix[i] ?? right.tail, below, alwaysSent(i < filled)))
           return false;
       }
-      if (end < left.capacity && !includes(left.tail, right.tail, false, alwaysSent(true))) return false;
+      if (end < left.capacity && !includes(left.tail, right.tail, below, alwaysSent(true))) return false;
     }
     if (!applicable.object) return true;
     const { properties: ap, required: requiredA, hidden: hiddenA } = visible(a, fromSender);
@@ -1407,11 +1441,11 @@ function accepted(
     const sentField = (key: string) => alwaysSent(requiredA.includes(key) && requiredB.includes(key));
     for (const [key, field] of Object.entries(ap)) {
       if (Object.hasOwn(bp, key)) {
-        if (!includes(field, bp[key], false, sentField(key))) return false;
+        if (!includes(field, bp[key], below, sentField(key))) return false;
       } else {
         const other = unnamedField(b, key, byReceiver, pair);
         if (checkReverse && !other.covered) return false;
-        if (!includes(field, other.rule, false, sentField(key))) return false;
+        if (!includes(field, other.rule, below, sentField(key))) return false;
       }
     }
     // A matching pattern already constrains a newly named field. The
@@ -1421,10 +1455,10 @@ function accepted(
         if (Object.hasOwn(ap, key) || hiddenA.has(key)) continue;
         const prior = unnamedField(a, key, fromSender, pair);
         if (checkReverse && !prior.covered) return false;
-        if (!includes(prior.rule, field, false, sentField(key))) return false;
+        if (!includes(prior.rule, field, below, sentField(key))) return false;
       }
     }
-    if (!includes(catchAll(a, sender), catchAll(b, receiver), false, alwaysSent(true))) return false;
+    if (!includes(catchAll(a, sender), catchAll(b, receiver), below, alwaysSent(true))) return false;
     const aPatterns = object(a.patternProperties);
     for (const [key, schema] of Object.entries(object(b.patternProperties))) {
       // Both visible fields already include the matching patterns and
@@ -1435,8 +1469,8 @@ function accepted(
       const oldRules = patternRules(a, key, aPatterns[key], pair);
       const newRules = patternRules(b, key, schema, pair);
       if (
-        !includes(oldRules.shared, newRules.shared, false, alwaysSent(true)) ||
-        !includes(oldRules.remainder, newRules.remainder, false, alwaysSent(true))
+        !includes(oldRules.shared, newRules.shared, below, alwaysSent(true)) ||
+        !includes(oldRules.remainder, newRules.remainder, below, alwaysSent(true))
       )
         return false;
     }
@@ -1452,17 +1486,17 @@ function accepted(
       const oldRules = patternRules(a, key, schema, pair);
       const newRules = patternRules(b, key, undefined, pair);
       if (
-        !includes(oldRules.shared, newRules.shared, false, alwaysSent(true)) ||
-        !includes(oldRules.remainder, newRules.remainder, false, alwaysSent(true))
+        !includes(oldRules.shared, newRules.shared, below, alwaysSent(true)) ||
+        !includes(oldRules.remainder, newRules.remainder, below, alwaysSent(true))
       )
         return false;
     }
     return true;
   }
   if (typeof parameter === 'object') {
-    return includes(sent, read, !parameter.content, alwaysSent(parameter.required === true));
+    return includes(sent, read, parameter.content ? 0 : SPELLED_LEVELS, alwaysSent(parameter.required === true));
   }
-  return includes(sent, read, parameter);
+  return includes(sent, read, parameter ? SPELLED_LEVELS : 0);
 }
 
 /**
