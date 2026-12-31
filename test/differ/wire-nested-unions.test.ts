@@ -129,6 +129,21 @@ describe.each(keywords)('a nested %s below the same keyword (#1062)', (keyword) 
     expect(verdicts(plain, before, plain, after)).toEqual(same);
   });
 
+  it('keeps the member when an unevaluated rule stands beside the nested union', () => {
+    // An object with `a` and `b` matches the two branches. The rule beside
+    // the union reads the two, so the object passes. The object does not
+    // pass a branch that has the rule for itself.
+    const first = { type: 'object', required: ['a'], properties: { a: string } };
+    const second = { type: 'object', properties: { b: string } };
+    const closed = (schema: object) => ({ ...schema, unevaluatedProperties: false });
+    const split = { [keyword]: [closed(first), closed(second), string] };
+    const beside = { [keyword]: [{ [keyword]: [first, second], unevaluatedProperties: false }, string] };
+    expect(verdicts(plain, beside, plain, split)).toEqual(narrower);
+    // With the rule beside the parent, the comparison shows no direction, as before.
+    const above = { [keyword]: [{ [keyword]: [first, second] }, string], unevaluatedProperties: false };
+    expect(verdicts(plain, above, plain, split)).toEqual(unproven);
+  });
+
   it('keeps the null of a nullable flag beside the nested union', () => {
     const old = schemas({}, '3.0.3');
     const before = { [keyword]: [{ ...label, nullable: true }, boolean] };
@@ -227,6 +242,15 @@ describe('a nested anyOf (#1062)', () => {
     expect(verdicts(plain, { anyOf: [{ anyOf: untyped }, string] }, plain, { anyOf: [...untyped, string] })).toEqual(
       same,
     );
+  });
+
+  it('keeps the member when a rule for unevaluated items stands beside the nested union', () => {
+    // The array `['a', 1]` matches the two branches, which read one item each.
+    const texts = { type: 'array', contains: string };
+    const counts = { type: 'array', contains: integer };
+    const closed = (schema: object) => ({ ...schema, unevaluatedItems: false });
+    const before = { anyOf: [{ anyOf: [texts, counts], unevaluatedItems: false }, string] };
+    expect(verdicts(plain, before, plain, { anyOf: [closed(texts), closed(counts), string] })).toEqual(narrower);
   });
 
   it('is replaced in a parameter that has no content', () => {

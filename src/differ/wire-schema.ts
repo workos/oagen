@@ -437,6 +437,15 @@ function namesItself(schema: WireObject, read: (input: unknown) => unknown): boo
   return visit(schema);
 }
 
+/** Tell if a rule beside a union reads the annotations of its branches.
+ * `unevaluatedProperties` and `unevaluatedItems` see each branch that
+ * matches a value. `branches` gives the rule to each branch alone. */
+function readsBranches(schema: WireObject): boolean {
+  return [schema, ...(extraRules(schema) ?? [])].some(
+    (rule) => rule.unevaluatedProperties !== undefined || rule.unevaluatedItems !== undefined,
+  );
+}
+
 // With two branches whose assertions only apply to objects, every
 // non-object matches at least twice and therefore fails oneOf.
 // The scope symbol records where unevaluatedProperties applies. It is not
@@ -1377,6 +1386,10 @@ function accepted(
         const nested = object(fromSender(branchSchema(branch)));
         const members = nested[keyword];
         if (!Array.isArray(members) || unionConjuncts(nested)) return false;
+        // A value that matches two branches can pass an unevaluated rule
+        // that each branch alone does not pass. Then the union is not the
+        // union of the branches that `branches` gives. Keep the member.
+        if (readsBranches(nested)) return false;
         // Two members can name one union. The branches of this
         // declaration are sources already.
         if (replaced.has(nested)) continue;
