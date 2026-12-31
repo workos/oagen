@@ -237,7 +237,7 @@ export async function parseSpec(specPath: string, options?: ParseOptions): Promi
   // step does not write to the document of the caller either.
   const refSiblings = siblingDocsMode(version);
   const transformed = nullRefVariantsInline(
-    arraysWithItems(refSiblingsAsAllOf(typeListsOfOneType(overlaid), refSiblings)),
+    arraysWithItems(refSiblingsAsAllOf(typeListsOfOneType(overlaid), refSiblings), refSiblings),
     refSiblings,
   );
 

@@ -431,6 +431,29 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
   return result.length ? result : [{}];
 }
 
+/** Tell if a union reaches itself through its own branches. `includes`
+ * takes the second visit of one pair as a pass. That is not correct for a
+ * receiving union that is one of its own branches: each source then passes.
+ * Below a rule beside a union, `branches` makes a new declaration for each
+ * branch, so no pair comes back and the walk does not end. */
+function namesItself(schema: WireObject, read: (input: unknown) => unknown): boolean {
+  const open = new Set<unknown>();
+  const closed = new Set<unknown>();
+  function visit(value: WireObject): boolean {
+    for (const union of unionConjuncts(value) ?? [value]) {
+      const members = union.oneOf ?? union.anyOf;
+      if (!Array.isArray(members) || closed.has(members)) continue;
+      if (open.has(members)) return true;
+      open.add(members);
+      if (members.some((member) => visit(object(read(member))))) return true;
+      open.delete(members);
+      closed.add(members);
+    }
+    return false;
+  }
+  return visit(schema);
+}
+
 // With two branches whose assertions only apply to objects, every
 // non-object matches at least twice and therefore fails oneOf.
 // The scope symbol records where unevaluatedProperties applies. It is not
@@ -1265,23 +1288,25 @@ function accepted(
     const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
     return { properties, required, hidden };
   }
-  function disjoint(x: unknown, y: unknown, spelled: number, objectsOnly: boolean): boolean {
+  // The second schema is a branch of the receiver. To compare two branches
+  // of one sending union, give the reader of the sender as `other`.
+  function disjoint(x: unknown, y: unknown, spelled: number, objectsOnly: boolean, other = byReceiver): boolean {
     const left = fromSender(x);
-    const right = byReceiver(y);
+    const right = other(y);
     if (left === false || right === false) return true;
     const a = object(left);
     const b = object(right);
-    if (excludes(a, b, spelled, objectsOnly)) return true;
+    if (excludes(a, b, spelled, objectsOnly, other)) return true;
     if (!a.oneOf && !a.anyOf && !b.oneOf && !b.anyOf) return false;
     // Dropping the wrapper's constraints can only widen a member. If
     // every pair of leaves still excludes each other, so do the unions.
-    const targets = leafChoices(y, byReceiver);
-    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, spelled, objectsOnly)));
+    const targets = leafChoices(y, other);
+    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, spelled, objectsOnly, other)));
   }
-  function excludes(a: WireObject, b: WireObject, spelled: number, objectsOnly: boolean): boolean {
+  function excludes(a: WireObject, b: WireObject, spelled: number, objectsOnly: boolean, other = byReceiver): boolean {
     if (distinctValues(a, b, spelled)) return true;
     const original = visible(a, fromSender);
-    const target = visible(b, byReceiver);
+    const target = visible(b, other);
     // Required keys only distinguish objects. Nullable alternatives, for
     // example, can still share null even when their keys are exclusive.
     const objectOnly = (schema: WireObject) => {
@@ -1298,7 +1323,7 @@ function accepted(
         Object.hasOwn(original.properties, key) &&
         Object.hasOwn(target.properties, key) &&
         leafChoices(original.properties[key], fromSender).every((v) =>
-          leafChoices(target.properties[key], byReceiver).every((w) => distinctValues(v, w, memberLevels(spelled))),
+          leafChoices(target.properties[key], other).every((w) => distinctValues(v, w, memberLevels(spelled))),
         ),
     );
   }
@@ -1334,19 +1359,7 @@ function accepted(
       const targets = to.map((branch) => (dispatch ? branch.schema : branchSchema(branch)));
       const objectsOnly = oneOfRequiresObject(a, fromSender);
       let unchanged: boolean | undefined;
-      // A union member may itself send several types. Let each type
-      // find its own receiver, preserving the original dispatch tag and
-      // retaining reference identity for members that need no split.
-      const sources =
-        branchesA && branchesB
-          ? from.flatMap((branch) => {
-              const member = object(fromSender(branch.schema));
-              if (member.anyOf || member.oneOf) return branch;
-              const parts = sentTypes(member, branch.schema);
-              return parts.length === 1 ? branch : parts.map(({ schema }) => ({ ...branch, schema }));
-            })
-          : from;
-      return sources.every((branch) => {
+      const received = (branch: Branch) => {
         const x = dispatch ? branch.schema : branchSchema(branch);
         const match = targets.findIndex(
           (y, i) =>
@@ -1362,7 +1375,64 @@ function accepted(
         if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, spelled, objectsOnly)))
           return true;
         return (unchanged ??= sameAlternatives(sender, a, receiver, b));
-      });
+      };
+      if (!branchesA || !branchesB) return from.every(received);
+      const keyword = Array.isArray(a.oneOf) ? 'oneOf' : 'anyOf';
+      // Each entry is a source that needs a receiver.
+      const pending = [...from];
+      const replaced = new Set<WireObject>();
+      const lists = new Set<unknown>();
+      let cyclic: boolean | undefined;
+      for (const branch of pending) {
+        const member = object(fromSender(branch.schema));
+        if (!member.anyOf && !member.oneOf) {
+          // A union member may itself send several types. Let each type
+          // find its own receiver, preserving the original dispatch tag and
+          // retaining reference identity for members that need no split.
+          const parts = sentTypes(member, branch.schema);
+          if (parts.length === 1 ? !received(branch) : !parts.every(({ schema }) => received({ ...branch, schema })))
+            return false;
+          continue;
+        }
+        // Try the member as one declaration first. The comparisons of an
+        // open enum and of an unchanged oneOf read the member that way.
+        if (received(branch)) continue;
+        // A member that is a union with the keyword of its parent sends the
+        // values of its own branches (#1062). Replace the member with those
+        // branches, so each branch finds its own receiver. `branches` keeps
+        // the rules written beside the nested union on each branch. A tag
+        // selects one receiver for the member, so a dispatch keeps the member.
+        if (dispatch) return false;
+        // The branches meet each receiver, which the member does not always
+        // do. Keep the member where a union names itself: that comparison
+        // is not correct, and below a rule it does not end.
+        cyclic ??= namesItself(a, fromSender) || namesItself(b, byReceiver);
+        if (cyclic) return false;
+        const nested = object(fromSender(branchSchema(branch)));
+        const members = nested[keyword];
+        if (!Array.isArray(members) || unionConjuncts(nested)) return false;
+        // Two members can name one union. The branches of this
+        // declaration are sources already.
+        if (replaced.has(nested)) continue;
+        // A second declaration of one member list has other rules beside
+        // the list, so its branches are other sources. Below a rule, each
+        // path to a union gives one more declaration. Replace a member
+        // list one time only, and keep that member as it is.
+        if (lists.has(members)) return false;
+        replaced.add(nested);
+        lists.add(members);
+        const own = branches(sender, nested, fromSender);
+        if (!own) return false;
+        // A oneOf is the union of its branches only when no value matches
+        // two of them. Replace a nested oneOf only when that is shown.
+        if (keyword === 'oneOf') {
+          const declared = own.slice(0, members.length).map(branchSchema);
+          if (!declared.every((x, i) => declared.slice(i + 1).every((y) => disjoint(x, y, spelled, false, fromSender))))
+            return false;
+        }
+        for (const part of own) pending.push(part);
+      }
+      return true;
     }
     if (url) {
       // The OpenAPI style examples give null an empty value for the
