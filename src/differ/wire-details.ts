@@ -6,7 +6,15 @@ import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-point
 import { Source } from './schema-pointers.js';
 import { server as locateServer, servers } from './source-pointers.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from './wire-content.js';
-import { clientWrites, dispatchTables, object, type BodySite, type WireObject } from './wire-schema.js';
+import {
+  clientWrites,
+  declarations,
+  dispatchTables,
+  object,
+  values as allowedValues,
+  type BodySite,
+  type WireObject,
+} from './wire-schema.js';
 import type { WireChange, WireSpec } from './wire.js';
 
 interface Site extends WireSpec {
@@ -61,17 +69,23 @@ function location({ a, b, key, keyword, member, renamed }: Edit) {
 
 // A required constant can identify a variant whose other fields changed.
 // A value shared by multiple variants (such as a version) is not a tag.
+// Read each variant as the compatibility check reads it: through its
+// references, with its allOf members combined. Thus one member can
+// require the property while another member gives its constant.
 function uniqueTags(members: Source[]) {
   const tags = new Map<string, Source | undefined>();
+  if (!members.length) return tags;
+  const read = declarations(members[0].document);
   for (const member of members) {
-    const required = member.at('required')?.value;
+    const { required, properties } = object(read(member.value));
     if (!Array.isArray(required)) continue;
-    for (const [name, field] of member.at('properties')?.entries() ?? []) {
+    for (const [name, field] of Object.entries(object(properties))) {
       if (!required.includes(name)) continue;
-      const values = field.at('enum')?.value;
-      const pin = field.at('const') ?? (Array.isArray(values) && values.length === 1 ? field.at('enum', 0) : undefined);
-      if (!pin || typeof pin.value === 'object') continue;
-      const tag = JSON.stringify([name, pin.value]);
+      // Two members with different constants permit no value. The
+      // combined field then has no constant, and gives no tag.
+      const pins = allowedValues(object(read(field)), false);
+      if (pins?.length !== 1 || typeof pins[0] === 'object') continue;
+      const tag = JSON.stringify([name, pins[0]]);
       tags.set(tag, tags.has(tag) ? undefined : member);
     }
   }
@@ -100,9 +114,6 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
   }
   if (!positional) {
     pair((a, b) => equal(a.value, b.value));
-    for (const field of ['$ref', 'properties']) {
-      pair((a, b) => !!a.at(field) && equal(a.at(field)?.value, b.at(field)?.value));
-    }
     const tags = uniqueTags(after);
     const matches = new Map<Source, Source | undefined>();
     function link(a: Source, b: Source) {
@@ -116,6 +127,11 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
     }
     // Conflicting pins do not identify a unique counterpart.
     pair((a, b) => matches.get(a) === b && matches.get(b) === a);
+    // A tag can be outside these two fields: in an allOf member, or
+    // beside a reference to a shared base. Thus pair by tag first.
+    for (const field of ['$ref', 'properties']) {
+      pair((a, b) => !!a.at(field) && equal(a.at(field)?.value, b.at(field)?.value));
+    }
   }
   pair(() => true);
   return pairs;
