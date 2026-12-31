@@ -87,6 +87,8 @@ With [HTTP approvals](#approving-an-http-change) or [SDK approvals](#approvals),
 
 In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons.
 
+The command writes the whole report to stdout before it exits, for each exit code. This is also true when stdout is a pipe, so `oagen diff --old v1.yml --new v2.yml | jq .summary` reads a complete report. The reason for an exit `2` goes to stderr after the report. Thus the reason follows the report when the two streams share one pipe (`2>&1`).
+
 ### JSON report version
 
 The HTTP and SDK reports have independent version numbers. Adding, removing or changing a report key or change kind requires a new `reportVersion` for the affected mode. The documents’ `info.version` values appear separately in `oldVersion` and `newVersion`.

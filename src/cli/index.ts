@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import * as path from 'node:path';
-import { Command } from 'commander';
+import { Command, CommanderError } from 'commander';
 import { parseCommand } from './parse.js';
 import { generateCommand } from './generate.js';
 import { diffCommand } from './diff.js';
@@ -13,21 +13,26 @@ import { initCommand } from './init.js';
 import { resolveCommand } from './resolve.js';
 import { loadConfig } from './config-loader.js';
 import { applyConfig } from './plugin-loader.js';
+import { exitProcess } from './exit.js';
 import { CommandError } from '../errors.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 
-function handleError(err: unknown): never {
+function handleError(err: unknown): void {
   const exitCode = err instanceof CommandError ? err.exitCode : startupFailure;
   const message = err instanceof Error ? err.message : String(err);
-  if (message) {
-    // A CommandError message is deliberately composed CLI output — print it as
-    // written. Anything else is an unexpected throw and has to *look* like one:
-    // printed bare, an aborted run reads as an informational log line in CI,
-    // which is how an emitter collision abort got mistaken for a clean run.
-    const label = err instanceof CommandError ? '' : `${err instanceof Error ? err.name : 'Error'}: `;
-    console.error(`${label}${message}`);
-  }
-  process.exit(exitCode);
+  // A CommandError message is deliberately composed CLI output — print it as
+  // written. Anything else is an unexpected throw and has to *look* like one:
+  // printed bare, an aborted run reads as an informational log line in CI,
+  // which is how an emitter collision abort got mistaken for a clean run.
+  const label = err instanceof CommandError ? '' : `${err instanceof Error ? err.name : 'Error'}: `;
+  // The output of the command comes first: `exitProcess` prints the message
+  // after stdout is empty.
+  exitProcess(exitCode, message && `${label}${message}`);
+}
+
+/** `parse`, `generate` and `resolve` cannot run without a spec. */
+function missingSpec(): void {
+  exitProcess(1, 'error: --spec <path> or OPENAPI_SPEC_PATH env var is required');
 }
 
 // Config loads before Commander dispatches. Skip global option values
@@ -160,7 +165,11 @@ const program = new Command()
 
 // Commander reports usage errors itself, including missing global option
 // values. Subcommands inherit this override. Help and version still exit 0.
-program.exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : startupFailure));
+// The override throws to stop Commander. The `catch` around `program.parse()`
+// gives the exit code.
+program.exitOverride((err) => {
+  throw err;
+});
 
 program
   .command('parse')
@@ -168,10 +177,7 @@ program
   .option('--spec <path>', 'Path to OpenAPI spec file (or set OPENAPI_SPEC_PATH)')
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
-    if (!opts.spec) {
-      console.error('error: --spec <path> or OPENAPI_SPEC_PATH env var is required');
-      process.exit(1);
-    }
+    if (!opts.spec) return missingSpec();
     return parseCommand({ ...opts, ...parseSettings });
   });
 
@@ -194,10 +200,7 @@ program
   )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
-    if (!opts.spec) {
-      console.error('error: --spec <path> or OPENAPI_SPEC_PATH env var is required');
-      process.exit(1);
-    }
+    if (!opts.spec) return missingSpec();
     generateCommand({ ...opts, ...parseSettings, ...generationSettings(opts.lang) }).catch(handleError);
   });
 
@@ -325,10 +328,7 @@ program
   )
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
-    if (!opts.spec) {
-      console.error('error: --spec <path> or OPENAPI_SPEC_PATH env var is required');
-      process.exit(1);
-    }
+    if (!opts.spec) return missingSpec();
     resolveCommand({
       ...opts,
       ...parseSettings,
@@ -359,4 +359,12 @@ const command = [...commandCandidates, separateConfigValue].find((arg) =>
 // Exit 1 means a completed diff with compatible changes.
 const startupFailure = command === 'diff' ? 3 : 1;
 if (configFailure) handleError(configFailure.error);
-program.parse();
+else {
+  try {
+    program.parse();
+  } catch (err) {
+    // Commander printed its help or its error before the throw.
+    if (!(err instanceof CommanderError)) throw err;
+    exitProcess(err.exitCode === 0 ? 0 : startupFailure);
+  }
+}
