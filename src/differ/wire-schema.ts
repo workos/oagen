@@ -414,6 +414,29 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
   return result.length ? result : [{}];
 }
 
+/** Tell if a union reaches itself through its own branches. `includes`
+ * takes the second visit of one pair as a pass. That is not correct for a
+ * receiving union that is one of its own branches: each source then passes.
+ * Below a rule beside a union, `branches` makes a new declaration for each
+ * branch, so no pair comes back and the walk does not end. */
+function namesItself(schema: WireObject, read: (input: unknown) => unknown): boolean {
+  const open = new Set<unknown>();
+  const closed = new Set<unknown>();
+  function visit(value: WireObject): boolean {
+    for (const union of unionConjuncts(value) ?? [value]) {
+      const members = union.oneOf ?? union.anyOf;
+      if (!Array.isArray(members) || closed.has(members)) continue;
+      if (open.has(members)) return true;
+      open.add(members);
+      if (members.some((member) => visit(object(read(member))))) return true;
+      open.delete(members);
+      closed.add(members);
+    }
+    return false;
+  }
+  return visit(schema);
+}
+
 // With two branches whose assertions only apply to objects, every
 // non-object matches at least twice and therefore fails oneOf.
 // The scope symbol records where unevaluatedProperties applies. It is not
@@ -1319,6 +1342,7 @@ function accepted(
       const pending = [...from];
       const replaced = new Set<WireObject>();
       const lists = new Set<unknown>();
+      let cyclic: boolean | undefined;
       for (const branch of pending) {
         const member = object(fromSender(branch.schema));
         if (!member.anyOf && !member.oneOf) {
@@ -1339,15 +1363,21 @@ function accepted(
         // the rules written beside the nested union on each branch. A tag
         // selects one receiver for the member, so a dispatch keeps the member.
         if (dispatch) return false;
+        // The branches meet each receiver, which the member does not always
+        // do. Keep the member where a union names itself: that comparison
+        // is not correct, and below a rule it does not end.
+        cyclic ??= namesItself(a, fromSender) || namesItself(b, byReceiver);
+        if (cyclic) return false;
         const nested = object(fromSender(branchSchema(branch)));
         const members = nested[keyword];
         if (!Array.isArray(members) || unionConjuncts(nested)) return false;
-        // The branches of this declaration are sources already. A union
-        // that contains itself adds no value.
+        // Two members can name one union. The branches of this
+        // declaration are sources already.
         if (replaced.has(nested)) continue;
         // A second declaration of one member list has other rules beside
-        // the list, so its branches are other sources. A cycle through
-        // such declarations does not end. Keep that member as it is.
+        // the list, so its branches are other sources. Below a rule, each
+        // path to a union gives one more declaration. Replace a member
+        // list one time only, and keep that member as it is.
         if (lists.has(members)) return false;
         replaced.add(nested);
         lists.add(members);

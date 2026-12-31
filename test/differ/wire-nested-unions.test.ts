@@ -257,27 +257,56 @@ describe('a nested anyOf (#1062)', () => {
     expect(verdicts(named, before, plain, flat)).toEqual(same);
   });
 
-  it('ends on a union that names itself', () => {
+  it('keeps the member when a union names itself', () => {
+    // The comparison takes each source for a branch of such a union, and
+    // below a rule it does not end. These are the verdicts without the
+    // replacement.
     const cycle = schemas({ Label: { anyOf: [string, integer, ref('Label')] } });
-    expect(verdicts(cycle, { anyOf: [ref('Label'), boolean] }, plain, flat)).toEqual(same);
+    expect(verdicts(cycle, { anyOf: [ref('Label'), boolean] }, plain, flat)).toEqual(narrower);
     const mutual = schemas({ Text: { anyOf: [string, ref('Count')] }, Count: { anyOf: [integer, ref('Text')] } });
-    expect(verdicts(mutual, { anyOf: [ref('Text'), boolean] }, plain, flat)).toEqual(same);
+    expect(verdicts(mutual, { anyOf: [ref('Text'), boolean] }, plain, flat)).toEqual(narrower);
+    // A rule stands over the union that names itself.
+    const word = schemas({ Word: { anyOf: [{ const: 'cat' }, ref('Word')] } });
+    const before = { anyOf: [{ anyOf: [integer, ref('Word')], maxLength: 9 }, boolean] };
+    const after = { anyOf: [integer, { const: 'cat', maxLength: 9 }, boolean] };
+    expect(schemaVerdict(word, before, plain, after, 'request')).toBe('breaking');
+    expect(schemaVerdict(plain, after, word, before, 'response')).toBe('breaking');
+    // The receiver has the union that names itself.
+    const text = schemas({ Text: { oneOf: [string, ref('Text')], description: 'A text.' } });
+    const sent = { anyOf: [{ anyOf: [string, integer] }] };
+    expect(schemaVerdict(plain, sent, text, { anyOf: [string, ref('Text')] }, 'request')).toBe('breaking');
   });
 
-  it('replaces a union that many unions name one time only', () => {
-    // Union<i> names Union<i+1> and Union<i+2>. The number of paths to the
-    // last union is a Fibonacci number, which is more than 10^12 here.
-    const depth = 60;
-    const leaves = Array.from({ length: depth }, (_, i) => ({ type: 'string', enum: ['v' + i] }));
-    const entries = Object.fromEntries(
-      leaves.map((leaf, i) => [
-        'Union' + i,
-        { anyOf: [leaf, ...[i + 1, i + 2].filter((next) => next < depth).map((next) => ref('Union' + next))] },
-      ]),
+  // Union<i> names Union<i+1> and Union<i+2>. The number of paths to the
+  // last union is a Fibonacci number, which is more than 10^12 here.
+  const depth = 60;
+  const leaves = Array.from({ length: depth }, (_, i) => ({ type: 'string', enum: ['v' + i] }));
+  const shared = (beside: object = {}) =>
+    schemas(
+      Object.fromEntries(
+        leaves.map((leaf, i) => [
+          'Union' + i,
+          {
+            anyOf: [leaf, ...[i + 1, i + 2].filter((next) => next < depth).map((next) => ref('Union' + next))],
+            ...beside,
+          },
+        ]),
+      ),
     );
+
+  it('replaces a union that many unions name one time only', () => {
     const before = { anyOf: [ref('Union0'), boolean] };
-    expect(verdicts(schemas(entries), before, plain, { anyOf: [...leaves, boolean] })).toEqual(same);
-    expect(verdicts(schemas(entries), before, plain, { anyOf: [...leaves.slice(1), boolean] })).toEqual(narrower);
+    expect(verdicts(shared(), before, plain, { anyOf: [...leaves, boolean] })).toEqual(same);
+    expect(verdicts(shared(), before, plain, { anyOf: [...leaves.slice(1), boolean] })).toEqual(narrower);
+  });
+
+  it('keeps the second use of a union below a rule, on each path to it', () => {
+    // A keyword beside each union gives a new declaration of Union<i+2> on
+    // each path. The second declaration keeps its member.
+    const before = { anyOf: [ref('Union0'), boolean] };
+    const after = { anyOf: [...leaves, boolean] };
+    expect(schemaVerdict(shared({ description: 'A union.' }), before, plain, after, 'request')).toBe('breaking');
+    expect(schemaVerdict(shared({ maxLength: 9 }), before, plain, after, 'request')).toBe('breaking');
   });
 
   it('does not take the branches of one use for a second use that has other rules', () => {
