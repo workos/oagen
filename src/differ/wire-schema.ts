@@ -333,7 +333,7 @@ function valueType(value: unknown): string {
   return Number.isInteger(value) ? 'integer' : typeof value;
 }
 
-function values(schema: WireObject, parameter: boolean): unknown[] | undefined {
+export function values(schema: WireObject, parameter: boolean): unknown[] | undefined {
   const allowed = Object.hasOwn(schema, 'const')
     ? [schema.const]
     : Array.isArray(schema.enum)
@@ -1150,6 +1150,12 @@ function accepted(
     return typeof value === 'boolean' || typeof value === 'number' ? { default: String(value) } : schema;
   }
 
+  // A default replaces a request value only when the caller omits that
+  // value. A caller cannot omit an array item or a map value: the request
+  // holds it only when the caller sends it. A caller can omit a named
+  // field or a tuple slot, unless both versions require it.
+  const alwaysSent = (required: boolean) => side === 'request' && required;
+
   // A required request value always arrives, whichever branch matches.
   // The same reference can also occur in an optional field, where its
   // default matters. Cache these comparisons separately, including cycles.
@@ -1378,10 +1384,14 @@ function accepted(
       const right = arrayItems(b, (ref) => pointer(receiver, ref), pair, byReceiver);
       if (left.capacity > right.capacity) return false;
       const end = Math.max(left.prefix.length, right.prefix.length);
+      // An array shorter than the tuple leaves a slot empty. minItems
+      // makes a slot required, as the required list does for a field.
+      const filled = Math.min(...[a, b].map(({ minItems }) => (typeof minItems === 'number' ? minItems : 0)));
       for (let i = 0; i < Math.min(end, left.capacity); i++) {
-        if (!includes(left.prefix[i] ?? left.tail, right.prefix[i] ?? right.tail)) return false;
+        if (!includes(left.prefix[i] ?? left.tail, right.prefix[i] ?? right.tail, false, alwaysSent(i < filled)))
+          return false;
       }
-      if (end < left.capacity && !includes(left.tail, right.tail)) return false;
+      if (end < left.capacity && !includes(left.tail, right.tail, false, alwaysSent(true))) return false;
     }
     if (!applicable.object) return true;
     const { properties: ap, required: requiredA, hidden: hiddenA } = visible(a, fromSender);
@@ -1394,14 +1404,14 @@ function accepted(
     // read. A writer may still send a field the receiver stops reading,
     // subject to additionalProperties below.
     if (!clientWrites(side) && Object.keys(bp).some((key) => !Object.hasOwn(ap, key))) return false;
+    const sentField = (key: string) => alwaysSent(requiredA.includes(key) && requiredB.includes(key));
     for (const [key, field] of Object.entries(ap)) {
       if (Object.hasOwn(bp, key)) {
-        const alwaysSent = side === 'request' && requiredA.includes(key) && requiredB.includes(key);
-        if (!includes(field, bp[key], false, alwaysSent)) return false;
+        if (!includes(field, bp[key], false, sentField(key))) return false;
       } else {
         const other = unnamedField(b, key, byReceiver, pair);
         if (checkReverse && !other.covered) return false;
-        if (!includes(field, other.rule)) return false;
+        if (!includes(field, other.rule, false, sentField(key))) return false;
       }
     }
     // A matching pattern already constrains a newly named field. The
@@ -1411,10 +1421,10 @@ function accepted(
         if (Object.hasOwn(ap, key) || hiddenA.has(key)) continue;
         const prior = unnamedField(a, key, fromSender, pair);
         if (checkReverse && !prior.covered) return false;
-        if (!includes(prior.rule, field)) return false;
+        if (!includes(prior.rule, field, false, sentField(key))) return false;
       }
     }
-    if (!includes(catchAll(a, sender), catchAll(b, receiver))) return false;
+    if (!includes(catchAll(a, sender), catchAll(b, receiver), false, alwaysSent(true))) return false;
     const aPatterns = object(a.patternProperties);
     for (const [key, schema] of Object.entries(object(b.patternProperties))) {
       // Both visible fields already include the matching patterns and
@@ -1424,7 +1434,10 @@ function accepted(
       if (!Object.hasOwn(aPatterns, key)) return false;
       const oldRules = patternRules(a, key, aPatterns[key], pair);
       const newRules = patternRules(b, key, schema, pair);
-      if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
+      if (
+        !includes(oldRules.shared, newRules.shared, false, alwaysSent(true)) ||
+        !includes(oldRules.remainder, newRules.remainder, false, alwaysSent(true))
+      )
         return false;
     }
     // The receiver has no entry for a pattern that only the sender
@@ -1438,13 +1451,16 @@ function accepted(
       if (literal?.start && literal.end && Object.hasOwn(bp, literal.text)) continue;
       const oldRules = patternRules(a, key, schema, pair);
       const newRules = patternRules(b, key, undefined, pair);
-      if (!includes(oldRules.shared, newRules.shared) || !includes(oldRules.remainder, newRules.remainder))
+      if (
+        !includes(oldRules.shared, newRules.shared, false, alwaysSent(true)) ||
+        !includes(oldRules.remainder, newRules.remainder, false, alwaysSent(true))
+      )
         return false;
     }
     return true;
   }
   if (typeof parameter === 'object') {
-    return includes(sent, read, !parameter.content, side === 'request' && parameter.required);
+    return includes(sent, read, !parameter.content, alwaysSent(parameter.required === true));
   }
   return includes(sent, read, parameter);
 }
