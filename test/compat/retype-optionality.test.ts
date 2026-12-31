@@ -204,10 +204,10 @@ describe("#765 the issue's SDKs: a compatible retype that also makes the value o
         4 breaking, 0 soft-risk, 3 additive
 
         Breaking:
-          [return_type_changed] PetsClient.lastError — Return type changed for "PetsClient.lastError" from "ErrorBody" to "ErrorBodyWithCode | undefined"
-          [field_type_changed] PetsError.body — Type changed for "PetsError.body" from "ErrorBody" to "ErrorBodyWithCode | undefined"
-          [field_type_changed] PetsError.detail — Type changed for "PetsError.detail" from "ErrorBody" to "ErrorBodyWithCode | null"
-          [field_type_changed] Pet.failure — Type changed for "Pet.failure" from "ErrorBody" to "ErrorBodyWithCode"
+          [return_type_changed] PetsClient.lastError — Return type changed for \`PetsClient.lastError\` from \`ErrorBody\` to \`ErrorBodyWithCode | undefined\`
+          [field_type_changed] PetsError.body — Type changed for \`PetsError.body\` from \`ErrorBody\` to \`ErrorBodyWithCode | undefined\`
+          [field_type_changed] PetsError.detail — Type changed for \`PetsError.detail\` from \`ErrorBody\` to \`ErrorBodyWithCode | null\`
+          [field_type_changed] Pet.failure — Type changed for \`Pet.failure\` from \`ErrorBody\` to \`ErrorBodyWithCode\`
 
         Additive: 3 new symbol(s)"
     `);
@@ -235,14 +235,14 @@ describe("#765 the issue's SDKs: a compatible retype that also makes the value o
         0 breaking, 4 soft-risk, 3 additive
 
         Soft-risk:
-          [return_type_changed] PetsClient.lastError — Return type changed for "PetsClient.lastError" from "ErrorBody | undefined" to "ErrorBodyWithCode | undefined"
-            hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
-          [field_type_changed] PetsError.body — Type changed for "PetsError.body" from "ErrorBody | undefined" to "ErrorBodyWithCode | undefined"
-            hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
-          [field_type_changed] PetsError.detail — Type changed for "PetsError.detail" from "ErrorBody | null" to "ErrorBodyWithCode | null"
-            hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
-          [field_type_changed] Pet.failure — Type changed for "Pet.failure" from "ErrorBody" to "ErrorBodyWithCode"
-            hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [return_type_changed] PetsClient.lastError — Return type changed for \`PetsClient.lastError\` from \`ErrorBody | undefined\` to \`ErrorBodyWithCode | undefined\`
+            hint: Schema \`ErrorBodyWithCode\` looks like \`ErrorBody\` with additional fields. Consider adding the new fields to \`ErrorBody\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [field_type_changed] PetsError.body — Type changed for \`PetsError.body\` from \`ErrorBody | undefined\` to \`ErrorBodyWithCode | undefined\`
+            hint: Schema \`ErrorBodyWithCode\` looks like \`ErrorBody\` with additional fields. Consider adding the new fields to \`ErrorBody\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [field_type_changed] PetsError.detail — Type changed for \`PetsError.detail\` from \`ErrorBody | null\` to \`ErrorBodyWithCode | null\`
+            hint: Schema \`ErrorBodyWithCode\` looks like \`ErrorBody\` with additional fields. Consider adding the new fields to \`ErrorBody\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [field_type_changed] Pet.failure — Type changed for \`Pet.failure\` from \`ErrorBody\` to \`ErrorBodyWithCode\`
+            hint: Schema \`ErrorBodyWithCode\` looks like \`ErrorBody\` with additional fields. Consider adding the new fields to \`ErrorBody\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 
         Additive: 3 new symbol(s)"
     `);
@@ -277,13 +277,13 @@ describe("#765 the issue's SDKs: a compatible retype that also makes the value o
         3 breaking, 1 soft-risk, 3 additive
 
         Breaking:
-          [return_type_changed] PetsClient.lastError — Return type changed for "PetsClient.lastError" from "ErrorBody | undefined" to "ErrorBodyWithCode"
-          [field_type_changed] PetsError.body — Type changed for "PetsError.body" from "ErrorBody | undefined" to "ErrorBodyWithCode"
-          [field_type_changed] PetsError.detail — Type changed for "PetsError.detail" from "ErrorBody | null" to "ErrorBodyWithCode"
+          [return_type_changed] PetsClient.lastError — Return type changed for \`PetsClient.lastError\` from \`ErrorBody | undefined\` to \`ErrorBodyWithCode\`
+          [field_type_changed] PetsError.body — Type changed for \`PetsError.body\` from \`ErrorBody | undefined\` to \`ErrorBodyWithCode\`
+          [field_type_changed] PetsError.detail — Type changed for \`PetsError.detail\` from \`ErrorBody | null\` to \`ErrorBodyWithCode\`
 
         Soft-risk:
-          [field_type_changed] Pet.failure — Type changed for "Pet.failure" from "ErrorBody" to "ErrorBodyWithCode"
-            hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [field_type_changed] Pet.failure — Type changed for \`Pet.failure\` from \`ErrorBody\` to \`ErrorBodyWithCode\`
+            hint: Schema \`ErrorBodyWithCode\` looks like \`ErrorBody\` with additional fields. Consider adding the new fields to \`ErrorBody\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 
         Additive: 3 new symbol(s)"
     `);
@@ -784,7 +784,7 @@ describe('#765 every rule that downgrades a retype asks whether the two texts sa
     const fork = SCENARIOS['a schema fork, on a field'];
     const kept = reportedLine(fork, member('ErrorBody | null'), member('ErrorBodyWithCode | null'));
     expect(kept.severity).toBe('soft-risk');
-    expect(kept.hint).toContain('Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields.');
+    expect(kept.hint).toContain('Schema `ErrorBodyWithCode` looks like `ErrorBody` with additional fields.');
     expect(reportedLine(fork, member('ErrorBody'), member('ErrorBodyWithCode | null'))).toEqual(WITHHELD);
   });
 
@@ -809,7 +809,7 @@ describe('#765 every rule that downgrades a retype asks whether the two texts sa
       return {
         removalHint: diff.changes
           .find((change) => change.symbol === 'KeyOwner')
-          ?.remediation?.includes('Type "KeyOwner" appears to have been renamed to "OrgKeyOwner"'),
+          ?.remediation?.includes('Type `KeyOwner` appears to have been renamed to `OrgKeyOwner`'),
         retype: diff.changes.find((change) => change.symbol === 'Audit.owner')?.severity,
       };
     };
@@ -2430,7 +2430,7 @@ describe('#765 a field that becomes optional as it is retyped, by who reads the 
   it("keeps the downgrade on a type callers only build, and not on one that is also returned (the review's two rows)", () => {
     const [onlyTaken, alsoReturned] = table;
     expect(onlyTaken.reported).toEqual(['soft-risk field_type_changed']);
-    expect(onlyTaken.hint).toContain('Schema "OwnerWithCode_0" looks like "Owner_0" with additional fields.');
+    expect(onlyTaken.hint).toContain('Schema `OwnerWithCode_0` looks like `Owner_0` with additional fields.');
     expect(onlyTaken.breaksAfter).toBe(false);
     expect(alsoReturned.reported).toEqual(['breaking field_type_changed']);
     expect(alsoReturned.hint).toBeUndefined();

@@ -360,7 +360,7 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
         // Before: no stale symbol, with and without the overlay.
         expect(stale(oldSpec, newSpec)).toEqual([]);
         expect(stale(oldSpec, newSpec, methods)).toEqual([]);
-        const expected = ['Field "UserOptions.locale" is no longer defined in the OpenAPI spec'];
+        const expected = ['Field `UserOptions.locale` is no longer defined in the OpenAPI spec'];
         expect(stale(oldSpec, newSpec, withNames(sdkNames))).toEqual(expected);
         expect(stale(oldSpec, newSpec, withNames(sdkNames), withNames(sdkNames))).toEqual(expected);
       });
@@ -372,7 +372,7 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
         // spec does not hold the model.
         const { Session: _gone, ...newNames } = sdkNames;
         expect(stale(oldSpec, newSpec, withNames(newNames), withNames(sdkNames))).toEqual([
-          'Interface "UserSession" is no longer defined in the OpenAPI spec',
+          'Interface `UserSession` is no longer defined in the OpenAPI spec',
         ]);
         // The class `Sessions` is no symbol of this live surface.
         expect(stale(oldSpec, newSpec)).toEqual([]);
@@ -411,8 +411,8 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
         // The fields of the two models are compared below the name of the SDK.
         const fewer = await parse(doc(openapi, { bodyName: 'RegisterUser', body: ['email', 'name'] }));
         expect(stale(oldSpec, fewer, withNames(newNames), withNames(sdkNames))).toEqual([
-          'Field "UserOptions.password" is no longer defined in the OpenAPI spec',
-          'Field "UserOptions.locale" is no longer defined in the OpenAPI spec',
+          'Field `UserOptions.password` is no longer defined in the OpenAPI spec',
+          'Field `UserOptions.locale` is no longer defined in the OpenAPI spec',
         ]);
       });
 
@@ -454,13 +454,13 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
             ).map((v) => v.message);
 
           // Without the document, as before.
-          expect(messages()).toEqual([`Interface "UserSession" ${leftTheSpec}`]);
+          expect(messages()).toEqual([`Interface \`UserSession\` ${leftTheSpec}`]);
           // The document holds `Session`: the type left the SDK, and not the spec.
-          expect(messages({ spec: document })).toEqual([`Interface "UserSession" ${noReader}`]);
-          expect(messages({ spec: document, publicClient: true })).toEqual([`Interface "UserSession" ${notPublic}`]);
+          expect(messages({ spec: document })).toEqual([`Interface \`UserSession\` ${noReader}`]);
+          expect(messages({ spec: document, publicClient: true })).toEqual([`Interface \`UserSession\` ${notPublic}`]);
           // The document does not hold `Session`: the type left the spec.
-          expect(messages({ spec: newSpec })).toEqual([`Interface "UserSession" ${leftTheSpec}`]);
-          expect(messages({ spec: newSpec, publicClient: true })).toEqual([`Interface "UserSession" ${leftTheSpec}`]);
+          expect(messages({ spec: newSpec })).toEqual([`Interface \`UserSession\` ${leftTheSpec}`]);
+          expect(messages({ spec: newSpec, publicClient: true })).toEqual([`Interface \`UserSession\` ${leftTheSpec}`]);
         });
 
         it('says that the type left the spec when the new spec holds its model below a different name', async () => {
@@ -481,7 +481,7 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
               { spec, publicClient },
               withNames(sdkNames),
             );
-            expect(found.map((v) => v.message)).toEqual([`Interface "UserOptions" ${leftTheSpec}`]);
+            expect(found.map((v) => v.message)).toEqual([`Interface \`UserOptions\` ${leftTheSpec}`]);
           }
         });
 
@@ -506,10 +506,12 @@ describe('the compat scope holds the baseline name that the overlay gives a mode
               given,
               withNames(sdkNames),
             ).map((v) => v.message);
-          expect(messages()).toEqual([`Field "UserOptions.locale" ${leftTheSpec}`]);
-          expect(messages({ spec: document, publicClient: true })).toEqual([`Field "UserOptions.locale" ${notPublic}`]);
+          expect(messages()).toEqual([`Field \`UserOptions.locale\` ${leftTheSpec}`]);
+          expect(messages({ spec: document, publicClient: true })).toEqual([
+            `Field \`UserOptions.locale\` ${notPublic}`,
+          ]);
           expect(messages({ spec: newSpec, publicClient: true })).toEqual([
-            `Field "UserOptions.locale" ${leftTheSpec}`,
+            `Field \`UserOptions.locale\` ${leftTheSpec}`,
           ]);
         });
 

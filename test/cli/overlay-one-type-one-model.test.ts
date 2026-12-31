@@ -524,7 +524,7 @@ describe('generate and verify --api-surface: an SDK type goes to one model, and 
           // `UserOptions` is in scope too: the overlay gives it to `CreateUser`.
           '(scoped to spec: 3/3 baseline symbols in scope)',
           'compat: 67% (2/3 symbols preserved)',
-          '[parameter_type_narrowed] breaking: Users.update_user — Parameter type changed for "body" on "Users.update_user"',
+          '[parameter_type_narrowed] breaking: Users.update_user — Parameter type changed for `body` on `Users.update_user`',
           'No patchable violations — cannot self-correct. Remaining violations require emitter code changes.',
         ]);
         // The retry writes what `generate` writes.

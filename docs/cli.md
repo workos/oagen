@@ -577,6 +577,30 @@ oagen compat-diff \
 
 **Exit codes:** 0 = no changes exceed threshold, 1 = changes exceed threshold. A `--fail-on` level that is not one of the three stops the command with exit code 1.
 
+### The text of a message
+
+A message shows each symbol, parameter, type and value as a Markdown code span. In a terminal, the backticks read as quotes. In Markdown, the text between them is literal. Thus the quotes of a string literal type stay apart from the message, and a generic type is not an HTML tag:
+
+```
+[return_type_changed] Pets.getKind — Return type changed for `Pets.getKind` from `Promise<"dog">` to `Promise<PetKind>`
+[field_type_changed] Pet.kind — Type changed for `Pet.kind` from `"dog"` to `PetKind`
+```
+
+The rules of a CommonMark code span give the text of a value:
+
+- The fence is one backtick longer than the longest run of backticks in the value.
+- A value that starts or ends with a backtick gets one space on each side. So does a value that starts and ends with a space.
+- A line ending in a value becomes one space.
+- An empty value is the text `(empty)`, because a code span cannot be empty.
+
+For example, a template literal type gets a fence of two backticks:
+
+```
+[field_type_changed] Pet.tag — Type changed for `Pet.tag` from `string` to `` `${string}-dog` ``
+```
+
+The rule applies to the `message` and to the `remediation` (the `hint` line) of each change. It applies also to the compat lines and the staleness lines of `oagen verify`, and to the error for a wildcard symbol in `compat.allow`. The two texts are for a person. To get a value in a script, read `symbol`, `old` and `new` of the change: they hold each value with no fence.
+
 ## `oagen compat-summary`
 
 Format a compat report as a markdown PR comment. Reads the JSON report produced by `compat-diff --output` and outputs markdown to stdout or a file.
@@ -609,6 +633,12 @@ oagen compat-summary --report compat-report.json --output summary.md
 - Per-language summary table (breaking/soft-risk/additive per language)
 - Conceptual changes table showing per-language severity for each change
 - Same conceptual change across languages is shown as one row, not N separate rows
+
+A changes table shows the category and the symbol of a change as code spans. The `Detail` cell is the message of the change (see [The text of a message](#the-text-of-a-message)). A change with no message shows the values of `old` and `new` that differ, each as a code span. In a cell, the command writes each `|` as `\|`, also inside a code span, and each line ending as one space. GitHub then shows the `|` alone:
+
+```
+| `field_type_changed` | `Pet.kind` | Type changed for `Pet.kind` from `"cat" \| "dog"` to `PetKind` |
+```
 
 ## `oagen verify`
 
@@ -673,16 +703,16 @@ The message of a stale symbol says why the symbol is stale. For that, the stalen
 
 ```
 Found 3 stale symbol(s):
-  [staleness] warning: Admin — Class "Admin" is in the OpenAPI spec, but it is not on the public-client surface
-  [staleness] warning: Owner — Interface "Owner" is in the OpenAPI spec, but it is not on the public-client surface
-  [staleness] warning: Pets.delete_pet — Method "Pets.delete_pet" is no longer defined in the OpenAPI spec
+  [staleness] warning: Admin — Class `Admin` is in the OpenAPI spec, but it is not on the public-client surface
+  [staleness] warning: Owner — Interface `Owner` is in the OpenAPI spec, but it is not on the public-client surface
+  [staleness] warning: Pets.delete_pet — Method `Pets.delete_pet` is no longer defined in the OpenAPI spec
 ```
 
 Without `--public-client`, the same rule holds for a full SDK. The compat scope and the staleness check hold the models and the enums that `generate` writes from the spec, and no other. `generate` writes a type when an operation or a webhook reaches it. A full run also writes each discriminated model and each model that a discriminator mapping names, with the types that those models read. For example, `GET /pets` returns `Pet`, and no operation reads the component `Orphan`. A baseline that holds `Pets`, `Pet` and `Orphan` is then scoped `2/3`, and `verify` does not report `Orphan` as removed.
 
 With `--old-spec`, the staleness check of a full SDK reads the two specs in the same way. A type is stale when the SDK of the old spec held it and the SDK of the new spec does not hold it. For example, the old spec has `GET /pets/orphans`, which returns `Orphan`, and the new spec keeps only the component. `verify` then finds `Orphan` stale, and the compat step does not report it as removed. A type that no operation of the two specs reads is not stale, and that holds when the type leaves the document too. `--scope full`, and a run with no `--spec`, compare each baseline symbol, so they report `Orphan` as removed.
 
-The message of such a type says that the type is still in the spec: `Interface "Orphan" is in the OpenAPI spec, but no operation reads it`. A type that leaves the document with its last reader gets `Interface "Orphan" is no longer defined in the OpenAPI spec`.
+The message of such a type says that the type is still in the spec: ``Interface `Orphan` is in the OpenAPI spec, but no operation reads it``. A type that leaves the document with its last reader gets ``Interface `Orphan` is no longer defined in the OpenAPI spec``.
 
 The retry gives `generate` the full spec and the `operationHints` of the config, with `--public-client` set. `generate` narrows the spec and the hints, and checks `modelHints` against the full spec and the copies that the narrow step made. A `modelHints` entry such as `{ Owner: 'Admin' }` thus passes when the surface drops the `Admin` service, and an entry such as `{ GrantPublicClient: 'Tokens' }` places a copy. The retry rewrites the SDK that `generate --public-client --api-surface` wrote: when its patches change no name, the paths and the content are the same. If `generate --public-client` rejects a config, the retry stops with the same error. The retry gives `generate` the `fieldHints` of the config too. Thus a copy gets the domain names of its own key again (see [A `fieldHints` entry for a copy](advanced/public-client.md#a-fieldhints-entry-for-a-copy)).
 

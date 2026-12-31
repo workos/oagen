@@ -97,9 +97,9 @@ Compat report for php:
   3 breaking, 2 soft-risk, 11 additive
 
   Breaking:
-    [parameter_renamed] Authorization.check — Parameter "resourceId" renamed to "resourceTarget"
+    [parameter_renamed] Authorization.check — Parameter `resourceId` renamed to `resourceTarget`
       provenance: emitter_template_change
-    [parameter_removed] UserManagement.createUser — Parameter "passwordHashType" removed
+    [parameter_removed] UserManagement.createUser — Parameter `passwordHashType` removed
       provenance: spec_shape_change
 
   Soft-risk:
@@ -120,9 +120,9 @@ The compat step prints how many baseline symbols it compares, and how many of th
 ```
 (scoped to spec: 3/6 baseline symbols in scope)
 compat: 67% (2/3 symbols preserved)
-  [symbol_removed] breaking: Pet — Symbol "Pet" was removed
-  [symbol_removed] breaking: Pet.id — Symbol "Pet.id" was removed
-  [symbol_removed] breaking: Pet.status — Symbol "Pet.status" was removed
+  [symbol_removed] breaking: Pet — Symbol `Pet` was removed
+  [symbol_removed] breaking: Pet.id — Symbol `Pet.id` was removed
+  [symbol_removed] breaking: Pet.status — Symbol `Pet.status` was removed
 ```
 
 - A symbol is a class, an interface, a type alias or an enum of the baseline. A method, a field and an enum member are members of a symbol.
@@ -159,7 +159,7 @@ For example, the baseline types `Toy.id` as a `number`, and the SDK types it as 
 
 ```
 $ oagen verify --lang node --output ./sdk --spec openapi.yml --api-surface baseline.json
-  [field_type_changed] breaking: Toy.id — Type changed for "Toy.id" from "number" to "string"
+  [field_type_changed] breaking: Toy.id — Type changed for `Toy.id` from `number` to `string`
 
 Compat violations found — fix the emitter and re-run `oagen verify`.
 $ echo $?
@@ -169,7 +169,7 @@ $ echo $?
 With `--compat-fail-on none`, or with `compat: { failOn: 'none' }`, the same run passes the compat step:
 
 ```
-  [field_type_changed] breaking: Toy.id — Type changed for "Toy.id" from "number" to "string"
+  [field_type_changed] breaking: Toy.id — Type changed for `Toy.id` from `number` to `string`
 Fail threshold 'none': compat changes do not fail the run
 Compat: passed
 ```
@@ -183,7 +183,7 @@ compat: {
 ```
 
 ```
-  [field_type_changed] breaking: Toy.id — Type changed for "Toy.id" from "number" to "string" (approved)
+  [field_type_changed] breaking: Toy.id — Type changed for `Toy.id` from `number` to `string` (approved)
 0 unapproved change(s) at or above 'breaking' threshold, 1 approved
 Compat: passed
 ```
@@ -191,7 +191,7 @@ Compat: passed
 With `--compat-fail-on soft-risk`, a soft-risk change fails the run:
 
 ```
-  [parameter_renamed] soft-risk: Pets.list_pets — Parameter "max" renamed to "limit" on "Pets.list_pets"
+  [parameter_renamed] soft-risk: Pets.list_pets — Parameter `max` renamed to `limit` on `Pets.list_pets`
 1 unapproved change(s) at or above 'soft-risk' threshold
 
 Compat violations found — fix the emitter and re-run `oagen verify`.

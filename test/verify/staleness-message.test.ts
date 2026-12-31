@@ -153,9 +153,9 @@ describe('#G15 runStalenessCheck: the message says why a symbol is stale', () =>
 
       it('says that a symbol left the public-client surface when the document has it', async () => {
         expect(await messages(docOf(openapi, true), docOf(openapi, false))).toEqual([
-          `Class "Admin" ${OFF_SURFACE}`,
-          `Interface "Owner" ${OFF_SURFACE}`,
-          `Enum "OwnerKind" ${OFF_SURFACE}`,
+          `Class \`Admin\` ${OFF_SURFACE}`,
+          `Interface \`Owner\` ${OFF_SURFACE}`,
+          `Enum \`OwnerKind\` ${OFF_SURFACE}`,
         ]);
       });
 
@@ -166,9 +166,9 @@ describe('#G15 runStalenessCheck: the message says why a symbol is stale', () =>
         delete without.components.schemas.OwnerKind;
 
         expect(await messages(docOf(openapi, true), without)).toEqual([
-          `Class "Admin" ${GONE}`,
-          `Interface "Owner" ${GONE}`,
-          `Enum "OwnerKind" ${GONE}`,
+          `Class \`Admin\` ${GONE}`,
+          `Interface \`Owner\` ${GONE}`,
+          `Enum \`OwnerKind\` ${GONE}`,
         ]);
       });
 
@@ -177,17 +177,17 @@ describe('#G15 runStalenessCheck: the message says why a symbol is stale', () =>
         delete orphaned.paths['/admin/owners'];
 
         expect(await messages(docOf(openapi, true), orphaned)).toEqual([
-          `Class "Admin" ${GONE}`,
-          `Interface "Owner" ${OFF_SURFACE}`,
-          `Enum "OwnerKind" ${OFF_SURFACE}`,
+          `Class \`Admin\` ${GONE}`,
+          `Interface \`Owner\` ${OFF_SURFACE}`,
+          `Enum \`OwnerKind\` ${OFF_SURFACE}`,
         ]);
       });
 
       it('gives the message of before to a caller that gives no document', async () => {
         expect(await messages(docOf(openapi, true), docOf(openapi, false), false)).toEqual([
-          `Class "Admin" ${GONE}`,
-          `Interface "Owner" ${GONE}`,
-          `Enum "OwnerKind" ${GONE}`,
+          `Class \`Admin\` ${GONE}`,
+          `Interface \`Owner\` ${GONE}`,
+          `Enum \`OwnerKind\` ${GONE}`,
         ]);
       });
     });
@@ -233,26 +233,26 @@ describe('#G15 runStalenessCheck: the message says why a symbol is stale', () =>
       it('says that no operation reads a type that lost its last reader and is in the document', async () => {
         expect(await messages(withOrphan(true), withOrphan(false))).toEqual([
           // The service left the document.
-          `Class "Orphans" ${GONE}`,
-          `Interface "Orphan" ${NO_READER}`,
-          `Enum "OrphanKind" ${NO_READER}`,
+          `Class \`Orphans\` ${GONE}`,
+          `Interface \`Orphan\` ${NO_READER}`,
+          `Enum \`OrphanKind\` ${NO_READER}`,
         ]);
       });
 
       it('says that a type left the spec when the document does not have it', async () => {
         expect(await messages(withOrphan(true), docOf(openapi, false))).toEqual([
-          `Class "Orphans" ${GONE}`,
-          `Interface "Orphan" ${GONE}`,
-          `Enum "OrphanKind" ${GONE}`,
-          `Interface "AuditEvent" ${GONE}`,
+          `Class \`Orphans\` ${GONE}`,
+          `Interface \`Orphan\` ${GONE}`,
+          `Enum \`OrphanKind\` ${GONE}`,
+          `Interface \`AuditEvent\` ${GONE}`,
         ]);
       });
 
       it('gives the message of before to a caller that gives no document', async () => {
         expect(await messages(withOrphan(true), withOrphan(false), false)).toEqual([
-          `Class "Orphans" ${GONE}`,
-          `Interface "Orphan" ${GONE}`,
-          `Enum "OrphanKind" ${GONE}`,
+          `Class \`Orphans\` ${GONE}`,
+          `Interface \`Orphan\` ${GONE}`,
+          `Enum \`OrphanKind\` ${GONE}`,
         ]);
       });
 
@@ -263,7 +263,7 @@ describe('#G15 runStalenessCheck: the message says why a symbol is stale', () =>
         const stale = runStalenessCheck(baseline, await parse(withOrphan(true)), document, LANG, undefined, undefined, {
           spec: document,
         });
-        expect(stale.violations.map((v) => v.message)).toEqual([`Class "Orphans" ${GONE}`]);
+        expect(stale.violations.map((v) => v.message)).toEqual([`Class \`Orphans\` ${GONE}`]);
       });
     });
   });

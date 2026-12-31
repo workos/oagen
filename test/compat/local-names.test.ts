@@ -168,7 +168,7 @@ describe("#773 the issue's SDKs", () => {
         1 breaking, 0 soft-risk, 0 additive
 
         Breaking:
-          [parameter_type_narrowed] PetsClient.get — Parameter type changed for "petId" on "PetsClient.get""
+          [parameter_type_narrowed] PetsClient.get — Parameter type changed for \`petId\` on \`PetsClient.get\`"
     `);
     expect(exit).toBe(1);
     expect(localNamesOf(baseline)).toEqual({ 'method:PetsClient.get(petId)': { T: '<T extends string>' } });
@@ -185,7 +185,7 @@ describe("#773 the issue's SDKs", () => {
         1 breaking, 0 soft-risk, 0 additive
 
         Breaking:
-          [parameter_type_narrowed] PetsClient.get — Parameter type changed for "petId" on "PetsClient.get""
+          [parameter_type_narrowed] PetsClient.get — Parameter type changed for \`petId\` on \`PetsClient.get\`"
     `);
     expect(exit).toBe(1);
     expect(localNamesOf(baseline)).toEqual({ 'method:PetsClient.get(petId)': { T: 'class <T extends string>' } });
@@ -201,7 +201,7 @@ describe("#773 the issue's SDKs", () => {
         1 breaking, 0 soft-risk, 0 additive
 
         Breaking:
-          [parameter_type_narrowed] PetsClient.list — Parameter type changed for "filter" on "PetsClient.list""
+          [parameter_type_narrowed] PetsClient.list — Parameter type changed for \`filter\` on \`PetsClient.list\`"
     `);
     expect(exit).toBe(1);
     expect(localNamesOf(baseline)).toEqual({
@@ -237,8 +237,8 @@ describe("#773 the issue's SDKs", () => {
         0 breaking, 1 soft-risk, 0 additive
 
         Soft-risk:
-          [parameter_type_narrowed] PetsClient.get — Parameter type changed for "since" on "PetsClient.get"
-            hint: Parameter type swap from "Date" to "Date | undefined" accepts every argument callers pass today — every member of the old type is still a member of the new one. Call sites continue to compile; only code that repeats the parameter's type (a wrapper, an override) may want the new one."
+          [parameter_type_narrowed] PetsClient.get — Parameter type changed for \`since\` on \`PetsClient.get\`
+            hint: Parameter type swap from \`Date\` to \`Date | undefined\` accepts every argument callers pass today — every member of the old type is still a member of the new one. Call sites continue to compile; only code that repeats the parameter's type (a wrapper, an override) may want the new one."
     `);
     expect(global.exit).toBe(0);
     expect(localNamesOf(global.candidate)).toEqual({});

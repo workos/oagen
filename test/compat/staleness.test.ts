@@ -50,7 +50,7 @@ describe('detectStaleSymbols', () => {
       category: 'staleness',
       severity: 'warning',
       symbolPath: 'Organization',
-      message: 'Interface "Organization" is no longer defined in the OpenAPI spec',
+      message: 'Interface `Organization` is no longer defined in the OpenAPI spec',
     });
   });
 
@@ -82,7 +82,7 @@ describe('detectStaleSymbols', () => {
       category: 'staleness',
       severity: 'warning',
       symbolPath: 'ConnectionStatus',
-      message: 'Enum "ConnectionStatus" is no longer defined in the OpenAPI spec',
+      message: 'Enum `ConnectionStatus` is no longer defined in the OpenAPI spec',
     });
   });
 
@@ -158,7 +158,7 @@ describe('detectStaleSymbols', () => {
       category: 'staleness',
       severity: 'warning',
       symbolPath: 'Users.deleteUser',
-      message: 'Method "Users.deleteUser" is no longer defined in the OpenAPI spec',
+      message: 'Method `Users.deleteUser` is no longer defined in the OpenAPI spec',
     });
   });
 
@@ -201,7 +201,7 @@ describe('detectStaleSymbols', () => {
       category: 'staleness',
       severity: 'warning',
       symbolPath: 'Organization.legacyCode',
-      message: 'Field "Organization.legacyCode" is no longer defined in the OpenAPI spec',
+      message: 'Field `Organization.legacyCode` is no longer defined in the OpenAPI spec',
     });
   });
 
@@ -247,7 +247,7 @@ describe('detectStaleSymbols', () => {
     expect(classViolation).toMatchObject({
       category: 'staleness',
       severity: 'warning',
-      message: 'Class "LegacyService" is no longer defined in the OpenAPI spec',
+      message: 'Class `LegacyService` is no longer defined in the OpenAPI spec',
     });
   });
 

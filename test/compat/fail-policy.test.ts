@@ -164,14 +164,14 @@ describe('#G12 resolveCompatFailPolicy', () => {
     {
       name: 'a wildcard symbol',
       allow: [approval('*')],
-      message: 'compat.allow[0]: Approval symbol "*" is too broad — must target a specific symbol',
+      message: 'compat.allow[0]: Approval symbol `*` is too broad — must target a specific symbol',
     },
     {
       name: 'a wildcard for the members of a class',
       allow: [approval('Pets.*'), approval('Acme\\Pets::*')],
       message:
-        'compat.allow[0]: Approval symbol "Pets.*" is too broad — must target a specific symbol\n' +
-        'compat.allow[1]: Approval symbol "Acme\\Pets::*" is too broad — must target a specific symbol',
+        'compat.allow[0]: Approval symbol `Pets.*` is too broad — must target a specific symbol\n' +
+        'compat.allow[1]: Approval symbol `Acme\\Pets::*` is too broad — must target a specific symbol',
     },
     {
       name: 'an approval without a symbol, a category and a reason',
