@@ -205,7 +205,7 @@ describe("#791 the issue's SDKs: a field becomes optional on a type handed out a
           1 breaking, 0 soft-risk, 0 additive
 
           Breaking:
-            [field_type_changed] Pet.name — Field "name" became optional on "Pet", which callers read through "PetsClient.on": its value ("string") may now be missing"
+            [field_type_changed] Pet.name — Field \`name\` became optional on \`Pet\`, which callers read through \`PetsClient.on\`: its value (\`string\`) may now be missing"
       `);
       expect(result.exitCode).toBe(1);
       // The snapshot records the access as written, and the constraint of `K` beside it.
@@ -229,7 +229,7 @@ describe("#791 the issue's SDKs: a field becomes optional on a type handed out a
           1 breaking, 0 soft-risk, 0 additive
 
           Breaking:
-            [field_type_changed] Pet.name — Field "name" became optional on "Pet", which callers read through "PetsClient.latest": its value ("string") may now be missing"
+            [field_type_changed] Pet.name — Field \`name\` became optional on \`Pet\`, which callers read through \`PetsClient.latest\`: its value (\`string\`) may now be missing"
       `);
       expect(result.exitCode).toBe(1);
       // A return carries no list of its own.

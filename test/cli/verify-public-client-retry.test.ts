@@ -939,7 +939,7 @@ describe('#809 verify --public-client: the retry regenerates as generate --publi
       expect(outcome.verifyError).toBe(
         'CommandError: Compat violations found — fix the emitter and re-run `oagen verify`.',
       );
-      expect(log).toContain('  [symbol_removed] breaking: Pet — Symbol "Pet" was removed');
+      expect(log).toContain('  [symbol_removed] breaking: Pet — Symbol `Pet` was removed');
       expect(Object.keys(outcome.verified)).toEqual(['.oagen-manifest.json', 'Pets.ts', 'client.ts']);
     });
 

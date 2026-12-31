@@ -561,7 +561,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
       ),
     };
   };
-  const removed = (symbol: string) => `[symbol_removed] breaking: ${symbol} — Symbol "${symbol}" was removed`;
+  const removed = (symbol: string) => `[symbol_removed] breaking: ${symbol} — Symbol \`${symbol}\` was removed`;
 
   // The OpenAPI version changes no result of these tests. They run for one version.
   describe.each(['3.1.0'])('OpenAPI %s', (openapi) => {
@@ -696,12 +696,12 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
             "Retry 1/3: patching 5 violation(s)...",
             "(scoped to spec: 3/3 baseline symbols in scope)",
             "compat: 33% (1/3 symbols preserved)",
-            "[parameter_type_narrowed] breaking: Users.create_user — Parameter type changed for "body" on "Users.create_user"",
-            "[symbol_removed] breaking: UserOptions — Symbol "UserOptions" was removed",
-            "[symbol_removed] soft-risk: UserOptions.email — Symbol "UserOptions.email" was removed",
-            "[symbol_removed] soft-risk: UserOptions.name — Symbol "UserOptions.name" was removed",
-            "[symbol_removed] soft-risk: UserOptions.password — Symbol "UserOptions.password" was removed",
-            "[symbol_removed] soft-risk: UserOptions.locale — Symbol "UserOptions.locale" was removed",
+            "[parameter_type_narrowed] breaking: Users.create_user — Parameter type changed for \`body\` on \`Users.create_user\`",
+            "[symbol_removed] breaking: UserOptions — Symbol \`UserOptions\` was removed",
+            "[symbol_removed] soft-risk: UserOptions.email — Symbol \`UserOptions.email\` was removed",
+            "[symbol_removed] soft-risk: UserOptions.name — Symbol \`UserOptions.name\` was removed",
+            "[symbol_removed] soft-risk: UserOptions.password — Symbol \`UserOptions.password\` was removed",
+            "[symbol_removed] soft-risk: UserOptions.locale — Symbol \`UserOptions.locale\` was removed",
             "Stalled — overlay patching is not making progress.",
           ]
         `);
@@ -727,9 +727,9 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
             '(scoped to spec: 4/4 baseline symbols in scope)',
             'compat: 75% (3/4 symbols preserved)',
             removed('UserProfile'),
-            '[symbol_removed] soft-risk: UserProfile.bio — Symbol "UserProfile.bio" was removed',
-            '[symbol_removed] soft-risk: UserProfile.url — Symbol "UserProfile.url" was removed',
-            '[symbol_removed] soft-risk: UserProfile.avatar — Symbol "UserProfile.avatar" was removed',
+            '[symbol_removed] soft-risk: UserProfile.bio — Symbol `UserProfile.bio` was removed',
+            '[symbol_removed] soft-risk: UserProfile.url — Symbol `UserProfile.url` was removed',
+            '[symbol_removed] soft-risk: UserProfile.avatar — Symbol `UserProfile.avatar` was removed',
             'Stalled — overlay patching is not making progress.',
           ]);
           // An emitter that reads the overlay writes the type, and `verify` passes.
@@ -785,7 +785,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
       const next = async (document: unknown, from: { dir: string }, baseline: ApiSurface, manifest = true) =>
         generateWith({ spec: write(`next-${count++}.json`, document), dir: from.dir }, baseline, { manifest });
       const stale = (kind: string, symbol: string) =>
-        `[staleness] warning: ${symbol} — ${kind} "${symbol}" is no longer defined in the OpenAPI spec`;
+        `[staleness] warning: ${symbol} — ${kind} \`${symbol}\` is no longer defined in the OpenAPI spec`;
 
       it('finds a field of the type stale when the model lost the field', async () => {
         const { oldSpec, old, baseline } = await existing();
@@ -853,7 +853,7 @@ describe('verify --api-surface: the compat scope holds the baseline name that th
         expect(verified.found.filter((line) => line.includes('stale') || line.includes('[staleness]'))).toEqual([
           'Found 2 stale symbol(s):',
           stale('Class', 'Invites'),
-          '[staleness] warning: InviteOptions — Interface "InviteOptions" is in the OpenAPI spec, but no operation reads it',
+          '[staleness] warning: InviteOptions — Interface `InviteOptions` is in the OpenAPI spec, but no operation reads it',
         ]);
       });
 
@@ -1321,7 +1321,7 @@ export default {
       const reported = await verify('--max-retries', '0');
       expect(reported.code).toBe(1);
       expect(reported.stdout).toContain('(scoped to spec: 2/2 baseline symbols in scope)');
-      expect(reported.stdout).toContain('[symbol_removed] breaking: UserSession — Symbol "UserSession" was removed');
+      expect(reported.stdout).toContain('[symbol_removed] breaking: UserSession — Symbol `UserSession` was removed');
       expect(existsSync(join(sdk, 'models/UserSession.ts'))).toBe(false);
 
       // With the retry, `verify` writes the type again.

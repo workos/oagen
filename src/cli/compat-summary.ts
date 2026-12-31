@@ -4,6 +4,7 @@ import type { CompatDiffResult } from '../compat/differ.js';
 import type { LanguageId } from '../compat/ir.js';
 import type { CompatChangeSeverity } from '../compat/config.js';
 import { buildConceptualRollup, highestSeverity, summarizeConceptualChanges } from '../compat/concepts.js';
+import { codeSpan, tableCell } from '../utils/markdown.js';
 
 /**
  * Format compat report(s) as a markdown PR comment.
@@ -175,7 +176,7 @@ function formatConceptualTable(
   lines.push(`| --- | --- | ${languages.map(() => '---').join(' | ')} |`);
   for (const c of concepts) {
     const severities = languages.map((l) => severityIcon(c.impact[l])).join(' | ');
-    lines.push(`| \`${c.symbol}\` | \`${c.category}\` | ${severities} |`);
+    lines.push(`| ${codeCell(c.symbol)} | ${codeCell(c.category)} | ${severities} |`);
   }
   return lines.join('\n');
 }
@@ -202,7 +203,7 @@ function formatChangesTable(changes: CompatReportChange[]): string {
   lines.push('| --- | --- | --- |');
   for (const c of changes) {
     const detail = c.message ?? formatOldNew(c.old, c.new);
-    lines.push(`| \`${c.category}\` | \`${c.symbol}\` | ${escapeMarkdown(detail)} |`);
+    lines.push(`| ${codeCell(c.category)} | ${codeCell(c.symbol)} | ${tableCell(detail)} |`);
   }
   return lines.join('\n');
 }
@@ -211,12 +212,13 @@ function formatOldNew(old: Record<string, string>, updated: Record<string, strin
   const parts: string[] = [];
   for (const key of Object.keys(old)) {
     if (updated[key] && old[key] !== updated[key]) {
-      parts.push(`${key}: \`${old[key]}\` → \`${updated[key]}\``);
+      parts.push(`${key}: ${codeSpan(old[key])} → ${codeSpan(updated[key])}`);
     }
   }
   return parts.length > 0 ? parts.join(', ') : '';
 }
 
-function escapeMarkdown(text: string): string {
-  return text.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+/** A table cell that shows `value` as code. */
+function codeCell(value: string): string {
+  return tableCell(codeSpan(value));
 }

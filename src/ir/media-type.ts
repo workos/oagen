@@ -133,6 +133,96 @@ export function isJsonMediaType(contentType: string): boolean {
   return essence === 'application/json' || essence.endsWith('+json');
 }
 
+/**
+ * Whether a media type is XML by essence: `application/xml`, `text/xml`, or
+ * a type with the `+xml` structured-syntax suffix (`image/svg+xml`,
+ * `application/atom+xml`).
+ */
+export function isXmlMediaType(contentType: string): boolean {
+  const essence = mediaTypeEssence(contentType);
+  return essence === 'application/xml' || essence === 'text/xml' || essence.endsWith('+xml');
+}
+
+/**
+ * Whether a media type is a form by essence:
+ * `application/x-www-form-urlencoded` or a `multipart/*` type. The schema of
+ * such a body names its fields or its parts. The parser asks this before it
+ * reads the `encoding` map of a request body, and `isRawBytesMediaType` asks
+ * it too.
+ */
+export function isFormMediaType(contentType: string): boolean {
+  const essence = mediaTypeEssence(contentType);
+  return essence === 'application/x-www-form-urlencoded' || essence.startsWith('multipart/');
+}
+
+/**
+ * The media types of a JSON sequence that have no `+json-seq` suffix. Each
+ * line or each record of such a body is one JSON value.
+ */
+const JSON_SEQUENCE_MEDIA_TYPES: readonly string[] = [
+  'application/jsonl',
+  'application/x-ndjson',
+  'application/json-seq',
+];
+
+/**
+ * Whether a media type names a text syntax that a client parses into
+ * values, by essence. The schema of such a body describes those values:
+ *
+ * - JSON (`isJsonMediaType`) and XML (`isXmlMediaType`);
+ * - YAML: `application/yaml`, its old name `application/x-yaml`, and the
+ *   `+yaml` suffix (RFC 9512);
+ * - a JSON sequence: `application/jsonl`, `application/x-ndjson`,
+ *   `application/json-seq`, and the `+json-seq` suffix (RFC 8091).
+ */
+function isParsedSyntaxMediaType(essence: string): boolean {
+  return (
+    isJsonMediaType(essence) ||
+    isXmlMediaType(essence) ||
+    essence === 'application/yaml' ||
+    essence === 'application/x-yaml' ||
+    essence.endsWith('+yaml') ||
+    JSON_SEQUENCE_MEDIA_TYPES.includes(essence) ||
+    essence.endsWith('+json-seq')
+  );
+}
+
+/**
+ * Whether the body under a media type is raw bytes, whatever its schema
+ * says. This is true for each concrete media type that is not structured:
+ * `application/zip`, `audio/mpeg`, `image/png`, `application/pdf`,
+ * `application/octet-stream`. Such a key names one format, and the client
+ * gets or sends the bytes of that format. So an omitted schema,
+ * `{ type: 'string', format: 'binary' }` and a `contentMediaType` describe
+ * the same body.
+ *
+ * The answer is `false` for:
+ *
+ * - a media range (`image/*`, `application/*`, `*\/*`,
+ *   `application/*+json`): a range also includes structured types
+ *   (`image/svg+xml`, `application/json`);
+ * - a `text/*` type and a form (`isFormMediaType`);
+ * - a text syntax that a client parses into values (JSON, XML, YAML, a JSON
+ *   sequence: `isParsedSyntaxMediaType`);
+ * - a key that is not `type/subtype`.
+ *
+ * The function compares the media type by essence, so parameters and
+ * letter case do not change the answer: `Application/Zip; x=1` is
+ * `application/zip`.
+ *
+ * This is the one rule for raw bytes on the wire. `oagen diff` asks it
+ * before it compares the declared schemas of a body (`bodySchemaVerdict`).
+ * It is not the list of media types the SDK types as a binary string
+ * (`BINARY_RESPONSE_MEDIA_TYPES`), but each type of that list is raw bytes
+ * here too.
+ */
+export function isRawBytesMediaType(contentType: string): boolean {
+  const essence = mediaTypeEssence(contentType);
+  const [type, subtype, ...rest] = essence.split('/');
+  if (!type || !subtype || rest.length > 0 || essence.includes('*')) return false;
+  return type !== 'text' && !isFormMediaType(essence) && !isParsedSyntaxMediaType(essence);
+}
+
 /** How a request body is put on the wire (`Operation.requestBodyEncoding`). */
 export type RequestBodyEncoding = NonNullable<Operation['requestBodyEncoding']>;
 

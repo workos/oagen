@@ -195,11 +195,11 @@ const doc = (openapi: string) => ({
  *   and for `Pet.id`, breaking. A retry writes the file again.
  */
 type Change = 'soft' | 'breaking' | 'removed';
-const SOFT = '  [parameter_renamed] soft-risk: Pets.list_pets — Parameter "max" renamed to "limit" on "Pets.list_pets"';
-const BREAKING = '  [field_type_changed] breaking: Toy.id — Type changed for "Toy.id" from "number" to "string"';
+const SOFT = '  [parameter_renamed] soft-risk: Pets.list_pets — Parameter `max` renamed to `limit` on `Pets.list_pets`';
+const BREAKING = '  [field_type_changed] breaking: Toy.id — Type changed for `Toy.id` from `number` to `string`';
 const REMOVED = [
-  '  [symbol_removed] breaking: Pet — Symbol "Pet" was removed',
-  '  [symbol_removed] breaking: Pet.id — Symbol "Pet.id" was removed',
+  '  [symbol_removed] breaking: Pet — Symbol `Pet` was removed',
+  '  [symbol_removed] breaking: Pet.id — Symbol `Pet.id` was removed',
 ];
 const VIOLATIONS = 'CommandError: Compat violations found — fix the emitter and re-run `oagen verify`. (exit 1)';
 const NONE_LINE = "Fail threshold 'none': compat changes do not fail the run";
@@ -650,7 +650,7 @@ describe('#G12 verify: the fail policy decides the exit code of the compat step'
         {
           name: 'an approval with a wildcard',
           settings: { config: { failOn: 'none', allow: [approve('*', 'symbol_removed')] } },
-          stop: 'ConfigError: compat.allow[0]: Approval symbol "*" is too broad — must target a specific symbol (exit 1)',
+          stop: 'ConfigError: compat.allow[0]: Approval symbol `*` is too broad — must target a specific symbol (exit 1)',
         },
       ])('stops on $name, before the first check and before a retry', async ({ settings, stop }) => {
         // Before: an unknown level was read as `breaking`, and the approval
@@ -699,9 +699,9 @@ describe('#G12 verify: the fail policy decides the exit code of the compat step'
           'Compat report:',
           '  1 breaking, 1 soft-risk, 0 additive',
           '  Breaking:',
-          '    [field_type_changed] Toy.id — Type changed for "Toy.id" from "number" to "string"',
+          '    [field_type_changed] Toy.id — Type changed for `Toy.id` from `number` to `string`',
           '  Soft-risk:',
-          '    [parameter_renamed] Pets.list_pets — Parameter "max" renamed to "limit" on "Pets.list_pets"',
+          '    [parameter_renamed] Pets.list_pets — Parameter `max` renamed to `limit` on `Pets.list_pets`',
           `Compat report written to ${compatReport}`,
         ]);
       });
@@ -724,7 +724,7 @@ describe('#G12 verify: the fail policy decides the exit code of the compat step'
           'Compat report:',
           '  0 breaking, 1 soft-risk, 0 additive',
           '  Soft-risk:',
-          '    [parameter_renamed] Pets.list_pets — Parameter "max" renamed to "limit" on "Pets.list_pets"',
+          '    [parameter_renamed] Pets.list_pets — Parameter `max` renamed to `limit` on `Pets.list_pets`',
           `Compat report written to ${reportPath}`,
           'Step 2: Smoke test + diff',
           'Verify: all checks passed',
