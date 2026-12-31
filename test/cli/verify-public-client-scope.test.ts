@@ -880,8 +880,8 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
         expect(found()).toEqual([
           '(scoped to spec: 5/5 baseline symbols in scope)',
           'compat: 80% (4/5 symbols preserved)',
-          '[symbol_removed] breaking: PetResponse — Symbol "PetResponse" was removed',
-          '[symbol_removed] breaking: PetResponse.id — Symbol "PetResponse.id" was removed',
+          '[symbol_removed] breaking: PetResponse — Symbol `PetResponse` was removed',
+          '[symbol_removed] breaking: PetResponse.id — Symbol `PetResponse.id` was removed',
         ]);
       });
 
@@ -999,7 +999,7 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
         rmSync(join(setup.sdk, lose));
         expect(await verify(setup, baseline, { maxRetries: 0 })).toBe(violations);
         expect(found().filter((line) => line.startsWith('[symbol_removed]'))).toEqual(
-          removed.map((symbol) => `[symbol_removed] breaking: ${symbol} — Symbol "${symbol}" was removed`),
+          removed.map((symbol) => `[symbol_removed] breaking: ${symbol} — Symbol \`${symbol}\` was removed`),
         );
 
         // With the retry: the SDK is again the SDK that `generate` wrote.
@@ -1018,8 +1018,8 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
         expect(await verify(setup, setup.full, { maxRetries: 0 })).toBe(violations);
         // `Pets.create_pet` is a method of a confidential operation.
         expect(found().filter((line) => line.startsWith('[symbol_removed]'))).toEqual([
-          '[symbol_removed] breaking: Pets — Symbol "Pets" was removed',
-          '[symbol_removed] breaking: Pets.list_pets — Symbol "Pets.list_pets" was removed',
+          '[symbol_removed] breaking: Pets — Symbol `Pets` was removed',
+          '[symbol_removed] breaking: Pets.list_pets — Symbol `Pets.list_pets` was removed',
         ]);
       });
     });
@@ -1031,10 +1031,10 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
         expect(await verify(setup, setup.full, { scope: 'full' })).toBe(violations);
         expect(found()).toEqual([
           'compat: 50% (2/4 symbols preserved)',
-          '[symbol_removed] breaking: Admin — Symbol "Admin" was removed',
-          '[symbol_removed] breaking: Admin.list_owners — Symbol "Admin.list_owners" was removed',
-          '[symbol_removed] breaking: Owner — Symbol "Owner" was removed',
-          '[symbol_removed] breaking: Owner.id — Symbol "Owner.id" was removed',
+          '[symbol_removed] breaking: Admin — Symbol `Admin` was removed',
+          '[symbol_removed] breaking: Admin.list_owners — Symbol `Admin.list_owners` was removed',
+          '[symbol_removed] breaking: Owner — Symbol `Owner` was removed',
+          '[symbol_removed] breaking: Owner.id — Symbol `Owner.id` was removed',
         ]);
       });
 
@@ -1044,10 +1044,10 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
         expect(await verify(setup, setup.full, { spec: undefined })).toBe(violations);
         expect(found()).toEqual([
           'compat: 50% (2/4 symbols preserved)',
-          '[symbol_removed] breaking: Admin — Symbol "Admin" was removed',
-          '[symbol_removed] breaking: Admin.list_owners — Symbol "Admin.list_owners" was removed',
-          '[symbol_removed] breaking: Owner — Symbol "Owner" was removed',
-          '[symbol_removed] breaking: Owner.id — Symbol "Owner.id" was removed',
+          '[symbol_removed] breaking: Admin — Symbol `Admin` was removed',
+          '[symbol_removed] breaking: Admin.list_owners — Symbol `Admin.list_owners` was removed',
+          '[symbol_removed] breaking: Owner — Symbol `Owner` was removed',
+          '[symbol_removed] breaking: Owner.id — Symbol `Owner.id` was removed',
         ]);
       });
 
@@ -1079,8 +1079,8 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
             'compat: 100% (2/2 symbols preserved)',
             'Compat: passed',
             'Found 2 stale symbol(s):',
-            '[staleness] warning: Admin — Class "Admin" is in the OpenAPI spec, but it is not on the public-client surface',
-            '[staleness] warning: Owner — Interface "Owner" is in the OpenAPI spec, but it is not on the public-client surface',
+            '[staleness] warning: Admin — Class `Admin` is in the OpenAPI spec, but it is not on the public-client surface',
+            '[staleness] warning: Owner — Interface `Owner` is in the OpenAPI spec, but it is not on the public-client surface',
           ],
         });
       });
@@ -1144,8 +1144,8 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
             'compat: 100% (3/3 symbols preserved)',
             'Compat: passed',
             'Found 2 stale symbol(s):',
-            '[staleness] warning: PetStatus — Enum "PetStatus" is in the OpenAPI spec, but it is not on the public-client surface',
-            '[staleness] warning: Pet.status — Field "Pet.status" is no longer defined in the OpenAPI spec',
+            '[staleness] warning: PetStatus — Enum `PetStatus` is in the OpenAPI spec, but it is not on the public-client surface',
+            '[staleness] warning: Pet.status — Field `Pet.status` is no longer defined in the OpenAPI spec',
           ],
         });
       });
@@ -1190,14 +1190,14 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
         expect(found()).toEqual([
           '(scoped to spec: 3/3 baseline symbols in scope)',
           'compat: 67% (2/3 symbols preserved)',
-          '[symbol_removed] breaking: ProfileConnectionType — Symbol "ProfileConnectionType" was removed',
-          '[symbol_removed] breaking: ProfileConnectionType.saml — Symbol "ProfileConnectionType.saml" was removed',
-          '[symbol_removed] breaking: ProfileConnectionType.oidc — Symbol "ProfileConnectionType.oidc" was removed',
+          '[symbol_removed] breaking: ProfileConnectionType — Symbol `ProfileConnectionType` was removed',
+          '[symbol_removed] breaking: ProfileConnectionType.saml — Symbol `ProfileConnectionType.saml` was removed',
+          '[symbol_removed] breaking: ProfileConnectionType.oidc — Symbol `ProfileConnectionType.oidc` was removed',
         ]);
         // `--scope full` reports it too, as before.
         expect(await verify(setup, setup.held, { scope: 'full', maxRetries: 0 })).toBe(violations);
         expect(found()).toContain(
-          '[symbol_removed] breaking: ProfileConnectionType — Symbol "ProfileConnectionType" was removed',
+          '[symbol_removed] breaking: ProfileConnectionType — Symbol `ProfileConnectionType` was removed',
         );
         expect(await verify(setup, setup.held)).toBeUndefined();
         expect(found()).toContain('Compat: converged after 1 retry iteration(s)');
@@ -1233,11 +1233,11 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
         expect(await verify(setup, baseline, { scope: 'full', maxRetries: 0 })).toBe(violations);
         expect(found()).toEqual([
           `compat: 89% (${total}/${total + 2} symbols preserved)`,
-          '[symbol_removed] breaking: Orphan — Symbol "Orphan" was removed',
-          '[symbol_removed] breaking: Orphan.id — Symbol "Orphan.id" was removed',
-          '[symbol_removed] breaking: OrphanKind — Symbol "OrphanKind" was removed',
-          '[symbol_removed] breaking: OrphanKind.a — Symbol "OrphanKind.a" was removed',
-          '[symbol_removed] breaking: OrphanKind.b — Symbol "OrphanKind.b" was removed',
+          '[symbol_removed] breaking: Orphan — Symbol `Orphan` was removed',
+          '[symbol_removed] breaking: Orphan.id — Symbol `Orphan.id` was removed',
+          '[symbol_removed] breaking: OrphanKind — Symbol `OrphanKind` was removed',
+          '[symbol_removed] breaking: OrphanKind.a — Symbol `OrphanKind.a` was removed',
+          '[symbol_removed] breaking: OrphanKind.b — Symbol `OrphanKind.b` was removed',
         ]);
       });
 
@@ -1254,8 +1254,8 @@ describe('verify --public-client: the compat scope holds what the SDK holds (fol
           'compat: 100% (2/2 symbols preserved)',
           'Compat: passed',
           'Found 2 stale symbol(s):',
-          '[staleness] warning: Admin — Class "Admin" is no longer defined in the OpenAPI spec',
-          '[staleness] warning: Owner — Interface "Owner" is no longer defined in the OpenAPI spec',
+          '[staleness] warning: Admin — Class `Admin` is no longer defined in the OpenAPI spec',
+          '[staleness] warning: Owner — Interface `Owner` is no longer defined in the OpenAPI spec',
         ]);
       });
     });
@@ -1368,8 +1368,8 @@ export default {
 
       const full = await cli('verify', ...files, '--public-client', '--scope', 'full');
       expect(full.code).toBe(1);
-      expect(full.stdout).toContain('[symbol_removed] breaking: Owner — Symbol "Owner" was removed');
-      expect(full.stdout).toContain('[symbol_removed] breaking: Admin — Symbol "Admin" was removed');
+      expect(full.stdout).toContain('[symbol_removed] breaking: Owner — Symbol `Owner` was removed');
+      expect(full.stdout).toContain('[symbol_removed] breaking: Admin — Symbol `Admin` was removed');
       expect(readTree(sdk)).toEqual(before);
     }, 60_000);
   });

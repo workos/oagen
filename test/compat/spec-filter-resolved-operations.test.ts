@@ -265,7 +265,7 @@ describe('#600', () => {
           symbolPath: 'Animals.listAll',
           baseline: 'listAll',
           candidate: '(removed from spec)',
-          message: 'Method "Animals.listAll" is no longer defined in the OpenAPI spec',
+          message: 'Method `Animals.listAll` is no longer defined in the OpenAPI spec',
         },
       ]);
     });
@@ -292,7 +292,7 @@ describe('#600', () => {
       const live = surface({ Animals: serviceClass('Animals', ['listAll', 'getPet']) });
 
       expect(detectStaleSymbols(live, oldSpec, newSpec, hints, resolution).map((v) => v.message)).toEqual([
-        'Class "Animals" is no longer defined in the OpenAPI spec',
+        'Class `Animals` is no longer defined in the OpenAPI spec',
       ]);
     });
   });

@@ -308,10 +308,10 @@ describe("#897 the issue's SDKs", () => {
         1 breaking, 1 soft-risk, 1 additive
 
         Breaking:
-          [parameter_requiredness_increased] Pet.constructor — Required parameter "owner" added to "new Pet"
+          [parameter_requiredness_increased] Pet.constructor — Required parameter \`owner\` added to \`new Pet\`
 
         Soft-risk:
-          [constructor_reordered_named_friendly] Pet.constructor — Parameter "name" reordered on "new Pet" (named-friendly language)
+          [constructor_reordered_named_friendly] Pet.constructor — Parameter \`name\` reordered on \`new Pet\` (named-friendly language)
 
         Additive: 1 new symbol(s)"
     `);

@@ -1522,8 +1522,8 @@ describe('generate and verify --public-client: the overlay maps the models of th
           'Retry 1/3: patching 2 violation(s)...',
           '(scoped to spec: 10/12 baseline symbols in scope)',
           'compat: 90% (9/10 symbols preserved)',
-          '[parameter_type_narrowed] breaking: Tokens.create_token — Parameter type changed for "body" on "Tokens.create_token"',
-          '[parameter_type_narrowed] breaking: Tokens.create_exchange — Parameter type changed for "body" on "Tokens.create_exchange"',
+          '[parameter_type_narrowed] breaking: Tokens.create_token — Parameter type changed for `body` on `Tokens.create_token`',
+          '[parameter_type_narrowed] breaking: Tokens.create_exchange — Parameter type changed for `body` on `Tokens.create_exchange`',
           'No patchable violations — cannot self-correct. Remaining violations require emitter code changes.',
         ]);
       });

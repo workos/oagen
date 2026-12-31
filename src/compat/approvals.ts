@@ -11,6 +11,7 @@
 import type { LanguageId } from './ir.js';
 import type { CompatApproval } from './config.js';
 import type { ClassifiedChange } from './classify.js';
+import { codeSpan } from '../utils/markdown.js';
 
 /** Result of matching a change against approvals. */
 export interface ApprovalMatch {
@@ -50,7 +51,7 @@ export function validateApproval(approval: CompatApproval): ApprovalValidation {
 
   // Wildcard symbols are too broad
   if (approval.symbol === '*' || approval.symbol.endsWith('.*') || approval.symbol.endsWith('::*')) {
-    errors.push(`Approval symbol "${approval.symbol}" is too broad — must target a specific symbol`);
+    errors.push(`Approval symbol ${codeSpan(approval.symbol)} is too broad — must target a specific symbol`);
   }
 
   return {

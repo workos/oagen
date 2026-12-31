@@ -86,7 +86,7 @@ describe('detectTypeRenames — model type rename detection', () => {
     // referenced it directly (annotations, is_a? checks, deserialization
     // targets) still fail. The remediation hint tells them where it moved.
     expect(removal!.severity).toBe('breaking');
-    expect(removal!.remediation).toMatch(/renamed to "OrganizationApiKeyWithValue"/);
+    expect(removal!.remediation).toMatch(/renamed to `OrganizationApiKeyWithValue`/);
     expect(removal!.remediation).toMatch(/superset/);
   });
 
@@ -397,7 +397,7 @@ describe('detectTypeRenames — model type rename detection', () => {
     );
     expect(memberRemoval).toBeDefined();
     expect(memberRemoval!.severity).toBe('soft-risk');
-    expect(memberRemoval!.remediation).toMatch(/Owned by renamed symbol "ApplicationsOrder"/);
+    expect(memberRemoval!.remediation).toMatch(/Owned by renamed symbol `ApplicationsOrder`/);
   });
 
   it('infers transitive renames for child alias types referenced by a renamed parent', () => {
@@ -465,7 +465,7 @@ describe('detectTypeRenames — model type rename detection', () => {
     const removal = result.changes.find((c) => c.old.symbol === 'OldType');
     // Parent stays breaking — see top-level rename test for rationale.
     expect(removal!.severity).toBe('breaking');
-    expect(removal!.remediation).toMatch(/renamed to "NewTypeA"/);
+    expect(removal!.remediation).toMatch(/renamed to `NewTypeA`/);
   });
 });
 
@@ -587,7 +587,7 @@ describe('detectEnumRenames — enum canonical-flip detection', () => {
     );
     expect(memberRemoval, 'enum_member removal should exist').toBeDefined();
     expect(memberRemoval!.severity).toBe('soft-risk');
-    expect(memberRemoval!.remediation).toMatch(/Owned by renamed symbol "ApplicationsOrder"/);
+    expect(memberRemoval!.remediation).toMatch(/Owned by renamed symbol `ApplicationsOrder`/);
   });
 
   it('does NOT downgrade when the candidate enum has different wire values', () => {

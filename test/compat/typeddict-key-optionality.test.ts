@@ -145,8 +145,8 @@ describe("#786 the issue's SDKs: a field callers supply, retyped to a new `Typed
         0 breaking, 1 soft-risk, 3 additive
 
         Soft-risk:
-          [field_type_changed] CreatePetRequest.owner — Type changed for "CreatePetRequest.owner" from "Owner" to "OwnerWithCode"
-            hint: Schema "OwnerWithCode" looks like "Owner" with additional fields. Consider adding the new fields to "Owner" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [field_type_changed] CreatePetRequest.owner — Type changed for \`CreatePetRequest.owner\` from \`Owner\` to \`OwnerWithCode\`
+            hint: Schema \`OwnerWithCode\` looks like \`Owner\` with additional fields. Consider adding the new fields to \`Owner\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 
         Additive: 3 new symbol(s)"
     `);
@@ -172,7 +172,7 @@ describe("#786 the issue's SDKs: a field callers supply, retyped to a new `Typed
         1 breaking, 0 soft-risk, 3 additive
 
         Breaking:
-          [field_type_changed] CreatePetRequest.owner — Type changed for "CreatePetRequest.owner" from "Owner" to "OwnerWithCode"
+          [field_type_changed] CreatePetRequest.owner — Type changed for \`CreatePetRequest.owner\` from \`Owner\` to \`OwnerWithCode\`
 
         Additive: 3 new symbol(s)"
     `);

@@ -31,8 +31,8 @@ import { rustExtractor } from '../../src/compat/extractors/rust.js';
  */
 
 const FORK_HINT =
-  'Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to ' +
-  '"ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while ' +
+  'Schema `ErrorBodyWithCode` looks like `ErrorBody` with additional fields. Consider adding the new fields to ' +
+  '`ErrorBody` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while ' +
   'extending the existing schema is additive.';
 
 // ---------------------------------------------------------------------------
@@ -169,8 +169,8 @@ describe("#751 the issue's SDKs: a compatible retype of an optional property", (
         0 breaking, 1 soft-risk, 3 additive
 
         Soft-risk:
-          [field_type_changed] PetsError.body — Type changed for "PetsError.body" from "ErrorBody | undefined" to "ErrorBodyWithCode | undefined"
-            hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [field_type_changed] PetsError.body — Type changed for \`PetsError.body\` from \`ErrorBody | undefined\` to \`ErrorBodyWithCode | undefined\`
+            hint: Schema \`ErrorBodyWithCode\` looks like \`ErrorBody\` with additional fields. Consider adding the new fields to \`ErrorBody\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 
         Additive: 3 new symbol(s)"
     `);
@@ -189,8 +189,8 @@ describe("#751 the issue's SDKs: a compatible retype of an optional property", (
         0 breaking, 1 soft-risk, 3 additive
 
         Soft-risk:
-          [field_type_changed] PetsError.body — Type changed for "PetsError.body" from "ErrorBody" to "ErrorBodyWithCode"
-            hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [field_type_changed] PetsError.body — Type changed for \`PetsError.body\` from \`ErrorBody\` to \`ErrorBodyWithCode\`
+            hint: Schema \`ErrorBodyWithCode\` looks like \`ErrorBody\` with additional fields. Consider adding the new fields to \`ErrorBody\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 
         Additive: 3 new symbol(s)"
     `);
@@ -247,8 +247,8 @@ describe("#751 the issue's SDKs: a compatible retype of an optional property", (
         0 breaking, 1 soft-risk, 3 additive
 
         Soft-risk:
-          [field_type_changed] Pet.last_failure — Type changed for "Pet.last_failure" from "ErrorBody | None" to "ErrorBodyWithCode | None"
-            hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [field_type_changed] Pet.last_failure — Type changed for \`Pet.last_failure\` from \`ErrorBody | None\` to \`ErrorBodyWithCode | None\`
+            hint: Schema \`ErrorBodyWithCode\` looks like \`ErrorBody\` with additional fields. Consider adding the new fields to \`ErrorBody\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 
         Additive: 3 new symbol(s)"
     `);
@@ -301,8 +301,8 @@ describe("#751 the issue's SDKs: a compatible retype of an optional property", (
         0 breaking, 1 soft-risk, 3 additive
 
         Soft-risk:
-          [field_type_changed] Pet.lastFailure — Type changed for "Pet.lastFailure" from "?ErrorBody" to "?ErrorBodyWithCode"
-            hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [field_type_changed] Pet.lastFailure — Type changed for \`Pet.lastFailure\` from \`?ErrorBody\` to \`?ErrorBodyWithCode\`
+            hint: Schema \`ErrorBodyWithCode\` looks like \`ErrorBody\` with additional fields. Consider adding the new fields to \`ErrorBody\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 
         Additive: 3 new symbol(s)"
     `);
@@ -710,7 +710,7 @@ describe('#751 what the lookup must not read through', () => {
           text.replaceAll('X', `${name}WithCode`),
         );
         expect(reported.severity, `${name} as ${text}`).toBe('soft-risk');
-        expect(reported.hint, `${name} as ${text}`).toContain(`Schema "${name}WithCode" looks like "${name}"`);
+        expect(reported.hint, `${name} as ${text}`).toContain(`Schema \`${name}WithCode\` looks like \`${name}\``);
       }
     }
   });
@@ -788,7 +788,7 @@ describe('#751 a rename inferred through a renamed parent', () => {
     const removal = diff.changes.find((change) => change.symbol === 'KeyOwner');
     const retype = diff.changes.find((change) => change.symbol === 'Audit.owner');
     return {
-      removalHint: removal?.remediation?.includes('Type "KeyOwner" appears to have been renamed to "OrgKeyOwner"'),
+      removalHint: removal?.remediation?.includes('Type `KeyOwner` appears to have been renamed to `OrgKeyOwner`'),
       retype: retype?.severity,
     };
   };

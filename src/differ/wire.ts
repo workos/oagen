@@ -10,6 +10,7 @@ import type { SecuritySchemeChange, ServerChange } from './types.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Side, type Verdict } from './wire-content.js';
 import { responseChanges, responseHeaders } from './wire-responses.js';
 import { defaultShift } from './classify.js';
+import { DECLARATION_MAPS, NESTED_DECLARATIONS, isAnnotation, namesDeclaration } from './wire-keywords.js';
 import { object, resolve, type WireObject } from './wire-schema.js';
 
 export interface WireSpec {
@@ -131,32 +132,10 @@ function bodyVerdict(a: Endpoint, b: Endpoint, side: Side): Verdict {
   return verdict ?? (oldRequired !== newRequired ? 'additive' : undefined);
 }
 
-const annotationKeys = new Set([
-  'title',
-  'description',
-  'summary',
-  'tags',
-  'deprecated',
-  'externalDocs',
-  'example',
-  'examples',
-]);
-const maps = new Set([
-  'headers',
-  'content',
-  'responses',
-  'properties',
-  'patternProperties',
-  'dependentSchemas',
-  '$defs',
-  'schemas',
-  'requestBodies',
-  'securitySchemes',
-]);
-
 /** Compare annotations at paired sites. A property called "description"
  * or "x-id" is a schema, never the annotation itself. Stay within each
- * operation and compare shared component annotations once per document. */
+ * operation and compare shared component annotations once per document.
+ * Follow the keywords of `wire-keywords.ts`, as the located entries do. */
 function documentationChanged(before: WireObject, after: WireObject, annotationDocs?: [WireObject, WireObject]) {
   const visited = new Map<object, Set<object>>();
   // Reuse the absent side of a pair so cycles through a newly introduced
@@ -201,36 +180,20 @@ function documentationChanged(before: WireObject, after: WireObject, annotationD
         for (const [name, header] of responseHeaders(a)) {
           if (next.has(name) && changed(object(header), object(next.get(name)))) return true;
         }
-      } else if (annotationKeys.has(key) || key.startsWith('x-')) {
+      } else if (isAnnotation(key)) {
         if (!annotationDocs && !equal(left, right)) return true;
       } else if (left && right && typeof left === 'object' && typeof right === 'object') {
         if (key === 'content' && !schema) {
           for (const [oldMedia, newMedia] of pairedMediaTypes(left, right)) {
             if (changed(oldMedia.media, newMedia.media)) return true;
           }
-        } else if (maps.has(key) || key === 'parameters' || Array.isArray(left)) {
+        } else if (DECLARATION_MAPS.has(key) || Array.isArray(left)) {
           const entries = right as WireObject;
           for (const [name, value] of Object.entries(left)) {
-            if (Object.hasOwn(entries, name) && changed(object(value), object(entries[name]), schema)) return true;
+            if (!namesDeclaration(key, name) || !Object.hasOwn(entries, name)) continue;
+            if (changed(object(value), object(entries[name]), schema)) return true;
           }
-        } else if (
-          [
-            'info',
-            'components',
-            'schema',
-            'items',
-            'requestBody',
-            'additionalProperties',
-            'contains',
-            'if',
-            'then',
-            'else',
-            'not',
-            'propertyNames',
-            'unevaluatedProperties',
-            'unevaluatedItems',
-          ].includes(key)
-        ) {
+        } else if (NESTED_DECLARATIONS.has(key)) {
           if (changed(object(left), object(right), schema || key === 'schema')) return true;
         }
       }

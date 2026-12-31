@@ -362,7 +362,7 @@ describe('#G13 languagePolicyOf', () => {
     expect(first(known)).toContain('compat.failOn: unknown fail level "bogus"');
     expect(first(noLevel)).toBe('compat.baselinePath: not a path');
     expect(first(noPath)).toContain('compat.languagePolicy: unknown language "nodejs"');
-    expect(first(noPolicy)).toContain('compat.allow[0]: Approval symbol "*" is too broad');
+    expect(first(noPolicy)).toContain('compat.allow[0]: Approval symbol `*` is too broad');
   });
 
   it('reads a key, an entry and a hint as a property, also when the object inherits it', () => {

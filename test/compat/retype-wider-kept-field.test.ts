@@ -165,11 +165,11 @@ describe("#774 the issue's SDKs: a return or a field retyped to a new type whose
         1 breaking, 1 soft-risk, 3 additive
 
         Breaking:
-          [return_type_changed] PetsClient.update — Return type changed for "PetsClient.update" from "Promise<Pet>" to "Promise<PetRecord>"
+          [return_type_changed] PetsClient.update — Return type changed for \`PetsClient.update\` from \`Promise<Pet>\` to \`Promise<PetRecord>\`
 
         Soft-risk:
-          [parameter_type_narrowed] PetsClient.update — Parameter type changed for "pet" on "PetsClient.update"
-            hint: Parameter type swap from "Pet" to "PetRecord" accepts every argument callers pass today — "PetRecord" keeps every field of "Pet" and requires none that "Pet" did not. Call sites continue to compile; only code that names "Pet" explicitly may want the new type.
+          [parameter_type_narrowed] PetsClient.update — Parameter type changed for \`pet\` on \`PetsClient.update\`
+            hint: Parameter type swap from \`Pet\` to \`PetRecord\` accepts every argument callers pass today — \`PetRecord\` keeps every field of \`Pet\` and requires none that \`Pet\` did not. Call sites continue to compile; only code that names \`Pet\` explicitly may want the new type.
 
         Additive: 3 new symbol(s)"
     `);
@@ -207,8 +207,8 @@ describe("#774 the issue's SDKs: a return or a field retyped to a new type whose
         0 breaking, 1 soft-risk, 4 additive
 
         Soft-risk:
-          [return_type_changed] PetsClient.get — Return type changed for "PetsClient.get" from "Promise<Pet>" to "Promise<PetRecord>"
-            hint: Schema "PetRecord" looks like "Pet" with additional fields. Consider adding the new fields to "Pet" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+          [return_type_changed] PetsClient.get — Return type changed for \`PetsClient.get\` from \`Promise<Pet>\` to \`Promise<PetRecord>\`
+            hint: Schema \`PetRecord\` looks like \`Pet\` with additional fields. Consider adding the new fields to \`Pet\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 
         Additive: 4 new symbol(s)"
     `);
@@ -316,7 +316,7 @@ export const done = pets.create({ pet: { id: '1', name: 'Rex' } });
         1 breaking, 0 soft-risk, 3 additive
 
         Breaking:
-          [return_type_changed] PetsClient.get — Return type changed for "PetsClient.get" from "Pet" to "PetRecord"
+          [return_type_changed] PetsClient.get — Return type changed for \`PetsClient.get\` from \`Pet\` to \`PetRecord\`
 
         Additive: 3 new symbol(s)"
     `);

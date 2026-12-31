@@ -87,6 +87,8 @@ With [HTTP approvals](#approving-an-http-change) or [SDK approvals](#approvals),
 
 In CI, fail on both `2` and `3` to catch breaking changes and failed comparisons.
 
+The command writes the whole report to stdout before it exits, for each exit code. This is also true when stdout is a pipe, so `oagen diff --old v1.yml --new v2.yml | jq .summary` reads a complete report. The reason for an exit `2` goes to stderr after the report. Thus the reason follows the report when the two streams share one pipe (`2>&1`).
+
 ### JSON report version
 
 The HTTP and SDK reports have independent version numbers. Adding, removing or changing a report key or change kind requires a new `reportVersion` for the affected mode. The documents’ `info.version` values appear separately in `oldVersion` and `newVersion`.
@@ -122,10 +124,16 @@ When a server stops returning an error such as `403`, existing clients can keep 
 
 The HTTP report includes `reportVersion: 2`, `mode: "wire"`, `oldVersion`, `newVersion`, `changes`, `summary` and `approvals`. Each change names the affected `keyword` and includes a JSON Pointer for each side that declares it. A new redirect, for instance, has `kind: "response-added"`, `operation: "POST /pets"`, `status: "303"`, `classification: "breaking"` and `newPointer: "/paths/~1pets/post/responses/303"`. A media type key with only a new spelling stays one declaration, for example when `application/json` becomes `application/json; charset=utf-8`. An edit below it has its own entry: `oldPointer` uses the old key and `newPointer` uses the new key. A key that the new document adds beside the old key is an addition with only a `newPointer`.
 
-- Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations count separately in `summary.documentation`.
+When a `oneOf` or `anyOf` list has more or fewer variants in the new document, the report pairs the variants before it compares them. It pairs equal variants first, then variants with the same tag, then variants with the same `$ref` or the same `properties`. The other variants pair in document order. A tag is a required property with one permitted value (`const`, or an `enum` of one value) that no other variant of the list has. The report reads a tag from the variant, from the target of its `$ref`, and from the members of its `allOf` together. Thus one `allOf` member can require the property while another member gives its constant.
+
+For example, each variant of the request body of `POST /pets` is a closed object with `allOf: [{ required: ["kind"], properties: { kind: { const: "dog" } } }]` and its own constant. The new document puts a `bird` variant first and removes `collar` from `dog`. The removal is a breaking entry with the `oldPointer` of `dog`, `/paths/~1pets/post/requestBody/content/application~1json/schema/oneOf/1/properties/collar`. The `oneOf` entry for the new variant is additive. Two members that give different constants to one property permit no value, so they give no tag.
+
+- Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations count separately in `summary.documentation`. An annotation below the `encoding` of a form body counts too. So does an annotation below `definitions` or `additionalItems` in a schema, and an extension of an OAuth flow. For example, a new `description` for the header `X-Trace` of the multipart part `photo` is one `documentation-changed` entry. The entry has `keyword: "description"` and a pointer that ends in `/encoding/photo/headers/X-Trace/description`.
 - Exit `1` means there are compatible changes or approved breaks and no unapproved breaks.
 - Exit `2` means at least one break remains unapproved, or an approval is invalid or matches nothing.
 - Exit `3` means the comparison failed.
+
+A component with a `discriminator` and no `oneOf` or `anyOf` is a parent. Each component that names the parent in its `allOf` list is a child. A child that the new document adds has its own entry with `keyword: "schemas"` and `newPointer: "/components/schemas/Bird"`. This entry is additive in a request and breaking in a response. A reference to the child from another edit of the same body does not change the entry. For example, a new body property `friend` with `$ref: "#/components/schemas/Bird"` has its own breaking entry, and the `Bird` entry stays additive in a request.
 
 #### Approving an HTTP change
 
@@ -392,6 +400,8 @@ The differ follows references inside rules, including references to components t
 
 Moving `unevaluatedProperties: false` from beside `properties: { x: { type: string } }` into its own `allOf` member rejects objects containing `x`. The new member cannot see the parent’s evaluated names. This narrows a request and breaks existing callers. Moving the rule back widens a response, which can break existing readers.
 
+An `unevaluatedItems` rule checks only the positions that no other keyword evaluates. A length limit can leave no such position, because no item can stand at a position from `maxItems` on (#1067). Thus `oagen diff --sdk` reads no rule where `maxItems` is at or below the count of `prefixItems` positions. For example, `unevaluatedItems: false` added to `{ type: array, maxItems: 0 }`, or to `{ type: array, prefixItems: [{ type: string }], maxItems: 1 }`, is no change, as without `--sdk`. The limit can be on the array, in an `allOf` member, in a `$ref` target, or in each branch of a `oneOf` or `anyOf`. With `maxItems: 2` after one prefix position, the rule still counts. A rule on one side also counts for nothing where the `maxItems` of the other side keeps each array in the tuple prefix. Thus `{ type: array, maxItems: 0 }` changed to `{ type: array, maxItems: 5, unevaluatedItems: false }` is additive on a request: the rule admits the empty array, and no other array was valid before.
+
 The differ compares subschemas by structure, ignoring documentation, object key order and the order of names in `required`. It compares `dependentSchemas` per property. A branch requires an `if` in the same schema. If neither direction of a rewrite can be established, such as changing the exclusion in `not` or replacing a media type, the differ conservatively reports a breaking change in either direction.
 
 So for the `Pet` of #599 — `name: { type: string, maxLength: 100 }`, `id: { type: string, pattern: '^pet_[0-9A-Z]{26}$' }`, taken by `createPet` and returned by `getPet` — with `getPet`'s path parameter `petId` of the same pattern and query parameter `limit` of `{ type: integer, minimum: 1 }`, the document that lowers `maxLength` to 10, raises `minimum` to 5 and rewrites both patterns to `{12}` reports two breaking `field-constraints-changed` entries on `model-modified Pet` and two breaking `param-constraints-changed` entries on `operation-modified getPet`, exit 2; the reverse edit reports `maxLength 10 → 100` and `minimum 5 → 1` additive and the two rewritten patterns breaking still, exit 2; lowering `maxLength` alone exits 2 and raising it alone exits 1, on OpenAPI 3.0 and 3.1 alike. A loosened scalar limit is additive from either side because the wire base type is unchanged, as a format change is, and a tightened one on a read-only site because the SDK only reads the value — an emitter that types a `pattern` as a template literal may still change a signature, which its own compat check reports, as for `field-format-changed`. Limits are not mirrored into `behaviorChanges`. A limit on an inline body's own type — a `maxLength` on a `text/plain` request or response body, a `pattern` on the items of an array body, under any media type — is still not reported: a body's model, when it has one, is compared as any model is, and a body typed in place has no flag to carry its limits (see Response media types below).
@@ -400,9 +410,13 @@ So for the `Pet` of #599 — `name: { type: string, maxLength: 100 }`, `id: { ty
 
 Callers must supply path parameters and any request field or parameter required in both versions. A change to their defaults is additive in the SDK report, stays out of `behaviorChanges`, and produces no change in wire mode. Defaults on optional fields inside a required object still matter.
 
+A request holds an array item or a map value only when the caller sends it, so no default can replace one. Wire mode reports no change for a `default` on the `items`, `additionalProperties` or `patternProperties` schema of a request body or parameter. For example, a change of `items: { type: 'string', default: 'small' }` to `default: 'large'` exits `0`, whether the array is required or optional. A default on an optional field inside an item or a map value still matters. The SDK report has no entry for a `default` on `items` or `additionalProperties`.
+
+The same rule applies to a schema in `unevaluatedItems`. It also applies to a schema in `unevaluatedProperties` beside the `properties` or the `allOf` list that it completes. A `prefixItems` slot is different, because an array shorter than the tuple leaves the slot empty. The default of a slot matters unless `minItems` in both versions includes the slot.
+
 For an optional query, header or cookie parameter declared with `schema`, wire mode compares numeric and boolean defaults by their HTTP spelling. For example, `1` and `"1"` both serialize as `1`. With the default style (`form`, or `simple` for a header), `null` and the empty string also compare equal. Object and array defaults retain their JSON types because a server can use the typed default directly when the parameter is absent. Changing `{ "age": 1 }` to `{ "age": "1" }` or `[1]` to `["1"]` is therefore breaking, even if the supplied parameter would look identical in the URL. Parameters declared with `content` and request bodies also retain JSON types for scalar defaults.
 
-Wire mode also compares the type of a scalar parameter by its HTTP spelling, so `{ "type": "boolean" }` and `{ "type": "string", "enum": ["false", "true"] }` are the same parameter. An author who changes the type in this way also changes the default from `false` to `"false"`. The rule for scalar defaults reports no change for that edit. Wire mode compares array items and object properties by their JSON types, so their defaults keep their JSON types too.
+Wire mode also compares the type of a scalar parameter by its HTTP spelling, so `{ "type": "boolean" }` and `{ "type": "string", "enum": ["false", "true"] }` are the same parameter. An author who changes the type in this way also changes the default from `false` to `"false"`. The rule for scalar defaults reports no change for that edit. Wire mode compares array items and object properties by their JSON types, so the default of an object property keeps its JSON type too.
 
 A response-only default documents the value a caller receives, so its change is additive and stays out of `behaviorChanges`. Webhook and callback payloads count as responses. A list envelope also follows the response rule and carries the entry in `envelopeFieldChanges`.
 
@@ -471,9 +485,11 @@ In OpenAPI 3.1, an explicit `style`, `explode` or `allowReserved` on a `multipar
 
 For `text/plain`, `text/html`, `text/xml`, `application/xml`, `application/pdf` and `application/octet-stream`, the SDK reads a string or binary string. The differ compares the declared schemas of these bodies, including references, for both primary and secondary media types. For example, if the `201` response of `createPet` loses `name` from its XML body, `responseContentTypeChanges` lists `application/xml` under `retyped` and classifies the change as breaking. Adding a field is additive when the old schema allows it. A new value in a closed enum also breaks the declared response, whether the enum is inline or referenced. The separate SDK enum change can still be additive when the SDK reads the body as a string. The SDK type stays the same, so `responseChanged` remains false. This comparison uses the declarations attached to the parser's in-memory response entries. A serialized SDK IR omits them.
 
-For `application/octet-stream` and `application/pdf`, a [binary response](https://spec.openapis.org/oas/v3.1.0#considerations-for-file-uploads) can omit its schema. Both comparisons treat that as equivalent to `{ type: "string", format: "binary" }`. The media type comes from the content key, so editing the schema's `contentMediaType` has no effect. Changing `contentEncoding` breaks compatibility because the reader must decode the bytes differently. In OpenAPI 3.0, changing from `format: binary` to `format: byte` or `format: base64` also changes the encoding. Wire mode also applies these rules to requests, webhook payloads and replies. It recognizes five additional binary media types (`image/png`, `image/jpeg`, `image/gif`, `image/webp` and `image/avif`).
+For `application/octet-stream` and `application/pdf`, a [binary response](https://spec.openapis.org/oas/v3.1.0#considerations-for-file-uploads) can omit its schema. Both comparisons treat that as equivalent to `{ type: "string", format: "binary" }`. The media type comes from the content key, so editing the schema's `contentMediaType` has no effect. Changing `contentEncoding` breaks compatibility because the reader must decode the bytes differently. In OpenAPI 3.0, changing from `format: binary` to `format: byte` or `format: base64` also changes the encoding.
 
-For other media types and ranges, including `application/zip`, `audio/mpeg`, `image/tiff` and `image/*`, wire mode compares the declared schemas without assuming the body contains raw bytes. For example, removing `{ type: "string", format: "binary" }` from an `application/zip` response is breaking. Keep the schema explicit to preserve that response contract.
+Wire mode also applies these rules to requests, webhook payloads and replies. It applies them under each concrete media type that is not structured, because the body of such a media type is raw bytes. For example, if you remove `{ type: "string", format: "binary" }` from an `application/zip` response, the report shows no change and the command exits `0`. The result is the same under `audio/mpeg`, `image/tiff` and `video/mp4`. A parameter or a different letter case (`Application/Zip; x=1`) does not change the result. The SDK report compares the replies of a webhook with the same rule.
+
+These media types are structured: JSON, XML and YAML (also with the `+json`, `+xml` and `+yaml` suffixes), `text/*`, `application/x-www-form-urlencoded` and `multipart/*`. A JSON sequence (`application/x-ndjson`, `application/jsonl`, `application/json-seq` and the `+json-seq` suffix) is structured too. Under a structured media type, and under a media range such as `image/*`, `application/*` or `*/*`, wire mode compares the declared schemas. A range also includes structured media types: `image/*` includes `image/svg+xml`, and `*/*` includes JSON. For example, if you remove `{ type: "string", format: "binary" }` from an `image/*` response, the change is breaking. Keep the schema explicit to preserve that response contract.
 
 **Request body media types.** The media types a request body may be sent as — the `content` keys of the Request Body Object, carried as `requestBodyContentTypes` / `requestBodyContents` — are compared the same way, while both specs declare a body (one read as `requestBody`, or one carried in `requestBodyContents` alone: `createPet`'s body under `application/xml` alone gaining `text/csv` is reported although no encoding is read from such a body; a body appearing or disappearing is `requestBodyChanged` alone). On an `operation-modified` change, `requestBodyContentTypesChanged: true` comes with `requestBodyContentTypeChange` listing the media types `added` (additive: callers can newly send it), `removed` (breaking: a representation callers could send is gone) and `retyped` (breaking, unless the body moved to a new model that accepts every body built for the old one: Body types above; only ever a secondary media type, since the body `requestBody` is read from is `requestBodyChanged`'s). As for responses, `retyped` is decided by shape, not by name, unless both specs declare both names: a `<Op><MediaType>Request` model that a parameter edit on a sibling-distinguished key only renamed is not a retype and surfaces as one `model-renamed` change, while a form body beside JSON moved from `Note` to an identical `NoteCopy` that both specs declare is `retyped`, since neither was renamed. A changed parameter other than `charset` is `reparameterized`, additive, on an operation and on a webhook alike (`details` reads `payload media type text/csv; version=1 → text/csv; version=2`). On a `webhook-modified` change the same comparison is read from the receiver's side and sets `requestBodyChanged` with `details` such as `payload media type text/csv added`, beside a `requestBodyContentTypeChange` with the lists: a media type the sender can newly use, or whose body changed to a shape in which the handler no longer finds what it read, is breaking (the handler must decode it); one it can no longer use is additive.
 
@@ -579,6 +595,30 @@ oagen compat-diff \
 
 **Exit codes:** 0 = no changes exceed threshold, 1 = changes exceed threshold. A `--fail-on` level that is not one of the three stops the command with exit code 1.
 
+### The text of a message
+
+A message shows each symbol, parameter, type and value as a Markdown code span. In a terminal, the backticks read as quotes. In Markdown, the text between them is literal. Thus the quotes of a string literal type stay apart from the message, and a generic type is not an HTML tag:
+
+```
+[return_type_changed] Pets.getKind — Return type changed for `Pets.getKind` from `Promise<"dog">` to `Promise<PetKind>`
+[field_type_changed] Pet.kind — Type changed for `Pet.kind` from `"dog"` to `PetKind`
+```
+
+The rules of a CommonMark code span give the text of a value:
+
+- The fence is one backtick longer than the longest run of backticks in the value.
+- A value that starts or ends with a backtick gets one space on each side. So does a value that starts and ends with a space.
+- A line ending in a value becomes one space.
+- An empty value is the text `(empty)`, because a code span cannot be empty.
+
+For example, a template literal type gets a fence of two backticks:
+
+```
+[field_type_changed] Pet.tag — Type changed for `Pet.tag` from `string` to `` `${string}-dog` ``
+```
+
+The rule applies to the `message` and to the `remediation` (the `hint` line) of each change. It applies also to the compat lines and the staleness lines of `oagen verify`, and to the error for a wildcard symbol in `compat.allow`. The two texts are for a person. To get a value in a script, read `symbol`, `old` and `new` of the change: they hold each value with no fence.
+
 ## `oagen compat-summary`
 
 Format a compat report as a markdown PR comment. Reads the JSON report produced by `compat-diff --output` and outputs markdown to stdout or a file.
@@ -611,6 +651,12 @@ oagen compat-summary --report compat-report.json --output summary.md
 - Per-language summary table (breaking/soft-risk/additive per language)
 - Conceptual changes table showing per-language severity for each change
 - Same conceptual change across languages is shown as one row, not N separate rows
+
+A changes table shows the category and the symbol of a change as code spans. The `Detail` cell is the message of the change (see [The text of a message](#the-text-of-a-message)). A change with no message shows the values of `old` and `new` that differ, each as a code span. In a cell, the command writes each `|` as `\|`, also inside a code span, and each line ending as one space. GitHub then shows the `|` alone:
+
+```
+| `field_type_changed` | `Pet.kind` | Type changed for `Pet.kind` from `"cat" \| "dog"` to `PetKind` |
+```
 
 ## `oagen verify`
 
@@ -675,16 +721,16 @@ The message of a stale symbol says why the symbol is stale. For that, the stalen
 
 ```
 Found 3 stale symbol(s):
-  [staleness] warning: Admin — Class "Admin" is in the OpenAPI spec, but it is not on the public-client surface
-  [staleness] warning: Owner — Interface "Owner" is in the OpenAPI spec, but it is not on the public-client surface
-  [staleness] warning: Pets.delete_pet — Method "Pets.delete_pet" is no longer defined in the OpenAPI spec
+  [staleness] warning: Admin — Class `Admin` is in the OpenAPI spec, but it is not on the public-client surface
+  [staleness] warning: Owner — Interface `Owner` is in the OpenAPI spec, but it is not on the public-client surface
+  [staleness] warning: Pets.delete_pet — Method `Pets.delete_pet` is no longer defined in the OpenAPI spec
 ```
 
 Without `--public-client`, the same rule holds for a full SDK. The compat scope and the staleness check hold the models and the enums that `generate` writes from the spec, and no other. `generate` writes a type when an operation or a webhook reaches it. A full run also writes each discriminated model and each model that a discriminator mapping names, with the types that those models read. For example, `GET /pets` returns `Pet`, and no operation reads the component `Orphan`. A baseline that holds `Pets`, `Pet` and `Orphan` is then scoped `2/3`, and `verify` does not report `Orphan` as removed.
 
 With `--old-spec`, the staleness check of a full SDK reads the two specs in the same way. A type is stale when the SDK of the old spec held it and the SDK of the new spec does not hold it. For example, the old spec has `GET /pets/orphans`, which returns `Orphan`, and the new spec keeps only the component. `verify` then finds `Orphan` stale, and the compat step does not report it as removed. A type that no operation of the two specs reads is not stale, and that holds when the type leaves the document too. `--scope full`, and a run with no `--spec`, compare each baseline symbol, so they report `Orphan` as removed.
 
-The message of such a type says that the type is still in the spec: `Interface "Orphan" is in the OpenAPI spec, but no operation reads it`. A type that leaves the document with its last reader gets `Interface "Orphan" is no longer defined in the OpenAPI spec`.
+The message of such a type says that the type is still in the spec: ``Interface `Orphan` is in the OpenAPI spec, but no operation reads it``. A type that leaves the document with its last reader gets ``Interface `Orphan` is no longer defined in the OpenAPI spec``.
 
 The retry gives `generate` the full spec and the `operationHints` of the config, with `--public-client` set. `generate` narrows the spec and the hints, and checks `modelHints` against the full spec and the copies that the narrow step made. A `modelHints` entry such as `{ Owner: 'Admin' }` thus passes when the surface drops the `Admin` service, and an entry such as `{ GrantPublicClient: 'Tokens' }` places a copy. The retry rewrites the SDK that `generate --public-client --api-surface` wrote: when its patches change no name, the paths and the content are the same. If `generate --public-client` rejects a config, the retry stops with the same error. The retry gives `generate` the `fieldHints` of the config too. Thus a copy gets the domain names of its own key again (see [A `fieldHints` entry for a copy](advanced/public-client.md#a-fieldhints-entry-for-a-copy)).
 

@@ -748,17 +748,17 @@ describe('the compat scope of a full SDK holds the types that the full run write
         // the new spec does not. Before: only the method was stale, because
         // the two documents hold the two components.
         expect(await stale(await withOrphan(), readOrphanDoc(openapi), orphanDoc(openapi))).toEqual([
-          'Interface "Orphan" is no longer defined in the OpenAPI spec',
-          'Enum "OrphanKind" is no longer defined in the OpenAPI spec',
-          'Method "Pets.list_orphans" is no longer defined in the OpenAPI spec',
+          'Interface `Orphan` is no longer defined in the OpenAPI spec',
+          'Enum `OrphanKind` is no longer defined in the OpenAPI spec',
+          'Method `Pets.list_orphans` is no longer defined in the OpenAPI spec',
         ]);
       });
 
       it('finds a type stale when it leaves the document with its reader, as before', async () => {
         expect(await stale(await withOrphan(), readOrphanDoc(openapi), noOrphanDoc(openapi))).toEqual([
-          'Interface "Orphan" is no longer defined in the OpenAPI spec',
-          'Enum "OrphanKind" is no longer defined in the OpenAPI spec',
-          'Method "Pets.list_orphans" is no longer defined in the OpenAPI spec',
+          'Interface `Orphan` is no longer defined in the OpenAPI spec',
+          'Enum `OrphanKind` is no longer defined in the OpenAPI spec',
+          'Method `Pets.list_orphans` is no longer defined in the OpenAPI spec',
         ]);
       });
 
@@ -786,7 +786,7 @@ describe('the compat scope of a full SDK holds the types that the full run write
 
         // Before: `Field "Orphan.id" …` too.
         expect(await stale(baseline, oldDoc, newDoc)).toEqual([
-          'Field "Pet.name" is no longer defined in the OpenAPI spec',
+          'Field `Pet.name` is no longer defined in the OpenAPI spec',
         ]);
       });
 
@@ -801,7 +801,7 @@ describe('the compat scope of a full SDK holds the types that the full run write
         );
 
         expect(result.violations.map((v) => v.message)).toEqual([
-          'Method "Pets.list_orphans" is no longer defined in the OpenAPI spec',
+          'Method `Pets.list_orphans` is no longer defined in the OpenAPI spec',
         ]);
       });
     });
