@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,8 +19,15 @@ const pipeBuffer = 64 * 1024;
 // The reader takes one byte, which shows that the CLI wrote its output. Then
 // it waits before it reads the remaining bytes. A CLI that does not wait for
 // its reader is gone at that time. A CLI that waits gives all its output to
-// a reader of any speed, so the result does not depend on the time.
-const lateReader = '{ dd bs=1 count=1 2>/dev/null; sleep 0.1; cat; }';
+// a reader of any speed, so the result does not depend on the time. The wait
+// is longer than the interval of the probe in `exitProcess`, so the probe
+// runs while the reader holds the pipe.
+const lateReader = '{ dd bs=1 count=1 2>/dev/null; sleep 0.3; cat; }';
+
+// This reader takes one block and holds the pipe for some time, so the CLI
+// writes more data and waits again. Then the reader closes the pipe. On
+// macOS, Node gets no event for that close when the pipe is a named pipe.
+const earlyCloser = '{ dd bs=4096 count=1 >/dev/null 2>&1; sleep 0.3; }';
 
 // The CLI takes 2 s of processor time for the documents of #1060, and more
 // when the machine is busy. A CLI that does not exit stops after this time.
@@ -72,7 +79,57 @@ beforeAll(() => {
   writeFileSync(join(dir, 'timer.mjs'), 'setInterval(() => {}, 1_000_000);\nexport default {};');
 });
 
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// The functions that stop the processes that are still alive.
+const stops = new Set<() => void>();
+
+/**
+ * Stop `child` with `stop` when it is still alive near the end of the time
+ * of a test, and at the end of the file. Thus no test leaves a process when
+ * it passes, fails or takes too long.
+ */
+function limit(child: ChildProcess, stop: () => void) {
+  const end = () => {
+    try {
+      stop();
+    } catch {
+      // The process is gone.
+    }
+  };
+  const timer = setTimeout(end, timeout - 5000);
+  stops.add(end);
+  child.once('close', () => {
+    clearTimeout(timer);
+    stops.delete(end);
+  });
+}
+
+afterAll(() => {
+  for (const stop of stops) stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/**
+ * Run a shell script with the command line of the CLI in `"$@"`. The result
+ * has the exit status of the shell and its stdout, its stderr and its file
+ * descriptor 3.
+ */
+async function shell(script: string, args: string[]) {
+  // The shell leads a process group, so one signal stops the shell, the CLI
+  // and the reader. A CLI that does not exit then gives the status `null`.
+  const child = spawn('bash', ['-c', script, 'bash', ...node, ...args], {
+    ...options,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+  });
+  limit(child, () => process.kill(-child.pid!, 'SIGKILL'));
+  const [status, stdout, stderr, extra] = await Promise.all([
+    once(child, 'close').then(([code]) => code as number | null),
+    text(child.stdout!),
+    text(child.stderr!),
+    text(child.stdio[3] as Readable),
+  ]);
+  return { status, stdout, stderr, extra };
+}
 
 /**
  * Run `oagen <args> | <reader>` in a shell, so the CLI writes to a pipe of
@@ -85,23 +142,8 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
  */
 async function run(args: string[], piped: 'stdout' | 'stderr' | 'both' = 'stdout', reader = lateReader) {
   const redirect = { stdout: '', stderr: '2>&1 >&3', both: '2>&1' }[piped];
-  const script = `set -o pipefail; "$@" ${redirect} | ${reader}`;
-  // The shell leads a process group, so one signal stops the shell, the CLI
-  // and the reader. A CLI that does not exit then gives the status `null`.
-  const shell = spawn('bash', ['-c', script, 'bash', ...node, ...args], {
-    ...options,
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
-  });
-  const timer = setTimeout(() => process.kill(-shell.pid!, 'SIGKILL'), timeout - 5000);
-  const [status, pipe, stderr, stdout] = await Promise.all([
-    once(shell, 'close').then(([code]) => code as number | null),
-    text(shell.stdout!),
-    text(shell.stderr!),
-    text(shell.stdio[3] as Readable),
-  ]);
-  clearTimeout(timer);
-  return piped === 'stderr' ? { status, stdout, stderr: pipe } : { status, stdout: pipe, stderr };
+  const { status, stdout, stderr, extra } = await shell(`set -o pipefail; "$@" ${redirect} | ${reader}`, args);
+  return piped === 'stderr' ? { status, stdout: extra, stderr: stdout } : { status, stdout, stderr };
 }
 
 /** A complete report is the JSON text of one value and a newline. */
@@ -171,7 +213,9 @@ describe.concurrent('output through a pipe before the exit (#1060)', { timeout }
     const path = join(dir, 'shared.txt');
     const fd = openSync(path, 'w');
     const [command, ...flags] = node;
-    const [status] = await once(spawn(command, [...flags, ...args], { ...options, stdio: ['ignore', fd, fd] }), 'exit');
+    const child = spawn(command, [...flags, ...args], { ...options, stdio: ['ignore', fd, fd] });
+    limit(child, () => child.kill('SIGKILL'));
+    const [status] = await once(child, 'close');
     closeSync(fd);
     const expected = readFileSync(path, 'utf8');
     expect(expected.endsWith('diff.allow[3999] matches no breaking change.\n')).toBe(true);
@@ -184,8 +228,17 @@ describe.concurrent('output through a pipe before the exit (#1060)', { timeout }
   });
 
   it('exits with the code of the report when the reader closes the pipe early', async () => {
-    const result = await run(['diff', ...specs('text', 'narrower')], 'stdout', 'head -c 1');
-    expect(result.stdout).toBe('{');
+    const result = await run(['diff', ...specs('text', 'narrower')], 'stdout', earlyCloser);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(2);
+  });
+
+  // The CLI writes to the named pipe, and `wait` gives its exit code.
+  it('exits with the code of the report when the reader closes a named pipe early', async () => {
+    const script = `mkfifo named-pipe; "$@" > named-pipe & ${earlyCloser} < named-pipe; wait $!`;
+    const result = await shell(script, ['diff', ...specs('text', 'narrower')]);
+    expect(result.stdout).toBe('');
     expect(result.stderr).toBe('');
     expect(result.status).toBe(2);
   });

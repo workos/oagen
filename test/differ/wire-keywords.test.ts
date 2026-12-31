@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DECLARATION_MAPS,
   NESTED_DECLARATIONS,
+  hasDefaultEntries,
   isAnnotation,
   namesDeclaration,
 } from '../../src/differ/wire-keywords.js';
@@ -48,6 +49,26 @@ describe('the keywords that the two documentation walks follow', () => {
     const at = `${body}/${key}/description`;
     expect(report.summary).toEqual(one);
     expect(located(report.changes)).toEqual([['POST /pets', 'documentation', 'description', at, at]]);
+  });
+
+  // Only a part of a form has a default entry. For each other map, an
+  // entry that one document does not have is an addition, not an edit.
+  it.each([...DECLARATION_MAPS])('reads an entry that only one document has below `%s`', async (key) => {
+    const before = await api(json(text));
+    const after = await api({ ...json(text), [key]: { 'text/plain': { description: 'a' } } });
+    const at = `${body}/${key}/text~1plain/description`;
+    const entry = ['POST /pets', 'documentation', 'description', undefined, at];
+    const expected = hasDefaultEntries(key) ? [entry] : [];
+    const report = diffWire(before, after, true);
+    expect(located(report.changes).filter(([, classification]) => classification === 'documentation')).toEqual(
+      expected,
+    );
+    expect(report.summary.documentation).toBe(expected.length);
+    expect(diffWire(before, after).summary.documentation).toBe(expected.length);
+  });
+
+  it('gives a default entry to the parts of `encoding` only', () => {
+    expect([...DECLARATION_MAPS].filter(hasDefaultEntries)).toEqual(['encoding']);
   });
 
   it('has `encoding` and each schema keyword in the lists', () => {
