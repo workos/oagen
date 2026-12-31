@@ -6,6 +6,12 @@ import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-point
 import { Source } from './schema-pointers.js';
 import { server as locateServer, servers } from './source-pointers.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from './wire-content.js';
+import {
+  DECLARATION_MAPS as maps,
+  NESTED_DECLARATIONS as nested,
+  isAnnotation,
+  namesDeclaration,
+} from './wire-keywords.js';
 import { clientWrites, dispatchTables, object, type BodySite, type WireObject } from './wire-schema.js';
 import type { WireChange, WireSpec } from './wire.js';
 
@@ -18,31 +24,6 @@ type Compare = (a: Source, b: Source) => Verdict;
 function pointers(keyword: string, a?: Source, b?: Source) {
   return { keyword, ...(a && { oldPointer: a.pointer }), ...(b && { newPointer: b.pointer }) };
 }
-
-const annotations = new Set([
-  'title',
-  'description',
-  'summary',
-  'tags',
-  'deprecated',
-  'externalDocs',
-  'example',
-  'examples',
-]);
-const maps = new Set([
-  ...NAMED_SCHEMA_MAPS,
-  'headers',
-  'content',
-  'encoding',
-  'schemas',
-  'responses',
-  'parameters',
-  'requestBodies',
-  'securitySchemes',
-  'flows',
-  'scopes',
-]);
-const nested = new Set([...SCHEMA_KEYWORDS, 'schema', 'requestBody', 'components', 'info']);
 
 interface Edit {
   a: Source;
@@ -265,7 +246,7 @@ function edits(
     for (const key of keys) {
       if (excluded?.has(key) || (reference && !reference.at(key))) continue;
       if (bodyOnly && a === before && key !== 'content' && key !== 'required') continue;
-      if (map === 'flows' && key.startsWith('x-')) continue;
+      if (map && !namesDeclaration(map, key)) continue;
       if (!map && key === '$ref') continue;
       if (!documentation && key === wrapper) {
         found.push({ a, b, key, keyword: key, wrapsReference: true });
@@ -282,9 +263,7 @@ function edits(
         }
         continue;
       }
-      const annotation =
-        !map &&
-        (annotations.has(key) || key.startsWith('x-') || (documentation && response === 'schema' && key === 'default'));
+      const annotation = !map && (isAnnotation(key) || (documentation && response === 'schema' && key === 'default'));
       // Membership changes name individual properties. Array positions
       // belong to their own side, and reordering is not an edit.
       if (!map && !documentation && key === 'required' && (Array.isArray(left?.value) || Array.isArray(right?.value))) {

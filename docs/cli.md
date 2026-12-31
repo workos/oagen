@@ -120,7 +120,7 @@ When a server stops returning an error such as `403`, existing clients can keep 
 
 The HTTP report includes `reportVersion: 2`, `mode: "wire"`, `oldVersion`, `newVersion`, `changes`, `summary` and `approvals`. Each change names the affected `keyword` and includes a JSON Pointer for each side that declares it. A new redirect, for instance, has `kind: "response-added"`, `operation: "POST /pets"`, `status: "303"`, `classification: "breaking"` and `newPointer: "/paths/~1pets/post/responses/303"`. A media type key with only a new spelling stays one declaration, for example when `application/json` becomes `application/json; charset=utf-8`. An edit below it has its own entry: `oldPointer` uses the old key and `newPointer` uses the new key. A key that the new document adds beside the old key is an addition with only a `newPointer`.
 
-- Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations count separately in `summary.documentation`.
+- Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations count separately in `summary.documentation`. An annotation below the `encoding` of a form body counts too. So does an annotation below `definitions` or `additionalItems` in a schema, and an extension of an OAuth flow. For example, a new `description` for the header `X-Trace` of the multipart part `photo` is one `documentation-changed` entry. The entry has `keyword: "description"` and a pointer that ends in `/encoding/photo/headers/X-Trace/description`.
 - Exit `1` means there are compatible changes or approved breaks and no unapproved breaks.
 - Exit `2` means at least one break remains unapproved, or an approval is invalid or matches nothing.
 - Exit `3` means the comparison failed.
