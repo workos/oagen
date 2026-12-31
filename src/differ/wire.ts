@@ -10,6 +10,14 @@ import type { SecuritySchemeChange, ServerChange } from './types.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Side, type Verdict } from './wire-content.js';
 import { responseChanges, responseHeaders } from './wire-responses.js';
 import { defaultShift } from './classify.js';
+import { unpairedParts } from './form-encoding.js';
+import {
+  DECLARATION_MAPS,
+  NESTED_DECLARATIONS,
+  hasDefaultEntries,
+  isAnnotation,
+  namesDeclaration,
+} from './wire-keywords.js';
 import { object, resolve, type WireObject } from './wire-schema.js';
 
 export interface WireSpec {
@@ -131,33 +139,13 @@ function bodyVerdict(a: Endpoint, b: Endpoint, side: Side): Verdict {
   return verdict ?? (oldRequired !== newRequired ? 'additive' : undefined);
 }
 
-const annotationKeys = new Set([
-  'title',
-  'description',
-  'summary',
-  'tags',
-  'deprecated',
-  'externalDocs',
-  'example',
-  'examples',
-]);
-const maps = new Set([
-  'headers',
-  'content',
-  'responses',
-  'properties',
-  'patternProperties',
-  'dependentSchemas',
-  '$defs',
-  'schemas',
-  'requestBodies',
-  'securitySchemes',
-]);
-
 /** Compare annotations at paired sites. A property called "description"
  * or "x-id" is a schema, never the annotation itself. Stay within each
- * operation and compare shared component annotations once per document. */
-function documentationChanged(before: WireObject, after: WireObject, annotationDocs?: [WireObject, WireObject]) {
+ * operation and compare shared component annotations once per document.
+ * Follow the keywords of `wire-keywords.ts`, as the located entries do. */
+function documentationChanged(docs: [WireObject, WireObject], before: WireObject, after: WireObject, sent = false) {
+  // For a value that the API sends, follow references and read defaults.
+  const annotationDocs = sent ? docs : undefined;
   const visited = new Map<object, Set<object>>();
   // Reuse the absent side of a pair so cycles through a newly introduced
   // schema can be recognized by the visited check.
@@ -201,37 +189,41 @@ function documentationChanged(before: WireObject, after: WireObject, annotationD
         for (const [name, header] of responseHeaders(a)) {
           if (next.has(name) && changed(object(header), object(next.get(name)))) return true;
         }
-      } else if (annotationKeys.has(key) || key.startsWith('x-')) {
+      } else if (isAnnotation(key)) {
         if (!annotationDocs && !equal(left, right)) return true;
-      } else if (left && right && typeof left === 'object' && typeof right === 'object') {
+      } else {
+        // An absent `encoding` map is an empty map, and an absent entry of
+        // it is an empty entry, as in the compatibility check. The entry
+        // of a part that only one document declares has no counterpart.
+        const implied = hasDefaultEntries(key) ? absent : undefined;
+        const from = left ?? implied;
+        const to = right ?? implied;
+        if (!from || !to || typeof from !== 'object' || typeof to !== 'object') continue;
         if (key === 'content' && !schema) {
-          for (const [oldMedia, newMedia] of pairedMediaTypes(left, right)) {
+          for (const [oldMedia, newMedia] of pairedMediaTypes(from, to)) {
             if (changed(oldMedia.media, newMedia.media)) return true;
           }
-        } else if (maps.has(key) || key === 'parameters' || Array.isArray(left)) {
-          const entries = right as WireObject;
-          for (const [name, value] of Object.entries(left)) {
-            if (Object.hasOwn(entries, name) && changed(object(value), object(entries[name]), schema)) return true;
+        } else if (DECLARATION_MAPS.has(key) || Array.isArray(from)) {
+          const [oldEntries, newEntries] = [from as WireObject, to as WireObject];
+          const names = implied ? new Set([...Object.keys(from), ...Object.keys(to)]) : Object.keys(from);
+          let unpaired: Set<string> | undefined;
+          const counterpart = (name: string) => {
+            if (!implied) return undefined;
+            unpaired ??= unpairedParts(
+              { document: docs[0], schema: a.schema },
+              { document: docs[1], schema: b.schema },
+            );
+            return unpaired.has(name) ? undefined : implied;
+          };
+          for (const name of names) {
+            if (!namesDeclaration(key, name)) continue;
+            const oldEntry = Object.hasOwn(oldEntries, name) ? oldEntries[name] : counterpart(name);
+            const newEntry = Object.hasOwn(newEntries, name) ? newEntries[name] : counterpart(name);
+            if (oldEntry === undefined || newEntry === undefined) continue;
+            if (changed(object(oldEntry), object(newEntry), schema)) return true;
           }
-        } else if (
-          [
-            'info',
-            'components',
-            'schema',
-            'items',
-            'requestBody',
-            'additionalProperties',
-            'contains',
-            'if',
-            'then',
-            'else',
-            'not',
-            'propertyNames',
-            'unevaluatedProperties',
-            'unevaluatedItems',
-          ].includes(key)
-        ) {
-          if (changed(object(left), object(right), schema || key === 'schema')) return true;
+        } else if (NESTED_DECLARATIONS.has(key)) {
+          if (changed(object(from), object(to), schema || key === 'schema')) return true;
         }
       }
     }
@@ -313,10 +305,11 @@ function compare(
     inbound
       ? { requestBody: endpoint.raw.requestBody, parameters: Object.fromEntries(params) }
       : { responses: endpoint.raw.responses };
+  const docs: [WireObject, WireObject] = [a.doc, b.doc];
   if (
-    documentationChanged(a.raw, b.raw) ||
-    documentationChanged(a.pathItem, b.pathItem) ||
-    documentationChanged(sentByApi(a, oldParams), sentByApi(b, newParams), [a.doc, b.doc])
+    documentationChanged(docs, a.raw, b.raw) ||
+    documentationChanged(docs, a.pathItem, b.pathItem) ||
+    documentationChanged(docs, sentByApi(a, oldParams), sentByApi(b, newParams), true)
   ) {
     changes.push({ kind: 'documentation-changed', operation, classification: 'documentation' });
   }
@@ -360,7 +353,7 @@ export function diffWire(before: WireSpec, after: WireSpec, detailed = false) {
   for (const [key, b] of newOps) {
     if (!oldOps.has(key)) changes.push({ kind: 'operation-added', operation: b.operation, classification: 'additive' });
   }
-  if (documentationChanged(before.doc, after.doc)) {
+  if (documentationChanged([before.doc, after.doc], before.doc, after.doc)) {
     changes.push({ kind: 'documentation-changed', classification: 'documentation' });
   }
 
