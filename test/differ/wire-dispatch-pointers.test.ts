@@ -75,7 +75,7 @@ it('does not dispatch through the inherited base when returning a named child di
 
 it('keeps a new property that refers to a new child apart from the membership edit', async () => {
   // The response refers to the child directly, and the parent dispatches to it.
-  // The isolated membership edit removes the child as before.
+  // The revert of the identified breaks removes the child as before.
   const home = async (bird: boolean) => {
     const base = await pets(['black'], 'string', bird);
     const properties = { pet: ref('Pet'), ...(bird && { best: ref('Bird') }) };
