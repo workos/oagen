@@ -55,6 +55,7 @@ import {
   schemaAdmitsNull,
   arraySchemaOf,
   implicitArrayItems,
+  evaluatesEachItem,
   tuplePrefix,
   namedArraySchemaOf,
   mapSchemaOf,
@@ -5160,6 +5161,8 @@ function oneTypeOfList(schema: SchemaObject): string | undefined {
 /**
  * Use a simple unevaluatedItems tail when present (#988), keeping complex
  * rules as constraints. Otherwise supply `items: {}` where omitted (#866).
+ * A tuple with no position after its prefix gets `items: false`, also in
+ * place of the `items` that it writes (`lengthLimitClosesTuple`; #1067).
  * JSON Schema reads an array without item constraints as
  * an array of any value, and `items: {}` says the same thing. The readers
  * read `items: {}` as `unknown[]`. Thus each reader reads the two spellings
@@ -5185,20 +5188,37 @@ function oneTypeOfList(schema: SchemaObject): string | undefined {
  * `default`, an `example`, a `const`, an `enum` member and an `x-*` value
  * are data, and they stay as written. The document handed in is never
  * written to. The pass returns the document itself where each array
- * declares `items`. Else the answer is a copy, and each `items` it writes
- * is an object of its own.
+ * declares `items` and no length limit closes a tuple. Else the answer is
+ * a copy, and each `items` it writes is an object of its own.
  */
-export function arraysWithItems<T>(document: T): T {
+export function arraysWithItems<T>(document: T, siblings: SiblingDocs = documentRefSiblings()): T {
   if (!isRecord(document)) return document;
   const written = schemasReadIn(document);
   const bare = new Set<unknown>(written.schemas.filter(isArrayWithoutItems));
-  if (bare.size === 0) return document;
+  const closed = new Set<unknown>(
+    written.schemas.filter((schema) => lengthLimitClosesTuple(schema, written.components, siblings)),
+  );
+  if (bare.size === 0 && closed.size === 0) return document;
   const { copy, sources } = copyOfDocument(document, written);
   const read = schemasReadIn(copy);
   for (const twin of read.schemas) {
     const source = sources.get(twin);
-    if (!isSchemaObject(source) || !bare.has(source)) continue;
+    if (!isSchemaObject(source)) continue;
+    // No item can stand after the prefix (workos/oagen#1067). The tuple
+    // is closed, whatever its tail says: no position is left for a
+    // written items, and none for an unevaluatedItems rule to check.
+    if (closed.has(source)) {
+      Object.assign(twin, { items: false });
+      continue;
+    }
+    if (!bare.has(source)) continue;
     const tail = twin.unevaluatedItems;
+    // With no prefix there is no tuple to close. Where the length limit
+    // leaves no position at all, the array reads as one without the rule.
+    if (lengthLimitLeavesNoTail(source, written.components, siblings)) {
+      implicitArrayItems.add((twin.items = {}));
+      continue;
+    }
     if (tail === undefined || tail === true || twin.contains === true) {
       twin.items = {};
       if (tail === undefined && twin.contains !== true) implicitArrayItems.add(twin.items);
@@ -5212,6 +5232,40 @@ export function arraysWithItems<T>(document: T): T {
     if (tail === false || isSchemaObject(tail)) Object.assign(twin, { items: tail });
   }
   return copy;
+}
+
+/**
+ * Whether the length limit of the array `schema` leaves no position after
+ * its own prefix. No schema that applies to the array evaluates a later
+ * position (`canEvaluateTail`), and no position stays without an
+ * evaluation (`evaluatesEachItem`, the one reading of `maxItems` for an
+ * `unevaluatedItems` rule).
+ */
+function lengthLimitLeavesNoTail(
+  schema: SchemaObject,
+  components: Record<string, SchemaObject>,
+  siblings: SiblingDocs,
+): boolean {
+  return !canEvaluateTail(schema, components) && evaluatesEachItem(schema, components, siblings);
+}
+
+/**
+ * Whether `schema` is a tuple that its length limit closes: an array
+ * schema with a prefix, and with no position after the prefix
+ * (`lengthLimitLeavesNoTail`). The `items` that the tuple writes do not
+ * count, because they have no position to apply to. Thus `{ prefixItems:
+ * [A], maxItems: 1 }` is one tuple with no `items`, with `items: {}` and
+ * with `items: { type: 'integer' }`, as it is with `items: false`.
+ */
+function lengthLimitClosesTuple(
+  schema: SchemaObject,
+  components: Record<string, SchemaObject>,
+  siblings: SiblingDocs,
+): boolean {
+  const tail: unknown = schema.items;
+  if (tail === false || tuplePrefix(schema).length === 0) return false;
+  const tuple = tail === undefined ? schema : { ...schema, items: undefined };
+  return isArrayWithoutItems(tuple) && lengthLimitLeavesNoTail(tuple, components, siblings);
 }
 
 // Check the original declarations before this pass fills in missing items.

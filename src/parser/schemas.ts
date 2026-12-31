@@ -13,7 +13,12 @@ import type {
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
 import { closedObjectLimits, discriminatorComponents, dispatchAliases } from '../ir/declared-schema.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
-import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
+import {
+  conjoinSchemaRules,
+  constraintSchema,
+  evaluatedProperties,
+  leavesNoItemPosition,
+} from '../utils/schema-rules.js';
 import { parentDispatches } from '../utils/discriminator.js';
 import { localClosure } from '../utils/object-closure.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
@@ -1218,44 +1223,70 @@ function unionReadInPlace(schema: SchemaObject): boolean {
 let unionsReadInPlace = new WeakMap<SchemaObject, boolean>();
 
 /** A validation rule can refer to a primitive component that has no SDK model of its own. */
-function readConstraintSchema(value: unknown): ConstraintSchema | undefined {
+function readConstraintSchema(
+  value: unknown,
+  schemas: Record<string, SchemaObject> | undefined = activeComponentSchemas,
+  siblings: SiblingDocs = activeRefSiblings,
+): ConstraintSchema | undefined {
   if (value === undefined) return undefined;
-  return constraintSchema(
-    value,
-    (ref) => schemaRefValue(ref, activeComponentSchemas),
-    activeRefSiblings === 'override',
-  );
+  return constraintSchema(value, (ref) => schemaRefValue(ref, schemas), siblings === 'override');
 }
 
 // An empty schema synthesized for SDK typing does not evaluate positions
 // for a surrounding unevaluatedItems rule. A written items: {} does.
 export const implicitArrayItems = new WeakSet<object>();
 
+/** The prefix positions and the length limit that the schemas around a union branch give to it. */
+interface ItemReach {
+  prefixLength: number;
+  maxItems: number | undefined;
+}
+
 // Even with minContains: 0, a matching item is evaluated. Save these
 // exemptions before combining members so sibling rules stay independent.
-function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScope'] | 'all' {
+//
+// A length limit can leave no position to check too (workos/oagen#1067).
+// No item can stand at a position from `maxItems` on. Thus a limit at or
+// below the prefix length leaves each possible position evaluated:
+// `maxItems: 0`, or `{ prefixItems: [{ type: 'string' }], maxItems: 1 }`.
+// The limit is the lowest `maxItems` among the schemas that apply to one
+// array: the schema, each `allOf` member, each `$ref` target. A union
+// branch applies together with the schema that holds the union. Thus the
+// branch reads its own limit and prefix with those around it.
+function evaluatedItems(
+  schema: SchemaObject,
+  schemas: Record<string, SchemaObject> | undefined = activeComponentSchemas,
+  siblings: SiblingDocs = activeRefSiblings,
+): Constraints['unevaluatedItemsScope'] | 'all' {
   // A recursive branch cannot establish coverage through its own back
   // edge. Cache completed branches too, since references can be shared.
-  const covered = new Map<SchemaObject, boolean>();
-  function coversAll(branch: unknown): boolean {
+  // The answer for a branch depends on what the schemas around it give,
+  // so the key holds the branch and that reach.
+  const covered = new Map<SchemaObject, Map<string, boolean>>();
+  function coversAll(branch: unknown, outer: ItemReach): boolean {
     if (!isSchemaObject(branch)) return branch === false;
-    const known = covered.get(branch);
+    let answers = covered.get(branch);
+    if (!answers) covered.set(branch, (answers = new Map()));
+    const reach = `${outer.prefixLength}/${outer.maxItems}`;
+    const known = answers.get(reach);
     if (known !== undefined) return known;
-    covered.set(branch, false);
-    const all = walk(branch) === 'all';
-    covered.set(branch, all);
+    answers.set(reach, false);
+    const all = walk(branch, outer) === 'all';
+    answers.set(reach, all);
     return all;
   }
 
-  function walk(root: SchemaObject): Constraints['unevaluatedItemsScope'] | 'all' {
+  function walk(root: SchemaObject, outer?: ItemReach): Constraints['unevaluatedItemsScope'] | 'all' {
     const pending = new Set([root]);
     const contains: ConstraintSchema[] = [];
-    let prefixLength = 0;
+    const unions: SchemaObject[][] = [];
+    let prefixLength = outer?.prefixLength ?? 0;
+    let maxItems = outer?.maxItems;
     for (const member of pending) {
       if (member.$ref) {
-        const target = schemaRefTarget(member.$ref, activeComponentSchemas);
+        const target = schemaRefTarget(member.$ref, schemas);
         if (isSchemaObject(target)) pending.add(target);
-        if (activeRefSiblings === 'ignore') continue;
+        if (siblings === 'ignore') continue;
       }
       // A branch that cannot match an array leaves no positions to check.
       // An enum with no array value and a const that is not an array are
@@ -1268,19 +1299,37 @@ function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScop
       if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
       if (member.contains === true) return 'all';
       prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
-      const match = readConstraintSchema(member.contains);
+      if (typeof member.maxItems === 'number') maxItems = Math.min(maxItems ?? Infinity, member.maxItems);
+      const match = readConstraintSchema(member.contains, schemas, siblings);
       if (match !== undefined && match !== false) contains.push(match);
-      for (const child of member.allOf ?? []) if (isSchemaObject(child)) pending.add(child);
-      // Only positions guaranteed to be evaluated in every alternative
-      // can exempt the union. Keep partial branch scopes separate.
-      for (const variants of unionAxesOf(member)) {
-        if (Array.isArray(variants) && variants.every(coversAll)) return 'all';
-      }
+      // A reader of the composition reports an allOf that is no list.
+      if (Array.isArray(member.allOf)) for (const child of member.allOf) if (isSchemaObject(child)) pending.add(child);
+      for (const variants of unionAxesOf(member)) if (Array.isArray(variants)) unions.push(variants);
     }
+    if (leavesNoItemPosition(maxItems, prefixLength)) return 'all';
+    // Only positions guaranteed to be evaluated in every alternative
+    // can exempt the union. Keep partial branch scopes separate.
+    const reach = { prefixLength, maxItems };
+    if (unions.some((variants) => variants.every((branch) => coversAll(branch, reach)))) return 'all';
     if (!prefixLength && !contains.length) return;
     return { ...(prefixLength && { prefixLength }), ...(contains.length && { contains }) };
   }
   return walk(schema);
+}
+
+/**
+ * Whether no position of an array that `schema` describes stays without
+ * an evaluation, so that an `unevaluatedItems` rule on `schema` has no
+ * position to check (`evaluatedItems`). For a reader that runs before the
+ * schemas are extracted, and thus hands in the components and the reading
+ * of the keywords beside a `$ref`.
+ */
+export function evaluatesEachItem(
+  schema: SchemaObject,
+  schemas: Record<string, SchemaObject> | undefined,
+  siblings: SiblingDocs,
+): boolean {
+  return evaluatedItems(schema, schemas, siblings) === 'all';
 }
 
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
