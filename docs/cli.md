@@ -125,6 +125,8 @@ The HTTP report includes `reportVersion: 2`, `mode: "wire"`, `oldVersion`, `newV
 - Exit `2` means at least one break remains unapproved, or an approval is invalid or matches nothing.
 - Exit `3` means the comparison failed.
 
+A component with a `discriminator` and no `oneOf` or `anyOf` is a parent. Each component that names the parent in its `allOf` list is a child. A child that the new document adds has its own entry with `keyword: "schemas"` and `newPointer: "/components/schemas/Bird"`. This entry is additive in a request and breaking in a response. A reference to the child from another edit of the same body does not change the entry. For example, a new body property `friend` with `$ref: "#/components/schemas/Bird"` has its own breaking entry, and the `Bird` entry stays additive in a request.
+
 #### Approving an HTTP change
 
 Suppose `POST /pets` starts requiring an email format for `name` and limits `tag` to ten characters. The report lists two `request-body-changed` entries. To accept only the email requirement, copy its operation, kind and `newPointer` into `oagen.config.ts`. For a removal, copy `oldPointer`.

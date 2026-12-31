@@ -409,9 +409,12 @@ function supplyReferences(root: WireObject, donor: WireObject, values: unknown[]
 }
 
 /** List the pointers that the references below one site name. Do not
- * look inside `skipped`, which can only refer to itself. */
-function referenceTargets(site: Source, skipped?: unknown) {
+ * look inside `skipped`, which can only refer to itself. With `dispatched`,
+ * also read the children that a parent dispatches to, as the comparison
+ * does. Dispatch is not a reference, so a child is not a target for it. */
+function referenceTargets(site: Source, skipped?: unknown, dispatched = false) {
   const targets = new Set<string>();
+  const bases = new Set<unknown>();
   const pending = new Set<unknown>([site.value]);
   for (const value of pending) {
     if (!value || typeof value !== 'object' || value === skipped) continue;
@@ -419,41 +422,58 @@ function referenceTargets(site: Source, skipped?: unknown) {
     if (target) pending.add(target.value);
     if (target) targets.add(target.pointer);
     for (const child of Object.values(value)) pending.add(child);
+    if (!dispatched) continue;
+    // `dispatchTables` reads the allOf members of an inline wrapper, and
+    // not those of a named child. Thus, do not ask it about a member, or
+    // about the target of a member.
+    const base = bases.has(value);
+    if (base && target) bases.add(target.value);
+    const members = object(value).allOf;
+    if (Array.isArray(members)) for (const member of members) bases.add(member);
+    if (base) continue;
+    for (const { mapping, schemas } of dispatchTables(site.document, value)) {
+      for (const name of mapping.values()) pending.add(schemas[name]);
+    }
   }
   return targets;
 }
 
-// The split examines one site at a time, so keep one site for each document.
-const reached = new WeakMap<object, { site: string; targets: Set<string> }>();
+// The split examines one site at a time, so keep one site for each document,
+// without the dispatched children and with them.
+const reached = [false, true].map(() => new WeakMap<object, { site: string; targets: Set<string> }>());
 
 /** Tell if a reference that the site reaches points to a declaration, or
  * into it. An isolated document adds no such reference to its original,
  * so read the isolated document only when the original has one. */
-function referenced(site: Source, declaration?: Source) {
+function referenced(site: Source, declaration?: Source, dispatched = false) {
   if (!declaration) return false;
   const { document, pointer } = declaration;
   const names = (targets: Set<string>) =>
     [...targets].some((target) => target === pointer || target.startsWith(pointer + '/'));
-  let original = reached.get(document);
+  const cache = reached[Number(dispatched)];
+  let original = cache.get(document);
   if (original?.site !== site.pointer) {
     const source = new Source(document).at(...tokens(site));
-    original = { site: site.pointer, targets: source ? referenceTargets(source) : new Set() };
-    reached.set(document, original);
+    original = { site: site.pointer, targets: source ? referenceTargets(source, undefined, dispatched) : new Set() };
+    cache.set(document, original);
   }
   if (!names(original.targets)) return false;
   const current = new Source(site.document).at(...tokens(declaration));
-  return names(referenceTargets(site, current?.value));
+  return names(referenceTargets(site, current?.value, dispatched));
 }
 
 /** Apply just one edit to a private copy of the path to its parent.
  * Keep the rest of the document shared, including references and the
  * constraints surrounding the edit. Never modify either bundled input.
- * With `supply`, also bring the declarations that the new value refers to. */
+ * With `supply`, also bring the declarations that the new value refers to.
+ * With `alone`, the caller compares the result with `site` to get the
+ * verdict of this edit only. */
 function withEdit(
   site: Source,
   { a, b, key, member, retained, wrapsReference, renamed, keyword }: Edit,
   reverse = false,
   supply = false,
+  alone = false,
 ) {
   const parent = reverse ? b : a;
   const targetKey = reverse ? key : (renamed ?? key);
@@ -504,6 +524,13 @@ function withEdit(
     // removal would leave that reference with no target, and the missing
     // target would make an additive edit look like a break. A dispatched
     // child is not such a declaration: its removal is the membership edit.
+    return site;
+  } else if (alone && keyword === 'schemas' && referenced(site, parent.at(key), true)) {
+    // The membership edit alone is a different case. A reference that the
+    // comparison reads can need the child. Then the removal gives that
+    // reference no target, and the verdict is not that of the membership
+    // edit. Give no verdict from this document. The other document gets
+    // the child and gives the verdict.
     return site;
   } else delete node[key];
   if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
@@ -599,8 +626,14 @@ function split(
     for (const edit of pending) {
       let classification = change.classification;
       if (compare && pending.length > 1) {
-        const first = compare(a, withEdit(a, edit));
-        const last = compare(withEdit(b, edit, true), b);
+        // Judge the edit alone in each document. When no document can judge
+        // a dispatched child that way, remove the child as a group does.
+        const verdicts = (alone: boolean) => [
+          compare(a, withEdit(a, edit, false, false, alone)),
+          compare(withEdit(b, edit, true, false, alone), b),
+        ];
+        let [first, last] = verdicts(true);
+        if (!first && !last && edit.keyword === 'schemas') [first, last] = verdicts(false);
         if (!first && !last) continue;
         if (first || last)
           classification =
