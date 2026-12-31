@@ -9,6 +9,7 @@ import {
   normalizeMemberName,
 } from './spec-filter.js';
 import type { ModelNameOverlay, ScopeOverlay } from './spec-filter.js';
+import { codeSpan } from '../utils/markdown.js';
 
 /**
  * The new document as a whole, for a check whose `newSpec` holds only the
@@ -198,10 +199,10 @@ export function detectStaleSymbols(
 
   for (const name of removedNames) {
     const stillInDocument = inDocument?.names.has(name) ?? false;
-    if (liveSurface.classes[name]) report(name, name, `Class "${name}"`, stillInDocument);
-    if (liveSurface.interfaces[name]) report(name, name, `Interface "${name}"`, stillInDocument);
-    if (liveSurface.typeAliases[name]) report(name, name, `Type alias "${name}"`, stillInDocument);
-    if (liveSurface.enums[name]) report(name, name, `Enum "${name}"`, stillInDocument);
+    if (liveSurface.classes[name]) report(name, name, `Class ${codeSpan(name)}`, stillInDocument);
+    if (liveSurface.interfaces[name]) report(name, name, `Interface ${codeSpan(name)}`, stillInDocument);
+    if (liveSurface.typeAliases[name]) report(name, name, `Type alias ${codeSpan(name)}`, stillInDocument);
+    if (liveSurface.enums[name]) report(name, name, `Enum ${codeSpan(name)}`, stillInDocument);
   }
 
   // Step 4-6: Field-level staleness for models that still exist in new spec
@@ -218,7 +219,7 @@ export function detectStaleSymbols(
 
     const iface = liveSurface.interfaces[modelName];
     if (iface?.fields[fieldName]) {
-      report(fieldPath, fieldName, `Field "${fieldPath}"`, inDocument?.fieldPaths.has(fieldPath) ?? false);
+      report(fieldPath, fieldName, `Field ${codeSpan(fieldPath)}`, inDocument?.fieldPaths.has(fieldPath) ?? false);
     }
   }
 
@@ -244,7 +245,7 @@ export function detectStaleSymbols(
       report(
         `${className}.${methodName}`,
         methodName,
-        `Method "${className}.${methodName}"`,
+        `Method ${codeSpan(`${className}.${methodName}`)}`,
         inDocument?.members.get(className)?.has(key) ?? false,
       );
     }

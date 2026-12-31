@@ -24,17 +24,22 @@ it.each([
   expect(parameterVerdict({}, query(a), {}, query({ ...b, default: undefined }), 'request')).toBe('breaking');
 });
 
-it('preserves JSON types for content parameters, objects, arrays and request bodies', () => {
+it('preserves JSON types for content parameters and request bodies', () => {
   const json = (schema: unknown) => ({ in: 'query', content: { 'application/json': { schema } } });
   const a = { default: false };
   const b = { default: 'false' };
   expect(parameterVerdict({}, json(a), {}, json(b), 'request')).toBe('breaking');
   expect(schemaVerdict({}, a, {}, b, 'request')).toBe('breaking');
+  expect(parameterVerdict({}, query({ default: null }), {}, query({ default: 'null' }), 'request')).toBe('breaking');
+  // A style writes the items of an array and the property values of an
+  // object as text, so their defaults have an HTTP spelling too (#1064).
   for (const [before, after] of [
     [[1], ['1']],
     [{ a: 1 }, { a: '1' }],
-    [null, 'null'],
   ]) {
-    expect(parameterVerdict({}, query({ default: before }), {}, query({ default: after }), 'request')).toBe('breaking');
+    const [old, next] = [{ default: before }, { default: after }];
+    expect(parameterVerdict({}, query(old), {}, query(next), 'request')).toBeUndefined();
+    expect(parameterVerdict({}, json(old), {}, json(next), 'request')).toBe('breaking');
+    expect(schemaVerdict({}, old, {}, next, 'request')).toBe('breaking');
   }
 });

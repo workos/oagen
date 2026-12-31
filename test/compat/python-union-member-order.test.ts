@@ -132,8 +132,8 @@ describe('#789 a Python union whose members only change order', () => {
           0 breaking, 1 soft-risk, 3 additive
 
           Soft-risk:
-            [return_type_changed] PetsClient.get — Return type changed for "PetsClient.get" from "Pet" to "PetRecord"
-              hint: Schema "PetRecord" looks like "Pet" with additional fields. Consider adding the new fields to "Pet" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+            [return_type_changed] PetsClient.get — Return type changed for \`PetsClient.get\` from \`Pet\` to \`PetRecord\`
+              hint: Schema \`PetRecord\` looks like \`Pet\` with additional fields. Consider adding the new fields to \`Pet\` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 
           Additive: 3 new symbol(s)"
       `);
@@ -209,7 +209,7 @@ describe('#789 a Python union whose members only change order', () => {
 
     it('prints the two annotations of a real change as they are written', async () => {
       const { report } = await inPlace('Optional[Union[str, int]]', 'float | None | str');
-      expect(report).toContain('Type changed for "Pet.name" from "Optional[Union[str, int]]" to "float | None | str"');
+      expect(report).toContain('Type changed for `Pet.name` from `Optional[Union[str, int]]` to `float | None | str`');
     });
 
     it('reads the TypeScript fork `string | number` → `number | string` the same way', async () => {
@@ -659,8 +659,8 @@ describe('#789 a Python union whose members only change order', () => {
       );
     const PRESERVED = ['preserved', 'preserved'];
     const MISMATCH = [
-      'breaking: Field type mismatch for "Pet.name"',
-      'breaking: Type alias value mismatch for "PetName"',
+      'breaking: Field type mismatch for `Pet.name`',
+      'breaking: Type alias value mismatch for `PetName`',
     ];
 
     it('says what the classifier says of every reorder', () => {
@@ -775,7 +775,7 @@ describe('#789 a Python union whose members only change order', () => {
       const baseline = await pythonExtractor.extract(writeSdk(sdk(a)));
       const candidate = await pythonExtractor.extract(writeSdk(sdk(b)));
       expect(diffSurfaces(baseline, candidate, hints).violations).toMatchObject([
-        { category: 'signature', severity: 'breaking', message: 'Signature mismatch for "PetsClient.find"' },
+        { category: 'signature', severity: 'breaking', message: 'Signature mismatch for `PetsClient.find`' },
       ]);
       const diff = diffSnapshots(apiSurfaceToSnapshot(baseline), apiSurfaceToSnapshot(candidate));
       expect(diff.changes).toEqual([]);
@@ -798,7 +798,7 @@ describe('#789 a Python union whose members only change order', () => {
         });
       const result = diffSurfaces(withProperty('str | int'), withProperty('int | str'), hints);
       expect(result.violations).toMatchObject([
-        { category: 'signature', severity: 'breaking', message: 'Property type mismatch for "PetsClient.tag"' },
+        { category: 'signature', severity: 'breaking', message: 'Property type mismatch for `PetsClient.tag`' },
       ]);
       // The classifier reads the same two texts as one type, on a property as on a field.
       expect(sameType('str | int', 'int | str')).toBe(true);
@@ -809,8 +809,8 @@ describe('#789 a Python union whose members only change order', () => {
     // `compat-diff` reports both as a retype: a `None` more is a value more.
     it('left as is: a None added beside a reorder is graded by the order of the members', () => {
       const NULLABLE_ONLY = [
-        'warning: Field type mismatch for "Pet.name"',
-        'warning: Type alias value mismatch for "PetName"',
+        'warning: Field type mismatch for `Pet.name`',
+        'warning: Type alias value mismatch for `PetName`',
       ];
       expect(hints.isNullableOnlyDifference('str | int', 'str | int | None')).toBe(true);
       expect(hints.isNullableOnlyDifference('str | int', 'int | str | None')).toBe(false);
@@ -842,7 +842,7 @@ describe('#789 a Python union whose members only change order', () => {
         { 'lib/Pet.php': phpPet('string|int'), 'lib/PetsClient.php': phpClient },
       );
       expect(linesOf(result)).toContain('exit 1');
-      expect(result.report).toContain('from "int|string" to "string|int"');
+      expect(result.report).toContain('from `int|string` to `string|int`');
       // The surface differ's PHP hint calls it a reorder: the two disagree there.
       expect(phpExtractor.hints.isUnionReorder('int|string', 'string|int')).toBe(true);
     });

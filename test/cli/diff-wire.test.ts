@@ -111,6 +111,47 @@ describe.each(['3.0.3', '3.1.0'])('oagen diff --wire (%s)', (openapi) => {
     ]);
   });
 
+  it('compares the items and properties of a parameter by their HTTP spelling (#1064)', async () => {
+    const flag = { type: 'boolean' };
+    const words = { type: 'string', enum: ['false', 'true'] };
+    const filter = (schema: Doc, rest: Doc = {}) =>
+      endpoint({ parameters: [{ name: 'filter', in: 'query', schema, ...rest }] });
+    const items = (value: Doc) => ({ type: 'array', items: value });
+    const tame = (value: Doc) => ({ type: 'object', properties: { tame: value } });
+    const deep = { style: 'deepObject', explode: true };
+    for (const [old, next] of [
+      [filter(items(flag)), filter(items(words))],
+      [filter(tame(flag)), filter(tame(words))],
+      [filter(tame(flag), deep), filter(tame(words), deep)],
+      [filter(items(flag), { in: 'header' }), filter(items(words), { in: 'header' })],
+      [filter(items(flag), { in: 'cookie' }), filter(items(words), { in: 'cookie' })],
+      [filter(flag), filter(words)],
+    ]) {
+      expect((await compare(old, next, 0)).changes).toEqual([]);
+      expect((await compare(next, old, 0)).changes).toEqual([]);
+    }
+    // A real edit of the items stays a break.
+    const report = await compare(filter(items(flag)), filter(items(integer)), 2);
+    expect(report.changes).toMatchObject([
+      {
+        kind: 'parameter-changed',
+        parameter: 'query:filter',
+        keyword: 'type',
+        classification: 'breaking',
+        oldPointer: '/paths/~1pets/post/parameters/0/schema/items/type',
+        newPointer: '/paths/~1pets/post/parameters/0/schema/items/type',
+      },
+    ]);
+    // OpenAPI defines no text for an item of an item.
+    await compare(filter(items(items(flag))), filter(items(items(words))), 2);
+    // A parameter with content and a request body keep their JSON types.
+    const json = (schema: Doc) => endpoint({ parameters: [{ name: 'filter', in: 'query', content: content(schema) }] });
+    await compare(json(items(flag)), json(items(words)), 2);
+    await compare(write(tame(flag)), write(tame(words)), 2);
+    const form = 'application/x-www-form-urlencoded';
+    await compare(write(tame(flag), form), write(tame(words), form), 2);
+  });
+
   it('pairs by method and path across tag changes and dropped or renamed operation ids', async () => {
     await compare(endpoint({}), endpoint({ operationId: 'savePet' }), 0);
     await compare(endpoint({}), endpoint({ operationId: undefined }), 0);

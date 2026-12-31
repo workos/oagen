@@ -590,8 +590,8 @@ describe('the compat scope of a public-client SDK (follow-up of #812)', () => {
 
       it('finds a type stale when its last public reader lost the mark', async () => {
         expect(await stale(await fullSurface(), publicOwners(openapi), issueDoc(openapi))).toEqual([
-          'Class "Admin" is no longer defined in the OpenAPI spec',
-          'Interface "Owner" is no longer defined in the OpenAPI spec',
+          'Class `Admin` is no longer defined in the OpenAPI spec',
+          'Interface `Owner` is no longer defined in the OpenAPI spec',
         ]);
       });
 
@@ -624,8 +624,8 @@ describe('the compat scope of a public-client SDK (follow-up of #812)', () => {
         const baseline = await extract(await write(await parse(oldDoc)));
 
         expect(await stale(baseline, oldDoc, newDoc)).toEqual([
-          'Enum "PetStatus" is no longer defined in the OpenAPI spec',
-          'Field "Pet.status" is no longer defined in the OpenAPI spec',
+          'Enum `PetStatus` is no longer defined in the OpenAPI spec',
+          'Field `Pet.status` is no longer defined in the OpenAPI spec',
         ]);
       });
     });

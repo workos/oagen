@@ -9,6 +9,7 @@ import type { CompatSymbol, CompatParameter, LanguageId } from './ir.js';
 import type { CompatPolicyHints } from './policy.js';
 import type { CompatChangeCategory, CompatChangeSeverity, CompatProvenance } from './config.js';
 import { defaultSeverityForCategory } from './config.js';
+import { codeSpan } from '../utils/markdown.js';
 
 /** A single classified compatibility change. */
 export interface ClassifiedChange {
@@ -449,7 +450,7 @@ export function classifySymbolChanges(
         symbol: baseline.fqName,
         old: { symbol: baseline.fqName },
         new: { symbol: '(removed)' },
-        message: `Symbol "${baseline.displayName}" was removed`,
+        message: `Symbol ${codeSpan(baseline.displayName)} was removed`,
         policy,
         specRef,
       }),
@@ -465,7 +466,7 @@ export function classifySymbolChanges(
         symbol: baseline.fqName,
         old: { name: baseline.fqName },
         new: { name: candidate.fqName },
-        message: `Symbol renamed from "${baseline.displayName}" to "${candidate.displayName}"`,
+        message: `Symbol renamed from ${codeSpan(baseline.displayName)} to ${codeSpan(candidate.displayName)}`,
         policy,
         specRef,
       }),
@@ -489,7 +490,7 @@ export function classifySymbolChanges(
         symbol: baseline.fqName,
         old: { returnType: baseline.returns.name },
         new: { returnType: candidate.returns.name },
-        message: `Return type changed for "${baseline.displayName}" from "${baseline.returns.name}" to "${candidate.returns.name}"`,
+        message: `Return type changed for ${codeSpan(baseline.displayName)} from ${codeSpan(baseline.returns.name)} to ${codeSpan(candidate.returns.name)}`,
         policy,
         specRef,
       }),
@@ -507,7 +508,7 @@ export function classifySymbolChanges(
         old: { static: String(baseline.isStatic) },
         new: { static: String(candidate.isStatic) },
         message:
-          `"${baseline.displayName}" changed from ${baseline.isStatic ? 'static' : 'instance'} ` +
+          `${codeSpan(baseline.displayName)} changed from ${baseline.isStatic ? 'static' : 'instance'} ` +
           `to ${candidate.isStatic ? 'static' : 'instance'} — call sites must migrate`,
         policy,
         specRef,
@@ -525,7 +526,7 @@ export function classifySymbolChanges(
           symbol: baseline.fqName,
           old: { type: oldType },
           new: { type: newType },
-          message: `Type changed for "${baseline.displayName}" from "${oldType}" to "${newType}"`,
+          message: `Type changed for ${codeSpan(baseline.displayName)} from ${codeSpan(oldType)} to ${codeSpan(newType)}`,
           policy,
           specRef,
         }),
@@ -547,7 +548,7 @@ export function classifySymbolChanges(
         symbol: baseline.fqName,
         old: { value: String(baseline.value) },
         new: { value: String(candidate.value) },
-        message: `Enum value changed for "${baseline.displayName}" from "${baseline.value}" to "${candidate.value}"`,
+        message: `Enum value changed for ${codeSpan(baseline.displayName)} from ${codeSpan(baseline.value)} to ${codeSpan(candidate.value)}`,
         policy,
       }),
     );
@@ -611,7 +612,7 @@ function classifyParameterChanges(
             symbol: baseline.fqName,
             old: { parameter: baseParam.publicName },
             new: { parameter: positionalMatch.publicName },
-            message: `Parameter "${baseParam.publicName}" renamed to "${positionalMatch.publicName}" on "${baseline.displayName}"`,
+            message: `Parameter ${codeSpan(baseParam.publicName)} renamed to ${codeSpan(positionalMatch.publicName)} on ${codeSpan(baseline.displayName)}`,
             policy,
             specRef,
             severityOverride: isBreakingRename ? undefined : 'soft-risk',
@@ -625,7 +626,7 @@ function classifyParameterChanges(
             symbol: baseline.fqName,
             old: { parameter: baseParam.publicName },
             new: { parameter: '(removed)' },
-            message: `Parameter "${baseParam.publicName}" removed from "${baseline.displayName}"`,
+            message: `Parameter ${codeSpan(baseParam.publicName)} removed from ${codeSpan(baseline.displayName)}`,
             policy,
             specRef,
           }),
@@ -642,7 +643,7 @@ function classifyParameterChanges(
           symbol: baseline.fqName,
           old: { parameter: baseParam.publicName, required: 'false' },
           new: { parameter: candParam.publicName, required: 'true' },
-          message: `Parameter "${baseParam.publicName}" became required on "${baseline.displayName}"`,
+          message: `Parameter ${codeSpan(baseParam.publicName)} became required on ${codeSpan(baseline.displayName)}`,
           policy,
           specRef,
         }),
@@ -657,7 +658,7 @@ function classifyParameterChanges(
           symbol: baseline.fqName,
           old: { parameter: baseParam.publicName, type: baseParam.type.name },
           new: { parameter: candParam.publicName, type: candParam.type.name },
-          message: `Parameter type changed for "${baseParam.publicName}" on "${baseline.displayName}"`,
+          message: `Parameter type changed for ${codeSpan(baseParam.publicName)} on ${codeSpan(baseline.displayName)}`,
           policy,
           specRef,
         }),
@@ -684,7 +685,7 @@ function classifyParameterChanges(
               symbol: baseline.fqName,
               old: { parameter: baseParam.publicName, position: String(baseParam.position) },
               new: { parameter: candParam.publicName, position: String(candParam.position) },
-              message: `Parameter "${baseParam.publicName}" moved from position ${baseParam.position} to ${candParam.position} on "${baseline.displayName}"`,
+              message: `Parameter ${codeSpan(baseParam.publicName)} moved from position ${baseParam.position} to ${candParam.position} on ${codeSpan(baseline.displayName)}`,
               policy,
               specRef,
             }),
@@ -696,7 +697,7 @@ function classifyParameterChanges(
               symbol: baseline.fqName,
               old: { parameter: baseParam.publicName, position: String(baseParam.position) },
               new: { parameter: candParam.publicName, position: String(candParam.position) },
-              message: `Parameter "${baseParam.publicName}" reordered on "${baseline.displayName}" (named-friendly language)`,
+              message: `Parameter ${codeSpan(baseParam.publicName)} reordered on ${codeSpan(baseline.displayName)} (named-friendly language)`,
               policy,
               specRef,
             }),
@@ -709,7 +710,7 @@ function classifyParameterChanges(
             symbol: baseline.fqName,
             old: { parameter: baseParam.publicName, position: String(baseParam.position) },
             new: { parameter: candParam.publicName, position: String(candParam.position) },
-            message: `Parameter "${baseParam.publicName}" moved from position ${baseParam.position} to ${candParam.position} on "${baseline.displayName}"`,
+            message: `Parameter ${codeSpan(baseParam.publicName)} moved from position ${baseParam.position} to ${candParam.position} on ${codeSpan(baseline.displayName)}`,
             policy,
             specRef,
           }),
@@ -721,7 +722,7 @@ function classifyParameterChanges(
             symbol: baseline.fqName,
             old: { parameter: baseParam.publicName, position: String(baseParam.position) },
             new: { parameter: candParam.publicName, position: String(candParam.position) },
-            message: `Parameter "${baseParam.publicName}" reordered on "${baseline.displayName}" (named-friendly language)`,
+            message: `Parameter ${codeSpan(baseParam.publicName)} reordered on ${codeSpan(baseline.displayName)} (named-friendly language)`,
             policy,
             specRef,
           }),
@@ -757,7 +758,7 @@ function classifyParameterChanges(
             symbol: baseline.fqName,
             old: { parameter: '(absent)' },
             new: { parameter: candParam.publicName, required: 'true', position: String(candParam.position) },
-            message: `Required parameter "${candParam.publicName}" added to "${baseline.displayName}"`,
+            message: `Required parameter ${codeSpan(candParam.publicName)} added to ${codeSpan(baseline.displayName)}`,
             policy,
             specRef,
           }),
@@ -769,7 +770,7 @@ function classifyParameterChanges(
             symbol: baseline.fqName,
             old: { parameter: '(absent)' },
             new: { parameter: candParam.publicName, position: String(candParam.position) },
-            message: `Optional parameter "${candParam.publicName}" added to "${baseline.displayName}"`,
+            message: `Optional parameter ${codeSpan(candParam.publicName)} added to ${codeSpan(baseline.displayName)}`,
             policy,
             specRef,
           }),
@@ -847,7 +848,7 @@ export function classifyAddedSymbol(symbol: CompatSymbol): ClassifiedChange {
     provenance: 'unknown',
     old: { symbol: '(absent)' },
     new: { symbol: symbol.fqName },
-    message: `Symbol "${symbol.displayName}" was added`,
+    message: `Symbol ${codeSpan(symbol.displayName)} was added`,
   };
 }
 
@@ -885,8 +886,8 @@ export function classifyFieldRequirednessIncrease(
     old,
     new: { field, required: 'true', takenBy },
     message: baseline
-      ? `Field "${field}" became required on "${owner}", which callers of "${takenBy}" pass in`
-      : `Required field "${field}" added to "${owner}", which callers of "${takenBy}" pass in`,
+      ? `Field ${codeSpan(field)} became required on ${codeSpan(owner)}, which callers of ${codeSpan(takenBy)} pass in`
+      : `Required field ${codeSpan(field)} added to ${codeSpan(owner)}, which callers of ${codeSpan(takenBy)} pass in`,
   };
 }
 
@@ -935,8 +936,10 @@ export function classifyFieldMadeOptional(
     old,
     new: { ...text(newType), required: 'false', handedBy },
     message:
-      `Field "${field}" became optional on "${owner}", which callers read through "${handedBy}": ` +
-      (typeof newType === 'string' ? `its value ("${newType}") may now be missing` : 'its value may now be missing'),
+      `Field ${codeSpan(field)} became optional on ${codeSpan(owner)}, which callers read through ${codeSpan(handedBy)}: ` +
+      (typeof newType === 'string'
+        ? `its value (${codeSpan(newType)}) may now be missing`
+        : 'its value may now be missing'),
   };
 }
 

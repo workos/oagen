@@ -42,6 +42,7 @@ import {
 import type { DeclaredTypes } from './type-graph.js';
 import { acceptsEveryValue, keepsWhatWasRead, takesSuppliedValues } from './parameter-types.js';
 import { withOneNameForEachSymbolKey } from './symbol-key-names.js';
+import { codeSpan } from '../utils/markdown.js';
 import type {
   LocalNamesOfBoth,
   ParameterTypeAcceptance,
@@ -758,8 +759,8 @@ function detectForkedSchemas(
     if (!forkKeepsWhatWasRead(change, oldTypeBare, newTypeBare, read)) continue;
 
     change.remediation =
-      `Schema "${newTypeBare}" looks like "${oldTypeBare}" with additional fields. ` +
-      `Consider adding the new fields to "${oldTypeBare}" instead of forking a new schema — ` +
+      `Schema ${codeSpan(newTypeBare)} looks like ${codeSpan(oldTypeBare)} with additional fields. ` +
+      `Consider adding the new fields to ${codeSpan(oldTypeBare)} instead of forking a new schema — ` +
       `forking forces a breaking type-name change in typed SDKs, while extending the existing ` +
       `schema is additive.`;
   }
@@ -878,11 +879,11 @@ function detectTypeRenames(
     const parentRemoval = parentRemovalByName.get(baselineTypeName);
     if (parentRemoval) {
       parentRemoval.remediation =
-        `Type "${baselineTypeName}" appears to have been renamed to "${newName}" — ` +
+        `Type ${codeSpan(baselineTypeName)} appears to have been renamed to ${codeSpan(newName)} — ` +
         `the new type has every field of the old (a non-strict superset). ` +
-        `Field accesses and method calls on values of type "${newName}" continue to work; ` +
-        `only explicit "${baselineTypeName}" type annotations need to migrate. ` +
-        `Consider emitting a deprecated alias \`type ${baselineTypeName} = ${newName}\` in languages that support it.`;
+        `Field accesses and method calls on values of type ${codeSpan(newName)} continue to work; ` +
+        `only explicit ${codeSpan(baselineTypeName)} type annotations need to migrate. ` +
+        `Consider emitting a deprecated alias ${codeSpan(`type ${baselineTypeName} = ${newName}`)} in languages that support it.`;
     }
   }
 
@@ -969,10 +970,10 @@ function inferTransitiveTypeRenames(
         // Severity stays `breaking` — see `detectTypeRenames` for the
         // rationale. We only attach a remediation hint here.
         removal.remediation =
-          `Type "${oldT}" appears to have been renamed to "${newT}" — ` +
-          `inferred transitively because the renamed parent "${oldOwner}" → "${newOwner}" ` +
-          `has a "${localName}" field whose type swapped from "${oldT}" to "${newT}". ` +
-          `Consider emitting a deprecated alias \`type ${oldT} = ${newT}\` in languages that support it.`;
+          `Type ${codeSpan(oldT)} appears to have been renamed to ${codeSpan(newT)} — ` +
+          `inferred transitively because the renamed parent ${codeSpan(oldOwner)} → ${codeSpan(newOwner)} ` +
+          `has a ${codeSpan(localName)} field whose type swapped from ${codeSpan(oldT)} to ${codeSpan(newT)}. ` +
+          `Consider emitting a deprecated alias ${codeSpan(`type ${oldT} = ${newT}`)} in languages that support it.`;
       }
     }
   }
@@ -1049,7 +1050,7 @@ function detectEnumRenames(
     const parentRemoval = parentRemovalByName.get(baselineEnumName);
     if (parentRemoval) {
       parentRemoval.remediation =
-        `Enum "${baselineEnumName}" appears to have been renamed to "${newName}" — ` +
+        `Enum ${codeSpan(baselineEnumName)} appears to have been renamed to ${codeSpan(newName)} — ` +
         `both enums have identical wire values, so on-the-wire serialization is unchanged. ` +
         `This is typically the emitter's dedup canonical-flip after a new same-shape enum joined the spec. ` +
         `Consider emitting a deprecated alias in languages that support it, or pinning the canonical via emitter config.`;
@@ -1200,8 +1201,8 @@ function cascadeRenameDowngrades(
       if (!renamedTo) continue;
       change.severity = 'soft-risk';
       change.remediation =
-        `Owned by renamed symbol "${ownerName}" (now "${renamedTo}"). ` +
-        `The same member exists on the new symbol under "${renamedTo}.${removed.slice(dotIdx + 1)}".`;
+        `Owned by renamed symbol ${codeSpan(ownerName)} (now ${codeSpan(renamedTo)}). ` +
+        `The same member exists on the new symbol under ${codeSpan(`${renamedTo}.${removed.slice(dotIdx + 1)}`)}.`;
       continue;
     }
 
@@ -1214,8 +1215,8 @@ function cascadeRenameDowngrades(
       if (typeRenames.get(oldT) === newT) {
         change.severity = 'soft-risk';
         change.remediation =
-          `Return type swap matches recorded rename "${oldT}" → "${newT}". ` +
-          `The underlying field set is preserved (see the rename advisory on "${oldT}").`;
+          `Return type swap matches recorded rename ${codeSpan(oldT)} → ${codeSpan(newT)}. ` +
+          `The underlying field set is preserved (see the rename advisory on ${codeSpan(oldT)}).`;
       } else if (isStructurallyEquivalent(change, oldT, newT)) {
         // Downgrade severity for the structural-equivalence case (the
         // fork-detector's positive signal). Preserve any remediation
@@ -1224,10 +1225,10 @@ function cascadeRenameDowngrades(
         change.severity = 'soft-risk';
         if (!change.remediation) {
           change.remediation =
-            `Return type swap from "${oldT}" to "${newT}" is structurally equivalent — ` +
-            `every field on "${oldT}" still exists on "${newT}". ` +
+            `Return type swap from ${codeSpan(oldT)} to ${codeSpan(newT)} is structurally equivalent — ` +
+            `every field on ${codeSpan(oldT)} still exists on ${codeSpan(newT)}. ` +
             `Consumer code accessing fields on the returned value continues to work; ` +
-            `only explicit "${oldT}" type annotations need to migrate.`;
+            `only explicit ${codeSpan(oldT)} type annotations need to migrate.`;
         }
       } else if (narrowsToDeclaredSubtype(change.old.returnType, change.new.returnType, oldT, newT)) {
         // The new type says it is a kind of the old one, whether or not it
@@ -1249,14 +1250,14 @@ function cascadeRenameDowngrades(
       if (renamedTo === newT) {
         change.severity = 'soft-risk';
         change.remediation =
-          `Field type swap matches recorded rename "${oldT}" → "${newT}". ` +
-          `On-the-wire shape is unchanged (see the rename advisory on "${oldT}").`;
+          `Field type swap matches recorded rename ${codeSpan(oldT)} → ${codeSpan(newT)}. ` +
+          `On-the-wire shape is unchanged (see the rename advisory on ${codeSpan(oldT)}).`;
       } else if (isStructurallyEquivalent(change, oldT, newT)) {
         change.severity = 'soft-risk';
         if (!change.remediation) {
           change.remediation =
-            `Field type swap from "${oldT}" to "${newT}" is structurally equivalent — ` +
-            `every field on "${oldT}" still exists on "${newT}".`;
+            `Field type swap from ${codeSpan(oldT)} to ${codeSpan(newT)} is structurally equivalent — ` +
+            `every field on ${codeSpan(oldT)} still exists on ${codeSpan(newT)}.`;
         }
       } else if (narrowsToDeclaredSubtype(change.old.type, change.new.type, oldT, newT)) {
         // A subtype's value is still one of the old type for a reader, and on
@@ -1271,10 +1272,10 @@ function cascadeRenameDowngrades(
 
 function declaredSubtypeRemediation(position: 'Return type' | 'Field type', oldT: string, newT: string): string {
   return (
-    `${position} swap from "${oldT}" to "${newT}" narrows to a declared subtype — ` +
-    `"${newT}" extends "${oldT}", so every value of the new type is still a value of the old one. ` +
+    `${position} swap from ${codeSpan(oldT)} to ${codeSpan(newT)} narrows to a declared subtype — ` +
+    `${codeSpan(newT)} extends ${codeSpan(oldT)}, so every value of the new type is still a value of the old one. ` +
     `Code that reads the value continues to work; only code that produces one ` +
-    `(a test double, an override) has to supply "${newT}".`
+    `(a test double, an override) has to supply ${codeSpan(newT)}.`
   );
 }
 
@@ -1336,12 +1337,12 @@ function acceptedParameterTypeRemediation(oldText: string, newText: string, acce
   if (accepted.rule === 'declared-supertype') {
     const { oldType, newType } = accepted;
     return (
-      `Parameter type swap from "${oldType}" to "${newType}" widens to a declared supertype — ` +
-      `"${oldType}" extends "${newType}", so every value callers pass today is still accepted. ` +
-      `Call sites continue to work; only code that overrides or implements the method has to take "${newType}".`
+      `Parameter type swap from ${codeSpan(oldType)} to ${codeSpan(newType)} widens to a declared supertype — ` +
+      `${codeSpan(oldType)} extends ${codeSpan(newType)}, so every value callers pass today is still accepted. ` +
+      `Call sites continue to work; only code that overrides or implements the method has to take ${codeSpan(newType)}.`
     );
   }
-  const swap = `Parameter type swap from "${oldText}" to "${newText}" accepts every argument callers pass today — `;
+  const swap = `Parameter type swap from ${codeSpan(oldText)} to ${codeSpan(newText)} accepts every argument callers pass today — `;
   if (accepted.fields.length === 0) {
     return (
       `${swap}every member of the old type is still a member of the new one. ` +
@@ -1351,10 +1352,10 @@ function acceptedParameterTypeRemediation(oldText: string, newText: string, acce
   const kept = accepted.fields
     .map(
       ({ oldType, newType }) =>
-        `"${newType}" keeps every field of "${oldType}" and requires none that "${oldType}" did not`,
+        `${codeSpan(newType)} keeps every field of ${codeSpan(oldType)} and requires none that ${codeSpan(oldType)} did not`,
     )
     .join('; ');
-  const names = accepted.fields.map(({ oldType }) => `"${oldType}"`).join(', ');
+  const names = accepted.fields.map(({ oldType }) => codeSpan(oldType)).join(', ');
   return (
     `${swap}${kept}. ` +
     `Call sites continue to compile; only code that names ${names} explicitly may want the new type.`
@@ -1565,7 +1566,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
         symbolPath: name,
         baseline: name,
         candidate: '(missing)',
-        message: `Class "${name}" exists in baseline but not in generated output`,
+        message: `Class ${codeSpan(name)} exists in baseline but not in generated output`,
       });
       totalBaseline += Object.values(baseClass.methods).reduce((sum, overloads) => sum + overloads.length, 0);
       totalBaseline += Object.keys(baseClass.properties).length;
@@ -1585,7 +1586,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
             symbolPath: `${name}.${methodName}`,
             baseline: methodName,
             candidate: '(missing)',
-            message: `Method "${name}.${methodName}" exists in baseline but not in generated output`,
+            message: `Method ${codeSpan(`${name}.${methodName}`)} exists in baseline but not in generated output`,
           });
           continue;
         }
@@ -1605,7 +1606,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
             symbolPath: `${name}.${methodName}`,
             baseline: formatSignature(baseMethod),
             candidate: formatSignature(candOverloads[0]),
-            message: `Signature mismatch for "${name}.${methodName}"`,
+            message: `Signature mismatch for ${codeSpan(`${name}.${methodName}`)}`,
           });
           continue;
         }
@@ -1631,7 +1632,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
           symbolPath: `${name}.${propName}`,
           baseline: baseProp.type,
           candidate: '(missing)',
-          message: `Property "${name}.${propName}" exists in baseline but not in generated output`,
+          message: `Property ${codeSpan(`${name}.${propName}`)} exists in baseline but not in generated output`,
         });
         continue;
       }
@@ -1643,7 +1644,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
           symbolPath: `${name}.${propName}`,
           baseline: baseProp.type,
           candidate: candProp.type,
-          message: `Property type mismatch for "${name}.${propName}"`,
+          message: `Property type mismatch for ${codeSpan(`${name}.${propName}`)}`,
         });
         if (nullableOnly) preserved++;
         continue;
@@ -1733,7 +1734,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
         symbolPath: name,
         baseline: name,
         candidate: '(missing)',
-        message: `Interface "${name}" exists in baseline but not in generated output`,
+        message: `Interface ${codeSpan(name)} exists in baseline but not in generated output`,
       });
       totalBaseline += Object.keys(baseIface.fields).length;
       continue;
@@ -1752,7 +1753,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
           symbolPath: `${name}.${fieldName}`,
           baseline: baseField.type,
           candidate: '(missing)',
-          message: `Field "${name}.${fieldName}" exists in baseline but not in generated output`,
+          message: `Field ${codeSpan(`${name}.${fieldName}`)} exists in baseline but not in generated output`,
         });
         if (typeIsUnresolvable) preserved++;
         continue;
@@ -1776,7 +1777,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
           symbolPath: `${name}.${fieldName}`,
           baseline: baseField.type,
           candidate: candField.type,
-          message: `Field type mismatch for "${name}.${fieldName}"`,
+          message: `Field type mismatch for ${codeSpan(`${name}.${fieldName}`)}`,
         });
         if (isWarning) preserved++;
         continue;
@@ -1813,7 +1814,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
         symbolPath: name,
         baseline: baseAlias.value,
         candidate: '(missing)',
-        message: `Type alias "${name}" exists in baseline but not in generated output`,
+        message: `Type alias ${codeSpan(name)} exists in baseline but not in generated output`,
       });
       continue;
     }
@@ -1829,7 +1830,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
         symbolPath: name,
         baseline: baseAlias.value,
         candidate: candAlias.value,
-        message: `Type alias value mismatch for "${name}"`,
+        message: `Type alias value mismatch for ${codeSpan(name)}`,
       });
       if (nullableOnly) preserved++;
       continue;
@@ -1855,7 +1856,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
         symbolPath: name,
         baseline: name,
         candidate: '(missing)',
-        message: `Enum "${name}" exists in baseline but not in generated output`,
+        message: `Enum ${codeSpan(name)} exists in baseline but not in generated output`,
       });
       continue;
     }
@@ -1884,7 +1885,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
           symbolPath: `${name}.${member}`,
           baseline: `${member}=${String(value)}`,
           candidate: `${valueMatches[0]}=${String(value)}`,
-          message: `Enum member name differs for "${name}.${member}" (value "${value}" preserved as "${valueMatches[0]}")`,
+          message: `Enum member name differs for ${codeSpan(`${name}.${member}`)} (value ${codeSpan(value)} preserved as ${codeSpan(valueMatches[0])})`,
         });
         continue;
       }
@@ -1900,7 +1901,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
           symbolPath: `${name}.${member}`,
           baseline: `${member}=${String(value)}`,
           candidate: `${caseInsensitiveMatch[1][0]}=${String(caseInsensitiveMatch[0])}`,
-          message: `Enum member value case differs for "${name}.${member}" (baseline "${value}" vs candidate "${caseInsensitiveMatch[0]}")`,
+          message: `Enum member value case differs for ${codeSpan(`${name}.${member}`)} (baseline ${codeSpan(value)} vs candidate ${codeSpan(caseInsensitiveMatch[0])})`,
         });
         continue;
       }
@@ -1914,7 +1915,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
           symbolPath: `${name}.${member}`,
           baseline: String(value),
           candidate: '(extraction artifact)',
-          message: `Enum member "${name}.${member}" appears to be an extraction artifact`,
+          message: `Enum member ${codeSpan(`${name}.${member}`)} appears to be an extraction artifact`,
         });
         continue;
       }
@@ -1925,7 +1926,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
         symbolPath: `${name}.${member}`,
         baseline: String(value),
         candidate: member in candEnum.members ? String(candEnum.members[member]) : '(missing)',
-        message: `Enum member mismatch for "${name}.${member}"`,
+        message: `Enum member mismatch for ${codeSpan(`${name}.${member}`)}`,
       });
       enumMatch = false;
     }
@@ -1952,7 +1953,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
           symbolPath: `exports[${path}].${exp}`,
           baseline: exp,
           candidate: '(missing)',
-          message: `Export "${exp}" from "${path}" not found in generated output`,
+          message: `Export ${codeSpan(exp)} from ${codeSpan(path)} not found in generated output`,
         });
       }
       continue;
@@ -1966,7 +1967,7 @@ export function diffSurfaces(baseline: ApiSurface, candidate: ApiSurface, hints:
           symbolPath: `exports[${path}].${exp}`,
           baseline: exp,
           candidate: '(missing)',
-          message: `Export "${exp}" from "${path}" not found in generated output`,
+          message: `Export ${codeSpan(exp)} from ${codeSpan(path)} not found in generated output`,
         });
       }
     }

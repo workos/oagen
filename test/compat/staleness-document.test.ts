@@ -105,24 +105,24 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
     it('says that a symbol is not on the surface when the document has it', () => {
       // The new document is the old one. Each stale symbol only left the surface.
       expect(messages({ spec: oldScope, publicClient: true })).toEqual([
-        `Class "Admin" ${OFF_SURFACE}`,
-        `Interface "Owner" ${OFF_SURFACE}`,
-        `Type alias "OwnerKind" ${OFF_SURFACE}`,
-        `Enum "OwnerKind" ${OFF_SURFACE}`,
-        `Field "Pet.status" ${OFF_SURFACE}`,
-        `Method "Pets.deletePet" ${OFF_SURFACE}`,
+        `Class \`Admin\` ${OFF_SURFACE}`,
+        `Interface \`Owner\` ${OFF_SURFACE}`,
+        `Type alias \`OwnerKind\` ${OFF_SURFACE}`,
+        `Enum \`OwnerKind\` ${OFF_SURFACE}`,
+        `Field \`Pet.status\` ${OFF_SURFACE}`,
+        `Method \`Pets.deletePet\` ${OFF_SURFACE}`,
       ]);
     });
 
     it('keeps the message of before when the document does not have the symbol', () => {
       // The new document is the new scope: each stale symbol left the spec.
       expect(messages({ spec: newScope, publicClient: true })).toEqual([
-        `Class "Admin" ${GONE}`,
-        `Interface "Owner" ${GONE}`,
-        `Type alias "OwnerKind" ${GONE}`,
-        `Enum "OwnerKind" ${GONE}`,
-        `Field "Pet.status" ${GONE}`,
-        `Method "Pets.deletePet" ${GONE}`,
+        `Class \`Admin\` ${GONE}`,
+        `Interface \`Owner\` ${GONE}`,
+        `Type alias \`OwnerKind\` ${GONE}`,
+        `Enum \`OwnerKind\` ${GONE}`,
+        `Field \`Pet.status\` ${GONE}`,
+        `Method \`Pets.deletePet\` ${GONE}`,
       ]);
     });
 
@@ -135,12 +135,12 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
         services: [service('Pets', listPets, deletePet)],
       });
       expect(messages({ spec: document, publicClient: true })).toEqual([
-        `Class "Admin" ${GONE}`,
-        `Interface "Owner" ${OFF_SURFACE}`,
-        `Type alias "OwnerKind" ${GONE}`,
-        `Enum "OwnerKind" ${GONE}`,
-        `Field "Pet.status" ${GONE}`,
-        `Method "Pets.deletePet" ${OFF_SURFACE}`,
+        `Class \`Admin\` ${GONE}`,
+        `Interface \`Owner\` ${OFF_SURFACE}`,
+        `Type alias \`OwnerKind\` ${GONE}`,
+        `Enum \`OwnerKind\` ${GONE}`,
+        `Field \`Pet.status\` ${GONE}`,
+        `Method \`Pets.deletePet\` ${OFF_SURFACE}`,
       ]);
     });
 
@@ -175,10 +175,10 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
         detectStaleSymbols(live, oldScope, newScope, nodeHints, undefined, undefined, document).map((v) => v.message);
 
       expect(stale({ spec: oldScope, publicClient: true })).toEqual(
-        derived.map((name) => `Interface "${name}" ${OFF_SURFACE}`),
+        derived.map((name) => `Interface \`${name}\` ${OFF_SURFACE}`),
       );
       expect(stale({ spec: newScope, publicClient: true })).toEqual(
-        derived.map((name) => `Interface "${name}" ${GONE}`),
+        derived.map((name) => `Interface \`${name}\` ${GONE}`),
       );
     });
 
@@ -194,14 +194,14 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
         detectStaleSymbols(live, oldScope, newScope, nodeHints, resolution, undefined, document).map((v) => v.message);
 
       expect(stale({ spec: oldScope, resolution, publicClient: true })).toEqual([
-        `Class "Staff" ${OFF_SURFACE}`,
-        `Method "Animals.remove" ${OFF_SURFACE}`,
+        `Class \`Staff\` ${OFF_SURFACE}`,
+        `Method \`Animals.remove\` ${OFF_SURFACE}`,
       ]);
       // Without the settings, the document names `Admin` and `Pets.deletePet`:
       // it does not have `Staff` and `Animals.remove`.
       expect(stale({ spec: oldScope, publicClient: true })).toEqual([
-        `Class "Staff" ${GONE}`,
-        `Method "Animals.remove" ${GONE}`,
+        `Class \`Staff\` ${GONE}`,
+        `Method \`Animals.remove\` ${GONE}`,
       ]);
     });
 
@@ -216,8 +216,8 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
       const stale = (document: StalenessDocument) =>
         detectStaleSymbols(live, oldScope, newScope, nodeHints, undefined, overlay, document).map((v) => v.message);
 
-      expect(stale({ spec: oldScope, publicClient: true })).toEqual([`Method "Pets.destroy" ${OFF_SURFACE}`]);
-      expect(stale({ spec: newScope, publicClient: true })).toEqual([`Method "Pets.destroy" ${GONE}`]);
+      expect(stale({ spec: oldScope, publicClient: true })).toEqual([`Method \`Pets.destroy\` ${OFF_SURFACE}`]);
+      expect(stale({ spec: newScope, publicClient: true })).toEqual([`Method \`Pets.destroy\` ${GONE}`]);
     });
   });
 
@@ -252,11 +252,11 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
     it('says that no operation reads a type that the document has', () => {
       expect(stale({ spec: document })).toEqual([
         // A model can be a class of the baseline (Ruby, PHP).
-        `Class "Orphan" ${NO_READER}`,
-        `Interface "Orphan" ${NO_READER}`,
-        `Enum "OrphanKind" ${NO_READER}`,
+        `Class \`Orphan\` ${NO_READER}`,
+        `Interface \`Orphan\` ${NO_READER}`,
+        `Enum \`OrphanKind\` ${NO_READER}`,
         // The operation left the document.
-        `Method "Pets.getOrphan" ${GONE}`,
+        `Method \`Pets.getOrphan\` ${GONE}`,
       ]);
       expect(
         detectStaleSymbols(live, before, written, nodeHints, undefined, undefined, { spec: document }).map(
@@ -272,10 +272,10 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
 
     it('keeps the message of before when the type left the document', () => {
       expect(stale({ spec: written })).toEqual([
-        `Class "Orphan" ${GONE}`,
-        `Interface "Orphan" ${GONE}`,
-        `Enum "OrphanKind" ${GONE}`,
-        `Method "Pets.getOrphan" ${GONE}`,
+        `Class \`Orphan\` ${GONE}`,
+        `Interface \`Orphan\` ${GONE}`,
+        `Enum \`OrphanKind\` ${GONE}`,
+        `Method \`Pets.getOrphan\` ${GONE}`,
       ]);
     });
 
@@ -290,12 +290,12 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
         services: [service('Pets', listPets)],
       });
       expect(messages({ spec: oldScope }, fewerOperations)).toEqual([
-        `Class "Admin" ${GONE}`,
-        `Method "Pets.deletePet" ${GONE}`,
+        `Class \`Admin\` ${GONE}`,
+        `Method \`Pets.deletePet\` ${GONE}`,
       ]);
       expect(messages({ spec: oldScope, publicClient: true }, fewerOperations)).toEqual([
-        `Class "Admin" ${OFF_SURFACE}`,
-        `Method "Pets.deletePet" ${OFF_SURFACE}`,
+        `Class \`Admin\` ${OFF_SURFACE}`,
+        `Method \`Pets.deletePet\` ${OFF_SURFACE}`,
       ]);
     });
 
@@ -311,8 +311,11 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
       const stale = (doc?: StalenessDocument) =>
         detectStaleSymbols(live, oldScope, stillNamed, nodeHints, undefined, undefined, doc).map((v) => v.message);
 
-      expect(stale()).toEqual([`Field "Owner.id" ${GONE}`, `Field "Owner.kind" ${GONE}`]);
-      expect(stale({ spec: document })).toEqual([`Field "Owner.id" ${NO_READER}`, `Field "Owner.kind" ${NO_READER}`]);
+      expect(stale()).toEqual([`Field \`Owner.id\` ${GONE}`, `Field \`Owner.kind\` ${GONE}`]);
+      expect(stale({ spec: document })).toEqual([
+        `Field \`Owner.id\` ${NO_READER}`,
+        `Field \`Owner.kind\` ${NO_READER}`,
+      ]);
     });
   });
 
@@ -327,12 +330,12 @@ describe('detectStaleSymbols with the document (follow-up of #821)', () => {
 
     it('gives the message of before for each symbol without a document', () => {
       expect(messages()).toEqual([
-        `Class "Admin" ${GONE}`,
-        `Interface "Owner" ${GONE}`,
-        `Type alias "OwnerKind" ${GONE}`,
-        `Enum "OwnerKind" ${GONE}`,
-        `Field "Pet.status" ${GONE}`,
-        `Method "Pets.deletePet" ${GONE}`,
+        `Class \`Admin\` ${GONE}`,
+        `Interface \`Owner\` ${GONE}`,
+        `Type alias \`OwnerKind\` ${GONE}`,
+        `Enum \`OwnerKind\` ${GONE}`,
+        `Field \`Pet.status\` ${GONE}`,
+        `Method \`Pets.deletePet\` ${GONE}`,
       ]);
     });
 

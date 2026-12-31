@@ -1,9 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { resolve } from 'node:path';
-import { mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import * as os from 'node:os';
+import { compatDiffCommand } from '../../src/cli/compat-diff.js';
 import { compatSummaryCommand } from '../../src/cli/compat-summary.js';
+import type { CompatSnapshot, CompatSymbol } from '../../src/compat/ir.js';
+import { getDefaultPolicy } from '../../src/compat/policy.js';
 import type { CompatReport } from '../../src/compat/report.js';
+import { COMPAT_SCHEMA_VERSION } from '../../src/compat/schema.js';
+import { readCodeSpans, readTableRow } from '../utils/read-code-spans.js';
 
 function makeReport(overrides?: Partial<CompatReport>): CompatReport {
   return {
@@ -270,5 +275,174 @@ describe('compatSummaryCommand', () => {
     const output = stdoutSpy.mock.calls.map((c: unknown[]) => c[0]).join('');
     expect(output).toContain(':white_check_mark:');
     expect(output).toContain('No compatibility changes detected');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #1059: a message, a symbol and a value in a table cell
+// ---------------------------------------------------------------------------
+
+describe('compatSummaryCommand — code spans in the table (#1059)', () => {
+  let tmpDir: string;
+  let stdoutSpy: ReturnType<typeof vi.spyOn>;
+  let consoleSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(os.tmpdir(), 'oagen-compat-summary-1059-'));
+    stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    stdoutSpy.mockRestore();
+    consoleSpy.mockRestore();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  type Change = CompatReport['changes'][number];
+
+  function change(overrides: Partial<Change>): Change {
+    return {
+      severity: 'breaking',
+      category: 'field_type_changed',
+      symbol: 'Pet.kind',
+      conceptualChangeId: 'chg_1',
+      provenance: 'unknown',
+      old: {},
+      new: {},
+      ...overrides,
+    };
+  }
+
+  /** The rows of the summary of `reports` that are not a heading row. */
+  async function rowsOf(...reports: CompatReport[]): Promise<string[]> {
+    const paths = reports.map((report, index) => {
+      const path = resolve(tmpDir, `report-${index}.json`);
+      writeFileSync(path, JSON.stringify(report));
+      return path;
+    });
+    await compatSummaryCommand({ report: paths.length === 1 ? paths[0] : paths });
+    const output = stdoutSpy.mock.calls.map((c: unknown[]) => c[0]).join('');
+    return output.split('\n').filter((line: string) => line.startsWith('| `'));
+  }
+
+  const breaking = (changes: Change[], language = 'node'): CompatReport =>
+    makeReport({ language, summary: { breaking: changes.length, softRisk: 0, additive: 0 }, changes });
+
+  it('writes the two rows of the issue from the report of `compat-diff`', async () => {
+    const symbol = (fqName: string, kind: CompatSymbol['kind'], rest: Partial<CompatSymbol> = {}): CompatSymbol => ({
+      id: `test:${fqName}`,
+      kind,
+      fqName,
+      displayName: fqName,
+      visibility: 'public',
+      stability: 'stable',
+      sourceKind: 'generated_service_wrapper',
+      ...rest,
+    });
+    const sdk = (kind: string, returns: string, added: CompatSymbol[]): CompatSnapshot => ({
+      schemaVersion: COMPAT_SCHEMA_VERSION,
+      source: { extractedAt: '2026-01-01T00:00:00.000Z' },
+      policies: getDefaultPolicy('node'),
+      symbols: [
+        symbol('Pets', 'service_accessor'),
+        symbol('Pets.getKind', 'callable', { ownerFqName: 'Pets', parameters: [], returns: { name: returns } }),
+        symbol('Pet', 'alias'),
+        symbol('Pet.kind', 'field', { ownerFqName: 'Pet', typeRef: { name: kind } }),
+        ...added,
+      ],
+    });
+    const baselinePath = resolve(tmpDir, 'old.json');
+    const candidatePath = resolve(tmpDir, 'new.json');
+    const reportPath = resolve(tmpDir, 'report.json');
+    writeFileSync(baselinePath, JSON.stringify(sdk('"dog"', 'Promise<"dog">', [])));
+    writeFileSync(candidatePath, JSON.stringify(sdk('PetKind', 'Promise<PetKind>', [symbol('PetKind', 'alias')])));
+
+    process.exitCode = undefined;
+    await compatDiffCommand({ baseline: baselinePath, candidate: candidatePath, output: reportPath });
+    expect(process.exitCode).toBe(1);
+    process.exitCode = undefined;
+
+    await compatSummaryCommand({ report: reportPath });
+    const output = stdoutSpy.mock.calls.map((c: unknown[]) => c[0]).join('');
+    expect(output).toContain(
+      [
+        '### Breaking changes',
+        '',
+        '| Category | Symbol | Detail |',
+        '| --- | --- | --- |',
+        '| `return_type_changed` | `Pets.getKind` | Return type changed for `Pets.getKind` from `Promise<"dog">` to `Promise<PetKind>` |',
+        '| `field_type_changed` | `Pet.kind` | Type changed for `Pet.kind` from `"dog"` to `PetKind` |',
+      ].join('\n'),
+    );
+  });
+
+  it('puts a backslash before a pipe of a type, and a reader of the row gets the type back', async () => {
+    const message = 'Type changed for `Pet.kind` from `"cat" | "dog"` to `PetKind | undefined`';
+    const rows = await rowsOf(breaking([change({ message })]));
+    expect(rows).toEqual([
+      '| `field_type_changed` | `Pet.kind` | Type changed for `Pet.kind` from `"cat" \\| "dog"` to `PetKind \\| undefined` |',
+    ]);
+    const cells = readTableRow(rows[0]);
+    expect(cells).toHaveLength(3);
+    expect(readCodeSpans(cells[2])).toEqual(['Pet.kind', '"cat" | "dog"', 'PetKind | undefined']);
+  });
+
+  it('keeps the longer fence of a type that holds a backtick', async () => {
+    const message = 'Type changed for `Pet.tag` from `` `${string}-dog` `` to `` `${string}-cat` | `${string}-dog` ``';
+    const rows = await rowsOf(breaking([change({ symbol: 'Pet.tag', message })]));
+    expect(rows).toEqual([
+      '| `field_type_changed` | `Pet.tag` | Type changed for `Pet.tag` from `` `${string}-dog` `` to `` `${string}-cat` \\| `${string}-dog` `` |',
+    ]);
+    expect(readCodeSpans(readTableRow(rows[0])[2])).toEqual([
+      'Pet.tag',
+      '`${string}-dog`',
+      '`${string}-cat` | `${string}-dog`',
+    ]);
+  });
+
+  it('keeps a message with line endings on one row', async () => {
+    const rows = await rowsOf(breaking([change({ message: 'Type changed\r\nfor `Pet.kind`\rfrom `a`\nto `b`' })]));
+    expect(rows).toEqual(['| `field_type_changed` | `Pet.kind` | Type changed for `Pet.kind` from `a` to `b` |']);
+  });
+
+  it('writes the old and the new value of a change with no message as code spans', async () => {
+    const rows = await rowsOf(
+      breaking([
+        change({
+          symbol: 'Pet.tag',
+          old: { type: '`${string}-dog` | undefined', required: 'true' },
+          new: { type: '{\n  kind: "cat" | "dog";\n}', required: 'false' },
+        }),
+      ]),
+    );
+    expect(rows).toEqual([
+      '| `field_type_changed` | `Pet.tag` | type: `` `${string}-dog` \\| undefined `` → `{   kind: "cat" \\| "dog"; }`, required: `true` → `false` |',
+    ]);
+    expect(readCodeSpans(readTableRow(rows[0])[2])).toEqual([
+      '`${string}-dog` | undefined',
+      '{   kind: "cat" | "dog"; }',
+      'true',
+      'false',
+    ]);
+  });
+
+  it('writes a symbol that holds a backtick or a pipe as one cell', async () => {
+    const symbol = 'Pets.`get`|list';
+    const rows = await rowsOf(breaking([change({ category: 'symbol_removed', symbol, message: 'Symbol removed' })]));
+    expect(rows).toEqual(['| `symbol_removed` | ``Pets.`get`\\|list`` | Symbol removed |']);
+    const cells = readTableRow(rows[0]);
+    expect(cells).toHaveLength(3);
+    expect(readCodeSpans(cells[1])).toEqual([symbol]);
+  });
+
+  it('writes such a symbol as one cell of the rollup of two languages', async () => {
+    const symbol = 'Pets.`get`|list';
+    const removed = change({ category: 'symbol_removed', symbol, message: 'Symbol removed' });
+    const rows = await rowsOf(breaking([removed], 'php'), breaking([removed], 'go'));
+    expect(rows).toEqual(['| ``Pets.`get`\\|list`` | `symbol_removed` | :x: breaking | :x: breaking |']);
+    const cells = readTableRow(rows[0]);
+    expect(cells).toHaveLength(4);
+    expect(readCodeSpans(cells[0])).toEqual([symbol]);
   });
 });

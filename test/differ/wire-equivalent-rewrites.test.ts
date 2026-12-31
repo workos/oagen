@@ -178,10 +178,11 @@ it.each(hidden)(
     const review = reviewWireChanges(changes, [rule]);
     expect(review).toMatchObject({ failed: true, approvedBreaking: 1 });
     const open = review.changes.filter((change) => change.classification === 'breaking' && !change.approval);
+    // The break of each branch is the shorter limit inside the part that
+    // moves (#1069). The document with the `allOf` member gives its pointer.
+    const limits = open.map((change) => (site === 'request' ? change.newPointer : change.oldPointer));
     for (const index of branches.keys()) {
-      expect(open.map((change) => change.newPointer ?? change.oldPointer)).toContain(
-        status + '/anyOf/' + index + '/allOf/0',
-      );
+      expect(limits).toContain(status + '/anyOf/' + index + '/allOf/0/maxLength');
     }
   },
 );

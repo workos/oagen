@@ -78,7 +78,7 @@ $ oagen verify --lang node --output ./sdk --spec openapi.yml --api-surface basel
 Language policy of node (from compat.languagePolicy): methodParameterNamesArePublicApi: true
 (scoped to spec: 6/6 baseline symbols in scope)
 compat: 83% (5/6 symbols preserved)
-  [parameter_renamed] breaking: Pets.list_pets — Parameter "max" renamed to "limit" on "Pets.list_pets"
+  [parameter_renamed] breaking: Pets.list_pets — Parameter `max` renamed to `limit` on `Pets.list_pets`
 ```
 
 Without the entry, the same change is `soft-risk` in Node. In PHP it is `breaking` by default, and `php: { methodParameterNamesArePublicApi: false }` makes it `soft-risk`.
@@ -239,8 +239,8 @@ Compat report:
   0 breaking, 1 soft-risk, 0 additive
 
   Soft-risk:
-    [field_type_changed] PetsError.body — Type changed for "PetsError.body" from "ErrorBody" to "DetailedErrorBody"
-      hint: Field type swap from "ErrorBody" to "DetailedErrorBody" narrows to a declared subtype — "DetailedErrorBody" extends "ErrorBody", so every value of the new type is still a value of the old one. Code that reads the value continues to work; only code that produces one (a test double, an override) has to supply "DetailedErrorBody".
+    [field_type_changed] PetsError.body — Type changed for `PetsError.body` from `ErrorBody` to `DetailedErrorBody`
+      hint: Field type swap from `ErrorBody` to `DetailedErrorBody` narrows to a declared subtype — `DetailedErrorBody` extends `ErrorBody`, so every value of the new type is still a value of the old one. Code that reads the value continues to work; only code that produces one (a test double, an override) has to supply `DetailedErrorBody`.
 ```
 
 ### A parameter retyped to a type that takes every old argument
@@ -254,8 +254,8 @@ Compat report:
   0 breaking, 1 soft-risk, 3 additive
 
   Soft-risk:
-    [parameter_type_narrowed] PetsClient.get — Parameter type changed for "options" on "PetsClient.get"
-      hint: Parameter type swap from "RequestOptions | undefined" to "RetryRequestOptions | undefined" accepts every argument callers pass today — "RetryRequestOptions" keeps every field of "RequestOptions" and requires none that "RequestOptions" did not. Call sites continue to compile; only code that names "RequestOptions" explicitly may want the new type.
+    [parameter_type_narrowed] PetsClient.get — Parameter type changed for `options` on `PetsClient.get`
+      hint: Parameter type swap from `RequestOptions | undefined` to `RetryRequestOptions | undefined` accepts every argument callers pass today — `RetryRequestOptions` keeps every field of `RequestOptions` and requires none that `RequestOptions` did not. Call sites continue to compile; only code that names `RequestOptions` explicitly may want the new type.
 ```
 
 Which rule decides is the policy's `parameterTypesAreStructural`.
@@ -371,8 +371,8 @@ Compat report:
   0 breaking, 1 soft-risk, 3 additive
 
   Soft-risk:
-    [field_type_changed] PetsError.body — Type changed for "PetsError.body" from "ErrorBody | undefined" to "ErrorBodyWithCode | undefined"
-      hint: Schema "ErrorBodyWithCode" looks like "ErrorBody" with additional fields. Consider adding the new fields to "ErrorBody" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+    [field_type_changed] PetsError.body — Type changed for `PetsError.body` from `ErrorBody | undefined` to `ErrorBodyWithCode | undefined`
+      hint: Schema `ErrorBodyWithCode` looks like `ErrorBody` with additional fields. Consider adding the new fields to `ErrorBody` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 ```
 
 A text that names no single type is not looked up, with or without an optional spelling, and a retype there stays `breaking`: a union of several types (`A | B`, `A | B | null`), a generic with several arguments (`Record<string, X>`), a nested array or generic (`X[][]`, `Promise<X[]>`), an object or function type.
@@ -393,10 +393,10 @@ Compat report:
   4 breaking, 0 soft-risk, 3 additive
 
   Breaking:
-    [return_type_changed] PetsClient.lastError — Return type changed for "PetsClient.lastError" from "ErrorBody" to "ErrorBodyWithCode | undefined"
-    [field_type_changed] PetsError.body — Type changed for "PetsError.body" from "ErrorBody" to "ErrorBodyWithCode | undefined"
-    [field_type_changed] PetsError.detail — Type changed for "PetsError.detail" from "ErrorBody" to "ErrorBodyWithCode | null"
-    [field_type_changed] Pet.failure — Type changed for "Pet.failure" from "ErrorBody" to "ErrorBodyWithCode"
+    [return_type_changed] PetsClient.lastError — Return type changed for `PetsClient.lastError` from `ErrorBody` to `ErrorBodyWithCode | undefined`
+    [field_type_changed] PetsError.body — Type changed for `PetsError.body` from `ErrorBody` to `ErrorBodyWithCode | undefined`
+    [field_type_changed] PetsError.detail — Type changed for `PetsError.detail` from `ErrorBody` to `ErrorBodyWithCode | null`
+    [field_type_changed] Pet.failure — Type changed for `Pet.failure` from `ErrorBody` to `ErrorBodyWithCode`
 ```
 
 **What the two texts say.** Each optional spelling the lookup reads through admits an absent value, and the two texts have to admit the same ones (`admitSameAbsentValues` in `src/compat/type-names.ts`). A spelling is read for what it means, not for how it is written, so the spellings a language has for one absent value are the same:
@@ -436,8 +436,8 @@ Compat report:
   0 breaking, 1 soft-risk, 3 additive
 
   Soft-risk:
-    [field_type_changed] CreatePetOptions.owner — Type changed for "CreatePetOptions.owner" from "Owner" to "OwnerWithCode"
-      hint: Schema "OwnerWithCode" looks like "Owner" with additional fields. Consider adding the new fields to "Owner" instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
+    [field_type_changed] CreatePetOptions.owner — Type changed for `CreatePetOptions.owner` from `Owner` to `OwnerWithCode`
+      hint: Schema `OwnerWithCode` looks like `Owner` with additional fields. Consider adding the new fields to `Owner` instead of forking a new schema — forking forces a breaking type-name change in typed SDKs, while extending the existing schema is additive.
 ```
 
 A type is one callers only build when a callable or the constructor of a class takes it (see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)) and nothing hands it back to them as a member that is there. What hands a type back is read from the baseline, as what takes it is:
@@ -468,7 +468,7 @@ Compat report:
   1 breaking, 0 soft-risk, 3 additive
 
   Breaking:
-    [field_type_changed] CreatePetOptions.owner — Type changed for "CreatePetOptions.owner" from "Owner" to "OwnerWithCode"
+    [field_type_changed] CreatePetOptions.owner — Type changed for `CreatePetOptions.owner` from `Owner` to `OwnerWithCode`
 ```
 
 **Which fields.** The fields of the types callers build, in the parts a callable takes (see [Compatibility IR → Types and Their Members](compatibility-ir.md#types-and-their-members)): `create(options: CreatePetOptions)`, a parameter of the constructor of a class, a type one or more fields down from either, a type taken as an array, a map or a `Partial<…>`. A type that is both taken and returned counts as taken, and so does a callback's parameter type. A field callers only read keeps the downgrade as before: a field of a type that is only returned or that nothing takes, and a field the parameter leaves out (`Omit<CreatePetOptions, 'owner'>`, a `Pick` that does not list it). A return is never asked.
@@ -509,7 +509,7 @@ Compat report:
   1 breaking, 0 soft-risk, 2 additive
 
   Breaking:
-    [field_type_changed] CreatePetRequest.owner — Type changed for "CreatePetRequest.owner" from "Owner" to "OwnerRecord"
+    [field_type_changed] CreatePetRequest.owner — Type changed for `CreatePetRequest.owner` from `Owner` to `OwnerRecord`
 ```
 
 The two type texts of the field are compared as the differ compares a field that changed in place (see [A schema fork that keeps a field under another type](#a-schema-fork-that-keeps-a-field-under-another-type)). The new type takes the old one's values when one of these holds:
@@ -551,11 +551,11 @@ Compat report:
   1 breaking, 1 soft-risk, 3 additive
 
   Breaking:
-    [return_type_changed] PetsClient.update — Return type changed for "PetsClient.update" from "Promise<Pet>" to "Promise<PetRecord>"
+    [return_type_changed] PetsClient.update — Return type changed for `PetsClient.update` from `Promise<Pet>` to `Promise<PetRecord>`
 
   Soft-risk:
-    [parameter_type_narrowed] PetsClient.update — Parameter type changed for "pet" on "PetsClient.update"
-      hint: Parameter type swap from "Pet" to "PetRecord" accepts every argument callers pass today — "PetRecord" keeps every field of "Pet" and requires none that "Pet" did not. Call sites continue to compile; only code that names "Pet" explicitly may want the new type.
+    [parameter_type_narrowed] PetsClient.update — Parameter type changed for `pet` on `PetsClient.update`
+      hint: Parameter type swap from `Pet` to `PetRecord` accepts every argument callers pass today — `PetRecord` keeps every field of `Pet` and requires none that `Pet` did not. Call sites continue to compile; only code that names `Pet` explicitly may want the new type.
 ```
 
 The parameter's line is as it was: the wider `name` takes every argument callers pass. The return's line is the reader's.
@@ -606,7 +606,7 @@ Compat report:
   1 breaking, 0 soft-risk, 0 additive
 
   Breaking:
-    [field_type_changed] Pet.name — Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing
+    [field_type_changed] Pet.name — Field `name` became optional on `Pet`, which callers read through `PetsClient.get`: its value (`string`) may now be missing
 ```
 
 An approval or a policy keyed by `field_type_changed` therefore covers the edit however the SDK spells it. The line carries no hint: nothing about the type's name changed.

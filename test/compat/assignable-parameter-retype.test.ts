@@ -204,8 +204,8 @@ describe("#752 the issue's SDKs", () => {
         0 breaking, 1 soft-risk, 3 additive
 
         Soft-risk:
-          [parameter_type_narrowed] PetsClient.get — Parameter type changed for "options" on "PetsClient.get"
-            hint: Parameter type swap from "RequestOptions | undefined" to "RetryRequestOptions | undefined" accepts every argument callers pass today — "RetryRequestOptions" keeps every field of "RequestOptions" and requires none that "RequestOptions" did not. Call sites continue to compile; only code that names "RequestOptions" explicitly may want the new type.
+          [parameter_type_narrowed] PetsClient.get — Parameter type changed for \`options\` on \`PetsClient.get\`
+            hint: Parameter type swap from \`RequestOptions | undefined\` to \`RetryRequestOptions | undefined\` accepts every argument callers pass today — \`RetryRequestOptions\` keeps every field of \`RequestOptions\` and requires none that \`RequestOptions\` did not. Call sites continue to compile; only code that names \`RequestOptions\` explicitly may want the new type.
 
         Additive: 3 new symbol(s)"
     `);
@@ -232,8 +232,8 @@ describe("#752 the issue's SDKs", () => {
         0 breaking, 1 soft-risk, 0 additive
 
         Soft-risk:
-          [parameter_type_narrowed] PetsClient.get — Parameter type changed for "petId" on "PetsClient.get"
-            hint: Parameter type swap from "string" to "string | number" accepts every argument callers pass today — every member of the old type is still a member of the new one. Call sites continue to compile; only code that repeats the parameter's type (a wrapper, an override) may want the new one."
+          [parameter_type_narrowed] PetsClient.get — Parameter type changed for \`petId\` on \`PetsClient.get\`
+            hint: Parameter type swap from \`string\` to \`string | number\` accepts every argument callers pass today — every member of the old type is still a member of the new one. Call sites continue to compile; only code that repeats the parameter's type (a wrapper, an override) may want the new one."
     `);
     expect(exit).toBe(0);
 
@@ -244,7 +244,7 @@ describe("#752 the issue's SDKs", () => {
         1 breaking, 0 soft-risk, 0 additive
 
         Breaking:
-          [parameter_type_narrowed] PetsClient.get — Parameter type changed for "petId" on "PetsClient.get""
+          [parameter_type_narrowed] PetsClient.get — Parameter type changed for \`petId\` on \`PetsClient.get\`"
     `);
     expect(reversed.exitCode).toBe(1);
     expect(reversed.diff.changes[0].remediation).toBeUndefined();
@@ -272,7 +272,7 @@ describe("#752 the issue's SDKs", () => {
         1 breaking, 0 soft-risk, 3 additive
 
         Breaking:
-          [parameter_type_narrowed] PetsClient.get — Parameter type changed for "options" on "PetsClient.get"
+          [parameter_type_narrowed] PetsClient.get — Parameter type changed for \`options\` on \`PetsClient.get\`
 
         Additive: 3 new symbol(s)"
     `);
@@ -1390,8 +1390,8 @@ describe('#752 a parameter of a class type, where a value is accepted as what it
         0 breaking, 1 soft-risk, 0 additive
 
         Soft-risk:
-          [parameter_type_narrowed] PetsClient.get — Parameter type changed for "options" on "PetsClient.get"
-            hint: Parameter type swap from "RetryOptions" to "BaseOptions" widens to a declared supertype — "RetryOptions" extends "BaseOptions", so every value callers pass today is still accepted. Call sites continue to work; only code that overrides or implements the method has to take "BaseOptions"."
+          [parameter_type_narrowed] PetsClient.get — Parameter type changed for \`options\` on \`PetsClient.get\`
+            hint: Parameter type swap from \`RetryOptions\` to \`BaseOptions\` widens to a declared supertype — \`RetryOptions\` extends \`BaseOptions\`, so every value callers pass today is still accepted. Call sites continue to work; only code that overrides or implements the method has to take \`BaseOptions\`."
     `);
     expect(exit).toBe(0);
   });

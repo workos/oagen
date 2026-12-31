@@ -128,7 +128,7 @@ describe("#787 the issue's SDKs: a field callers supply, retyped to a fork that 
         1 breaking, 0 soft-risk, 2 additive
 
         Breaking:
-          [field_type_changed] CreatePetRequest.owner — Type changed for "CreatePetRequest.owner" from "Owner" to "OwnerRecord"
+          [field_type_changed] CreatePetRequest.owner — Type changed for \`CreatePetRequest.owner\` from \`Owner\` to \`OwnerRecord\`
 
         Additive: 2 new symbol(s)"
     `);

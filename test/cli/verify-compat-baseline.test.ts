@@ -200,11 +200,11 @@ const doc = (openapi: string) => ({
 type Baseline = 'clean' | 'renamed' | 'retyped';
 const BASELINES: Baseline[] = ['clean', 'renamed', 'retyped'];
 const renamedLine = (severity: 'soft-risk' | 'breaking') =>
-  `  [parameter_renamed] ${severity}: Pets.list_pets — Parameter "max" renamed to "limit" on "Pets.list_pets"`;
-const RETYPED = '  [field_type_changed] breaking: Toy.id — Type changed for "Toy.id" from "number" to "string"';
+  `  [parameter_renamed] ${severity}: Pets.list_pets — Parameter \`max\` renamed to \`limit\` on \`Pets.list_pets\``;
+const RETYPED = '  [field_type_changed] breaking: Toy.id — Type changed for `Toy.id` from `number` to `string`';
 const REMOVED = [
-  '  [symbol_removed] breaking: Pet — Symbol "Pet" was removed',
-  '  [symbol_removed] breaking: Pet.id — Symbol "Pet.id" was removed',
+  '  [symbol_removed] breaking: Pet — Symbol `Pet` was removed',
+  '  [symbol_removed] breaking: Pet.id — Symbol `Pet.id` was removed',
 ];
 const STEP = 'Step 1: Compat verification';
 const PASSED = ['Compat: passed', 'Step 2: Smoke test + diff', 'Verify: all checks passed'];

@@ -696,7 +696,7 @@ describe('fieldHints from config reach every command that parses a spec (#507)',
     expect(result.stdout).toContain('(scoped to spec: 2/3 baseline symbols in scope)');
     expect(result.stdout).toContain('Found 1 stale symbol(s):');
     expect(result.stdout).toContain(
-      'ErrorBodyWithMessageAsReason — Interface "ErrorBodyWithMessageAsReason" is no longer defined in the OpenAPI spec',
+      'ErrorBodyWithMessageAsReason — Interface `ErrorBodyWithMessageAsReason` is no longer defined in the OpenAPI spec',
     );
   });
 });
@@ -958,7 +958,7 @@ describe('the settings generate reads from config reach compat-extract and verif
     expect(result.code).toBe(1);
     expect(result.stdout).toContain('(scoped to spec: 3/3 baseline symbols in scope)');
     expect(result.stdout).toContain(
-      '[symbol_removed] breaking: ListPetsResponse — Symbol "ListPetsResponse" was removed',
+      '[symbol_removed] breaking: ListPetsResponse — Symbol `ListPetsResponse` was removed',
     );
     expect(result.stdout).toContain('[symbol_removed] breaking: ListPetsResponseListMetadata.after — ');
     expect(result.stderr).toContain('Compat violations found');
@@ -1119,7 +1119,7 @@ describe('the settings generate reads from config reach compat-extract and verif
       expect(result.code).toBe(1);
       expect(result.stdout).toContain('(scoped to spec: 2/2 baseline symbols in scope)');
       expect(result.stdout).toContain(
-        '[symbol_removed] breaking: Animals.list_all — Symbol "Animals.list_all" was removed',
+        '[symbol_removed] breaking: Animals.list_all — Symbol `Animals.list_all` was removed',
       );
       expect(result.stderr).toContain('Compat violations found');
     });
@@ -1237,7 +1237,7 @@ describe('the settings generate reads from config reach compat-extract and verif
       expect(result.code).toBe(1);
       expect(result.stdout).toContain('(scoped to spec: 2/2 baseline symbols in scope)');
       expect(result.stdout).toContain(
-        '[symbol_removed] breaking: Animals.fetchAll — Symbol "Animals.fetchAll" was removed',
+        '[symbol_removed] breaking: Animals.fetchAll — Symbol `Animals.fetchAll` was removed',
       );
       expect(result.stderr).toContain('Compat violations found');
 
