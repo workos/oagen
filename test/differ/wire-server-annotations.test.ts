@@ -187,6 +187,12 @@ describe.each(sites)('a text of a server of the %s (OpenAPI %s)', (site, openapi
     await expectEntries(site, openapi, [server(A, 'A')], [server(A, 'A'), server(B, 'B')], []);
   });
 
+  // A list that one document has is an addition, as an entry of a map is.
+  it('gives no text entry to a list that one document has', async () => {
+    await expectEntries(site, openapi, undefined, [server(A, 'a', { 'x-note': 'a' })], []);
+    await expectEntries(site, openapi, undefined, [variable({ description: 'a' })], []);
+  });
+
   it('reads an extension with a list value as one annotation', async () => {
     const at = `${root}/0/x-regions`;
     const list = (description: string) => [server(A, 'A', { 'x-regions': [{ name: 'us', description }] })];
