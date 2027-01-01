@@ -854,6 +854,10 @@ oagen parse --spec openapi.yml
 | --------------- | -------- | ----------------------- | ------------------------------------------------ |
 | `--spec <path>` | No       | `OPENAPI_SPEC_PATH` env | Path to an OpenAPI 3.x spec file (YAML or JSON). |
 
+**Exit codes:** 0 = the command wrote the IR, 1 = the command failed and wrote no IR.
+
+When `parse` cannot read or parse the spec, it writes the error message to stderr and exits with `1`. It writes no stack trace, and it writes nothing to stdout. For example, a `--spec` path that names no file gives `Error: ENOENT: no such file or directory, open '<path>'`.
+
 ## `oagen resolve`
 
 Resolve operation names from the spec using the algorithm and optional hints. Outputs a review table (markdown) or JSON for programmatic use.
