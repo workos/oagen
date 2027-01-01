@@ -159,7 +159,7 @@ describe.each(keywords)('a nested %s below the same keyword (#1062)', (keyword) 
     // The `type` beside the parent has no flag, so the parent does not accept
     // null. The flat union with the flag accepts null.
     const typed = { ...before, type: 'string' };
-    expect(verdicts(old, typed, old, { ...flat, type: 'string', nullable: true })).toEqual(narrower);
+    expect(verdicts(old, typed, old, { ...flat, type: 'string', nullable: true })).toEqual(wider);
     // The flag beside the parent, and the flag in another field of one body.
     const above = { [keyword]: [label, boolean], nullable: true };
     expect(verdicts(old, above, old, { ...flat, nullable: true })).toEqual(narrower);
