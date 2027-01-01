@@ -145,6 +145,12 @@ Some edits change only how a schema is written, and such an edit has no entry. T
 - Exit `2` means at least one break remains unapproved, or an approval is invalid or matches nothing.
 - Exit `3` means the comparison failed.
 
+The text of a server is documentation. A `description` or an `x-*` annotation of a server of the document or of an operation has its own `documentation-changed` entry. A `description` or an `x-*` annotation of a server variable has its own entry. For example, a new `description` for the second server of the document is one entry with `keyword: "description"` and the pointer `/servers/1/description`.
+
+The report pairs the servers of the two documents by `url`, as the compatibility check pairs them. A `servers` list with a new order has no entry. When a server has a new position, `oldPointer` and `newPointer` give its position in each document. A server with a new `url` is a removal and an addition, and its text has no `documentation-changed` entry. The entries of the list that have no `url` pair with each other by position.
+
+The report reads no annotation from a name or from data. A key of a Security Requirement Object is the name of a scheme. The value of `enum`, `const` or `default` is data in each schema, for example in a component that no operation uses. For example, new scopes for a scheme with the name `description` give one `security-changed` entry and no `documentation-changed` entry. The report reads annotations in the members of these lists only: `allOf`, `anyOf`, `oneOf`, `prefixItems`, `parameters` and `servers`. The value of an `x-*` annotation is the annotation, so an edit in a list value of `x-samples` is one entry.
+
 A component with a `discriminator` and no `oneOf` or `anyOf` is a parent. Each component that names the parent in its `allOf` list is a child. A child that the new document adds has its own entry with `keyword: "schemas"` and `newPointer: "/components/schemas/Bird"`. This entry is additive in a request and breaking in a response. A reference to the child from another edit of the same body does not change the entry. For example, a new body property `friend` with `$ref: "#/components/schemas/Bird"` has its own breaking entry, and the `Bird` entry stays additive in a request.
 
 #### Approving an HTTP change
