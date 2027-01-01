@@ -124,7 +124,11 @@ Wire mode checks which requests the schema accepts. For example, an open object 
 
 When a server stops returning an error such as `403`, existing clients can keep their error handlers. Wire mode reports the removal of a 4xx or 5xx response as additive. A new 4xx or 5xx status is also additive. OpenAPI does not expect the Responses Object to list every status code. [RFC 9110 section 15](https://www.rfc-editor.org/rfc/rfc9110.html#section-15) tells a client to read an unrecognized status code as the `x00` code of its class. The `--sdk` comparison treats a removed error status as breaking because the SDK can lose an error class.
 
-If a range such as `4XX` or a `default` response covers the status in the other document, wire mode compares the effective responses. A listed `500` does not cover a `503`, because the old document makes no statement about the body of a `503`. For example, a new `503` beside a listed `500` is an additive `response-added`, whatever its body. A new 1xx, 2xx or 3xx status and a new `default` response stay breaking. A changed body or header of an error that the old document lists also stays breaking.
+If a range such as `4XX` or a `default` response covers the status in the other document, wire mode compares the effective responses. A listed `500` does not cover a `503`, because the old document makes no statement about the body of a `503`. For example, a new `503` beside a listed `500` is an additive `response-added`, whatever its body. A new 1xx, 2xx or 3xx status stays breaking. A changed body or header of an error that the old document lists also stays breaking.
+
+A new or removed `default` response is additive when each of the two documents lists a 2xx status code or the `2XX` range. For example, when the new document adds a `default` error response beside a listed `200`, the report has an additive `response-added`. The listed 2xx is the success response, and the `default` is the statement for each status that the document does not list. When one of the two documents lists no 2xx, the `default` can be the success response, and a new or removed `default` is breaking. A listed status that a new `default` covers keeps the comparison of the effective responses.
+
+A webhook or callback handler sends the acknowledgement and the API reads it, so a new acknowledgement status is additive. A removed acknowledgement status is breaking, with one exception for the 4xx and 5xx classes. The removal of a 4xx or 5xx acknowledgement status or range is additive when the new document lists the `x00` code of its class. The API is the HTTP client of the acknowledgement, so RFC 9110 section 15 tells it to read an unlisted `503` as a `500`. For example, a removed `503` beside a listed `500` is an additive `response-removed`. The removed `503` is breaking when the new document has no `500`, no `5XX` range and no `default`.
 
 The HTTP report includes `reportVersion: 2`, `mode: "wire"`, `oldVersion`, `newVersion`, `changes`, `summary` and `approvals`. Each change names the affected `keyword` and includes a JSON Pointer for each side that declares it. A new redirect, for instance, has `kind: "response-added"`, `operation: "POST /pets"`, `status: "303"`, `classification: "breaking"` and `newPointer: "/paths/~1pets/post/responses/303"`. A media type key with only a new spelling stays one declaration, for example when `application/json` becomes `application/json; charset=utf-8`. An edit below it has its own entry: `oldPointer` uses the old key and `newPointer` uses the new key. A key that the new document adds beside the old key is an addition with only a `newPointer`.
 
@@ -611,6 +615,25 @@ oagen compat-diff \
 
 **Exit codes:** 0 = no changes exceed threshold, 1 = changes exceed threshold. A `--fail-on` level that is not one of the three stops the command with exit code 1.
 
+### The language of the report
+
+The report of `--output` names the language of the comparison in its `language` key. The language is `source.language` of the baseline snapshot. `compat-extract` writes that key: `--lang php` gives `"language": "php"` in the `source` of the snapshot. The report then starts as follows:
+
+```json
+{
+  "schemaVersion": "1",
+  "language": "php",
+  "summary": { "breaking": 1, "softRisk": 0, "additive": 0 }
+}
+```
+
+- A baseline snapshot with no `source.language` names no language. The report then has `source.language` of the candidate snapshot.
+- When no snapshot names a language, the report says `"language": "unknown"`.
+- A language is a string with text. A `source.language` of another kind (`null`, `""`, a number) names no language.
+- When the baseline and the candidate name different languages, the report has the language of the baseline. The command classifies each change with the language of the baseline.
+
+The language of the report does not change the exit code.
+
 ### The text of a message
 
 A message shows each symbol, parameter, type and value as a Markdown code span. In a terminal, the backticks read as quotes. In Markdown, the text between them is literal. Thus the quotes of a string literal type stay apart from the message, and a generic type is not an HTML tag:
@@ -667,6 +690,29 @@ oagen compat-summary --report compat-report.json --output summary.md
 - Per-language summary table (breaking/soft-risk/additive per language)
 - Conceptual changes table showing per-language severity for each change
 - Same conceptual change across languages is shown as one row, not N separate rows
+
+The status header of a single report ends with the `language` of the report: `## :x: Compat check failed — php`. A report that names no language shows `unknown`: a report with no `language` key, and a report with a `language` that is not a string with text.
+
+In a rollup, each report has one row in the summary table and one column in each changes table, in the order of the `--report` arguments. The label of a report is its `language`. When more than one report has the same `language`, the label of each such report is the `language` and the path of the report file. For example, `oagen compat-summary --report php/compat-report.json --report go/compat-report.json` prints this text for two reports that say `"language": "unknown"`:
+
+```
+## :x: Compat check failed — 1 breaking across 2 languages
+
+| Language | Breaking | Soft-risk | Additive |
+| --- | --- | --- | --- |
+| unknown (`php/compat-report.json`) | 1 | 0 | 0 |
+| unknown (`go/compat-report.json`) | 0 | 1 | 0 |
+
+### Breaking changes
+
+| Symbol | Category | unknown (`php/compat-report.json`) | unknown (`go/compat-report.json`) |
+| --- | --- | --- | --- |
+| `Authorization.check` | `parameter_renamed` | :x: breaking | :warning: soft-risk |
+```
+
+A report that an older version of `compat-diff` wrote says `"language": "unknown"`, so two such reports get the path. The severity of one report does not replace the severity of another report: a change that is breaking in one report makes the status header of the rollup `:x: Compat check failed`. When one report has two changes for one row, the cell of the report shows the more severe of the two.
+
+The command writes a label as one table cell: each `|` as `\|`, and each line ending as one space. The language `node|deno` is the cell `node\|deno`.
 
 A changes table shows the category and the symbol of a change as code spans. The `Detail` cell is the message of the change (see [The text of a message](#the-text-of-a-message)). A change with no message shows the values of `old` and `new` that differ, each as a code span. In a cell, the command writes each `|` as `\|`, also inside a code span, and each line ending as one space. GitHub then shows the `|` alone:
 
@@ -857,6 +903,10 @@ oagen parse --spec openapi.yml
 | Argument        | Required | Default                 | Description                                      |
 | --------------- | -------- | ----------------------- | ------------------------------------------------ |
 | `--spec <path>` | No       | `OPENAPI_SPEC_PATH` env | Path to an OpenAPI 3.x spec file (YAML or JSON). |
+
+**Exit codes:** 0 = the command wrote the IR, 1 = the command failed and wrote no IR.
+
+When `parse` cannot read or parse the spec, it writes the error message to stderr and exits with `1`. It writes no stack trace, and it writes nothing to stdout. For example, a `--spec` path that names no file gives `Error: ENOENT: no such file or directory, open '<path>'`.
 
 ## `oagen resolve`
 

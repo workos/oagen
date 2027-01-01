@@ -459,7 +459,9 @@ export async function verifyCommand(opts: {
     }
 
     if (effectiveReportPath) {
-      const report = generateReport(classifiedDiff);
+      // The report names the language of the run: `--lang` gives the
+      // extractor and the language policy of the compat step.
+      const report = generateReport(classifiedDiff, lang);
       writeFileSync(effectiveReportPath, JSON.stringify(report, null, 2) + '\n');
       console.log(`Compat report written to ${effectiveReportPath}`);
     }
