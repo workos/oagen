@@ -652,6 +652,82 @@ function withEdit(
   return new Source(root).at(...tokens(site))!;
 }
 
+/** Tell if two declarations are members of one list with one of the given
+ * keywords, or if one is in such a list of the other. The rules of two
+ * allOf members apply together. Each branch of a union has its own rules. */
+function inOneList(x: Source, y: Source, keywords: string[]) {
+  const [short, long] = [tokens(x), tokens(y)].sort((left, right) => left.length - right.length);
+  const at = short.findIndex((token, i) => token !== long[i]);
+  return keywords.includes(at < 0 ? long[short.length] : short[at - 1]);
+}
+
+/** Make the edit that puts the value of an edit into a new allOf member
+ * of its declaration. The value is a keyword of a schema, a property of
+ * a schema, or a member of its allOf list. */
+function asMember(
+  site: Source,
+  { a, b, key, keyword, member, retained, wrapsReference, renamed }: Edit,
+  reverse: boolean,
+) {
+  const [to, from] = reverse ? [b, a] : [a, b];
+  const value = from.at(key);
+  if (!value || member || retained || wrapsReference || renamed) return undefined;
+  const owner = to.pointer.slice(0, to.pointer.lastIndexOf('/'));
+  let list = to.pointer;
+  let rule = value.value;
+  if (keyword === key) {
+    list = to.pointer + '/allOf';
+    rule = { [key]: rule };
+  } else if (keyword === 'properties' || keyword === 'patternProperties') {
+    list = owner + '/allOf';
+    rule = { [keyword]: { [key]: rule } };
+  } else if (keyword !== 'allOf') return undefined;
+  const members = new Source(to.document, undefined, [], list);
+  const present = new Source(site.document).at(...tokens(members))?.value;
+  const at = String(Array.isArray(present) ? present.length : 0);
+  const donor = new Source(from.document, undefined, { [at]: rule });
+  return reverse
+    ? { a: donor, b: members, key: at, keyword: 'allOf' }
+    : { a: members, b: donor, key: at, keyword: 'allOf' };
+}
+
+/** Apply edits one after the other, or revert them. A declaration can
+ * move into two members of one allOf list, and the two members can give
+ * one keyword of it. Both values apply. Thus the second value goes into
+ * a new allOf member of the declaration, and it does not replace the
+ * first value. The order of the members then does not change the result. */
+function applier(reverse: boolean, supply: boolean) {
+  const written = new Map<string, Edit>();
+  const source = (edit: Edit) => (reverse ? edit.a : edit.b);
+  return (site: Source, edit: Edit) => {
+    const id = JSON.stringify([(reverse ? edit.b : edit.a).pointer, edit.key, edit.keyword]);
+    const first = written.get(id);
+    if (!first) written.set(id, edit);
+    const both = first && first !== edit && inOneList(source(first), source(edit), ['allOf']);
+    return withEdit(site, (both && asMember(site, edit, reverse)) || edit, reverse, supply);
+  };
+}
+
+/** Tell if two branches of one union give different values to one keyword
+ * of a declaration. One value cannot stand for the two branches, so such
+ * edits do not give one document from the other. */
+function givenByBranches(edits: Edit[]) {
+  for (const reverse of [false, true]) {
+    const given = new Map<string, [Source, unknown][]>();
+    for (const edit of edits) {
+      const [to, from] = reverse ? [edit.b, edit.a] : [edit.a, edit.b];
+      const name = reverse ? edit.member?.left : edit.member?.right;
+      const value = edit.member ? name?.value : from.at(edit.key)?.value;
+      const id = JSON.stringify([to.pointer, edit.key, edit.keyword]);
+      const others = given.get(id) ?? [];
+      if (others.some(([source, other]) => !equal(value, other) && inOneList(source, from, ['anyOf', 'oneOf'])))
+        return true;
+      given.set(id, [...others, [from, value]]);
+    }
+  }
+  return false;
+}
+
 /** List a group, then the group without one edit, then without two edits.
  * A larger group gives only itself, so the search stays small. */
 function* withoutSome(group: Edit[]) {
@@ -669,8 +745,8 @@ function* withoutSome(group: Edit[]) {
 // same declaration. Thus, for each declaration, find the largest group
 // of edits that is no change in both surroundings.
 function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare) {
-  const apply = (group: Edit[]) => group.reduce((site, edit) => withEdit(site, edit), a);
-  const revert = (group: Edit[]) => group.reduce((site, edit) => withEdit(site, edit, true), b);
+  const apply = (group: Edit[]) => group.reduce(applier(false, false), a);
+  const revert = (group: Edit[]) => group.reduce(applier(true, false), b);
   const whole = compare(a, b);
   // Each ancestor of an edited declaration is a possible scope of a rewrite.
   const scopes = new Set<string>();
@@ -745,9 +821,9 @@ function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare:
     for (const inner of move.moves.length ? [deepest(move), move.inner] : [move.inner]) {
       const next = withInside(edits, move, inner);
       // The site has a verdict, so one edit stays in the list.
-      if (!next?.length) continue;
-      const applied = next.reduce((site, edit) => withEdit(site, edit, false, true), a);
-      const reverted = next.reduce((site, edit) => withEdit(site, edit, true, true), b);
+      if (!next?.length || givenByBranches(next)) continue;
+      const applied = next.reduce(applier(false, true), a);
+      const reverted = next.reduce(applier(true, true), b);
       if (compare(applied, b) || compare(a, reverted)) continue;
       if (compare(a, applied) !== whole || compare(reverted, b) !== whole) continue;
       edits = next;
@@ -791,6 +867,8 @@ function split(
     const needed: Edit[] = [];
     let applied = a;
     let residual = b;
+    const apply = applier(false, true);
+    const revert = applier(true, true);
     for (const edit of pending) {
       let classification = change.classification;
       if (compare && pending.length > 1) {
@@ -814,8 +892,8 @@ function split(
         // gives the edit its value. Bring the declarations that the value
         // refers to: a reference with no target must not turn an additive
         // edit beside it into a break.
-        const forward = withEdit(applied, edit, false, true);
-        const reverted = withEdit(residual, edit, true, true);
+        const forward = apply(applied, edit);
+        const reverted = revert(residual, edit);
         if (forward === applied || reverted === residual) needed.push(edit);
         applied = forward;
         residual = reverted;
@@ -824,8 +902,8 @@ function split(
     }
     // A later edit can revert the reference that kept a declaration.
     for (const edit of needed) {
-      applied = withEdit(applied, edit, false, true);
-      residual = withEdit(residual, edit, true, true);
+      applied = apply(applied, edit);
+      residual = revert(residual, edit);
     }
     // Revert identified breaks together, and apply them together. If the
     // remaining edits still break this site in one of the two

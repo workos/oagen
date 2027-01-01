@@ -501,6 +501,137 @@ it('lists the type that an allOf member takes from a type list', async () => {
   expect(located(next, old)).toEqual(mirror(entries));
 });
 
+/** Each order of a list. */
+function orders<T>(items: T[]): T[][] {
+  if (items.length < 2) return [items];
+  return items.flatMap((item, i) => orders(items.filter((_, at) => at !== i)).map((rest) => [item, ...rest]));
+}
+
+const named = (limits: Schema) => ({ type: 'object', properties: { id: string, name: id(limits) } });
+it.each([
+  ['two limits', string, [id({ maxLength: 5 }), id({ maxLength: 9 })], 'maxLength', '/maxLength'],
+  [
+    'three limits',
+    string,
+    [id({ maxLength: 5 }), id({ maxLength: 9 }), id({ maxLength: 7 })],
+    'maxLength',
+    '/maxLength',
+  ],
+  ['two lower limits', string, [id({ minLength: 3 }), id({ minLength: 1 })], 'minLength', '/minLength'],
+  ['two patterns', string, [id({ pattern: '^a' }), id({ pattern: 'b$' })], 'pattern', '/pattern'],
+  ['two lists of values', string, [id({ enum: ['a'] }), id({ enum: ['a', 'b'] })], 'enum', '/enum'],
+  [
+    'two limits in place of one',
+    id({ maxLength: 20 }),
+    [id({ maxLength: 5 }), id({ maxLength: 9 })],
+    'maxLength',
+    '/maxLength',
+  ],
+  [
+    'two limits of a property',
+    owner(),
+    [owner({ maxLength: 5 }), owner({ maxLength: 9 })],
+    'maxLength',
+    '/properties/id/maxLength',
+  ],
+  [
+    'two schemas of a new property',
+    { type: 'object', properties: { id: string } },
+    [named({ maxLength: 5 }), named({ maxLength: 9 })],
+    'properties',
+    '/properties/name',
+  ],
+] as [string, Schema, Schema[], string, string][])(
+  'lists the edit of each allOf member in each order of the members: %s',
+  async (_, plain, members, keyword, path) => {
+    // The members give one keyword of the moved declaration. Each value
+    // applies, so the order of the members must not change the entries.
+    const old = await load({ tag: plain });
+    // Only one row has the keyword in the old declaration too.
+    const before = path === '/' + keyword && keyword in plain ? properties + '/tag' + path : undefined;
+    for (const list of orders(members)) {
+      const next = await load({ tag: { allOf: list } });
+      const entries = list.map((_, i): Entry => ['breaking', keyword, before, `${properties}/tag/allOf/${i}${path}`]);
+      expect(located(old, next)).toEqual(entries);
+      expect(located(next, old)).toEqual(mirror(entries));
+      const rules = entries.map(([, , oldPointer, newPointer]) => ({
+        ...rule(newPointer!),
+        oldPointer: oldPointer ?? null,
+      }));
+      expect(reviewWireChanges(diffWire(old, next, true).changes, rules)).toMatchObject({
+        failed: false,
+        approvedBreaking: list.length,
+      });
+    }
+  },
+);
+
+it.each([
+  [5, 9],
+  [9, 5],
+])('judges the other edits of the site the same in each order of the members (%i, %i)', async (first, second) => {
+  const members = [id({ maxLength: first }), id({ maxLength: second })];
+  const limit = (i: number) => `${properties}/tag/allOf/${i}/maxLength`;
+  // A longer `other` is additive beside the two breaks.
+  const loose = `${properties}/other/maxLength`;
+  expect(
+    located(
+      await load({ tag: string, other: id({ maxLength: 3 }) }),
+      await load({ tag: { allOf: members }, other: id({ maxLength: 9 }) }),
+    ),
+  ).toEqual([
+    ['breaking', 'maxLength', undefined, limit(0)],
+    ['breaking', 'maxLength', undefined, limit(1)],
+    ['additive', 'maxLength', loose, loose],
+  ]);
+  // The limit 7 becomes 5 and 9. The 5 is the break, and the new spelling
+  // of `status` is no change beside it.
+  const old = await load({ tag: id({ maxLength: 7 }), status: id({ enum: ['sold'] }) });
+  const next = await load({ tag: { allOf: members }, status: id({ const: 'sold' }) });
+  expect(located(old, next)).toEqual(
+    [first, second].map((value, i) => [
+      value === 5 ? 'breaking' : 'additive',
+      'maxLength',
+      properties + '/tag/maxLength',
+      limit(i),
+    ]),
+  );
+});
+
+it.each([
+  [5, 9],
+  [9, 5],
+])('lists the limit of a member and the limit of its own member (%i, %i)', async (outer, inner) => {
+  const old = await load({ tag: string });
+  const next = await load({ tag: { allOf: [{ maxLength: outer, allOf: [id({ maxLength: inner })] }] } });
+  const entries: Entry[] = [
+    ['breaking', 'maxLength', undefined, properties + '/tag/allOf/0/allOf/0/maxLength'],
+    ['breaking', 'maxLength', undefined, properties + '/tag/allOf/0/maxLength'],
+  ];
+  expect(located(old, next)).toEqual(entries);
+  expect(located(next, old)).toEqual(mirror(entries).reverse());
+});
+
+it.each([
+  [5, 9],
+  [9, 5],
+])('keeps the entries of a union when two branches give one keyword (%i, %i)', async (first, second) => {
+  // Each branch has its own limit, and one value of the declaration cannot
+  // stand for the two. The entries are the same in each order.
+  const old = await load({ tag: string });
+  const next = await load({ tag: { anyOf: [id({ maxLength: first }), id({ maxLength: second })] } });
+  expect(located(old, next)).toEqual([
+    ['additive', 'type', properties + '/tag/type', undefined],
+    ['breaking', 'anyOf', undefined, properties + '/tag/anyOf'],
+  ]);
+  // The same limit in the two branches is one limit of the declaration.
+  const same = await load({ tag: { anyOf: [id({ maxLength: 9 }), id({ maxLength: 9 })] } });
+  expect(located(old, same)).toEqual([
+    ['breaking', 'maxLength', undefined, properties + '/tag/anyOf/0/maxLength'],
+    ['breaking', 'maxLength', undefined, properties + '/tag/anyOf/1/maxLength'],
+  ]);
+});
+
 it('lists the limits of several types of a type list that becomes anyOf', async () => {
   const old = await load({ nick: { type: ['string', 'integer', 'null'], minLength: 1 } });
   const branches = [id({ minLength: 1, maxLength: 9 }), { type: 'integer', maximum: 5 }, nil];
