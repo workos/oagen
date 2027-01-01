@@ -40,6 +40,22 @@ const removed = (status: string, classification: string) => ({
   approval: null,
 });
 
+const callback = (responses: Doc) => ({
+  paths: {
+    '/pets': {
+      post: {
+        operationId: 'createPet',
+        responses: { 204: { description: 'Created' } },
+        callbacks: { adopted: { '{$request.query.url}': { post: { responses } } } },
+      },
+    },
+  },
+});
+const callbackSite = 'POST /pets callback adopted POST {$request.query.url}';
+const hook = (responses: Doc) => ({ paths: {}, webhooks: { adopted: { post: { responses } } } });
+const hookSite = 'webhook adopted POST';
+const hookAt = '/webhooks/adopted/post/responses/';
+
 afterEach(() => vi.restoreAllMocks());
 
 async function run(before: Doc, after: Doc, exitCode: number, options: { openapi?: string; wire?: boolean } = {}) {
@@ -129,7 +145,7 @@ describe.each(['3.0.3', '3.1.0'])('a new error status with --wire (#968, %s)', (
 
   it('keeps a new success or redirect status, and a changed listed error, breaking', async () => {
     const before = pets(base);
-    for (const status of ['201', '302', '2XX', '3XX', 'default']) {
+    for (const status of ['201', '302', '2XX', '3XX']) {
       const report = await run(before, pets({ ...base, [status]: base[200] }), 2, { openapi });
       expect(report.changes).toEqual([added(status, 'breaking')]);
     }
@@ -149,46 +165,60 @@ describe.each(['3.0.3', '3.1.0'])('a new error status with --wire (#968, %s)', (
     ]);
   });
 
-  it('keeps the acknowledgement rule of a callback', async () => {
-    const callback = (responses: Doc) => ({
-      paths: {
-        '/pets': {
-          post: {
-            operationId: 'createPet',
-            responses: { 204: { description: 'Created' } },
-            callbacks: { adopted: { '{$request.query.url}': { post: { responses } } } },
-          },
-        },
-      },
-    });
-    const site = 'POST /pets callback adopted POST {$request.query.url}';
+  it('reports a new default beside the listed 200 as additive, as its removal is', async () => {
+    const before = pets(base);
+    for (const fallback of [problem, other, base[200], { description: 'Response' }]) {
+      const after = pets({ ...base, default: fallback });
+      const forward = await run(before, after, 1, { openapi });
+      expect(forward.changes).toEqual([added('default', 'additive')]);
+      expect(forward.summary).toMatchObject({ breaking: 0, additive: 1, unapprovedBreaking: 0 });
+      const reverse = await run(after, before, 1, { openapi });
+      expect(reverse.changes).toEqual([removed('default', 'additive')]);
+    }
+  });
+
+  it('reports a removed 503 acknowledgement of a callback as additive beside the listed 500', async () => {
     const before = callback({ 200: problem, 500: problem });
     for (const reply of [problem, other]) {
       const after = callback({ 200: problem, 500: problem, 503: reply });
       const forward = await run(before, after, 1, { openapi });
       expect(forward.changes).toMatchObject([
-        { ...added('503', 'additive'), operation: site, newPointer: expect.any(String) },
+        { ...added('503', 'additive'), operation: callbackSite, newPointer: expect.any(String) },
+      ]);
+      const reverse = await run(after, before, 1, { openapi });
+      expect(reverse.changes).toMatchObject([
+        { ...removed('503', 'additive'), operation: callbackSite, oldPointer: expect.any(String) },
+      ]);
+    }
+  });
+
+  it('keeps a removed 503 acknowledgement of a callback breaking without a listed 500', async () => {
+    for (const listed of [{ 200: problem }, { 200: problem, 502: problem }, { 200: problem, 400: problem }]) {
+      const before = callback(listed);
+      const after = callback({ ...listed, 503: problem });
+      const forward = await run(before, after, 1, { openapi });
+      expect(forward.changes).toMatchObject([
+        { ...added('503', 'additive'), operation: callbackSite, newPointer: expect.any(String) },
       ]);
       const reverse = await run(after, before, 2, { openapi });
       expect(reverse.changes).toMatchObject([
-        { ...removed('503', 'breaking'), operation: site, oldPointer: expect.any(String) },
+        { ...removed('503', 'breaking'), operation: callbackSite, oldPointer: expect.any(String) },
       ]);
     }
   });
 });
 
 describe('a new error status outside an HTTP operation response (#968)', () => {
-  it('keeps the acknowledgement rule of a webhook', async () => {
-    const hook = (responses: Doc) => ({ paths: {}, webhooks: { adopted: { post: { responses } } } });
-    const site = 'webhook adopted POST';
-    const pointer = '/webhooks/adopted/post/responses/503';
+  it('reports a removed 503 acknowledgement of a webhook as additive beside the listed 500', async () => {
+    const pointer = hookAt + '503';
     const before = hook({ 200: problem, 500: problem });
     for (const reply of [problem, other]) {
       const after = hook({ 200: problem, 500: problem, 503: reply });
       const forward = await run(before, after, 1);
-      expect(forward.changes).toEqual([{ ...added('503', 'additive'), operation: site, newPointer: pointer }]);
-      const reverse = await run(after, before, 2);
-      expect(reverse.changes).toEqual([{ ...removed('503', 'breaking'), operation: site, oldPointer: pointer }]);
+      expect(forward.changes).toEqual([{ ...added('503', 'additive'), operation: hookSite, newPointer: pointer }]);
+      const reverse = await run(after, before, 1);
+      expect(reverse.changes).toEqual([{ ...removed('503', 'additive'), operation: hookSite, oldPointer: pointer }]);
+      expect(reverse.summary).toMatchObject({ breaking: 0, additive: 1, unapprovedBreaking: 0 });
     }
   });
 
@@ -203,5 +233,190 @@ describe('a new error status outside an HTTP operation response (#968)', () => {
     expect(reverse.changes).toContainEqual(
       expect.objectContaining({ kind: 'operation-modified', classification: 'breaking', errorsChanged: true }),
     );
+  });
+});
+
+describe('a default response beside a listed 2xx with --wire (follow-up of #968)', () => {
+  const ok = base[200];
+  const errors = { 400: problem };
+
+  it.each(['201', '2XX'])('reports a new default beside a listed %s as additive', async (status) => {
+    const listed = { [status]: ok };
+    const forward = await run(pets(listed), pets({ ...listed, default: problem }), 1);
+    expect(forward.changes).toEqual([added('default', 'additive')]);
+    const reverse = await run(pets({ ...listed, default: problem }), pets(listed), 1);
+    expect(reverse.changes).toEqual([removed('default', 'additive')]);
+  });
+
+  it('gives a default the verdict of the 4XX and 5XX ranges beside 1XX, 2XX and 3XX', async () => {
+    const empty = { description: 'Response' };
+    const listed = { '1XX': empty, '2XX': ok, '3XX': empty };
+    const ranges = await run(pets(listed), pets({ ...listed, '4XX': problem, '5XX': problem }), 1);
+    expect(ranges.changes).toEqual([added('4XX', 'additive'), added('5XX', 'additive')]);
+    const fallback = await run(pets(listed), pets({ ...listed, default: problem }), 1);
+    expect(fallback.changes).toEqual([added('default', 'additive')]);
+    const reverse = await run(pets({ ...listed, default: problem }), pets(listed), 1);
+    expect(reverse.changes).toEqual([removed('default', 'additive')]);
+  });
+
+  it('locates a referenced default response', async () => {
+    const ref = { $ref: '#/components/responses/Problem' };
+    const components = { responses: { Problem: problem } };
+    const report = await run(pets(base, components), pets({ ...base, default: ref }, components), 1);
+    expect(report.changes).toEqual([{ ...added('default', 'additive'), newPointer: '/components/responses/Problem' }]);
+  });
+
+  it('keeps a default breaking when no document lists a 2xx', async () => {
+    for (const listed of [errors, { 302: { description: 'Response' } }]) {
+      const forward = await run(pets(listed), pets({ ...listed, default: ok }), 2);
+      expect(forward.changes).toEqual([added('default', 'breaking')]);
+      const reverse = await run(pets({ ...listed, default: ok }), pets(listed), 2);
+      expect(reverse.changes).toEqual([removed('default', 'breaking')]);
+    }
+  });
+
+  it('keeps a default breaking when only one document lists a 2xx', async () => {
+    const onlyNew = await run(pets(errors), pets({ ...base, default: problem }), 2);
+    expect(onlyNew.changes).toEqual([added('200', 'breaking'), added('default', 'breaking')]);
+    // The new default covers the 200 of the old document, with the same body.
+    const onlyOld = await run(pets(base), pets({ ...errors, default: ok }), 2);
+    expect(onlyOld.changes).toEqual([added('default', 'breaking')]);
+    const replaced = await run(pets({ 200: ok }), pets({ default: problem }), 2);
+    expect(replaced.changes).toContainEqual(added('default', 'breaking'));
+    expect(replaced.changes).toContainEqual(
+      expect.objectContaining({ kind: 'response-body-changed', status: '200', classification: 'breaking' }),
+    );
+  });
+
+  it('keeps the comparison of a listed error that the new default covers', async () => {
+    const same = await run(pets(base), pets({ 200: ok, default: problem }), 1);
+    expect(same.changes).toEqual([added('default', 'additive')]);
+    const report = await run(pets(base), pets({ 200: ok, default: other }), 2);
+    expect(report.changes).toMatchObject([
+      { kind: 'response-body-changed', status: '400', classification: 'breaking', keyword: 'type' },
+      added('default', 'additive'),
+    ]);
+    expect(report.summary).toMatchObject({ breaking: 1, additive: 1, unapprovedBreaking: 1 });
+  });
+
+  it('keeps a new redirect breaking beside a new default', async () => {
+    const report = await run(pets(base), pets({ ...base, 302: { description: 'Response' }, default: problem }), 2);
+    expect(report.changes).toEqual([added('302', 'breaking'), added('default', 'additive')]);
+  });
+
+  it('keeps the rule of the SDK comparison', async () => {
+    const before = pets(base);
+    const after = pets({ ...base, default: other });
+    const forward = await run(before, after, 1, { wire: false });
+    expect(forward.changes).toContainEqual(
+      expect.objectContaining({ kind: 'operation-modified', classification: 'additive' }),
+    );
+    const reverse = await run(after, before, 2, { wire: false });
+    expect(reverse.changes).toContainEqual(
+      expect.objectContaining({ kind: 'operation-modified', classification: 'breaking' }),
+    );
+  });
+});
+
+describe('a removed error acknowledgement with --wire (follow-up of #968)', () => {
+  const empty = { description: 'Response' };
+  const ok = { 200: empty };
+
+  it.each([
+    ['404', '400'],
+    ['5XX', '500'],
+  ])('reports a removed %s acknowledgement as additive beside the listed %s', async (status, x00) => {
+    const listed = { ...ok, [x00]: empty };
+    const reverse = await run(hook({ ...listed, [status]: problem }), hook(listed), 1);
+    expect(reverse.changes).toEqual([
+      { ...removed(status, 'additive'), operation: hookSite, oldPointer: hookAt + status },
+    ]);
+  });
+
+  it.each([
+    ['503', 'no 5xx', ok],
+    ['503', 'a 502', { ...ok, 502: empty }],
+    ['404', 'a 500', { ...ok, 500: empty }],
+    ['5XX', 'no 500', ok],
+  ])('keeps a removed %s acknowledgement breaking beside %s', async (status, _, listed) => {
+    const forward = await run(hook(listed), hook({ ...listed, [status]: empty }), 1);
+    expect(forward.changes).toEqual([
+      { ...added(status, 'additive'), operation: hookSite, newPointer: hookAt + status },
+    ]);
+    const reverse = await run(hook({ ...listed, [status]: empty }), hook(listed), 2);
+    expect(reverse.changes).toEqual([
+      { ...removed(status, 'breaking'), operation: hookSite, oldPointer: hookAt + status },
+    ]);
+  });
+
+  it('keeps a removed 500 acknowledgement breaking', async () => {
+    for (const listed of [ok, { ...ok, 503: empty }]) {
+      const reverse = await run(hook({ ...listed, 500: empty }), hook(listed), 2);
+      expect(reverse.changes).toEqual([
+        { ...removed('500', 'breaking'), operation: hookSite, oldPointer: hookAt + '500' },
+      ]);
+    }
+  });
+
+  it('reports an acknowledgement that moves to the 500 as additive', async () => {
+    const forward = await run(hook({ ...ok, 503: empty }), hook({ ...ok, 500: empty }), 1);
+    expect(forward.changes).toEqual([
+      { ...removed('503', 'additive'), operation: hookSite, oldPointer: hookAt + '503' },
+      { ...added('500', 'additive'), operation: hookSite, newPointer: hookAt + '500' },
+    ]);
+    const reverse = await run(hook({ ...ok, 500: empty }), hook({ ...ok, 503: empty }), 2);
+    expect(reverse.changes).toEqual([
+      { ...removed('500', 'breaking'), operation: hookSite, oldPointer: hookAt + '500' },
+      { ...added('503', 'additive'), operation: hookSite, newPointer: hookAt + '503' },
+    ]);
+  });
+
+  it('keeps the rule of a default, a 201 and a 301 acknowledgement', async () => {
+    for (const [status, listed] of [
+      ['default', { ...ok, 400: empty, 500: empty }],
+      ['201', ok],
+      ['301', { ...ok, 300: empty }],
+    ] as const) {
+      const forward = await run(hook(listed), hook({ ...listed, [status]: empty }), 1);
+      expect(forward.changes).toEqual([
+        { ...added(status, 'additive'), operation: hookSite, newPointer: hookAt + status },
+      ]);
+      const reverse = await run(hook({ ...listed, [status]: empty }), hook(listed), 2);
+      expect(reverse.changes).toEqual([
+        { ...removed(status, 'breaking'), operation: hookSite, oldPointer: hookAt + status },
+      ]);
+    }
+  });
+
+  it('applies the rule to a callback of a callback and to a callback of a webhook', async () => {
+    const inner = (responses: Doc) => ({ done: { '{$request.body#/url}': { post: { responses } } } });
+    const nested = (responses: Doc) => {
+      const doc = callback(ok);
+      Object.assign(doc.paths['/pets'].post.callbacks.adopted['{$request.query.url}'].post, {
+        callbacks: inner(responses),
+      });
+      return doc;
+    };
+    const hooked = (responses: Doc) => {
+      const doc = hook(ok);
+      Object.assign(doc.webhooks.adopted.post, { callbacks: inner(responses) });
+      return doc;
+    };
+    const done = ' callback done POST {$request.body#/url}';
+    for (const [document, operation] of [
+      [nested, callbackSite + done],
+      [hooked, hookSite + done],
+    ] as const) {
+      const entry = (classification: string) => ({
+        ...removed('503', classification),
+        operation,
+        oldPointer: expect.stringMatching(/\/callbacks\/done\/.*\/post\/responses\/503$/),
+      });
+      const listed = { ...ok, 500: empty };
+      const reverse = await run(document({ ...listed, 503: empty }), document(listed), 1);
+      expect(reverse.changes).toEqual([entry('additive')]);
+      const kept = await run(document({ ...ok, 503: empty }), document(ok), 2);
+      expect(kept.changes).toEqual([entry('breaking')]);
+    }
   });
 });
