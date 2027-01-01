@@ -105,23 +105,20 @@ describe('the SDK report and the HTTP report agree on a new unevaluatedItems rul
     ['maxItems: 0 with no type', { maxItems: 0 }],
     ['a type list', { type: ['array', 'null'], ...head, maxItems: 1 }],
     ['maxItems in an allOf member', { ...array, allOf: [{ maxItems: 0 }] }],
-    ['a prefix and maxItems in two allOf members', { ...array, allOf: [head, { maxItems: 1 }] }],
-    ['a prefix in an allOf member', { ...array, maxItems: 1, allOf: [head] }],
     ['maxItems in an allOf member beside the prefix', { ...array, ...head, allOf: [{ maxItems: 1 }] }],
     ['maxItems in a $ref target', { ...array, allOf: [ref('Empty')] }],
-    ['a prefix in a $ref target', { ...array, maxItems: 1, allOf: [ref('Head')] }],
     ['maxItems in a $ref target beside the prefix', { ...array, ...head, allOf: [ref('One')] }],
     ['a $ref to a limited tuple', ref('OneTag')],
     ['an allOf of a $ref to a limited tuple', { allOf: [ref('OneTag')] }],
-    ['maxItems beside a $ref', { ...ref('Head'), ...array, maxItems: 1 }],
-    ['maxItems beside the union and the prefix in a branch', { ...array, maxItems: 1, anyOf: [head, strings] }],
-    ['the prefix beside the union and maxItems in a branch', { ...array, ...head, anyOf: [{ maxItems: 1 }, strings] }],
     [
       'the prefix beside branches that each have a limit',
       { ...array, ...head, anyOf: [{ maxItems: 1 }, { maxItems: 0 }] },
     ],
     ['maxItems: 0 beside a union', { ...array, maxItems: 0, anyOf: [{ minItems: 0 }, { title: 'Tags' }] }],
-    ['one limit for two branch prefixes', { ...array, maxItems: 2, anyOf: [pair, { prefixItems: [integer, string] }] }],
+    [
+      'a branch with a prefix and maxItems beside a branch with maxItems: 0',
+      { ...array, anyOf: [{ ...head, maxItems: 1 }, { maxItems: 0 }] },
+    ],
     ['a branch that is a $ref', { ...array, anyOf: [strings, ref('Empty')] }],
     ['typed $ref branches without a prefix', { anyOf: [ref('Strings'), ref('NoTags')] }],
     ['typed $ref branches with a prefix', { anyOf: [ref('Strings'), ref('OneTag')] }],
@@ -158,6 +155,71 @@ describe('the SDK report and the HTTP report agree on a new unevaluatedItems rul
     for (const side of ['request', 'response'] as const) {
       expect(await reports(tags, closed(tags), side)).toEqual(counted[side]);
     }
+  });
+
+  // The rule goes only where the IR carries what leaves it no position: `maxItems` of the schema or
+  // of a branch that is a variant, or a closed tuple. Here the IR carries no such prefix or limit,
+  // so the SDK report counts the rule as on main. The HTTP report reads each of these as no change.
+  const notCarried: [string, object][] = [
+    ['a prefix in an allOf member', { ...array, maxItems: 1, allOf: [head] }],
+    ['a prefix and maxItems in two allOf members', { ...array, allOf: [head, { maxItems: 1 }] }],
+    ['a prefix in a $ref target', { ...array, maxItems: 1, allOf: [ref('Head')] }],
+    ['maxItems beside a $ref to a prefix', { ...ref('Head'), ...array, maxItems: 1 }],
+    ['a prefix with no type', { ...head, maxItems: 1 }],
+    ['a branch prefix under the limit of the schema', { ...array, maxItems: 1, anyOf: [head, strings] }],
+    ['a branch limit over the prefix of the schema', { ...array, ...head, anyOf: [{ maxItems: 1 }, strings] }],
+    [
+      'branch prefixes in a union that types nothing',
+      { ...array, maxItems: 2, anyOf: [pair, { prefixItems: [integer, string] }] },
+    ],
+    [
+      'branch limits in a union that types nothing',
+      { ...array, anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'Tags' }] },
+    ],
+  ];
+
+  it.each(notCarried)('counts the rule beside %s, which the IR does not carry', async (_name, tags) => {
+    for (const side of ['request', 'response'] as const) {
+      expect(await reports(tags, closed(tags), side)).toEqual({ sdk: counted[side].sdk, http: ['none', 'none'] });
+    }
+  });
+
+  // One edit brings the rule together with the limit or the prefix that leaves it no position.
+  // An array that the old schema admitted is no longer valid, so each report gives a breaking change.
+  it.each<[string, object, object]>([
+    ['limits in each branch', array, { ...array, anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'x' }] }],
+    [
+      'a prefix in each branch',
+      { ...array, maxItems: 2 },
+      { ...array, maxItems: 2, anyOf: [pair, { prefixItems: [integer, string] }] },
+    ],
+    ['a prefix in an allOf member', { ...array, maxItems: 1 }, { ...array, maxItems: 1, allOf: [head] }],
+    ['a prefix in a $ref target', { ...array, maxItems: 1 }, { ...array, maxItems: 1, allOf: [ref('Head')] }],
+    ['a limit on a tuple', { ...array, ...head }, { ...array, ...head, maxItems: 1 }],
+    ['a limit of zero', array, { ...array, maxItems: 0 }],
+  ])('reports an edit that brings the rule with %s', async (_name, before, after) => {
+    expect(await reports(before, closed(after), 'request')).toEqual(counted.request);
+    // On a response the edit takes values away, so it is additive for a reader.
+    const response = await reports(before, closed(after), 'response');
+    expect([response.sdk[0], response.http[0]]).toEqual(['additive', 'additive']);
+  });
+
+  it('reports a prefix that comes with the rule in a branch as a new type of the variant', async () => {
+    // The IR carries the branch as the closed tuple, so the edit is a change of a variant type.
+    const before = { ...array, anyOf: [strings, { maxItems: 1 }] };
+    const after = { ...array, anyOf: [strings, { ...head, maxItems: 1 }], unevaluatedItems: false };
+    const request = await reports(before, after, 'request');
+    expect([request.sdk[0], request.http[0]]).toEqual(['breaking', 'breaking']);
+  });
+
+  it('reports the rule after a prefix in an allOf member when the limit rises', async () => {
+    // The old limit kept each array in that prefix, and the IR does not carry the prefix.
+    const before = { ...array, maxItems: 1 };
+    const after = { ...array, maxItems: 5, allOf: [head], unevaluatedItems: false };
+    expect(await reports(before, after, 'request')).toEqual({
+      sdk: ['breaking', 'breaking'],
+      http: ['breaking', 'additive'],
+    });
   });
 
   it('reads the limit of a nested array', async () => {
@@ -303,9 +365,13 @@ describe('an unevaluatedItems rule against the length limit of the other side (#
       'additive',
       'breaking',
     ]);
-    // A rule with no prefix admits the empty array only, as maxItems: 0 does.
+    // Known limit: a rule with no prefix admits the empty array only, as maxItems: 0 does, and the
+    // HTTP report gives no change here. The SDK report compares the keyword maxItems, as on main.
     const ruled = closed(array);
-    expect(await sdk(ruled, { ...ruled, maxItems: 0 }, 'request')).toEqual(['breaking', 'additive']);
+    expect(await reports(ruled, { ...ruled, maxItems: 0 }, 'request')).toEqual({
+      sdk: ['breaking', 'additive'],
+      http: ['none', 'none'],
+    });
     expect(await sdk(ruled, { ...ruled, maxItems: 0 }, 'response')).toEqual(['additive', 'additive']);
   });
 
@@ -334,15 +400,5 @@ describe('an unevaluatedItems rule against the length limit of the other side (#
     expect(await sdk({ ...tuple, maxItems: 2 }, { ...tuple, maxItems: 3, unevaluatedItems: false }, 'request')).toEqual(
       ['breaking', 'breaking'],
     );
-  });
-
-  it('counts the rule after a prefix that the type does not carry', async () => {
-    // The prefix of an allOf member gives the old arrays of one item a type to match. The IR has no such type.
-    const before = { ...array, maxItems: 1 };
-    const after = { ...array, maxItems: 5, allOf: [head], unevaluatedItems: false };
-    expect(await reports(before, after, 'request')).toMatchObject({
-      sdk: ['breaking', 'breaking'],
-      http: ['breaking', 'additive'],
-    });
   });
 });

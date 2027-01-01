@@ -32,14 +32,16 @@ async function field(tags: unknown, schemas: Record<string, unknown> = {}, opena
 describe('an unevaluatedItems rule with no position to check (#1067)', () => {
   it.each<[string, SchemaObject, unknown]>([
     ['maxItems: 0', { ...array, maxItems: 0 }, { maxItems: 0 }],
-    ['maxItems at the prefix length', { ...head, maxItems: 1 }, { maxItems: 1 }],
-    ['maxItems below the prefix length', { ...pair, maxItems: 1 }, { maxItems: 1 }],
-    ['maxItems in an allOf member', { ...head, allOf: [{ maxItems: 1 }] }, { maxItems: 1 }],
-    ['the lowest maxItems of two', { ...head, maxItems: 5, allOf: [{ maxItems: 1 }] }, { maxItems: 1 }],
-    ['a contains beside the limit', { ...head, contains: integer, maxItems: 1 }, { contains: integer, maxItems: 1 }],
-    ['a branch with maxItems: 0', { oneOf: [{ items: string }, { maxItems: 0 }] }, undefined],
-    ['the limit beside the branches', { maxItems: 1, anyOf: [head, { items: string }] }, { maxItems: 1 }],
-    ['the prefix beside the branches', { ...head, anyOf: [{ maxItems: 1 }, { maxItems: 0 }] }, undefined],
+    ['maxItems: 0 with no type', { maxItems: 0 }, { maxItems: 0 }],
+    ['maxItems: 0 in an allOf member', { allOf: [{ maxItems: 0 }] }, { maxItems: 0 }],
+    ['the lowest maxItems of two', { maxItems: 5, allOf: [{ maxItems: 0 }] }, { maxItems: 0 }],
+    ['a contains beside maxItems: 0', { contains: integer, maxItems: 0 }, { contains: integer, maxItems: 0 }],
+    ['maxItems: 0 beside the branches', { maxItems: 0, anyOf: [{ minItems: 0 }, { title: 'Tags' }] }, { maxItems: 0 }],
+    [
+      'a branch with maxItems: 0 in a union that types the schema',
+      { oneOf: [{ items: string }, { maxItems: 0 }] },
+      undefined,
+    ],
   ])('drops the rule for %s', (_name, schema, limits) => {
     expect(extractConstraints({ ...schema, ...rule })).toEqual(limits);
     expect(extractConstraints(schema)).toEqual(limits);
@@ -48,7 +50,6 @@ describe('an unevaluatedItems rule with no position to check (#1067)', () => {
   it.each<[string, SchemaObject, object]>([
     ['maxItems: 1 with no prefix', { ...array, maxItems: 1 }, {}],
     ['maxItems above the prefix length', { ...head, maxItems: 2 }, { prefixLength: 1 }],
-    ['a branch that leaves a position', { ...head, anyOf: [{ maxItems: 1 }, { maxItems: 2 }] }, { prefixLength: 1 }],
     ['a contains beside maxItems: 1', { contains: integer, maxItems: 1 }, { contains: [integer] }],
     ['maxItems of an item', { prefixItems: [{ maxItems: 0 }] }, { prefixLength: 1 }],
   ])('keeps the rule for %s', (_name, schema, scope) => {
@@ -57,30 +58,58 @@ describe('an unevaluatedItems rule with no position to check (#1067)', () => {
     expect(limits?.unevaluatedItemsScope ?? {}).toEqual(scope);
   });
 
+  // The rule goes only for a limit that the IR carries. Else an edit that brings the limit or the
+  // prefix together with the rule gives the IR that the document had before.
+  it.each<[string, SchemaObject, object]>([
+    ['a prefix that no array type carries', { ...head, maxItems: 1 }, { prefixLength: 1 }],
+    ['a prefix in an allOf member', { maxItems: 1, allOf: [head] }, { prefixLength: 1 }],
+    ['limits in a union that types nothing', { anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'Tags' }] }, {}],
+    ['prefixes in a union that types nothing', { maxItems: 1, anyOf: [head, { prefixItems: [integer] }] }, {}],
+    ['a branch prefix under the limit of the schema', { maxItems: 1, anyOf: [head, { items: string }] }, {}],
+    [
+      'a branch limit over the prefix of the schema',
+      { ...head, anyOf: [{ maxItems: 1 }, { items: string }] },
+      { prefixLength: 1 },
+    ],
+  ])('keeps the rule beside %s', (_name, schema, scope) => {
+    const limits = extractConstraints({ ...schema, ...rule });
+    expect(limits).toMatchObject(rule);
+    expect(limits?.unevaluatedItemsScope ?? {}).toEqual(scope);
+  });
+
   it('reads a $ref target, and the keywords beside a $ref as the document version reads them', async () => {
-    const schemas = { Head: head, One: { maxItems: 1 } };
+    const schemas = { Empty: { maxItems: 0 }, Title: { title: 'Tags' } };
     const kept = async (tags: object, openapi: string) =>
       (await field({ ...array, ...tags, ...rule }, schemas, openapi))?.constraints?.unevaluatedItems;
     for (const openapi of ['3.1.0', '3.0.3']) {
-      expect(await kept({ maxItems: 1, allOf: [ref('Head')] }, openapi)).toBeUndefined();
-      expect(await kept({ allOf: [ref('Head'), ref('One')] }, openapi)).toBeUndefined();
-      expect(await kept({ allOf: [ref('Head')] }, openapi)).toBe(false);
+      expect(await kept({ allOf: [ref('Empty')] }, openapi)).toBeUndefined();
+      expect(await kept({ allOf: [ref('Title'), ref('Empty')] }, openapi)).toBeUndefined();
+      expect(await kept({ allOf: [ref('Title')] }, openapi)).toBe(false);
     }
-    const beside = { allOf: [{ ...ref('Head'), maxItems: 1 }] };
+    const beside = { allOf: [{ ...ref('Title'), maxItems: 0 }] };
     expect(await kept(beside, '3.1.0')).toBeUndefined();
     expect(await kept(beside, '3.0.3')).toBe(false);
   });
 
-  it('answers for one branch by the prefix and the limit around it', () => {
-    // One object is a branch in two places. Around the first it leaves a position, around the second none.
-    const limited = { maxItems: 1 };
-    const bare = { anyOf: [limited] };
-    const afterHead = { ...head, anyOf: [limited] };
+  it('reads the keywords beside the $ref of the schema that writes the rule, also in OAS 3.0', async () => {
+    // The rule is one of those keywords, so the limit beside it counts where the rule does.
+    const schemas = { Title: { title: 'Tags' } };
+    const tags = { ...ref('Title'), ...array, maxItems: 0 };
+    for (const openapi of ['3.1.0', '3.0.3']) {
+      const plain = await field(tags, schemas, openapi);
+      expect(await field({ ...tags, ...rule }, schemas, openapi)).toEqual(plain);
+    }
+  });
+
+  it('answers for one branch by whether the IR carries its limit', () => {
+    // One object is a branch of a union that types the schema and of a union that types nothing.
+    const empty = { maxItems: 0 };
+    const other = { maxItems: 0 };
     const kept = (schema: SchemaObject) => extractConstraints({ ...schema, ...rule })?.unevaluatedItems;
-    expect(kept({ oneOf: [bare], anyOf: [afterHead] })).toBeUndefined();
-    expect(kept({ oneOf: [afterHead], anyOf: [bare] })).toBeUndefined();
-    expect(kept({ anyOf: [afterHead, bare] })).toBe(false);
-    expect(kept({ anyOf: [bare, afterHead] })).toBe(false);
+    expect(kept({ anyOf: [empty, other] })).toBe(false);
+    expect(kept({ oneOf: [empty, { items: string }] })).toBeUndefined();
+    expect(kept({ oneOf: [empty, other], anyOf: [empty, { items: string }] })).toBeUndefined();
+    expect(kept({ oneOf: [empty, other, array], anyOf: [empty, other] })).toBe(false);
   });
 
   it('does not use a recursive branch to prove its own limit', () => {
@@ -227,6 +256,21 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     expect((await field(tags))?.type).not.toHaveProperty('closed');
   });
 
+  it('keeps the tuple closed where two branches of a model declare it with two limits', async () => {
+    // The readers settle the two declarations to one shape, which carries no maxItems.
+    const tags = (maxItems: number, tail: object) => ({
+      properties: { tags: { ...array, ...head, maxItems, ...tail } },
+    });
+    for (const tail of [rule, {}]) {
+      const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), {
+        transformSpec: () => document({ Pet: { type: 'object', anyOf: [tags(0, tail), tags(1, tail)] } }),
+      });
+      const fields = spec.models.flatMap((model) => model.fields.filter(({ name }) => name === 'tags'));
+      expect(fields.length).toBeGreaterThan(0);
+      for (const field of fields) expect(field.type).toMatchObject(closed);
+    }
+  });
+
   it('reads an array with no prefix as one without the rule', async () => {
     const empty = { ...array, maxItems: 0 };
     const plain = await field(empty);
@@ -237,7 +281,20 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     expect(await field({ ...empty, unevaluatedItems: string })).toEqual(plain);
   });
 
-  it('writes no tail for a rule with no position, and none over a written items', () => {
+  it('types a branch with a prefix and no tail as the closed tuple', () => {
+    const doc = document({
+      Tags: { ...array, anyOf: [{ items: string }, { ...head, maxItems: 1 }, { ...head, maxItems: 2 }, { ...pair }] },
+      Untyped: { anyOf: [{ items: string }, { ...head, maxItems: 1 }] },
+    });
+    const copy = arraysWithItems(doc) as typeof doc;
+    const read = copy.components.schemas as Record<string, { anyOf: object[] }>;
+    expect(read.Tags.anyOf[1]).toEqual({ ...array, ...head, maxItems: 1, items: false });
+    // A branch with a tail, and a branch of a schema that names no array type, stay as written.
+    expect(read.Tags.anyOf.slice(2)).toEqual([{ ...head, maxItems: 2 }, pair]);
+    expect(read.Untyped.anyOf[1]).toEqual({ ...head, maxItems: 1 });
+  });
+
+  it('closes a limited tuple, and writes no tail for a rule with no position', () => {
     const doc = document({
       Limited: { ...array, ...head, maxItems: 1 },
       Ruled: { ...array, ...head, maxItems: 1, ...rule },
@@ -250,10 +307,11 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     const copy = arraysWithItems(doc) as typeof doc;
     expect(doc).toEqual(before);
     const read = copy.components.schemas as Record<string, { items: unknown }>;
-    // A rule with no position gives no tail. The reader of the type closes the tuple by its limit.
-    expect(read.Limited.items).toEqual({});
-    expect(read.Ruled.items).toEqual({});
+    // A tuple with no tail under its limit is closed, with the rule or without it.
+    expect(read.Limited.items).toBe(false);
+    expect(read.Ruled.items).toBe(false);
     expect(read.Typed.items).toEqual(integer);
+    // With no prefix there is no tuple to close, and a rule with no position gives no tail.
     expect(read.Empty.items).toEqual({});
     expect(read.EmptyTyped.items).toEqual({});
     // A rule with a position is the tail.
