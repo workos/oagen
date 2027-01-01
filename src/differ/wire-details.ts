@@ -3,12 +3,14 @@ import type { Operation, Webhook } from '../ir/types.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS as lists } from '../utils/schema-shape.js';
 import { compatibleCredentials } from './auth.js';
 import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
+import { unpairedParts } from './form-encoding.js';
 import { Source } from './schema-pointers.js';
 import { server as locateServer, servers } from './source-pointers.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from './wire-content.js';
 import {
   DECLARATION_MAPS as maps,
   NESTED_DECLARATIONS as nested,
+  hasDefaultEntries,
   isAnnotation,
   namesDeclaration,
 } from './wire-keywords.js';
@@ -259,6 +261,7 @@ function edits(
       visit(leftTarget || a, rightTarget || b, undefined, response, skipped);
     }
     const keys = new Set([...a.entries(), ...b.entries()].map(([key]) => key));
+    let unpaired: Set<string> | undefined;
     for (const key of keys) {
       if (excluded?.has(key) || (reference && !reference.at(key))) continue;
       if (bodyOnly && a === before && key !== 'content' && key !== 'required') continue;
@@ -300,6 +303,18 @@ function edits(
         const empty = key === 'allOf' ? [] : {};
         left ??= new Source(a.document, undefined, empty, a.pointer + '/' + key);
         right ??= new Source(b.document, undefined, empty, b.pointer + '/' + key);
+      }
+      // A part with no entry in `encoding` has the default entry. A new
+      // entry is thus no addition, and an annotation in it is an edit.
+      // The entry of a part that only one document declares is not such
+      // an entry: it belongs to the addition or the removal of the part.
+      if (documentation && map && hasDefaultEntries(map)) {
+        unpaired ??= unpairedParts(formSchema(a), formSchema(b));
+        if (!unpaired.has(key)) {
+          const at = '/' + key.replaceAll('~', '~0').replaceAll('/', '~1');
+          left ??= new Source(a.document, undefined, {}, a.pointer + at);
+          right ??= new Source(b.document, undefined, {}, b.pointer + at);
+        }
       }
       const container = map || maps.has(key) || nested.has(key) || lists.has(key);
       // A new or removed response schema member can carry an annotation,
@@ -365,6 +380,12 @@ const tokens = (source: Source) =>
     .split('/')
     .slice(1)
     .map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
+
+/** Read the schema beside an `encoding` map: the schema of its media type. */
+function formSchema(encoding: Source) {
+  const media = new Source(encoding.document).at(...tokens(encoding).slice(0, -1));
+  return { document: encoding.document, schema: media?.at('schema')?.value };
+}
 
 // A value from one document can refer to declarations that the other
 // document does not have. Bring along only the missing declarations it
