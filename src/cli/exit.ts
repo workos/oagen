@@ -1,14 +1,54 @@
-import type { Writable } from 'node:stream';
+import { fstatSync, writeSync } from 'node:fs';
+
+type Output = typeof process.stdout | typeof process.stderr;
+
+function isPipe(fd: number): boolean {
+  try {
+    return fstatSync(fd).isFIFO();
+  } catch {
+    return false;
+  }
+}
+
+/** Tell if no reader holds the pipe of `fd`. An empty write changes no data. */
+function readerClosed(fd: number): boolean {
+  try {
+    writeSync(fd, '');
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPIPE';
+  }
+}
 
 /**
- * Call `done` after `stream` writes all its data.
+ * Call `done` after `stream` writes all its data, or when no reader holds
+ * its pipe.
  *
  * A stream calls the callback of a write only after it completes each earlier
  * write. Thus the callback of an empty write is the signal. The stream also
  * calls it when a write fails.
+ *
+ * On macOS, Node can get no event when the reader of a named pipe closes it.
+ * The callback then does not come, and the process stays alive. The probe
+ * finds that state. While a reader holds the pipe, the probe changes nothing,
+ * so a slow reader still gets all the data.
  */
-function afterWrites(stream: Writable, done: () => void): void {
-  stream.write('', () => done());
+function afterWrites(stream: Output, done: () => void): void {
+  let pending = true;
+  const probe = isPipe(stream.fd)
+    ? setInterval(() => {
+        if (readerClosed(stream.fd)) finish();
+      }, 100)
+    : undefined;
+  // The probe alone must not keep the process alive.
+  probe?.unref();
+  function finish() {
+    if (!pending) return;
+    pending = false;
+    clearInterval(probe);
+    done();
+  }
+  stream.write('', finish);
 }
 
 /**
