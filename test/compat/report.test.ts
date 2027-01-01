@@ -4,6 +4,8 @@ import {
   formatHumanSummary,
   generateConceptualReport,
   formatConceptualSummary,
+  languageName,
+  reportLanguage,
 } from '../../src/compat/report.js';
 import type { CompatDiffResult } from '../../src/compat/differ.js';
 import type { ClassifiedChange } from '../../src/compat/classify.js';
@@ -63,6 +65,43 @@ describe('generateReport', () => {
     const diff = makeDiffResult([makeChange({})]);
     const report = generateReport(diff);
     expect(report.changes[0]).not.toHaveProperty('remediation');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Follow-up of #1079: the language of a report
+// ---------------------------------------------------------------------------
+
+describe('the language of a report', () => {
+  // A value of a JSON file that names no language.
+  const NO_LANGUAGE = [undefined, null, '', ' ', '\n', 0, 3, true, false, ['php'], { id: 'php' }].map(
+    (value: unknown) => ({ value }),
+  );
+
+  it('says `unknown` for a report with no language', () => {
+    expect(generateReport(makeDiffResult([])).language).toBe('unknown');
+  });
+
+  it.each(NO_LANGUAGE)('says `unknown` for the value $value, which names no language', ({ value }) => {
+    expect(generateReport(makeDiffResult([]), value as string).language).toBe('unknown');
+    expect(languageName(value)).toBeUndefined();
+    expect(reportLanguage({ language: value })).toBe('unknown');
+  });
+
+  it.each(['php', 'go', 'pets', 'node|deno', 'unknown', ' php '])('keeps the language "%s" as it is', (language) => {
+    expect(generateReport(makeDiffResult([]), language).language).toBe(language);
+    expect(languageName(language)).toBe(language);
+    expect(reportLanguage({ language })).toBe(language);
+  });
+
+  it('reads a report with no `language` key as `unknown`', () => {
+    expect(reportLanguage({})).toBe('unknown');
+  });
+
+  it('reads the language that `generateReport` wrote', () => {
+    const diff = makeDiffResult([makeChange({})]);
+    expect(reportLanguage(JSON.parse(JSON.stringify(generateReport(diff, 'php'))))).toBe('php');
+    expect(reportLanguage(JSON.parse(JSON.stringify(generateReport(diff))))).toBe('unknown');
   });
 });
 

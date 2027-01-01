@@ -40,6 +40,12 @@ export interface ConceptualRollup {
  * Changes are grouped by their `conceptualChangeId` — a deterministic ID
  * derived from the symbol, category, and match details. Changes with the
  * same ID across different languages represent the same conceptual change.
+ *
+ * `impact` has one severity for each language. Two changes can have one ID
+ * and one language: two results name the same language, or one result has
+ * two changes with one ID. The language then keeps the more severe of the
+ * two severities, in each order of the changes. A later soft-risk change
+ * does not hide a breaking change.
  */
 export function buildConceptualRollup(
   perLanguageResults: Array<{ diff: CompatDiffResult; language: LanguageId }>,
@@ -50,7 +56,7 @@ export function buildConceptualRollup(
     for (const change of result.changes) {
       const existing = grouped.get(change.conceptualChangeId);
       if (existing) {
-        existing.impact[language] = change.severity;
+        existing.impact[language] = moreSevere(existing.impact[language], change.severity);
       } else {
         grouped.set(change.conceptualChangeId, {
           id: change.conceptualChangeId,
@@ -68,6 +74,19 @@ export function buildConceptualRollup(
   return {
     conceptualChanges: [...grouped.values()],
   };
+}
+
+/** The rank of a severity. A higher rank is a more severe change. */
+function severityRank(severity: CompatChangeSeverity): number {
+  if (severity === 'breaking') return 2;
+  if (severity === 'soft-risk') return 1;
+  return 0;
+}
+
+/** The more severe of the severity that a language has and a new severity. */
+function moreSevere(current: CompatChangeSeverity | undefined, next: CompatChangeSeverity): CompatChangeSeverity {
+  if (current === undefined) return next;
+  return severityRank(next) > severityRank(current) ? next : current;
 }
 
 /** Get the highest severity across all languages for a conceptual change. */

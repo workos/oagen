@@ -730,6 +730,21 @@ describe('#G12 verify: the fail policy decides the exit code of the compat step'
           'Verify: all checks passed',
         ]);
       });
+
+      it('writes the language of the run into the report', async () => {
+        // Follow-up of #1079. Before: `"language": "unknown"` for each run.
+        for (const lang of [LANG, OTHER_LANG]) {
+          // A step that passes, and a step that fails.
+          for (const changes of [['soft'], ['breaking']] as Change[][]) {
+            const run = await scene(changes, lang);
+            const compatReport = join(run.dir, 'report.json');
+            await run.verify({}, { compatReport });
+            const report = JSON.parse(readFileSync(compatReport, 'utf-8')) as { language: string; changes: unknown[] };
+            expect(report.language, `${lang}: ${changes.join()}`).toBe(lang);
+            expect(report.changes, `${lang}: ${changes.join()}`).toHaveLength(1);
+          }
+        }
+      });
     });
 
     // ── The CLI itself: the flag, the config, and the exit codes ───────────

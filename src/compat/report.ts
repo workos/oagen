@@ -40,11 +40,42 @@ export interface CompatReportChange {
   remediation?: string;
 }
 
-/** Generate a machine-readable compat report from a diff result. */
+/** The `language` of a report that names no language. */
+export const UNKNOWN_LANGUAGE = 'unknown';
+
+/**
+ * The language that `value` names, or nothing.
+ *
+ * A language is a string with text. Each other value names no language: a key
+ * that is absent, `null`, an empty string, a string of spaces, a number, a
+ * boolean, an array, an object. A snapshot and a report are JSON files that a
+ * person or another tool can write, so the value can be of each kind.
+ */
+export function languageName(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
+/**
+ * The language of a report that a command reads: the language that its
+ * `language` names, or `unknown`.
+ *
+ * `generateReport` writes the same text for a report with no language. Thus a
+ * report with no `language` key reads as a report that says `unknown`.
+ */
+export function reportLanguage(report: { language?: unknown }): string {
+  return languageName(report.language) ?? UNKNOWN_LANGUAGE;
+}
+
+/**
+ * Generate a machine-readable compat report from a diff result.
+ *
+ * `language` is the language of the comparison. A report with no language
+ * says `unknown`.
+ */
 export function generateReport(diff: CompatDiffResult, language?: string): CompatReport {
   return {
     schemaVersion: '1',
-    language: language ?? 'unknown',
+    language: languageName(language) ?? UNKNOWN_LANGUAGE,
     summary: diff.summary,
     changes: diff.changes.map((c) => ({
       severity: c.severity,
