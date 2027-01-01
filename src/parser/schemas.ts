@@ -1248,9 +1248,10 @@ export const implicitArrayItems = new WeakSet<object>();
 // a change: the limit of the schema itself is in its `constraints`, and
 // the limit of a branch is on its variant where the union types the
 // schema (`unionTypesSchema`). A union that types nothing leaves no
-// branch in the IR, so its limits do not count. Neither does a prefix: a
-// tuple with no position after its prefix is closed before this reader
-// runs (`arraysWithItems`), and the IR carries no other prefix.
+// branch in the IR, so its limits do not count. A prefix counts only for
+// a schema that the readers type as a tuple, which they close where its
+// limit leaves no position after the prefix (`closedByLimit`). The IR
+// carries no prefix of an `allOf` member or of a branch.
 //
 // With `tailFrom`, the walk answers for the length limit alone: 'all'
 // where no array that the schema admits holds an item at that position or
@@ -1279,6 +1280,14 @@ function evaluatedItems(
     return all;
   }
 
+  // A schema that the readers type as a tuple with no written tail, and
+  // that its length limit leaves no position after the prefix.
+  function closedTuple(member: SchemaObject): boolean {
+    const prefix = tuplePrefix(member).length;
+    if (prefix === 0 || (member.items !== undefined && !implicitArrayItems.has(member.items))) return false;
+    return classifyInlineSchema(member) === 'array' && evaluatedItems(member, schemas, siblings, prefix) === 'all';
+  }
+
   // `carried` says whether the IR carries the length limit of `root`.
   function walk(root: SchemaObject, carried: boolean): Constraints['unevaluatedItemsScope'] | 'all' {
     const pending = new Set([root]);
@@ -1305,6 +1314,10 @@ function evaluatedItems(
         if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
         if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
         if (member.contains === true) return 'all';
+        // The reader of the type closes a tuple with no position after
+        // its prefix, so the IR carries that limit and that prefix
+        // together, and each item of the tuple is evaluated.
+        if (carried && closedTuple(member)) return 'all';
         prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
         const match = readConstraintSchema(member.contains, schemas, siblings);
         if (match !== undefined && match !== false) contains.push(match);
@@ -1360,20 +1373,22 @@ export function admitsNoItemFrom(
 }
 
 /**
- * Whether the length limit of the tuple `schema` closes it over the
- * `items` that it writes: no array that the schema admits holds an item
- * after the prefix (`admitsNoItemFrom`; workos/oagen#1067). A tuple that
- * writes no `items` is closed before this reader runs
- * (`arraysWithItems`), so this is the answer for a written tail, and the
- * reader of the type asks it where that tail types no item
- * (`isUntypedTail`): `{ prefixItems: [A], maxItems: 1, items: {} }` is the
- * closed tuple that the same schema with no `items` is. A tail that types
- * its items stays as written, so a `$ref` to those `items` still reads
- * their type.
+ * Whether the length limit of the tuple `schema` closes it: no array that
+ * the schema admits holds an item after the prefix (`admitsNoItemFrom`;
+ * workos/oagen#1067). What the schemas beside the tuple say of a later
+ * position does not count, because no array has one. The reader of the
+ * type asks this for a schema that it types as a tuple and whose tail
+ * types no item (`isUntypedTail`). Thus `{ prefixItems: [A], maxItems: 1
+ * }` is one closed tuple with no `items`, with `items: {}`, with an
+ * `unevaluatedItems` rule and with a `contains`, as it is with `items:
+ * false`. A tail that types its items stays as written, so a `$ref` to
+ * those `items` still reads their type. The document keeps what it
+ * writes: the closed tuple is in the IR, which is where an
+ * `unevaluatedItems` rule must find it to be idle (`evaluatedItems`).
  */
 function closedByLimit(schema: SchemaObject): boolean {
-  if (schema.items === undefined || implicitArrayItems.has(schema.items)) return false;
-  return admitsNoItemFrom(schema, tuplePrefix(schema).length, activeComponentSchemas, activeRefSiblings);
+  const prefix = tuplePrefix(schema).length;
+  return prefix > 0 && admitsNoItemFrom(schema, prefix, activeComponentSchemas, activeRefSiblings);
 }
 
 /** Whether the tail of a tuple types no item: `items` that admit each value and carry no limit. */

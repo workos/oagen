@@ -256,19 +256,32 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     expect((await field(tags))?.type).not.toHaveProperty('closed');
   });
 
-  it('keeps the tuple closed where two branches of a model declare it with two limits', async () => {
-    // The readers settle the two declarations to one shape, which carries no maxItems.
-    const tags = (maxItems: number, tail: object) => ({
-      properties: { tags: { ...array, ...head, maxItems, ...tail } },
+  it('keeps the tuple of a rule closed where two branches of a model declare it with two limits', async () => {
+    // The readers settle the two declarations to one shape, which holds no maxItems. The closed tail
+    // of the rule is in the document, so the shape is closed as it is without the limits.
+    const tags = (maxItems: number) => ({ properties: { tags: { ...array, ...head, maxItems, ...rule } } });
+    const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), {
+      transformSpec: () => document({ Pet: { type: 'object', anyOf: [tags(0), tags(1)] } }),
     });
-    for (const tail of [rule, {}]) {
-      const spec = await parseSpec(resolve(import.meta.dirname, '../fixtures/minimal.yml'), {
-        transformSpec: () => document({ Pet: { type: 'object', anyOf: [tags(0, tail), tags(1, tail)] } }),
-      });
-      const fields = spec.models.flatMap((model) => model.fields.filter(({ name }) => name === 'tags'));
-      expect(fields.length).toBeGreaterThan(0);
-      for (const field of fields) expect(field.type).toMatchObject(closed);
-    }
+    const fields = spec.models.flatMap((model) => model.fields.filter(({ name }) => name === 'tags'));
+    expect(fields.length).toBeGreaterThan(1);
+    for (const field of fields) expect(field.type).toMatchObject(closed);
+  });
+
+  it('keeps the rule on a schema with a prefix that a union types', async () => {
+    // The readers type the schema by its union and not as a tuple, so the IR carries no prefix to close.
+    const tags = {
+      ...array,
+      ...head,
+      contains: integer,
+      oneOf: [
+        { ...array, maxItems: 1 },
+        { maxItems: 1, title: 'Tags' },
+      ],
+    };
+    const plain = await field(tags);
+    expect(plain?.type.kind).toBe('union');
+    expect((await field({ ...tags, ...rule }))?.constraints).toMatchObject(rule);
   });
 
   it('reads an array with no prefix as one without the rule', async () => {
@@ -283,21 +296,54 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
 
   it('types a branch with a prefix and no tail as the closed tuple', () => {
     const doc = document({
-      Tags: { ...array, anyOf: [{ items: string }, { ...head, maxItems: 1 }, { ...head, maxItems: 2 }, { ...pair }] },
+      Tags: {
+        ...array,
+        anyOf: [
+          { items: string },
+          { ...head, maxItems: 1 },
+          { ...head, maxItems: 1, items: false },
+          { ...head, items: false },
+          { ...head, maxItems: 2 },
+          { ...pair },
+          { ...head, maxItems: 1, items: integer },
+        ],
+      },
       Untyped: { anyOf: [{ items: string }, { ...head, maxItems: 1 }] },
+      Nullable: { type: ['array', 'null'], anyOf: [{ items: string }, { ...head, maxItems: 1 }] },
     });
     const copy = arraysWithItems(doc) as typeof doc;
     const read = copy.components.schemas as Record<string, { anyOf: object[] }>;
-    expect(read.Tags.anyOf[1]).toEqual({ ...array, ...head, maxItems: 1, items: false });
-    // A branch with a tail, and a branch of a schema that names no array type, stay as written.
-    expect(read.Tags.anyOf.slice(2)).toEqual([{ ...head, maxItems: 2 }, pair]);
+    expect(read.Tags.anyOf.slice(1, 4)).toEqual([
+      { ...array, ...head, maxItems: 1, items: false },
+      { ...array, ...head, maxItems: 1, items: false },
+      { ...array, ...head, items: false },
+    ]);
+    // A branch with a tail stays as written, and so does a branch of a schema that can be no array.
+    expect(read.Tags.anyOf.slice(4)).toEqual([
+      { ...head, maxItems: 2 },
+      pair,
+      { ...head, maxItems: 1, items: integer },
+    ]);
     expect(read.Untyped.anyOf[1]).toEqual({ ...head, maxItems: 1 });
+    expect(read.Nullable.anyOf[1]).toEqual({ ...head, maxItems: 1 });
   });
 
-  it('closes a limited tuple, and writes no tail for a rule with no position', () => {
+  it('reads a limited tuple branch as one variant, with items: false, items: {} or no items', async () => {
+    const tags = (branch: object) => ({ ...array, anyOf: [{ items: integer }, branch] });
+    const plain = await field(tags({ ...head, maxItems: 1 }));
+    expect(plain?.type).toMatchObject({ kind: 'union', variants: [{ kind: 'array' }, closed] });
+    for (const tail of [{ items: false }, { items: {} }, { items: true }]) {
+      expect(await field(tags({ ...head, maxItems: 1, ...tail }))).toEqual(plain);
+      expect(await field({ ...tags({ ...head, maxItems: 1, ...tail }), ...rule })).toEqual(plain);
+    }
+    expect(await field({ ...tags({ ...head, maxItems: 1 }), ...rule })).toEqual(plain);
+  });
+
+  it('writes no tail for a rule with no position, and none over a written items', () => {
     const doc = document({
       Limited: { ...array, ...head, maxItems: 1 },
       Ruled: { ...array, ...head, maxItems: 1, ...rule },
+      RuledTyped: { ...array, ...head, maxItems: 1, unevaluatedItems: integer },
       Typed: { ...array, ...head, maxItems: 1, items: integer },
       Empty: { ...array, maxItems: 0, ...rule },
       EmptyTyped: { ...array, maxItems: 0, unevaluatedItems: string },
@@ -307,15 +353,16 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     const copy = arraysWithItems(doc) as typeof doc;
     expect(doc).toEqual(before);
     const read = copy.components.schemas as Record<string, { items: unknown }>;
-    // A tuple with no tail under its limit is closed, with the rule or without it.
-    expect(read.Limited.items).toBe(false);
+    // The reader of the type closes a tuple by its limit. A false rule is the closed tail, as without the limit.
+    expect(read.Limited.items).toEqual({});
     expect(read.Ruled.items).toBe(false);
-    expect(read.Typed.items).toEqual(integer);
-    // With no prefix there is no tuple to close, and a rule with no position gives no tail.
+    // A rule with no position gives no tail.
+    expect(read.RuledTyped.items).toEqual({});
     expect(read.Empty.items).toEqual({});
     expect(read.EmptyTyped.items).toEqual({});
-    // A rule with a position is the tail.
+    // A rule with a position is the tail, and a written items stays.
     expect(read.Open.items).toEqual(string);
+    expect(read.Typed.items).toEqual(integer);
     // A second run finds nothing to write.
     expect(arraysWithItems(copy)).toBe(copy);
     const written = document({ Limited: { ...array, ...head, maxItems: 1, items: integer } });

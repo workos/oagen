@@ -115,10 +115,6 @@ describe('the SDK report and the HTTP report agree on a new unevaluatedItems rul
       { ...array, ...head, anyOf: [{ maxItems: 1 }, { maxItems: 0 }] },
     ],
     ['maxItems: 0 beside a union', { ...array, maxItems: 0, anyOf: [{ minItems: 0 }, { title: 'Tags' }] }],
-    [
-      'a branch with a prefix and maxItems beside a branch with maxItems: 0',
-      { ...array, anyOf: [{ ...head, maxItems: 1 }, { maxItems: 0 }] },
-    ],
     ['a branch that is a $ref', { ...array, anyOf: [strings, ref('Empty')] }],
     ['typed $ref branches without a prefix', { anyOf: [ref('Strings'), ref('NoTags')] }],
     ['typed $ref branches with a prefix', { anyOf: [ref('Strings'), ref('OneTag')] }],
@@ -176,6 +172,7 @@ describe('the SDK report and the HTTP report agree on a new unevaluatedItems rul
       'branch limits in a union that types nothing',
       { ...array, anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'Tags' }] },
     ],
+    ['a branch tuple in a union that types nothing', { ...array, anyOf: [{ ...head, maxItems: 1 }, { maxItems: 0 }] }],
   ];
 
   it.each(notCarried)('counts the rule beside %s, which the IR does not carry', async (_name, tags) => {
