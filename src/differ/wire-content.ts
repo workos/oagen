@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { formSchemas, type DeclaredSchema } from '../ir/declared-schema.js';
-import { BINARY_RESPONSE_MEDIA_TYPES, parseMediaType } from '../ir/media-type.js';
+import { isBytesOnlyMediaType, isRawBytesMediaType, parseMediaType } from '../ir/media-type.js';
 import type { RequestBodyContent } from '../ir/types.js';
 import { assertionShape } from '../utils/schema-shape.js';
 import { matchRange, mediaRange, type MediaRange } from './media-ranges.js';
@@ -98,25 +98,106 @@ function binaryDeclaration(document: WireObject, resolved: unknown) {
   return resolved;
 }
 
-// These image bodies carry bytes on the wire even when the SDK does not
-// select them as the primary response. Keep text formats such as SVG out.
-const binaryImages = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
-
 /** OpenAPI 3.1 allows a binary body to omit its schema. The media
  * type comes from the content key. Keep restrictions on the bytes and
- * normalize only the outer declaration, never nested string fields. */
+ * normalize only the outer declaration, never nested string fields.
+ * `bodySchemaVerdict` applies this under each media type whose body is
+ * raw bytes (`isRawBytesMediaType`). The function gives back the same
+ * object for a declaration that it does not rewrite. */
 function binarySchema(resolved: unknown) {
   if (resolved === false) return false;
   const schema = { ...object(resolved) };
+  let rewritten = 'contentMediaType' in schema;
   delete schema.contentMediaType;
-  if (schema.format === 'binary') delete schema.format;
+  if (schema.format === 'binary') {
+    delete schema.format;
+    rewritten = true;
+  }
   if (schema.type === undefined) {
     const keys = Object.keys(object(assertionShape(schema)));
     if (keys.every((key) => ['minLength', 'maxLength', 'pattern', 'contentEncoding'].includes(key))) {
       schema.type = 'string';
+      rewritten = true;
     }
   }
-  return schema;
+  return rewritten ? schema : resolved;
+}
+
+type Resolver = ReturnType<typeof declarations>;
+
+// No document nests this many unions of one member. The limit is a second
+// guard after the check for a member that comes back.
+const soleMemberLimit = 16;
+
+/** Read a union with one member as that member, with the keywords beside
+ * it. `oneOf: [X]` and `anyOf: [X]` accept the values of `X`, so each rule
+ * for raw bytes must see `X`. The loop stops at a member that comes back:
+ * that is a union that refers to itself. */
+function soleMember(read: Resolver, schema: unknown): unknown {
+  let resolved = read(schema);
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < soleMemberLimit; depth++) {
+    const current = object(resolved);
+    const unions = ['oneOf', 'anyOf'].filter((key) => Array.isArray(current[key]) && current[key].length === 1);
+    const members = unions.map((key) => (current[key] as unknown[])[0]);
+    if (!members.length || members.some((member) => seen.has(member))) break;
+    const rest: WireObject = { ...current };
+    for (const key of unions) delete rest[key];
+    for (const member of members) seen.add(member);
+    resolved = read({ ...rest, allOf: [...(Array.isArray(rest.allOf) ? rest.allOf : []), ...members] });
+  }
+  return resolved;
+}
+
+// A value of one of these types is not a byte string. A client must parse
+// the body to get it.
+const parsedTypes = ['object', 'array', 'number', 'integer', 'boolean'];
+// The keywords of an object, of an array and of a number. An untyped
+// schema with one of them describes a parsed value.
+const parsedKeywords = [
+  'properties',
+  'patternProperties',
+  'additionalProperties',
+  'unevaluatedProperties',
+  'propertyNames',
+  'required',
+  'minProperties',
+  'maxProperties',
+  'dependentRequired',
+  'dependentSchemas',
+  'discriminator',
+  'items',
+  'prefixItems',
+  'unevaluatedItems',
+  'contains',
+  'minContains',
+  'maxContains',
+  'minItems',
+  'maxItems',
+  'uniqueItems',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'multipleOf',
+];
+
+/** Whether a declaration says that the body is a parsed value and not a
+ * byte string: it has a type that is not a string, it is untyped with a
+ * keyword or a listed value of such a type, or a member of its `oneOf` or
+ * `anyOf` is such a declaration. The null marker says nothing here. */
+function declaresParsedValue(read: Resolver, schema: unknown, seen = new Set<unknown>()): boolean {
+  const resolved = read(schema);
+  if (typeof resolved !== 'object' || resolved === null || seen.has(resolved)) return false;
+  seen.add(resolved);
+  const declared = object(resolved);
+  if (declared.type !== undefined) return [declared.type].flat().some((type) => parsedTypes.includes(String(type)));
+  if (parsedKeywords.some((key) => declared[key] !== undefined)) return true;
+  const listed = Array.isArray(declared.enum) ? declared.enum : 'const' in declared ? [declared.const] : [];
+  if (listed.some((value) => value !== null && typeof value !== 'string')) return true;
+  return [declared.oneOf, declared.anyOf].some(
+    (members) => Array.isArray(members) && members.some((member) => declaresParsedValue(read, member, seen)),
+  );
 }
 
 export function bodySchemaVerdict(
@@ -128,26 +209,45 @@ export function bodySchemaVerdict(
 ): Verdict {
   let a = before.schema;
   let b = after.schema;
-  if (BINARY_RESPONSE_MEDIA_TYPES.includes(essence) || binaryImages.has(essence)) {
-    const original = declarations(before.document)(a);
-    const updated = declarations(after.document)(b);
-    const left = binaryDeclaration(before.document, original);
-    const right = binaryDeclaration(after.document, updated);
-    // Switching between raw bytes and encoded text changes what the client
-    // has to decode, whichever direction the schema comparison runs.
-    if (object(left).contentEncoding !== object(right).contentEncoding) return 'breaking';
-    // When both declarations already describe the same string format,
-    // preserve references so the SDK still recognizes named enums.
-    if (
-      object(left).type !== 'string' ||
-      object(right).type !== 'string' ||
-      object(left).format !== object(right).format ||
-      object(left).contentMediaType !== object(right).contentMediaType ||
-      left !== original ||
-      right !== updated
-    ) {
-      a = binarySchema(left);
-      b = binarySchema(right);
+  // The body of a concrete media type that is not structured is raw bytes,
+  // even when the SDK does not type it as a binary string. A range and a
+  // structured type (`image/*`, `image/svg+xml`) keep the declared schemas.
+  if (isRawBytesMediaType(essence)) {
+    const readOld = declarations(before.document);
+    const readNew = declarations(after.document);
+    const original = soleMember(readOld, a);
+    const updated = soleMember(readNew, b);
+    // A media type such as `application/cbor` can name a parsed format that
+    // no list knows. When one version declares a parsed value there, the
+    // document says that the body is not raw bytes. Then compare the
+    // declared schemas: an omitted schema permits each value. A media type
+    // that can name only bytes (`application/octet-stream`) has no such case.
+    const parsed =
+      !isBytesOnlyMediaType(essence) &&
+      (declaresParsedValue(readOld, original) || declaresParsedValue(readNew, updated));
+    if (!parsed) {
+      const left = binaryDeclaration(before.document, original);
+      const right = binaryDeclaration(after.document, updated);
+      // Switching between raw bytes and encoded text changes what the client
+      // has to decode, whichever direction the schema comparison runs.
+      if (object(left).contentEncoding !== object(right).contentEncoding) return 'breaking';
+      const from = binarySchema(left);
+      const to = binarySchema(right);
+      // When both declarations already describe the same string format,
+      // preserve references so the SDK still recognizes named enums.
+      const sameFormat =
+        object(left).type === 'string' &&
+        object(right).type === 'string' &&
+        object(left).format === object(right).format &&
+        object(left).contentMediaType === object(right).contentMediaType;
+      // Preserve them also when the rule for raw bytes rewrites neither
+      // declaration. Then an object schema stays as written, so a parent
+      // keeps the children that its discriminator selects.
+      const untouched = from === left && to === right;
+      if (left !== original || right !== updated || !(sameFormat || untouched)) {
+        a = from;
+        b = to;
+      }
     }
   }
   return schemaVerdict(
