@@ -507,7 +507,7 @@ function orders<T>(items: T[]): T[][] {
   return items.flatMap((item, i) => orders(items.filter((_, at) => at !== i)).map((rest) => [item, ...rest]));
 }
 
-const named = (limits: Schema) => ({ type: 'object', properties: { id: string, name: id(limits) } });
+const field = (name: string, limits: Schema) => ({ type: 'object', properties: { id: string, [name]: id(limits) } });
 it.each([
   ['two limits', string, [id({ maxLength: 5 }), id({ maxLength: 9 })], 'maxLength', '/maxLength'],
   [
@@ -537,9 +537,34 @@ it.each([
   [
     'two schemas of a new property',
     { type: 'object', properties: { id: string } },
-    [named({ maxLength: 5 }), named({ maxLength: 9 })],
+    [field('name', { maxLength: 5 }), field('name', { maxLength: 9 })],
     'properties',
     '/properties/name',
+  ],
+  // A key of a property map is a name, also when it is the name of a keyword.
+  [
+    'two schemas of a new property with the name "properties"',
+    { type: 'object', properties: { id: string } },
+    [field('properties', { minLength: 1 }), field('properties', { maxLength: 9 })],
+    'properties',
+    '/properties/properties',
+  ],
+  [
+    'two schemas of a new property with the name "allOf"',
+    { type: 'object', properties: { id: string } },
+    [field('allOf', { minLength: 1 }), field('allOf', { maxLength: 9 })],
+    'properties',
+    '/properties/allOf',
+  ],
+  [
+    'two schemas of a new pattern property',
+    { type: 'object' },
+    [
+      { type: 'object', patternProperties: { '^x-': id({ minLength: 1 }) } },
+      { type: 'object', patternProperties: { '^x-': id({ maxLength: 9 }) } },
+    ],
+    'patternProperties',
+    '/patternProperties/^x-',
   ],
 ] as [string, Schema, Schema[], string, string][])(
   'lists the edit of each allOf member in each order of the members: %s',
@@ -610,6 +635,21 @@ it.each([
   ];
   expect(located(old, next)).toEqual(entries);
   expect(located(next, old)).toEqual(mirror(entries).reverse());
+});
+
+it.each([
+  [5, 9],
+  [9, 5],
+])('keeps the allOf entry beside a union branch with the same keyword (%i, %i)', async (member, branch) => {
+  // The member and the branch are in two lists of one declaration, and
+  // only the values of allOf members apply together. The union moves, and
+  // the member keeps its entry, whichever limit is the stricter one.
+  const old = await load({ tag: string });
+  const next = await load({ tag: { allOf: [id({ maxLength: member })], anyOf: [id({ maxLength: branch })] } });
+  expect(located(old, next)).toEqual([
+    ['breaking', 'maxLength', undefined, properties + '/tag/anyOf/0/maxLength'],
+    ['breaking', 'allOf', undefined, properties + '/tag/allOf/0'],
+  ]);
 });
 
 it.each([

@@ -652,37 +652,53 @@ function withEdit(
   return new Source(root).at(...tokens(site))!;
 }
 
-/** Tell if two declarations are members of one list with one of the given
- * keywords, or if one is in such a list of the other. The rules of two
- * allOf members apply together. Each branch of a union has its own rules. */
-function inOneList(x: Source, y: Source, keywords: string[]) {
-  const [short, long] = [tokens(x), tokens(y)].sort((left, right) => left.length - right.length);
-  const at = short.findIndex((token, i) => token !== long[i]);
-  return keywords.includes(at < 0 ? long[short.length] : short[at - 1]);
+/** Tell if the key of an edit is an entry of a map or of a list. Each such
+ * entry has its own edit, so the key is a name or an index then, also
+ * when a property has the name of a keyword, such as "properties". */
+const isEntry = ({ key, keyword }: Edit) => maps.has(keyword) || (lists.has(keyword) && key !== keyword);
+
+/** Give the path of the declaration that has the keyword, the map or the
+ * list of an edit, in the document of one side. */
+const declarationOf = (edit: Edit, side: Source) => (isEntry(edit) ? tokens(side).slice(0, -1) : tokens(side));
+
+const position = /^\d+$/;
+
+/** List the keywords of the lists between two declarations that pair with
+ * one declaration of the other document. Each of the two is then a member
+ * of such a list, or a member of a member. The rules of two allOf members
+ * apply together. Each branch of a union has its own rules. */
+function listsBetween(left: string[], right: string[]) {
+  let start = 0;
+  while (start < left.length && left[start] === right[start]) start++;
+  // Two members of one list differ in their index. Start at their keyword.
+  if (position.test(left[start] ?? '') && position.test(right[start] ?? '') && compositions.includes(left[start - 1]))
+    start--;
+  let end = 0;
+  while (end < Math.min(left.length, right.length) - start && left.at(-1 - end) === right.at(-1 - end)) end++;
+  // A member is a keyword and an index. Do not divide the two.
+  if ((left.length - start - end) % 2) end--;
+  const between = [left, right].flatMap((path) => path.slice(start, path.length - end));
+  const members = between.every((token, i) => (i % 2 ? position.test(token) : compositions.includes(token)));
+  return end >= 0 && members ? between.filter((_, i) => i % 2 === 0) : [];
 }
 
 /** Make the edit that puts the value of an edit into a new allOf member
  * of its declaration. The value is a keyword of a schema, a property of
  * a schema, or a member of its allOf list. */
-function asMember(
-  site: Source,
-  { a, b, key, keyword, member, retained, wrapsReference, renamed }: Edit,
-  reverse: boolean,
-) {
+function asMember(site: Source, edit: Edit, reverse: boolean) {
+  const { a, b, key, keyword, member, retained, wrapsReference, renamed } = edit;
   const [to, from] = reverse ? [b, a] : [a, b];
   const value = from.at(key);
   if (!value || member || retained || wrapsReference || renamed) return undefined;
-  const owner = to.pointer.slice(0, to.pointer.lastIndexOf('/'));
-  let list = to.pointer;
-  let rule = value.value;
-  if (keyword === key) {
-    list = to.pointer + '/allOf';
-    rule = { [key]: rule };
-  } else if (keyword === 'properties' || keyword === 'patternProperties') {
-    list = owner + '/allOf';
-    rule = { [keyword]: { [key]: rule } };
-  } else if (keyword !== 'allOf') return undefined;
-  const members = new Source(to.document, undefined, [], list);
+  const entry = isEntry(edit);
+  if (entry && keyword !== 'allOf' && keyword !== 'properties' && keyword !== 'patternProperties') return undefined;
+  const rule = !entry
+    ? { [key]: value.value }
+    : keyword === 'allOf'
+      ? value.value
+      : { [keyword]: { [key]: value.value } };
+  const owner = entry ? to.pointer.slice(0, to.pointer.lastIndexOf('/')) : to.pointer;
+  const members = new Source(to.document, undefined, [], owner + '/allOf');
   const present = new Source(site.document).at(...tokens(members))?.value;
   const at = String(Array.isArray(present) ? present.length : 0);
   const donor = new Source(from.document, undefined, { [at]: rule });
@@ -698,12 +714,13 @@ function asMember(
  * first value. The order of the members then does not change the result. */
 function applier(reverse: boolean, supply: boolean) {
   const written = new Map<string, Edit>();
-  const source = (edit: Edit) => (reverse ? edit.a : edit.b);
+  const source = (edit: Edit) => declarationOf(edit, reverse ? edit.a : edit.b);
   return (site: Source, edit: Edit) => {
     const id = JSON.stringify([(reverse ? edit.b : edit.a).pointer, edit.key, edit.keyword]);
     const first = written.get(id);
     if (!first) written.set(id, edit);
-    const both = first && first !== edit && inOneList(source(first), source(edit), ['allOf']);
+    const between = first && first !== edit ? listsBetween(source(first), source(edit)) : [];
+    const both = between.length > 0 && between.every((list) => list === 'allOf');
     return withEdit(site, (both && asMember(site, edit, reverse)) || edit, reverse, supply);
   };
 }
@@ -713,16 +730,17 @@ function applier(reverse: boolean, supply: boolean) {
  * edits do not give one document from the other. */
 function givenByBranches(edits: Edit[]) {
   for (const reverse of [false, true]) {
-    const given = new Map<string, [Source, unknown][]>();
+    const given = new Map<string, [string[], unknown][]>();
     for (const edit of edits) {
       const [to, from] = reverse ? [edit.b, edit.a] : [edit.a, edit.b];
       const name = reverse ? edit.member?.left : edit.member?.right;
       const value = edit.member ? name?.value : from.at(edit.key)?.value;
       const id = JSON.stringify([to.pointer, edit.key, edit.keyword]);
+      const source = declarationOf(edit, from);
       const others = given.get(id) ?? [];
-      if (others.some(([source, other]) => !equal(value, other) && inOneList(source, from, ['anyOf', 'oneOf'])))
-        return true;
-      given.set(id, [...others, [from, value]]);
+      const branches = (other: string[]) => listsBetween(other, source).some((list) => list !== 'allOf');
+      if (others.some(([other, given]) => !equal(value, given) && branches(other))) return true;
+      given.set(id, [...others, [source, value]]);
     }
   }
   return false;
