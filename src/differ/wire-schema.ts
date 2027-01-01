@@ -1369,6 +1369,24 @@ function accepted(
       };
       const keyword = Array.isArray(a.oneOf) ? 'oneOf' : 'anyOf';
       const replaced = new Set<unknown>();
+      // Tell if a source accepts no value: a schema that is false, an
+      // object that requires a name it cannot have, or a union of such
+      // sources. Each receiver includes that source, and the first one has
+      // it. The verdict for a receiving oneOf then changes with the order
+      // of its members.
+      const vacant = (value: unknown): boolean => {
+        const schema = fromSender(value);
+        if (schema === false) return true;
+        const source = object(schema);
+        const names = Array.isArray(source.required) ? source.required : [];
+        const fields = object(source.properties);
+        // A closed object does not declare the name, or the field is false.
+        if (forbidsRequired(source, names)) return true;
+        if (names.some((name) => Object.hasOwn(fields, String(name)) && fromSender(fields[String(name)]) === false))
+          return true;
+        const own = branches(sender, source, fromSender);
+        return !!own && own.every((branch) => vacant(branchSchema(branch)));
+      };
       // List the members that a nested union sends, through each union with
       // the keyword of the parent below it. A union is the same set of values
       // as its members only when it is a member list and no more. A rule
@@ -1380,7 +1398,7 @@ function accepted(
         const alone = Reflect.ownKeys(union).every(
           (key) => key === keyword || (typeof key === 'string' && isDocumentationKeyword(key)),
         );
-        if (!Array.isArray(members) || !members.length || !alone) return undefined;
+        if (!Array.isArray(members) || !alone) return undefined;
         // Two members can name one union. Its members are sources already.
         if (replaced.has(members)) return [];
         replaced.add(members);
@@ -1392,7 +1410,7 @@ function accepted(
         const leaves: unknown[] = [];
         for (const member of members) {
           const schema = object(fromSender(member));
-          const below = schema.anyOf || schema.oneOf ? ownMembers(schema) : [member];
+          const below = schema.anyOf || schema.oneOf ? ownMembers(schema) : vacant(member) ? undefined : [member];
           if (!below) return undefined;
           for (const leaf of below) leaves.push(leaf);
         }
@@ -1419,6 +1437,10 @@ function accepted(
         // part of the schemas would then be the verdict of the whole.
         inexact ??= inexactUnions(sender, sent, fromSender) || inexactUnions(receiver, read, byReceiver);
         if (inexact) return false;
+        // With one more comparison that passes, a source that accepts no
+        // value would make the verdict change with the order of the
+        // receivers. Keep the member when the union sends such a source.
+        if (from.some((other) => vacant(branchSchema(other)))) return false;
         const leaves = ownMembers(member);
         return !!leaves && leaves.every((schema) => typed({ schema }, object(fromSender(schema))));
       });

@@ -365,6 +365,42 @@ describe('a nested anyOf (#1062)', () => {
 describe('a nested oneOf (#1062)', () => {
   const plain = schemas();
 
+  it('keeps the member when the union sends a source that accepts no value', () => {
+    // Each receiver includes a source that accepts no value, and the first
+    // one has it. The verdict for a receiving oneOf then changes with the
+    // order of its members, before this rule also. Thus these unions keep
+    // their verdict for the two orders.
+    const named = schemas({ None: { anyOf: [] }, Count: { oneOf: [number] }, Amount: { anyOf: [number] } });
+    const before = (empty: object) => ({ oneOf: [ref('Count'), empty] });
+    for (const empty of [
+      { type: 'object', allOf: [ref('None')] },
+      { type: 'object', allOf: [ref('Amount')] },
+    ]) {
+      expect(schemaVerdict(named, before(empty), named, { oneOf: [empty, number] }, 'request')).toBe('breaking');
+      expect(schemaVerdict(named, before(empty), named, { oneOf: [number, empty] }, 'request')).toBe('breaking');
+    }
+    // A closed object that requires a name it does not declare, as a member of the nested union.
+    const closed = { allOf: [{ additionalProperties: false }, { type: 'object', required: ['kind'] }] };
+    // The same object when another member of its allOf declares the name:
+    // the closed member does not see that declaration.
+    const apart = {
+      allOf: [{ additionalProperties: false }, { type: 'object', required: ['kind'], properties: { kind: {} } }],
+    };
+    const any = schemas({ Any: { oneOf: [{}] } });
+    const open = { additionalProperties: false, allOf: [ref('Any')] };
+    for (const none of [closed, apart]) {
+      const nested = { oneOf: [{ oneOf: [none] }] };
+      expect(schemaVerdict(any, { oneOf: [open, {}] }, any, nested, 'response')).toBe('breaking');
+      expect(schemaVerdict(any, { oneOf: [{}, open] }, any, nested, 'response')).toBe('breaking');
+    }
+    // The same object beside a member that has a receiver.
+    const mixed = { oneOf: [{ oneOf: [closed, number] }] };
+    const typed = { type: 'object', ...open };
+    const free = { type: 'object' };
+    expect(schemaVerdict(any, { oneOf: [typed, free, number] }, any, mixed, 'response')).toBe('breaking');
+    expect(schemaVerdict(any, { oneOf: [free, typed, number] }, any, mixed, 'response')).toBe('breaking');
+  });
+
   it('stays one branch when a value can match two of its members', () => {
     // An integer matches the two members of the nested union.
     expect(
