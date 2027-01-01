@@ -143,8 +143,6 @@ function declaredKeys(member: Source, keys = new Set<string>(), seen = new Set<u
   return keys;
 }
 
-const typeNames = (schema: Source) => [schema.at('type')?.value].flat().filter((name) => typeof name === 'string');
-
 /** Find a reference to one component in a list of members. Look through
  * nested unions and allOf lists, and through the components between them. */
 function wrappedReference(
@@ -186,6 +184,14 @@ function edits(
   const absentAfter = new Source(after.document, undefined, {});
   const dispatched = new Set<string>();
   const waiting: (() => void)[] = [];
+  const readers = new Map<WireObject, ReturnType<typeof declarations>>();
+  // Read the types of a schema as the comparison reads them: behind its
+  // references, with its allOf members combined.
+  function typeNames(schema: Source) {
+    let read = readers.get(schema.document);
+    if (!read) readers.set(schema.document, (read = declarations(schema.document)));
+    return [object(read(schema.value)).type].flat().filter((name) => typeof name === 'string');
+  }
   // A declaration can move into a new allOf member, or into the branches
   // of a new union, and a member can move back. The edits at the
   // declaration then hold the move and each edit inside it together. Pair
@@ -205,7 +211,7 @@ function edits(
       const members = (wrapped ? right : left).slice(paired).map(([, member]) => member);
       const declared = members.map((member) => declaredKeys(member));
       const kept = holder.entries().map(([name]) => name);
-      const names = plain.entries().flatMap(([name]) => (excluded?.has(name) ? [] : [name]));
+      const names = plain.entries().map(([name]) => name);
       const movedKeys = names.filter(
         (name) => !isAnnotation(name) && !kept.includes(name) && declared.some((keys) => keys.has(name)),
       );
@@ -225,12 +231,17 @@ function edits(
         found = move.inner;
         moves = move.moves;
         for (const [i, member] of members.entries()) {
+          // A branch that takes no keyword of the declaration is another
+          // alternative, such as `const: null`. The check of the move
+          // tells if the union accepts the same values with it.
+          if (key !== 'allOf' && !movedKeys.some((name) => declared[i].has(name))) continue;
           // A keyword that stays at the declaration pairs there. A keyword
-          // that this member does not declare is not in this member.
+          // that this member does not declare is not in this member. The
+          // same holds for each move inside this member.
           const apart = new Set(excluded);
           for (const name of names) if (kept.includes(name) || !declared[i].has(name)) apart.add(name);
           // Each branch of a union takes some types of a type list.
-          const taken = typeNames(member.resolve());
+          const taken = typeNames(member);
           if (key !== 'allOf' && taken.length && taken.every((name) => types.includes(name))) apart.add('type');
           if (wrapped) visit(plain, member, undefined, response, apart);
           else visit(member, plain, undefined, response, apart);
@@ -678,6 +689,21 @@ function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare)
   return unchanged;
 }
 
+/** Put the edits inside a move where the first edit of the move is. Two
+ * lists of one declaration can share an edit, and an earlier move can
+ * take it. A move with no edit in the list gives nothing. */
+function withInside(edits: Edit[], move: Move, inner: Edit[]) {
+  const coarse = new Set(move.coarse);
+  const first = edits.findIndex((edit) => coarse.has(edit));
+  if (first < 0) return undefined;
+  return edits.flatMap((edit, i) => (i === first ? inner : coarse.has(edit) ? [] : [edit]));
+}
+
+/** List the edits inside a move, and inside each move of its members. */
+function deepest(move: Move): Edit[] {
+  return move.moves.reduce((edits, nested) => withInside(edits, nested, deepest(nested)) ?? edits, move.inner);
+}
+
 /** A real edit can be inside a part that moves into a new allOf member,
  * or into the branches of a new union. Then the edits at the declaration
  * hold the move and the real edit together. Replace them by the edits
@@ -686,27 +712,28 @@ function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare)
  * document. Those edits must also give the site verdict in the two
  * surroundings, because the comparison is not transitive. The last list
  * that passes this check holds each edit that the report can list, so a
- * skipped move hides no break. Start at the outermost move: a member can
- * hold a second move. */
+ * skipped move hides no break. A member can hold a second move. Thus try
+ * the edits inside all the moves of a declaration first, then the edits
+ * inside the outermost move only. */
 function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare: Compare) {
   if (!moves.length) return all;
   const whole = compare(a, b);
   let edits = all;
   const pending = [...moves];
   for (const move of pending) {
-    const coarse = new Set(move.coarse);
-    // Two lists of one declaration can share an edit, and an earlier move
-    // can take it. The edits inside go where the first edit of the move is.
-    const first = edits.findIndex((edit) => coarse.has(edit));
-    const next = edits.flatMap((edit, i) => (i === first ? move.inner : coarse.has(edit) ? [] : [edit]));
-    // The site has a verdict, so one edit stays in the list.
-    if (first < 0 || !next.length) continue;
-    const applied = next.reduce((site, edit) => withEdit(site, edit, false, true), a);
-    const reverted = next.reduce((site, edit) => withEdit(site, edit, true, true), b);
-    if (compare(applied, b) || compare(a, reverted)) continue;
-    if (compare(a, applied) !== whole || compare(reverted, b) !== whole) continue;
-    edits = next;
-    pending.push(...move.moves);
+    for (const inner of move.moves.length ? [deepest(move), move.inner] : [move.inner]) {
+      const next = withInside(edits, move, inner);
+      // The site has a verdict, so one edit stays in the list.
+      if (!next?.length) continue;
+      const applied = next.reduce((site, edit) => withEdit(site, edit, false, true), a);
+      const reverted = next.reduce((site, edit) => withEdit(site, edit, true, true), b);
+      if (compare(applied, b) || compare(a, reverted)) continue;
+      if (compare(a, applied) !== whole || compare(reverted, b) !== whole) continue;
+      edits = next;
+      // The moves of the members are still in the list after the second try.
+      if (inner === move.inner) pending.push(...move.moves);
+      break;
+    }
   }
   return edits;
 }

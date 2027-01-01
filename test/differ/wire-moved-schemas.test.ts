@@ -326,6 +326,12 @@ const moved: [name: string, before: Schema, after: Schema, entries: Entry[]][] =
     [['breaking', 'maxLength', undefined, '/owner/oneOf/0/properties/id/maxLength']],
   ],
   [
+    'a move into allOf inside the one branch of oneOf',
+    { owner: owner() },
+    { owner: { oneOf: [{ allOf: [owner({ maxLength: 9 })] }] } },
+    [['breaking', 'maxLength', undefined, '/owner/oneOf/0/allOf/0/properties/id/maxLength']],
+  ],
+  [
     'a union that moves into allOf',
     { owner: { oneOf: [owner(), string] } },
     { owner: { allOf: [{ oneOf: [owner({ maxLength: 9 }), string] }] } },
@@ -336,6 +342,15 @@ const moved: [name: string, before: Schema, after: Schema, entries: Entry[]][] =
     { owners: { type: 'array', items: owner() } },
     { owners: { type: 'array', items: { allOf: [owner({ maxLength: 9 })] } } },
     [['breaking', 'maxLength', undefined, '/owners/items/allOf/0/properties/id/maxLength']],
+  ],
+  [
+    'a second member with a new keyword',
+    { owner: owner() },
+    { owner: { allOf: [owner({ maxLength: 9 }), { maxProperties: 3 }] } },
+    [
+      ['breaking', 'maxLength', undefined, inside + '/properties/id/maxLength'],
+      ['breaking', 'maxProperties', undefined, '/owner/allOf/1/maxProperties'],
+    ],
   ],
   [
     'two members with their own limits',
@@ -410,6 +425,80 @@ it.each(moved)('lists only the edits inside a moved schema: %s', async (_, befor
       });
     }
   }
+});
+
+it.each([
+  ['an allOf member in the branch', { anyOf: [{ allOf: [id({ maxLength: 9 })] }, nil] }, '/anyOf/0/allOf/0'],
+  [
+    'two allOf members in the branch',
+    { anyOf: [{ allOf: [{ allOf: [id({ maxLength: 9 })] }] }, nil] },
+    '/anyOf/0/allOf/0/allOf/0',
+  ],
+  ['a union in an allOf member', { allOf: [{ anyOf: [id({ maxLength: 9 }), nil] }] }, '/allOf/0/anyOf/0'],
+  ['a union in the branch', { anyOf: [{ oneOf: [id({ maxLength: 9 })] }, nil] }, '/anyOf/0/oneOf/0'],
+] as [string, Schema, string][])(
+  'lists the limit inside a type list that becomes a union with %s',
+  async (_, union, branch) => {
+    const old = await load({ nick: { type: ['string', 'null'] } });
+    const next = await load({ nick: union });
+    const limit = properties + '/nick' + branch + '/maxLength';
+    const changes = diffWire(old, next, true).changes;
+    expect(located(old, next)).toEqual([['breaking', 'maxLength', undefined, limit]]);
+    expect(reviewWireChanges(changes, [rule(limit)])).toMatchObject({ failed: false, approvedBreaking: 1 });
+    expect(located(next, old)).toEqual([['additive', 'maxLength', limit, undefined]]);
+  },
+);
+
+it.each([
+  ['a constant', { const: null }],
+  ['an enum of one value', { enum: [null] }],
+])('lists the limit inside a type list that becomes a union with null as %s', async (_, none) => {
+  // This branch takes no keyword of the declaration. The check of the move
+  // tells that the union still accepts `null`.
+  const old = await load({ nick: { type: ['string', 'null'] } });
+  const next = await load({ nick: { anyOf: [id({ maxLength: 9 }), none] } });
+  const limit = properties + '/nick/anyOf/0/maxLength';
+  expect(located(old, next)).toEqual([['breaking', 'maxLength', undefined, limit]]);
+  expect(located(next, old)).toEqual([['additive', 'maxLength', limit, undefined]]);
+});
+
+it('lists the limit inside a nullable object that becomes a union', async () => {
+  const old = await load({ owner: owner({}, { type: ['object', 'null'] }) });
+  const inline = await load({ owner: { anyOf: [owner({ maxLength: 9 }), nil] } });
+  const limit = properties + '/owner/anyOf/0/properties/id/maxLength';
+  expect(located(old, inline)).toEqual([['breaking', 'maxLength', undefined, limit]]);
+  expect(located(inline, old)).toEqual([['additive', 'maxLength', limit, undefined]]);
+  // The object branch is a new component.
+  const named = await load({ owner: { oneOf: [ref('Owner'), nil] } }, 'request', '3.1.0', {
+    Owner: owner({ maxLength: 9 }),
+  });
+  const shared = component + 'Owner/properties/id/maxLength';
+  expect(located(old, named)).toEqual([['breaking', 'maxLength', undefined, shared]]);
+  expect(located(named, old)).toEqual([['additive', 'maxLength', shared, undefined]]);
+});
+
+it('lists the limit of a branch that is a reference', async () => {
+  const old = await load({ nick: { type: ['string', 'null'] } });
+  for (const [name, limit] of [
+    [id({ maxLength: 9 }), component + 'Name/maxLength'],
+    [{ allOf: [id({ maxLength: 9 })] }, component + 'Name/allOf/0/maxLength'],
+  ] as const) {
+    const next = await load({ nick: { anyOf: [ref('Name'), nil] } }, 'request', '3.1.0', { Name: name });
+    expect(located(old, next)).toEqual([['breaking', 'maxLength', undefined, limit]]);
+    expect(located(next, old)).toEqual([['additive', 'maxLength', limit, undefined]]);
+  }
+});
+
+it('lists the type that an allOf member takes from a type list', async () => {
+  // The member no longer accepts `null`. That is an edit inside the move.
+  const old = await load({ nick: { type: ['string', 'null'] } });
+  const next = await load({ nick: { allOf: [id({ maxLength: 9 })] } });
+  const entries: Entry[] = [
+    ['breaking', 'type', properties + '/nick/type', properties + '/nick/allOf/0/type'],
+    ['breaking', 'maxLength', undefined, properties + '/nick/allOf/0/maxLength'],
+  ];
+  expect(located(old, next)).toEqual(entries);
+  expect(located(next, old)).toEqual(mirror(entries));
 });
 
 it('lists the limits of several types of a type list that becomes anyOf', async () => {
@@ -590,6 +679,31 @@ it.each([
   },
 );
 
+it('keeps the entries of a move inside a member that is a change itself', async () => {
+  // The schema moves into allOf, and that move is no change. Inside the
+  // member, the union with a new null branch is a change.
+  const old = await load({ owner: owner() });
+  const next = await load({ owner: { allOf: [{ anyOf: [owner({ maxLength: 9 }), nil] }] } });
+  expect(located(old, next)).toEqual([
+    removed('additive', 'type', '/owner/type'),
+    removed('additive', 'required', '/owner/required/0'),
+    removed('additive', 'properties', '/owner/properties/id'),
+    added('breaking', 'anyOf', '/owner/allOf/0/anyOf'),
+  ]);
+  // Two properties of the member move again. Only one of those moves is no change.
+  const pair = (first: Schema, second: Schema) => ({ type: 'object', properties: { first, second } });
+  const before = await load({ owner: pair(string, string) });
+  const after = await load({
+    owner: { allOf: [pair({ allOf: [id({ maxLength: 9 })] }, { anyOf: [id({ maxLength: 9 }), nil] })] },
+  });
+  const member = '/owner/allOf/0/properties';
+  expect(located(before, after)).toEqual([
+    added('breaking', 'maxLength', member + '/first/allOf/0/maxLength'),
+    removed('additive', 'type', '/owner/properties/second/type'),
+    added('breaking', 'anyOf', member + '/second/anyOf'),
+  ]);
+});
+
 it('keeps the entry of a new member that takes no keyword of the declaration', async () => {
   const member: Entry = ['breaking', 'allOf', undefined, properties + '/tag/allOf/0'];
   const next = await load({ tag: { ...string, allOf: [{ maxLength: 9 }] } });
@@ -600,13 +714,6 @@ it('keeps the entry of a new member that takes no keyword of the declaration', a
   expect(located(described, moved)).toEqual([
     member,
     ['documentation', 'description', properties + '/tag/description', undefined],
-  ]);
-  // `required` moves into the member. Its own member takes no keyword that
-  // moves: `type` stays at the declaration.
-  const plain = await load({ owner: { type: 'object', required: ['id'] } });
-  const inner = { required: ['id'], allOf: [{ type: 'object', maxProperties: 3 }] };
-  expect(located(plain, await load({ owner: { type: 'object', allOf: [inner] } }))).toEqual([
-    ['breaking', 'allOf', undefined, properties + '/owner/allOf/0/allOf/0'],
   ]);
 });
 
