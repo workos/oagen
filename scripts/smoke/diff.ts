@@ -9,7 +9,9 @@
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
+import { CommandError } from '../../src/errors.js';
 import { parseSpec } from '../../src/parser/parse.js';
+import { runScript } from './run.js';
 import { getSmokeConfig, loadSmokeConfig } from './shared.js';
 import type { SmokeResults, CapturedExchange, ExchangeProvenance } from './shared.js';
 
@@ -241,15 +243,21 @@ async function main() {
   try {
     rawResults = JSON.parse(readFileSync(rawPath, 'utf-8'));
   } catch (err) {
-    console.error(`Failed to read raw results from ${rawPath}: ${err instanceof Error ? err.message : err}`);
-    process.exit(1);
+    throw new CommandError(
+      `Failed to read raw results from ${rawPath}: ${err instanceof Error ? err.message : err}`,
+      '',
+      1,
+    );
   }
 
   try {
     sdkResults = JSON.parse(readFileSync(sdkPath, 'utf-8'));
   } catch (err) {
-    console.error(`Failed to read SDK results from ${sdkPath}: ${err instanceof Error ? err.message : err}`);
-    process.exit(1);
+    throw new CommandError(
+      `Failed to read SDK results from ${sdkPath}: ${err instanceof Error ? err.message : err}`,
+      '',
+      1,
+    );
   }
 
   // Warn if spec versions differ (non-blocking)
@@ -438,9 +446,10 @@ async function main() {
   writeFileSync('smoke-diff-findings.json', JSON.stringify(findingsReport, null, 2));
   console.log(`\nFindings written to smoke-diff-findings.json`);
 
-  // Exit code: 0 if no CRITICAL mismatches and no missing SDK operations, 1 otherwise
+  // Exit code: 0 if no CRITICAL mismatches and no missing SDK operations, 1 otherwise.
+  // The report is complete, so the error has no message.
   if (criticals.length > 0 || missingFromSdk.length > 0) {
-    process.exit(1);
+    throw new CommandError('', '', 1);
   }
 }
 
@@ -450,5 +459,5 @@ const isDirectRun =
   process.argv[1] &&
   (process.argv[1].endsWith('diff.ts') || process.argv[1].endsWith('diff.js'));
 if (isDirectRun) {
-  main();
+  runScript(main, 'Smoke diff crashed:');
 }
