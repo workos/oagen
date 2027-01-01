@@ -8,7 +8,9 @@
  */
 
 import { writeFileSync } from 'node:fs';
+import { CommandError } from '../../src/errors.js';
 import { parseSpec } from '../../src/parser/parse.js';
+import { runScript } from './run.js';
 import {
   planOperations,
   generatePayload,
@@ -41,8 +43,7 @@ async function main() {
     .replace(/_?API$/, '');
   const apiKey = process.env[`${ns}_API_KEY`] ?? process.env.API_KEY;
   if (!apiKey) {
-    console.error(`API key is required. Set ${ns}_API_KEY or API_KEY environment variable.`);
-    process.exit(1);
+    throw new CommandError(`API key is required. Set ${ns}_API_KEY or API_KEY environment variable.`, '', 1);
   }
 
   const baseUrl = process.env[`${ns}_BASE_URL`] || spec.baseUrl;
@@ -198,7 +199,4 @@ async function main() {
   console.log('Written to smoke-results-raw.json');
 }
 
-main().catch((err) => {
-  console.error('Smoke test crashed:', err);
-  process.exit(1);
-});
+runScript(main, 'Smoke test crashed:');
