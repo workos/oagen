@@ -195,6 +195,25 @@ describe('items and properties of a parameter with schema (#1064)', () => {
     expect(schemaVerdict(doc, one, doc, two, 'request')).toBe('additive');
   });
 
+  it.each(['anyOf', 'oneOf'])('keeps a nested %s as one member where the values are text (#1062)', (keyword) => {
+    const nestedUnion = { [keyword]: [{ [keyword]: [string, integer] }, boolean] };
+    const flat = { [keyword]: [string, integer, boolean] };
+    const query = { in: 'query' };
+    // The text `1` is a string and an integer in a URL. The comparison of a
+    // union is not exact there, so the member stays, as for the parameter value.
+    const kept = keyword === 'anyOf' ? ['breaking', 'additive'] : breaking;
+    expect(verdicts(query, nestedUnion, flat)).toEqual(kept);
+    for (const at of [list, (value: unknown) => fields({ tame: value }), map]) {
+      expect(verdicts(query, at(nestedUnion), at(flat))).toEqual(kept);
+    }
+    // A value below an item or a property value has JSON types, as in a body.
+    for (const [, at] of nested) expect(verdicts(query, at(nestedUnion), at(flat))).toEqual(noChange);
+    expect([
+      schemaVerdict(doc, list(nestedUnion), doc, list(flat), 'request'),
+      schemaVerdict(doc, list(flat), doc, list(nestedUnion), 'request'),
+    ]).toEqual(noChange);
+  });
+
   it('applies the rule to a response header and to a webhook parameter', () => {
     const header = (schema: unknown) => ({ schema });
     for (const [, at] of members) {
