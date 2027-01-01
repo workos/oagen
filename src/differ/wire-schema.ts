@@ -1207,6 +1207,22 @@ type ParameterMode = boolean | { style?: unknown; required?: boolean; content?: 
 const SPELLED_LEVELS = 2;
 const memberLevels = (spelled: number) => Math.max(spelled - 1, 0);
 
+// A rule can read the JSON value beside it: `not` and `if` read the value
+// of their own schema, and `contains` and `dependentSchemas` read the
+// members of an array or of an object. An `enum` or a `const` that lists
+// arrays or objects reads the members too. A boolean is not its text for
+// such a rule. Thus the same rule in the two documents does not accept the
+// same values after a change of the type that it reads.
+const VALUE_RULES = ['not', 'if'] as const;
+const MEMBER_RULES = [...VALUE_RULES, 'contains', 'dependentSchemas'] as const;
+function hasRule(schema: WireObject, keys: readonly (typeof MEMBER_RULES)[number][]): boolean {
+  return [schema, ...(extraRules(schema) ?? [])].some((rule) => keys.some((key) => rule[key] !== undefined));
+}
+function readsMembers(schema: WireObject): boolean {
+  if (values(schema, false)?.some((value) => value !== null && typeof value === 'object')) return true;
+  return hasRule(schema, MEMBER_RULES);
+}
+
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
 }
@@ -1381,9 +1397,10 @@ function accepted(
       );
     }
     // A union member is the same value as the union. An item, a property
-    // value and a map value are one level below it.
+    // value and a map value are one level below it. They keep their JSON
+    // types beside a rule that reads their values.
     const url = spelled > 0;
-    const below = memberLevels(spelled);
+    const below = readsMembers(a) || readsMembers(b) ? 0 : memberLevels(spelled);
     const emptyNull = emptyNullAt(spelled);
     const branchesA = branches(sender, a, fromSender);
     const branchesB = branches(receiver, b, byReceiver);
@@ -1512,8 +1529,14 @@ function accepted(
       if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
         return sentTypes(a).every(({ schema }) => includes(schema, b, spelled, supplied));
       }
+      const [source, target] = [a, b];
       a = finiteParameter(a, emptyNull, fromSender);
       b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
+      // The lines above apply a `not` to a finite set of JSON values only,
+      // and they apply no `if`. An item or a property value with a rule
+      // that stays keeps its JSON types. The parameter value stays as it is.
+      if (spelled < SPELLED_LEVELS && (hasRule(a, VALUE_RULES) || hasRule(b, VALUE_RULES)))
+        return compare(source, target, 0, namedEnum, supplied);
       // A string pattern never constrained a JSON null. If only the
       // sender can use null, its empty spelling must pass the receiver's
       // remaining patterns independently, even when those patterns match.

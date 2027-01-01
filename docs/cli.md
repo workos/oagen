@@ -424,6 +424,8 @@ A style also writes each item of an array and each property value of an object a
 
 OpenAPI defines no text for a value below an item or a property value, such as an array in an array. That value keeps its JSON types. A `null` item and a `null` property value also keep their JSON type, because no style gives them a text. A parameter declared with `content` and a request body keep their JSON types at each level.
 
+Items and property values also keep their JSON types beside a rule that reads their values. Such rules are `contains`, `not`, `if`, `dependentSchemas`, and an `enum` or `const` of arrays or objects. For example, `contains: { "const": true }` matches the boolean `true` and not the string `"true"`.
+
 A response-only default documents the value a caller receives, so its change is additive and stays out of `behaviorChanges`. Webhook and callback payloads count as responses. A list envelope also follows the response rule and carries the entry in `envelopeFieldChanges`.
 
 For fields and parameters, `oldDefault` and `newDefault` hold serialized values. An absent default is `null` in the report and `<unset>` in `details`. An explicit null is the string `"null"` in the report. The comparison ignores object key order and preserves array order. When a string and another value would print alike, the report quotes the string, as in `default 10 → "10"`.
