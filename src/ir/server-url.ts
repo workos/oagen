@@ -76,6 +76,65 @@ export function serverUrlPlaceholders(url: string): string[] {
   return names;
 }
 
+/**
+ * Read one entry of a `servers` list as the document writes it. The result
+ * is `undefined` when the entry is no object or has no `url`, or an empty
+ * one: the document declares no server there.
+ *
+ * `url` stays as written. A variable needs a `default`: one without a
+ * usable `default` is not in the result. `default` and each `enum` value
+ * are strings. A number or a boolean becomes its text, and each other value
+ * is ignored. An empty `enum` is the same as no `enum`.
+ *
+ * The parser builds each `ServerEntry` with this function, and the differ
+ * reads the Server Objects of a document with it. Thus the two agree on
+ * what a server is and on its variables. The function gives no warning.
+ */
+export function readServerEntry(raw: unknown): ServerEntry | undefined {
+  if (!isRecord(raw) || typeof raw.url !== 'string' || raw.url === '') return undefined;
+  const entry: ServerEntry = {
+    url: raw.url,
+    description: typeof raw.description === 'string' ? raw.description : undefined,
+  };
+  // Collected in a Map and materialized with Object.fromEntries, which defines
+  // own data properties: `variables[name] = …` on a plain object would set its
+  // prototype instead when the document names a variable `__proto__`. The
+  // result is still an ordinary object, so `Object.keys`, JSON and snapshots
+  // see nothing unusual.
+  const variables = new Map<string, ServerVariable>();
+  for (const [name, value] of Object.entries(isRecord(raw.variables) ? raw.variables : {})) {
+    const variable = readServerVariable(value);
+    if (variable) variables.set(name, variable);
+  }
+  // Absent, not `undefined`, when the document declares none (or none usable).
+  if (variables.size > 0) entry.variables = Object.fromEntries(variables);
+  return entry;
+}
+
+function readServerVariable(raw: unknown): ServerVariable | undefined {
+  const declared: Record<string, unknown> = isRecord(raw) ? raw : {};
+  const defaultValue = scalarText(declared.default);
+  if (defaultValue === undefined) return undefined;
+  const variable: ServerVariable = { default: defaultValue };
+  const enumValues = Array.isArray(declared.enum)
+    ? declared.enum.map(scalarText).filter((value): value is string => value !== undefined)
+    : [];
+  if (enumValues.length > 0) variable.enum = enumValues;
+  if (typeof declared.description === 'string') variable.description = declared.description;
+  return variable;
+}
+
+/** A string as itself; a number or boolean as its text; anything else is not a value. */
+function scalarText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** One `{name}` in a server URL template: `start` is the index of its `{`, `end` the index just past its `}`. */
 interface Placeholder {
   name: string;
