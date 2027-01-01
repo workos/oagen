@@ -426,6 +426,10 @@ OpenAPI defines no text for a value below an item or a property value, such as a
 
 Items and property values also keep their JSON types beside a rule that reads their values. Such rules are `contains`, `not`, `if`, `dependentSchemas`, and an `enum` or `const` of arrays or objects. For example, `contains: { "const": true }` matches the boolean `true` and not the string `"true"`.
 
+`uniqueItems` compares JSON values too: `1` and `"1"` are two items, and they are the text `1` two times. Thus the items keep their JSON types beside `uniqueItems: true` when the sender can write a value and its text as two items. For example, a change of `items: { "enum": [1, "1"] }` to `items: { "enum": ["1"] }` is breaking for a request, because the new schema refuses `1,1`. Items with one text for each value compare by their text.
+
+For an item or a property value, a type list that holds `boolean` beside another type is the texts `true` and `false` beside the texts of the other types. It is not an open string. For example, a change of `items: { "type": ["boolean", "integer"] }` to `items: { "type": ["string", "integer"] }` is additive for a request, because the text `abc` is new.
+
 A response-only default documents the value a caller receives, so its change is additive and stays out of `behaviorChanges`. Webhook and callback payloads count as responses. A list envelope also follows the response rule and carries the entry in `envelopeFieldChanges`.
 
 For fields and parameters, `oldDefault` and `newDefault` hold serialized values. An absent default is `null` in the report and `<unset>` in `details`. An explicit null is the string `"null"` in the report. The comparison ignores object key order and preserves array order. When a string and another value would print alike, the report quotes the string, as in `default 10 → "10"`.

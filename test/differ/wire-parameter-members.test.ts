@@ -377,6 +377,149 @@ describe('a rule that reads JSON values beside a parameter member (#1064)', () =
   });
 });
 
+describe('two values with one text in a parameter member (#1064)', () => {
+  const unique = (items: unknown, rest: Schema = {}): Schema => ({ type: 'array', uniqueItems: true, items, ...rest });
+  const both = { enum: [1, '1'] };
+  const narrower = ['breaking', 'additive'];
+  const wider = ['additive', 'breaking'];
+  const senders = [{ in: 'query' }, { in: 'query', style: 'form', explode: false }, { in: 'header' }];
+  /** Give the verdict of a value that the API sends, in the two directions. */
+  const sent = (before: unknown, after: unknown, version: Schema) =>
+    (['response', 'payload'] as const).flatMap((side) => [
+      parameterVerdict(version, { schema: before }, version, { schema: after }, side),
+      parameterVerdict(version, { schema: after }, version, { schema: before }, side),
+    ]);
+
+  describe.each(['3.0.3', '3.1.0'])('uniqueItems (OpenAPI %s)', (openapi) => {
+    const version = { openapi };
+
+    it.each([
+      ['an integer and its text', both, { enum: ['1'] }],
+      ['a boolean and its text', { enum: [true, 'true'] }, { enum: ['true'] }],
+      ['an integer that stays', both, { enum: [1] }],
+      ['two union members', { anyOf: [{ enum: [1] }, { enum: ['1'] }] }, { enum: ['1'] }],
+    ])('keeps the JSON types of the items for %s', (_, before, after) => {
+      // The old schema accepts `[1, "1"]`, which is `1,1` on the wire. The
+      // new schema refuses two equal items.
+      for (const parameter of senders) {
+        expect(verdicts(parameter, unique(before), unique(after), version, version)).toEqual(narrower);
+        const member = { allOf: [{ uniqueItems: true }] };
+        expect(verdicts(parameter, list(before, member), list(after, member), version, version)).toEqual(narrower);
+      }
+      // A response header and a webhook parameter have the API as the sender.
+      expect(sent(unique(before), unique(after), version)).toEqual([...wider, ...wider]);
+      const code = { $ref: '#/components/schemas/Code' };
+      const components = (schema: unknown) => ({ openapi, components: { schemas: { Code: schema } } });
+      expect(verdicts({ in: 'query' }, unique(code), unique(code), components(before), components(after))).toEqual(
+        narrower,
+      );
+    });
+
+    it('keeps the text comparison when the sender has one text for each value', () => {
+      for (const parameter of senders) {
+        const digits = [
+          { type: 'integer', enum: [1, 2] },
+          { type: 'string', enum: ['1', '2'] },
+        ];
+        expect(verdicts(parameter, unique(digits[0]), unique(digits[1]), version, version)).toEqual(noChange);
+        expect(verdicts(parameter, unique(boolean), unique(words), version, version)).toEqual(noChange);
+        // A receiver that holds a value and its text accepts each text one time.
+        const mixed = { anyOf: [string, integer] };
+        expect(verdicts(parameter, unique(boolean), unique(mixed), version, version)).toEqual(wider);
+        // Without `uniqueItems`, the two values are one text.
+        expect(verdicts(parameter, list(both), list({ enum: ['1'] }), version, version)).toEqual(noChange);
+        expect(verdicts(parameter, unique(both), list({ enum: ['1'] }), version, version)).toEqual(wider);
+        expect(verdicts(parameter, list(both), unique(both), version, version)).toEqual(narrower);
+      }
+    });
+
+    it('keeps JSON types for a parameter with content and for a request body', () => {
+      const [before, after] = [unique(both), unique({ enum: ['1'] })];
+      const content = (schema: unknown) => ({ in: 'query', content: { 'application/json': { schema } } });
+      expect([
+        parameterVerdict(version, content(before), version, content(after), 'request'),
+        parameterVerdict(version, content(after), version, content(before), 'request'),
+        schemaVerdict(version, before, version, after, 'request'),
+        schemaVerdict(version, after, version, before, 'request'),
+      ]).toEqual([...narrower, ...narrower]);
+    });
+  });
+
+  it('reads the positions of a tuple together', () => {
+    const tuple = (...prefixItems: unknown[]): Schema => ({
+      type: 'array',
+      uniqueItems: true,
+      prefixItems,
+      items: false,
+    });
+    for (const parameter of senders) {
+      // The first position holds `1` and the second position holds `"1"`.
+      const [one, text] = [{ const: 1 }, { const: '1' }];
+      expect(verdicts(parameter, tuple(one, both), tuple(one, one))).toEqual(narrower);
+      expect(verdicts(parameter, tuple(one, text), tuple(text, text))).toEqual(narrower);
+      expect(verdicts(parameter, tuple(one, { const: 2 }), tuple(text, { const: '2' }))).toEqual(noChange);
+    }
+  });
+
+  it('gives the verdict of main where the sender has a value and its text', () => {
+    const tuple = (...prefixItems: unknown[]): Schema => ({
+      type: 'array',
+      uniqueItems: true,
+      prefixItems,
+      items: false,
+    });
+    const query = { in: 'query' };
+    // The verdict of main; the texts would permit additive. The JSON
+    // comparison does not test the string `"1"` against `maxLength`.
+    const short = { type: ['integer', 'string'], maxLength: 1 };
+    expect(verdicts(query, unique(both), unique(short))).toEqual(breaking);
+    // The verdict of main; the texts would permit additive. The new schema
+    // accepts `[1, "1"]`, but the JSON comparison reads each position alone.
+    expect(verdicts(query, tuple(both, both), tuple(both, string))).toEqual(breaking);
+  });
+
+  it('reads a type list with boolean as the texts true and false beside the other types', () => {
+    const flags = { type: ['boolean', 'integer'] };
+    const open = { type: ['string', 'integer'] };
+    const tame = (value: unknown) => fields({ tame: value });
+    for (const parameter of senders) {
+      for (const at of [list, tame, map]) {
+        const pair = (before: unknown, after: unknown) => verdicts(parameter, at(before), at(after));
+        // The text `abc` is in the new list only.
+        expect(pair(flags, open)).toEqual(wider);
+        expect(pair(flags, { anyOf: [string, integer] })).toEqual(wider);
+        expect(pair({ type: ['boolean', 'integer', 'null'] }, { type: ['string', 'integer', 'null'] })).toEqual(wider);
+        expect(pair(flags, { type: ['boolean', 'number'] })).toEqual(wider);
+        // The list is the same as its `anyOf` spelling.
+        expect(pair(flags, { anyOf: [boolean, integer] })).toEqual(noChange);
+        expect(pair(flags, { anyOf: [words, integer] })).toEqual(noChange);
+        expect(pair(boolean, flags)).toEqual(wider);
+        expect(pair(integer, flags)).toEqual(wider);
+        expect(pair({ ...flags, minimum: 2 }, flags)).toEqual(wider);
+        // A string rule does not apply to a boolean or to an integer.
+        expect(pair(flags, { ...flags, maxLength: 1 })).toEqual(noChange);
+        // `true` and `false` are strings too.
+        expect(pair({ type: ['boolean', 'string'] }, string)).toEqual(noChange);
+        // Each text of a finite sender needs one type of the list.
+        expect(pair({ enum: [true, 1] }, flags)).toEqual(wider);
+        expect(pair({ enum: [1, '1'] }, flags)).toEqual(wider);
+        expect(pair({ type: 'string', enum: ['true'] }, flags)).toEqual(wider);
+        expect(pair({ type: 'string', enum: ['abc'] }, flags)).toEqual(breaking);
+      }
+    }
+    // A response header and a webhook parameter have the API as the sender.
+    expect(sent(list(flags), list(open), doc)).toEqual([...narrower, ...narrower]);
+    expect(sent(tame(flags), tame(open), doc)).toEqual([...narrower, ...narrower]);
+    const flag = { $ref: '#/components/schemas/Flag' };
+    const components = (schema: unknown) => ({ ...doc, components: { schemas: { Flag: schema } } });
+    expect(verdicts({ in: 'query' }, list(flag), list(flag), components(flags), components(open))).toEqual(wider);
+    // A parameter with content and a request body keep their JSON types.
+    const content = (schema: unknown) => ({ in: 'query', content: { 'application/json': { schema } } });
+    expect(parameterVerdict(doc, content(list(flags)), doc, content(list(open)), 'request')).toBe('breaking');
+    expect(schemaVerdict(doc, list(flags), doc, list(open), 'request')).toBe('breaking');
+  });
+});
+
 describe('located entries of a parameter member (#1064)', () => {
   type Parameter = Schema & { name: string; in: string };
   const filter = (schema: unknown, rest: Schema = {}): Parameter => ({ name: 'filter', in: 'query', schema, ...rest });
@@ -435,6 +578,25 @@ describe('located entries of a parameter member (#1064)', () => {
         ['breaking', 'type', root + '/items/type', root + '/items/type'],
       ]);
     });
+  });
+
+  it('locates the edit of items beside uniqueItems and of a type list', async () => {
+    const root = '/paths/~1pets/get/parameters/0/schema';
+    const located = (changes: ReturnType<typeof diffWire>['changes']) =>
+      changes.map((change) => [change.classification, change.keyword, change.oldPointer, change.newPointer]);
+    const unique = (items: unknown) => ({ type: 'array', uniqueItems: true, items });
+    for (const location of ['query', 'header']) {
+      const old = await load(filter(unique({ enum: [1, '1'] }), { in: location }), '3.1.0');
+      const next = await load(filter(unique({ enum: ['1'] }), { in: location }), '3.1.0');
+      const values = root + '/items/enum';
+      expect(located(diffWire(old, next, true).changes)).toEqual([['breaking', 'enum', values, values]]);
+      expect(located(diffWire(next, old, true).changes)).toEqual([['additive', 'enum', values, values]]);
+      const flags = await load(filter(list({ type: ['boolean', 'integer'] }), { in: location }), '3.1.0');
+      const open = await load(filter(list({ type: ['string', 'integer'] }), { in: location }), '3.1.0');
+      const type = root + '/items/type';
+      expect(located(diffWire(flags, open, true).changes)).toEqual([['additive', 'type', type, type]]);
+      expect(located(diffWire(open, flags, true).changes)).toEqual([['breaking', 'type', type, type]]);
+    }
   });
 
   it('reports no change for a webhook parameter', async () => {
