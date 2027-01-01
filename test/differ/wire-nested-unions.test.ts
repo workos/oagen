@@ -309,6 +309,17 @@ describe('a nested anyOf (#1062)', () => {
     expect(verdicts(cycle, { anyOf: [ref('Label'), boolean] }, plain, flat)).toEqual(narrower);
     const mutual = schemas({ Text: { anyOf: [string, ref('Count')] }, Count: { anyOf: [integer, ref('Text')] } });
     expect(verdicts(mutual, { anyOf: [ref('Text'), boolean] }, plain, flat)).toEqual(narrower);
+    // One more member in the flat union. With the replacement, the two
+    // directions would pass, and the new member would give no entry.
+    expect(
+      verdicts(cycle, { anyOf: [ref('Label'), boolean] }, plain, { anyOf: [string, integer, boolean, list] }),
+    ).toEqual(narrower);
+    // A nested union with an annotation names a union that names itself.
+    // The two other directions have no end, before this rule also.
+    const tree = schemas({ Tree: { anyOf: [string, ref('Tree')] } });
+    const beside = { anyOf: [{ anyOf: [integer, ref('Tree')], description: 'A tree or a count.' }, boolean] };
+    expect(schemaVerdict(tree, beside, plain, flat, 'request')).toBe('breaking');
+    expect(schemaVerdict(plain, flat, tree, beside, 'response')).toBe('breaking');
     // The union that names itself is in the receiver, below a rule.
     const text = schemas({ Text: { oneOf: [string, ref('Text')], description: 'A text.' } });
     const sent = { anyOf: [{ anyOf: [string, integer] }] };
