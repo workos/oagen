@@ -116,6 +116,19 @@ describe.each(keywords)('a nested %s below the same keyword (#1062)', (keyword) 
     expect(verdicts(plain, listed, plain, split)).toEqual(narrower);
   });
 
+  it('keeps the member when a keyword that has no effect stands beside the nested union', () => {
+    // The rule does not read the value of a keyword. The member stays one
+    // branch, with the verdict from before this rule.
+    for (const beside of [
+      { unevaluatedItems: true },
+      { unevaluatedProperties: true },
+      { additionalProperties: true },
+    ]) {
+      const before = { [keyword]: [{ [keyword]: [list, integer], ...beside }, boolean] };
+      expect(verdicts(plain, before, plain, { [keyword]: [list, integer, boolean] })).toEqual(narrower);
+    }
+  });
+
   it('reads a limit beside the reference to the nested union in OpenAPI 3.1 only', () => {
     const limited = { [keyword]: [{ ...ref('Label'), maxLength: 5 }, boolean] };
     const short = { [keyword]: [{ ...string, maxLength: 5 }, integer, boolean] };
