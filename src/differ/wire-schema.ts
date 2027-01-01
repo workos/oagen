@@ -12,7 +12,13 @@ import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../ut
 import { localClosure } from '../utils/object-closure.js';
 import { defaultShift } from './classify.js';
 import { admits, constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
-import { filterMultiples, retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
+import {
+  filterMultiples,
+  nestedUnions,
+  retainConjunctions,
+  retainsMultiples,
+  unionConjuncts,
+} from './wire-conjunctions.js';
 import { arrayItems, retainItemScopes, scopeItems, selectItems } from './wire-items.js';
 import { completeMapping, componentKey, mappedBranch, parentDispatches } from '../utils/discriminator.js';
 
@@ -1389,8 +1395,14 @@ function accepted(
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
-    const groupsA = unionConjuncts(a);
-    const groupsB = unionConjuncts(b);
+    // An `unevaluatedItems` rule reads the branch that each union beside it
+    // selects. Such unions are not independent groups.
+    const [groupsA, groupsB] = nestedUnions(
+      a,
+      (ref) => pointer(sender, ref),
+      b,
+      (ref) => pointer(receiver, ref),
+    ) ?? [unionConjuncts(a), unionConjuncts(b)];
     if (groupsA || groupsB) {
       return (groupsB ?? [b]).every((target) =>
         (groupsA ?? [a]).some((source) => compare(source, target, spelled, namedEnum, supplied)),

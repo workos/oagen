@@ -1,3 +1,5 @@
+import { isDeepStrictEqual as equal } from 'node:util';
+import { readsBranches } from './wire-items.js';
 import type { WireObject } from './wire-schema.js';
 
 const unions = Symbol('conjoined unions');
@@ -59,13 +61,81 @@ function unionRules(schema: WireObject & { [unions]?: WireObject[] }): WireObjec
   return rules;
 }
 
-/** Each independent union must be satisfied. Keep the same non-union
- * assertions on every group without building a Cartesian product. */
-export function unionConjuncts(schema: WireObject & { [unions]?: WireObject[] }): WireObject[] | undefined {
-  const rules = unionRules(schema);
-  if (rules.length < 2) return;
+type Conjunction = WireObject & { [unions]?: WireObject[] };
+
+function split(schema: Conjunction, rules: WireObject[]): WireObject[] {
   const { [unions]: _groups, oneOf: _one, anyOf: _any, discriminator: _dispatch, ...shared } = schema;
   return rules.map((rule) => ({ ...shared, ...rule }));
+}
+
+/** Each independent union must be satisfied. Keep the same non-union
+ * assertions on every group without building a Cartesian product. */
+export function unionConjuncts(schema: Conjunction): WireObject[] | undefined {
+  const rules = unionRules(schema);
+  if (rules.length < 2) return;
+  return split(schema, rules);
+}
+
+// An `unevaluatedItems` rule reads the branch that each union selects, so
+// the unions beside it are not independent. The comparison for such a rule
+// opens the unions one inside the other, and visits each combination of
+// branches. The count of combinations is the product of the member counts.
+// Above this count, a schema keeps one independent group for each union.
+const MAX_COMBINATIONS = 64;
+
+function members(rule: WireObject): unknown[] {
+  return (rule.oneOf ?? rule.anyOf) as unknown[];
+}
+
+function combinable(rules: WireObject[]): boolean {
+  let count = 1;
+  for (const rule of rules) {
+    count *= members(rule).length;
+    if (count > MAX_COMBINATIONS) return false;
+  }
+  return true;
+}
+
+function reads(schema: Conjunction, rules: WireObject[], lookup: (ref: string) => unknown): boolean {
+  return rules.length > 1 && combinable(rules) && readsBranches(schema, rules.map(members), lookup);
+}
+
+// Choose the union that a schema opens first. The two schemas open the
+// same union where they can, so its members meet in one comparison. A
+// union that the two schemas have goes before a union of one schema, and
+// a `oneOf` goes before an `anyOf`.
+function firstUnion(rules: WireObject[], others: WireObject[], lead?: WireObject): WireObject | undefined {
+  const twin = (rule: WireObject, list: WireObject[]) =>
+    list.find((other) => !rule.oneOf === !other.oneOf && equal(members(rule), members(other)));
+  const rank = (rule: WireObject) => (twin(rule, others) ? 0 : 2) + (rule.oneOf ? 0 : 1);
+  const best = () => rules.reduce((first, rule) => (rank(rule) < rank(first) ? rule : first));
+  if (!rules.length) return;
+  return (lead && twin(lead, rules)) ?? best();
+}
+
+// Give one group that opens the first union. The other unions stay in an
+// `allOf`, and thus go into each branch. The branch then opens the next one.
+function nest(schema: Conjunction, rules: WireObject[], first?: WireObject): WireObject[] | undefined {
+  if (rules.length < 2) return;
+  if (!first || !combinable(rules)) return split(schema, rules);
+  const { [unions]: _groups, oneOf: _one, anyOf: _any, discriminator: _dispatch, ...shared } = schema;
+  return [{ ...shared, ...first, allOf: rules.filter((rule) => rule !== first) }];
+}
+
+/** Give the groups of the two schemas of one comparison where an
+ * `unevaluatedItems` rule of one of them reads a branch of its unions.
+ * Give nothing where the unions of the two schemas are independent. */
+export function nestedUnions(
+  a: Conjunction,
+  lookupA: (ref: string) => unknown,
+  b: Conjunction,
+  lookupB: (ref: string) => unknown,
+): [WireObject[] | undefined, WireObject[] | undefined] | undefined {
+  const left = unionRules(a);
+  const right = unionRules(b);
+  if (!reads(a, left, lookupA) && !reads(b, right, lookupB)) return;
+  const lead = firstUnion(right, left);
+  return [nest(a, left, firstUnion(left, right, lead)), nest(b, right, lead)];
 }
 
 export function retainConjunctions(
