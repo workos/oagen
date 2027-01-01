@@ -90,6 +90,8 @@ Compat: passed
 }
 ```
 
+`language` is the language of the run: the value of `--lang`. `oagen compat-diff --output` writes a report of the same form, with the language of the baseline snapshot (see [The language of the report](../cli.md#the-language-of-the-report)). `oagen compat-summary` shows the language in its status header, and as the label of a report in a rollup.
+
 ### Human Summary (`--compat-explain`)
 
 ```
