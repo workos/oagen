@@ -1,7 +1,13 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
-import { assertionShape, isDocumentationKeyword } from '../utils/schema-shape.js';
+import {
+  assertionShape,
+  isDocumentationKeyword,
+  NAMED_SCHEMA_MAPS,
+  SCHEMA_KEYWORDS,
+  SCHEMA_LIST_KEYWORDS,
+} from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { localClosure } from '../utils/object-closure.js';
 import { defaultShift } from './classify.js';
@@ -416,6 +422,10 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
 
 /** Tell if the comparison of a union is not exact somewhere below `root`.
  * Look at each schema that the root can reach, through each keyword.
+ * The value of an annotation, a `default`, a `const` or an `enum` is data
+ * and not a schema, so the walk does not go into it. A key of `properties`
+ * and of each other map of names is a name and not a keyword. At a place
+ * that is not known as the place of a schema, the walk reads each key.
  *
  * A union that reaches itself through its own branches: `includes` takes
  * the second visit of one pair as a pass. That is not correct for a
@@ -441,14 +451,29 @@ function inexactUnions(doc: WireObject, root: unknown, read: (input: unknown) =>
     }
     return false;
   }
-  const pending = new Set<unknown>([root]);
-  for (const value of pending) {
-    if (!value || typeof value !== 'object') continue;
+  const data = (key: string) => isDocumentationKeyword(key) || key === 'default' || key === 'const' || key === 'enum';
+  const schemas = new Set<unknown>();
+  const others = new Set<unknown>();
+  const pending: [value: unknown, known: boolean][] = [[root, true]];
+  for (const [value, known] of pending) {
+    const seen = known ? schemas : others;
+    if (!value || typeof value !== 'object' || seen.has(value)) continue;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const child of value) pending.push([child, known]);
+      continue;
+    }
     const schema = object(value);
     if (schema.nullable === true && schema.type === undefined) return true;
     if ((Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) && cycle(schema)) return true;
-    if (typeof schema.$ref === 'string') pending.add(pointer(doc, schema.$ref));
-    for (const child of Object.values(value)) pending.add(child);
+    if (typeof schema.$ref === 'string') pending.push([pointer(doc, schema.$ref), true]);
+    for (const [key, child] of Object.entries(schema)) {
+      if (!known) pending.push([child, false]);
+      else if (data(key)) continue;
+      else if (NAMED_SCHEMA_MAPS.has(key) && child && typeof child === 'object' && !Array.isArray(child))
+        for (const named of Object.values(child)) pending.push([named, true]);
+      else pending.push([child, SCHEMA_KEYWORDS.has(key) || SCHEMA_LIST_KEYWORDS.has(key)]);
+    }
   }
   return false;
 }

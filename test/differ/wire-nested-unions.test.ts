@@ -170,6 +170,69 @@ describe.each(keywords)('a nested %s below the same keyword (#1062)', (keyword) 
     expect(verdicts(old, body({ [keyword]: [label, boolean] }), old, body(flat))).toEqual(narrower);
   });
 
+  describe('with a flag or a reference that is not in a schema', () => {
+    const payload = { nullable: true };
+    const sample = { type: 'object', example: payload };
+    const entries = { Loop: { [keyword]: [string, ref('Loop')] }, Sample: sample };
+    const docs = ['3.0.3', '3.1.0'].map((openapi) => schemas(entries, openapi));
+    const body = (title: object, fields: object, beside: object = {}) => ({
+      type: 'object',
+      properties: { title, ...fields },
+      ...beside,
+    });
+    const moved = (doc: Doc, fields: object, beside?: object) =>
+      verdicts(doc, body({ [keyword]: [label, boolean] }, fields, beside), doc, body(flat, fields, beside));
+
+    it.each(docs)('reads the value of an annotation, a default, a const and an enum as data', (doc) => {
+      // A key `nullable` or `$ref` in such a value is a part of a payload.
+      // It is not a flag and not a reference, so the nested union still moves.
+      const fields = { nullable: boolean };
+      for (const beside of [
+        { example: payload },
+        { examples: [payload] },
+        { default: payload },
+        { 'x-sample': payload },
+        { example: ref('Loop') },
+        { example: { anyOf: [ref('Loop')] } },
+      ])
+        expect(moved(doc, fields, beside)).toEqual(same);
+      // The data is in a schema below a field, below `items`, below `allOf`
+      // and in a component.
+      for (const flag of [
+        { enum: [payload] },
+        { const: payload },
+        sample,
+        { type: 'array', items: sample },
+        { allOf: [sample] },
+        ref('Sample'),
+      ])
+        expect(moved(doc, { ...fields, flag })).toEqual(same);
+    });
+
+    it.each(docs)('reads a key of a map of names as a name, and not as a keyword', (doc) => {
+      // A field with the name `example` has a schema. A flag in that schema,
+      // or a union there that names itself, keeps each member.
+      for (const name of ['example', 'examples', 'default', 'const', 'enum', 'description', 'x-owner']) {
+        expect(moved(doc, { [name]: { [keyword]: [string], nullable: true } })).toEqual(narrower);
+        expect(moved(doc, { [name]: ref('Loop') })).toEqual(narrower);
+      }
+      // A field with the name `nullable` and the schema `true` is not a flag.
+      for (const map of ['properties', 'patternProperties', '$defs'])
+        expect(moved(doc, { other: { type: 'object', [map]: { nullable: true } } })).toEqual(same);
+    });
+
+    it.each(docs)('keeps each member when the flag is at a place that the walk does not know', (doc) => {
+      // The value of a keyword that is not known can be a schema, or a map
+      // of names. The walk reads each key there, so the verdict does not change.
+      for (const rule of [
+        { contentSchema: { nullable: true } },
+        { dependencies: { count: { nullable: true } } },
+        { dependencies: { example: { nullable: true } } },
+      ])
+        expect(moved(doc, { other: { type: 'string', ...rule } })).toEqual(narrower);
+    });
+  });
+
   it('keeps the member when an unevaluated rule stands beside the nested union', () => {
     // An object with `a` and `b` matches the two members. The rule beside
     // the union reads the two, so the object passes. The object does not
