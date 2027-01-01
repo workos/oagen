@@ -5,6 +5,7 @@ import { compatibleCredentials } from './auth.js';
 import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { unpairedParts } from './form-encoding.js';
 import { Source } from './schema-pointers.js';
+import { pairedServers } from './servers.js';
 import { server as locateServer, servers } from './source-pointers.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from './wire-content.js';
 import {
@@ -13,6 +14,7 @@ import {
   hasDefaultEntries,
   isAnnotation,
   namesDeclaration,
+  pairsByUrl,
 } from './wire-keywords.js';
 import {
   clientWrites,
@@ -367,6 +369,13 @@ function edits(
       let left = a.at(key);
       let right = b.at(key);
       if (documentation && inbound && a === before && key === 'parameters') continue;
+      // The servers of a list pair by `url`, as in the compatibility check.
+      // A server with a new position keeps its pair, and each pointer of
+      // an edit names the position in its own document.
+      if (documentation && !map && pairsByUrl(key)) {
+        for (const [i, j] of pairedServers(left?.value, right?.value)) visit(left!.at(i)!, right!.at(j)!);
+        continue;
+      }
       if (documentation && response === true && !map && key === 'headers') {
         for (const [name] of left?.entries() ?? []) {
           const oldHeader = headerAt(a, name);

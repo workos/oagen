@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseSpec } from '../../src/parser/parse.js';
-import { resolveServerUrl } from '../../src/ir/server-url.js';
+import { readServerEntry, resolveServerUrl } from '../../src/ir/server-url.js';
 import type { ApiSpec } from '../../src/ir/types.js';
 
 /**
@@ -400,6 +400,38 @@ ${minimalPaths}`);
     expect(variables['__proto__']).toStrictEqual({ default: 'eu' });
     expect(variables['constructor']).toStrictEqual({ default: 'ctor' });
     expect(warnings()).toEqual([]);
+  });
+
+  // The differ pairs the Server Objects of two documents with
+  // `readServerEntry`. The parser must build its entries with the same
+  // reading, so the two agree on each server and on its variables.
+  it('builds each entry as `readServerEntry` reads the Server Object', async () => {
+    const region = 'https://{region}.example.com';
+    const raw: unknown[] = [
+      { url: 'https://api.example.com', description: 'Production' },
+      { url: 'HTTPS://API.example.com:443/' },
+      { url: '/v1' },
+      { url: '' },
+      { description: 'No URL here', variables: { region: { default: 'eu' } } },
+      { url: region, variables: { region: { default: 'us' } } },
+      { url: region, variables: { region: { default: 'eu', enum: ['eu', 'de'], description: 'The region.' } } },
+      { url: region, variables: { region: { enum: ['us'] } } },
+      { url: region, variables: { region: { default: 'us', enum: [] }, zone: { default: 'a' } } },
+      { url: 'https://api.example.com:{port}/{version}', variables: { port: { default: 8443, enum: [8443, 443] } } },
+      { url: '/{a}', variables: { a: { default: 'x', enum: ['y'] } } },
+      { url: region, variables: [] },
+      'https://api.example.com',
+      null,
+    ];
+    const specFile = path.join(tmpDir, 'spec.json');
+    const document = { openapi: '3.1.0', info: { title: 'repro', version: '1' }, servers: raw, paths: {} };
+    await fs.writeFile(specFile, JSON.stringify(document), 'utf-8');
+    const ir = await parseSpec(specFile);
+
+    const read = raw.map(readServerEntry).filter((entry) => entry !== undefined);
+    expect(read).toHaveLength(10);
+    expect(ir.servers).toStrictEqual(read);
+    expect(ir.baseUrl).toBe('https://api.example.com');
   });
 
   it('yields an empty baseUrl and no servers when the document declares none', async () => {
