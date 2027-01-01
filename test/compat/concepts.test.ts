@@ -63,6 +63,64 @@ describe('buildConceptualRollup', () => {
     expect(rollup.conceptualChanges).toEqual([]);
   });
 
+  // Follow-up of #1079. Before: the severity of the later change replaced
+  // the severity of the earlier change, so a breaking change of a language
+  // became soft-risk when a soft-risk change with the same ID came after it.
+  describe('a language that has two changes with one ID', () => {
+    const SEVERITIES = ['additive', 'soft-risk', 'breaking'] as const;
+    const pairs = SEVERITIES.flatMap((first, i) =>
+      SEVERITIES.map((second, j) => ({ first, second, higher: SEVERITIES[Math.max(i, j)] })),
+    );
+
+    it.each(pairs)('two results of php, $first then $second: php is $higher', ({ first, second, higher }) => {
+      const rollup = buildConceptualRollup([
+        { diff: makeDiff([makeChange({ severity: first })]), language: 'php' },
+        { diff: makeDiff([makeChange({ severity: second })]), language: 'php' },
+      ]);
+      expect(rollup.conceptualChanges).toHaveLength(1);
+      expect(rollup.conceptualChanges[0].impact).toEqual({ php: higher });
+      expect(highestSeverity(rollup.conceptualChanges[0])).toBe(higher);
+    });
+
+    it.each(pairs)('one result with two changes, $first then $second: php is $higher', ({ first, second, higher }) => {
+      const diff = makeDiff([makeChange({ severity: first }), makeChange({ severity: second })]);
+      const rollup = buildConceptualRollup([
+        { diff, language: 'php' },
+        { diff: makeDiff([makeChange({ severity: 'additive' })]), language: 'go' },
+      ]);
+      expect(rollup.conceptualChanges).toHaveLength(1);
+      expect(rollup.conceptualChanges[0].impact).toEqual({ php: higher, go: 'additive' });
+    });
+
+    it('counts the breaking change of the first result in the summary', () => {
+      const rollup = buildConceptualRollup([
+        { diff: makeDiff([makeChange({ severity: 'breaking' })]), language: 'php' },
+        { diff: makeDiff([makeChange({ severity: 'soft-risk' })]), language: 'php' },
+        { diff: makeDiff([makeChange({ severity: 'soft-risk' })]), language: 'go' },
+      ]);
+      expect(rollup.conceptualChanges[0].impact).toEqual({ php: 'breaking', go: 'soft-risk' });
+      expect(summarizeConceptualChanges(rollup)).toEqual({ breaking: 1, softRisk: 0, additive: 0 });
+    });
+
+    it('keeps the severity of each language when the languages are different', () => {
+      const rollup = buildConceptualRollup([
+        { diff: makeDiff([makeChange({ severity: 'breaking' })]), language: 'php' },
+        { diff: makeDiff([makeChange({ severity: 'soft-risk' })]), language: 'go' },
+        { diff: makeDiff([makeChange({ severity: 'additive' })]), language: 'node' },
+      ]);
+      expect(rollup.conceptualChanges[0].impact).toEqual({ php: 'breaking', go: 'soft-risk', node: 'additive' });
+    });
+
+    it('keeps two changes of one language apart when their IDs are different', () => {
+      const diff = makeDiff([
+        makeChange({ conceptualChangeId: 'chg_a', severity: 'breaking' }),
+        makeChange({ conceptualChangeId: 'chg_b', severity: 'soft-risk' }),
+      ]);
+      const rollup = buildConceptualRollup([{ diff, language: 'php' }]);
+      expect(rollup.conceptualChanges.map((c) => c.impact)).toEqual([{ php: 'breaking' }, { php: 'soft-risk' }]);
+    });
+  });
+
   it('handles no changes in any language', () => {
     const rollup = buildConceptualRollup([
       { diff: makeDiff([]), language: 'php' },

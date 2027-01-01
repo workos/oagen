@@ -17,6 +17,9 @@ import { exitProcess } from './exit.js';
 import { CommandError } from '../errors.js';
 import type { SchemaNameTransform } from '../parser/schemas.js';
 
+// Each action gives the promise of its command to this function with
+// `.catch(handleError)`. Node prints a stack trace for a rejection that no
+// function handles (#1060).
 function handleError(err: unknown): void {
   const exitCode = err instanceof CommandError ? err.exitCode : startupFailure;
   const message = err instanceof Error ? err.message : String(err);
@@ -178,7 +181,7 @@ program
   .action((opts) => {
     opts.spec ??= process.env.OPENAPI_SPEC_PATH;
     if (!opts.spec) return missingSpec();
-    return parseCommand({ ...opts, ...parseSettings });
+    parseCommand({ ...opts, ...parseSettings }).catch(handleError);
   });
 
 program
