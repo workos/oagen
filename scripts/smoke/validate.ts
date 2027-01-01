@@ -10,6 +10,8 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { bundleFromString, createConfig } from '@redocly/openapi-core';
+import { CommandError } from '../../src/errors.js';
+import { runScript } from './run.js';
 import type { SmokeResults, CapturedExchange } from './shared.js';
 
 interface ValidationFinding {
@@ -33,8 +35,7 @@ interface SpecOperation {
 function parseArgs(): { specPath: string; resultsPath: string } {
   const specPath = process.env.OPENAPI_SPEC_PATH;
   if (!specPath) {
-    console.error('OPENAPI_SPEC_PATH environment variable is required');
-    process.exit(1);
+    throw new CommandError('OPENAPI_SPEC_PATH environment variable is required', '', 1);
   }
 
   return {
@@ -219,8 +220,11 @@ async function main() {
   try {
     results = JSON.parse(readFileSync(resultsPath, 'utf-8'));
   } catch (err) {
-    console.error(`Failed to read results from ${resultsPath}: ${err instanceof Error ? err.message : err}`);
-    process.exit(1);
+    throw new CommandError(
+      `Failed to read results from ${resultsPath}: ${err instanceof Error ? err.message : err}`,
+      '',
+      1,
+    );
   }
 
   console.log(`Validating ${results.exchanges.length} exchanges from ${resultsPath}...`);
@@ -265,12 +269,10 @@ async function main() {
   writeFileSync('smoke-validation-findings.json', JSON.stringify(report, null, 2));
   console.log(`\nWritten to smoke-validation-findings.json`);
 
+  // The report is complete, so the error has no message.
   if (criticals.length > 0) {
-    process.exit(1);
+    throw new CommandError('', '', 1);
   }
 }
 
-main().catch((err) => {
-  console.error('Validation crashed:', err);
-  process.exit(1);
-});
+runScript(main, 'Validation crashed:');
