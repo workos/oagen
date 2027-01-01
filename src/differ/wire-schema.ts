@@ -414,36 +414,43 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
   return result.length ? result : [{}];
 }
 
-/** Tell if a union reaches itself through its own branches. `includes`
- * takes the second visit of one pair as a pass. That is not correct for a
- * receiving union that is one of its own branches: each source then passes.
- * Below a rule beside a union, `branches` makes a new declaration for each
- * branch, so no pair comes back and the walk does not end. */
-function namesItself(schema: WireObject, read: (input: unknown) => unknown): boolean {
+/** Tell if the comparison of a union is not exact somewhere below `root`.
+ * Look at each schema that the root can reach, through each keyword.
+ *
+ * A union that reaches itself through its own branches: `includes` takes
+ * the second visit of one pair as a pass. That is not correct for a
+ * receiving union that is one of its own branches, because each source then
+ * passes. Below a rule beside a union, `branches` makes a new declaration
+ * for each branch, so no pair comes back and the walk does not end.
+ *
+ * The flag `nullable` without a `type` beside it: the comparison reads it
+ * as one more null member of a union. That member does not get the rules
+ * beside the union, and a `type` from an `allOf` takes the flag for itself. */
+function inexactUnions(doc: WireObject, root: unknown, read: (input: unknown) => unknown): boolean {
   const open = new Set<unknown>();
   const closed = new Set<unknown>();
-  function visit(value: WireObject): boolean {
+  function cycle(value: WireObject): boolean {
     for (const union of unionConjuncts(value) ?? [value]) {
       const members = union.oneOf ?? union.anyOf;
       if (!Array.isArray(members) || closed.has(members)) continue;
       if (open.has(members)) return true;
       open.add(members);
-      if (members.some((member) => visit(object(read(member))))) return true;
+      if (members.some((member) => cycle(object(read(member))))) return true;
       open.delete(members);
       closed.add(members);
     }
     return false;
   }
-  return visit(schema);
-}
-
-/** Tell if a rule beside a union reads the annotations of its branches.
- * `unevaluatedProperties` and `unevaluatedItems` see each branch that
- * matches a value. `branches` gives the rule to each branch alone. */
-function readsBranches(schema: WireObject): boolean {
-  return [schema, ...(extraRules(schema) ?? [])].some(
-    (rule) => rule.unevaluatedProperties !== undefined || rule.unevaluatedItems !== undefined,
-  );
+  const pending = new Set<unknown>([root]);
+  for (const value of pending) {
+    if (!value || typeof value !== 'object') continue;
+    const schema = object(value);
+    if (schema.nullable === true && schema.type === undefined) return true;
+    if ((Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) && cycle(schema)) return true;
+    if (typeof schema.$ref === 'string') pending.add(pointer(doc, schema.$ref));
+    for (const child of Object.values(value)) pending.add(child);
+  }
+  return false;
 }
 
 // With two branches whose assertions only apply to objects, every
@@ -1201,6 +1208,7 @@ function accepted(
   const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
+  let inexact: boolean | undefined;
   function includes(left: unknown, right: unknown, url = false, supplied = false): boolean {
     const { active, completed } = supplied ? required : ordinary;
     const cached = !url ? completed.get(left)?.get(right) : undefined;
@@ -1352,66 +1360,68 @@ function accepted(
         return (unchanged ??= sameAlternatives(sender, a, receiver, b));
       };
       if (!branchesA || !branchesB) return from.every(received);
+      // A union member may itself send several types. Let each type
+      // find its own receiver, preserving the original dispatch tag and
+      // retaining reference identity for members that need no split.
+      const typed = (branch: Branch, member: WireObject) => {
+        const parts = sentTypes(member, branch.schema);
+        return parts.length === 1 ? received(branch) : parts.every(({ schema }) => received({ ...branch, schema }));
+      };
       const keyword = Array.isArray(a.oneOf) ? 'oneOf' : 'anyOf';
-      // Each entry is a source that needs a receiver.
-      const pending = [...from];
-      const replaced = new Set<WireObject>();
-      const lists = new Set<unknown>();
-      let cyclic: boolean | undefined;
-      for (const branch of pending) {
+      const replaced = new Set<unknown>();
+      // List the members that a nested union sends, through each union with
+      // the keyword of the parent below it. A union is the same set of values
+      // as its members only when it is a member list and no more. A rule
+      // beside the list, the nullable flag and a discriminator each change
+      // what a member sends. An annotation beside the list is not a rule.
+      // Give no list when one part of the union is not such a union.
+      const ownMembers = (union: WireObject): unknown[] | undefined => {
+        const members = union[keyword];
+        const alone = Reflect.ownKeys(union).every(
+          (key) => key === keyword || (typeof key === 'string' && isDocumentationKeyword(key)),
+        );
+        if (!Array.isArray(members) || !members.length || !alone) return undefined;
+        // Two members can name one union. Its members are sources already.
+        if (replaced.has(members)) return [];
+        replaced.add(members);
+        // A oneOf is the union of its members only when no value matches
+        // two of them. The comparison must show that.
+        const exclusive = (x: unknown, i: number) =>
+          members.slice(i + 1).every((y) => disjoint(x, y, url, false, fromSender));
+        if (keyword === 'oneOf' && !members.every(exclusive)) return undefined;
+        const leaves: unknown[] = [];
+        for (const member of members) {
+          const schema = object(fromSender(member));
+          const below = schema.anyOf || schema.oneOf ? ownMembers(schema) : [member];
+          if (!below) return undefined;
+          for (const leaf of below) leaves.push(leaf);
+        }
+        return leaves;
+      };
+      return from.every((branch) => {
         const member = object(fromSender(branch.schema));
-        if (!member.anyOf && !member.oneOf) {
-          // A union member may itself send several types. Let each type
-          // find its own receiver, preserving the original dispatch tag and
-          // retaining reference identity for members that need no split.
-          const parts = sentTypes(member, branch.schema);
-          if (parts.length === 1 ? !received(branch) : !parts.every(({ schema }) => received({ ...branch, schema })))
-            return false;
-          continue;
-        }
-        // Try the member as one declaration first. The comparisons of an
-        // open enum and of an unchanged oneOf read the member that way.
-        if (received(branch)) continue;
+        if (!member.anyOf && !member.oneOf) return typed(branch, member);
+        // Compare the member as one declaration first. That is the
+        // comparison from before this rule, and its result stays.
+        if (received(branch)) return true;
         // A member that is a union with the keyword of its parent sends the
-        // values of its own branches (#1062). Replace the member with those
-        // branches, so each branch finds its own receiver. `branches` keeps
-        // the rules written beside the nested union on each branch. A tag
-        // selects one receiver for the member, so a dispatch keeps the member.
-        if (dispatch) return false;
-        // The branches meet each receiver, which the member does not always
-        // do. Keep the member where a union names itself: that comparison
-        // is not correct, and below a rule it does not end.
-        cyclic ??= namesItself(a, fromSender) || namesItself(b, byReceiver);
-        if (cyclic) return false;
-        const nested = object(fromSender(branchSchema(branch)));
-        const members = nested[keyword];
-        if (!Array.isArray(members) || unionConjuncts(nested)) return false;
-        // A value that matches two branches can pass an unevaluated rule
-        // that each branch alone does not pass. Then the union is not the
-        // union of the branches that `branches` gives. Keep the member.
-        if (readsBranches(nested)) return false;
-        // Two members can name one union. The branches of this
-        // declaration are sources already.
-        if (replaced.has(nested)) continue;
-        // A second declaration of one member list has other rules beside
-        // the list, so its branches are other sources. Below a rule, each
-        // path to a union gives one more declaration. Replace a member
-        // list one time only, and keep that member as it is.
-        if (lists.has(members)) return false;
-        replaced.add(nested);
-        lists.add(members);
-        const own = branches(sender, nested, fromSender);
-        if (!own) return false;
-        // A oneOf is the union of its branches only when no value matches
-        // two of them. Replace a nested oneOf only when that is shown.
-        if (keyword === 'oneOf') {
-          const declared = own.slice(0, members.length).map(branchSchema);
-          if (!declared.every((x, i) => declared.slice(i + 1).every((y) => disjoint(x, y, url, false, fromSender))))
-            return false;
-        }
-        for (const part of own) pending.push(part);
-      }
-      return true;
+        // values of its own members (#1062). Give each of them its own
+        // receiver, as when the parent lists them itself. A tag of the
+        // parent selects one receiver for the member, so the member stays.
+        if (a.discriminator !== undefined) return false;
+        // The spellings of a parameter are text. A string, a number and a
+        // boolean share spellings there, and the comparison of a union is
+        // not exact for them. Keep the member.
+        if (url) return false;
+        // Keep the member when the comparison of a union is not exact
+        // somewhere in the two schemas. The members would make one more
+        // comparison pass, and a verdict that is not correct for another
+        // part of the schemas would then be the verdict of the whole.
+        inexact ??= inexactUnions(sender, sent, fromSender) || inexactUnions(receiver, read, byReceiver);
+        if (inexact) return false;
+        const leaves = ownMembers(member);
+        return !!leaves && leaves.every((schema) => typed({ schema }, object(fromSender(schema))));
+      });
     }
     if (url) {
       // The OpenAPI style examples give null an empty value for the
