@@ -23,7 +23,7 @@ describe('error statuses on the wire (#939)', () => {
     ]);
   });
 
-  it.each(['201', '3XX', 'default'])('keeps removal of a %s response breaking', (status) => {
+  it.each(['201', '3XX'])('keeps removal of a %s response breaking', (status) => {
     expect(responseChanges({}, { ...ok, [status]: { description: 'Other' } }, {}, ok, 'response')).toEqual([
       { kind: 'response-removed', status, classification: 'breaking' },
     ]);
@@ -42,26 +42,26 @@ describe('error statuses on the wire (#939)', () => {
   });
 });
 
-describe('a new error status on the wire (#968)', () => {
-  const json = (schema: unknown, headers?: object) => ({
-    description: 'Error',
-    content: { 'application/json': { schema } },
-    ...(headers && { headers }),
-  });
-  const message = (type: string) => ({ type: 'object', required: ['message'], properties: { message: { type } } });
-  const problem = json(message('string'));
-  const other = json(message('integer'));
-  const bare = { description: 'Error' };
-  const retry = (required: boolean) => ({ 'Retry-After': { required, schema: { type: 'integer' } } });
-  const added = (status: string, classification: string) => [{ kind: 'response-added', status, classification }];
-  const removed = (status: string, classification: string) => [{ kind: 'response-removed', status, classification }];
-  const classes = [
-    ['404', '400'],
-    ['503', '500'],
-    ['4XX', '400'],
-    ['5XX', '500'],
-  ];
+const json = (schema: unknown, headers?: object) => ({
+  description: 'Error',
+  content: { 'application/json': { schema } },
+  ...(headers && { headers }),
+});
+const message = (type: string) => ({ type: 'object', required: ['message'], properties: { message: { type } } });
+const problem = json(message('string'));
+const other = json(message('integer'));
+const bare = { description: 'Error' };
+const retry = (required: boolean) => ({ 'Retry-After': { required, schema: { type: 'integer' } } });
+const added = (status: string, classification: string) => [{ kind: 'response-added', status, classification }];
+const removed = (status: string, classification: string) => [{ kind: 'response-removed', status, classification }];
+const classes = [
+  ['404', '400'],
+  ['503', '500'],
+  ['4XX', '400'],
+  ['5XX', '500'],
+];
 
+describe('a new error status on the wire (#968)', () => {
   it.each(['404', '503', '4XX', '5XX'])('reads a new %s as additive when the old document lists no error', (status) => {
     for (const response of [problem, other, bare]) {
       const next = { ...ok, [status]: response };
@@ -172,7 +172,7 @@ describe('a new error status on the wire (#968)', () => {
     ]);
   });
 
-  it.each(['100', '201', '302', '1XX', '2XX', '3XX', 'default'])('keeps a new %s response breaking', (status) => {
+  it.each(['100', '201', '302', '1XX', '2XX', '3XX'])('keeps a new %s response breaking', (status) => {
     for (const base of [ok, { ...ok, 400: problem, 500: problem }]) {
       expect(responseChanges({}, base, {}, { ...base, [status]: ok[200] }, 'response')).toEqual(
         added(status, 'breaking'),
@@ -193,13 +193,310 @@ describe('a new error status on the wire (#968)', () => {
     ]);
   });
 
-  it.each(classes)('keeps the acknowledgement rule for a new %s beside a %s', (status, x00) => {
+  it.each(classes)('reads a new or removed %s acknowledgement beside a listed %s as additive', (status, x00) => {
     // The client sends the acknowledgement of a webhook or a callback.
+    // The API reads a status that it does not list as the x00 of its class.
     const base = { ...ok, [x00]: problem };
     for (const response of [problem, other, bare]) {
+      const next = { ...base, [status]: response };
+      expect(responseChanges({}, base, {}, next, 'request')).toEqual(added(status, 'additive'));
+      expect(responseChanges({}, next, {}, base, 'request')).toEqual(removed(status, 'additive'));
+    }
+  });
+});
+
+describe('a default response beside a listed 2xx on the wire (follow-up of #968)', () => {
+  const pets = json({ type: 'array', items: { type: 'string' } });
+  const body = (status: string) => [{ kind: 'response-body-changed', status, classification: 'breaking' }];
+
+  it.each(['200', '201', '204', '2XX', '2xx'])(
+    'reads a new or removed default beside a listed %s as additive',
+    (status) => {
+      const success = status === '204' ? bare : pets;
+      for (const base of [
+        { [status]: success },
+        { [status]: success, 400: problem, 500: problem },
+        { '1XX': bare, [status]: success, '3XX': bare },
+      ]) {
+        for (const response of [problem, other, bare, pets]) {
+          const next = { ...base, default: response };
+          expect(responseChanges({}, base, {}, next, 'response')).toEqual(added('default', 'additive'));
+          expect(responseChanges({}, next, {}, base, 'response')).toEqual(removed('default', 'additive'));
+        }
+      }
+    },
+  );
+
+  // #951 pinned this removal as breaking in "keeps removal of a %s response
+  // breaking". #1084 pinned this addition in "keeps a new %s response breaking".
+  it('reads the default of those tests as additive beside the listed 200', () => {
+    expect(responseChanges({}, { ...ok, default: { description: 'Other' } }, {}, ok, 'response')).toEqual(
+      removed('default', 'additive'),
+    );
+    for (const base of [ok, { ...ok, 400: problem, 500: problem }]) {
+      expect(responseChanges({}, base, {}, { ...base, default: ok[200] }, 'response')).toEqual(
+        added('default', 'additive'),
+      );
+      expect(responseChanges({}, base, {}, { ...base, default: problem }, 'response')).toEqual(
+        added('default', 'additive'),
+      );
+    }
+  });
+
+  it('gives a default the verdict of the 4XX and 5XX ranges beside 1XX, 2XX and 3XX', () => {
+    const base = { '1XX': bare, '2XX': pets, '3XX': bare };
+    const ranges = { ...base, '4XX': problem, '5XX': problem };
+    const fallback = { ...base, default: problem };
+    expect(responseChanges({}, base, {}, ranges, 'response')).toEqual([
+      ...added('4XX', 'additive'),
+      ...added('5XX', 'additive'),
+    ]);
+    expect(responseChanges({}, base, {}, fallback, 'response')).toEqual(added('default', 'additive'));
+    expect(responseChanges({}, ranges, {}, base, 'response')).toEqual([
+      ...removed('4XX', 'additive'),
+      ...removed('5XX', 'additive'),
+    ]);
+    expect(responseChanges({}, fallback, {}, base, 'response')).toEqual(removed('default', 'additive'));
+    // The two documents give each status the same response.
+    expect(responseChanges({}, ranges, {}, fallback, 'response')).toEqual(added('default', 'additive'));
+    expect(responseChanges({}, fallback, {}, ranges, 'response')).toEqual(removed('default', 'additive'));
+  });
+
+  // Without a listed 2xx, the default can be the success response.
+  it.each([
+    ['no response', {}],
+    ['a 302', { 302: bare }],
+    ['a 3XX', { '3XX': bare }],
+    ['a 400', { 400: problem }],
+    ['each range but 2XX', { '1XX': bare, '3XX': bare, '4XX': problem, '5XX': problem }],
+    ['a 20X key', { '20X': pets, 400: problem }],
+    ['an x-200 key', { 'x-200': pets, 400: problem }],
+  ])('keeps a new or removed default breaking beside %s', (_, base) => {
+    for (const response of [pets, problem, bare]) {
+      const next = { ...base, default: response };
+      expect(responseChanges({}, base, {}, next, 'response')).toEqual(added('default', 'breaking'));
+      expect(responseChanges({}, next, {}, base, 'response')).toEqual(removed('default', 'breaking'));
+    }
+  });
+
+  it('keeps a default breaking when only the new document lists a 2xx', () => {
+    const before = { 400: problem };
+    const after = { 200: pets, 400: problem, default: problem };
+    expect(responseChanges({}, before, {}, after, 'response')).toEqual([
+      ...added('200', 'breaking'),
+      ...added('default', 'breaking'),
+    ]);
+    expect(responseChanges({}, after, {}, before, 'response')).toEqual([
+      ...removed('200', 'breaking'),
+      ...removed('default', 'breaking'),
+    ]);
+  });
+
+  it('keeps a default breaking when only the old document lists a 2xx', () => {
+    // The new default covers the 200 of the old document.
+    const before = { 200: pets, 400: problem };
+    const same = { 400: problem, default: pets };
+    expect(responseChanges({}, before, {}, same, 'response')).toEqual(added('default', 'breaking'));
+    expect(responseChanges({}, same, {}, before, 'response')).toEqual(removed('default', 'breaking'));
+    expect(responseChanges({}, { 200: pets }, {}, { default: problem }, 'response')).toEqual([
+      ...body('200'),
+      ...added('default', 'breaking'),
+    ]);
+    expect(responseChanges({}, { default: problem }, {}, { 200: pets }, 'response')).toEqual([
+      ...removed('default', 'breaking'),
+      ...body('200'),
+    ]);
+  });
+
+  it('keeps the comparison of a listed status that the new default covers', () => {
+    const covered = (status: string, listed: object, fallback: object) =>
+      responseChanges({}, { 200: pets, [status]: listed }, {}, { 200: pets, default: fallback }, 'response');
+    expect(covered('400', problem, problem)).toEqual(added('default', 'additive'));
+    expect(covered('400', problem, other)).toEqual([...body('400'), ...added('default', 'additive')]);
+    expect(covered('400', problem, bare)).toEqual([...body('400'), ...added('default', 'additive')]);
+    expect(covered('4XX', problem, other)).toEqual([...body('4XX'), ...added('default', 'additive')]);
+    expect(covered('201', pets, problem)).toEqual([...body('201'), ...added('default', 'additive')]);
+    expect(covered('302', json(message('string'), retry(false)), problem)).toEqual([
+      { kind: 'response-header-changed', status: '302', header: 'retry-after', classification: 'breaking' },
+      ...added('default', 'additive'),
+    ]);
+  });
+
+  it('keeps a changed body or header of a listed default breaking', () => {
+    const base = { 200: pets, default: json(message('string'), retry(false)) };
+    expect(
+      responseChanges({}, base, {}, { 200: pets, default: json(message('integer'), retry(false)) }, 'response'),
+    ).toEqual(body('default'));
+    expect(responseChanges({}, base, {}, { 200: pets, default: problem }, 'response')).toEqual([
+      { kind: 'response-header-changed', status: 'default', header: 'retry-after', classification: 'breaking' },
+    ]);
+  });
+
+  it.each(['100', '201', '302', '1XX', '2XX', '3XX'])('keeps a new %s breaking beside a new default', (status) => {
+    const base = { 200: pets };
+    expect(responseChanges({}, base, {}, { ...base, [status]: bare, default: problem }, 'response')).toEqual([
+      ...added(status, 'breaking'),
+      ...added('default', 'additive'),
+    ]);
+  });
+
+  it('gives the same verdict for each key order', () => {
+    const base = { '2XX': pets };
+    expect(responseChanges({}, base, {}, { default: problem, '2XX': pets }, 'response')).toEqual(
+      added('default', 'additive'),
+    );
+    expect(responseChanges({}, base, {}, { '2XX': pets, default: problem }, 'response')).toEqual(
+      added('default', 'additive'),
+    );
+    expect(responseChanges({}, { default: problem, '3XX': bare }, {}, { '3XX': bare }, 'response')).toEqual(
+      removed('default', 'breaking'),
+    );
+  });
+
+  it('follows a reference to the default response and to the listed 2xx', () => {
+    const doc = { components: { responses: { Problem: problem, Pets: pets } } };
+    const ref = (name: string) => ({ $ref: '#/components/responses/' + name });
+    const base = { 200: ref('Pets') };
+    expect(responseChanges(doc, base, doc, { ...base, default: ref('Problem') }, 'response')).toEqual(
+      added('default', 'additive'),
+    );
+    const errors = { 400: ref('Problem') };
+    expect(responseChanges(doc, errors, doc, { ...errors, default: ref('Pets') }, 'response')).toEqual(
+      added('default', 'breaking'),
+    );
+  });
+
+  it('keeps the rule of a default acknowledgement', () => {
+    // The default of an acknowledgement also accepts a 1xx, 2xx or 3xx reply.
+    for (const base of [ok, { ...ok, 400: bare, 500: bare }]) {
+      for (const response of [bare, problem]) {
+        const next = { ...base, default: response };
+        expect(responseChanges({}, base, {}, next, 'request')).toEqual(added('default', 'additive'));
+        expect(responseChanges({}, next, {}, base, 'request')).toEqual(removed('default', 'breaking'));
+      }
+    }
+  });
+});
+
+describe('a removed error acknowledgement on the wire (follow-up of #968)', () => {
+  it.each([
+    ['503', 'no 5xx', ok],
+    ['503', 'a 502', { ...ok, 502: bare }],
+    ['503', 'a 400', { ...ok, 400: bare }],
+    ['503', 'an x-500 key', { ...ok, 'x-500': bare }],
+    ['404', 'no 4xx', ok],
+    ['404', 'a 500', { ...ok, 500: bare }],
+    ['404', 'a 409', { ...ok, 409: bare }],
+    ['5XX', 'no 500', ok],
+    ['5XX', 'a 503', { ...ok, 503: bare }],
+    ['4XX', 'a 500', { ...ok, 500: bare }],
+  ])('keeps a removed %s acknowledgement breaking beside %s', (status, _, base) => {
+    for (const response of [bare, problem]) {
       const next = { ...base, [status]: response };
       expect(responseChanges({}, base, {}, next, 'request')).toEqual(added(status, 'additive'));
       expect(responseChanges({}, next, {}, base, 'request')).toEqual(removed(status, 'breaking'));
     }
   });
+
+  it.each(['400', '500'])('keeps a removed %s acknowledgement breaking', (x00) => {
+    const sibling = x00[0] + '03';
+    const opposite = x00 === '400' ? '500' : '400';
+    for (const base of [ok, { ...ok, [sibling]: bare }, { ...ok, [opposite]: bare }]) {
+      const next = { ...base, [x00]: bare };
+      expect(responseChanges({}, base, {}, next, 'request')).toEqual(added(x00, 'additive'));
+      expect(responseChanges({}, next, {}, base, 'request')).toEqual(removed(x00, 'breaking'));
+    }
+  });
+
+  it('reads an acknowledgement that moves to the x00 of its class as additive', () => {
+    const before = { ...ok, 503: problem };
+    const after = { ...ok, 500: problem };
+    expect(responseChanges({}, before, {}, after, 'request')).toEqual([
+      ...removed('503', 'additive'),
+      ...added('500', 'additive'),
+    ]);
+    expect(responseChanges({}, after, {}, before, 'request')).toEqual([
+      ...removed('500', 'breaking'),
+      ...added('503', 'additive'),
+    ]);
+  });
+
+  it('reads two removed acknowledgements beside the x00 as additive', () => {
+    const base = { ...ok, 500: bare };
+    expect(responseChanges({}, { ...base, 502: bare, 503: problem, '5xx': bare }, {}, base, 'request')).toEqual([
+      ...removed('502', 'additive'),
+      ...removed('503', 'additive'),
+      ...removed('5XX', 'additive'),
+    ]);
+  });
+
+  // The rule is for the 4xx and 5xx classes only.
+  it.each([
+    ['101', '100'],
+    ['201', '200'],
+    ['301', '300'],
+    ['1XX', '100'],
+    ['2XX', '200'],
+    ['3XX', '300'],
+  ])('keeps a removed %s acknowledgement breaking beside a listed %s', (status, x00) => {
+    const base = { ...ok, [x00]: bare };
+    const next = { ...base, [status]: bare };
+    expect(responseChanges({}, base, {}, next, 'request')).toEqual(added(status, 'additive'));
+    expect(responseChanges({}, next, {}, base, 'request')).toEqual(removed(status, 'breaking'));
+  });
+
+  it('does not compare a removed acknowledgement with the listed x00', () => {
+    const strict = { ...ok, 500: json(message('string'), retry(true)) };
+    for (const response of [problem, other, bare, json(message('string'), retry(false))]) {
+      expect(responseChanges({}, { ...strict, 503: response }, {}, strict, 'request')).toEqual(
+        removed('503', 'additive'),
+      );
+    }
+  });
+
+  // A range or a default of the new document covers the status. The
+  // comparison of the effective responses comes before the x00 rule.
+  it.each(['5XX', 'default'])('compares a removed 503 acknowledgement with a new %s', (fallback) => {
+    const before = { ...ok, 500: bare, 503: problem };
+    expect(responseChanges({}, before, {}, { ...ok, 500: bare, [fallback]: problem }, 'request')).toEqual(
+      added(fallback, 'additive'),
+    );
+    expect(responseChanges({}, before, {}, { ...ok, 500: bare, [fallback]: other }, 'request')).toEqual([
+      { kind: 'response-body-changed', status: '503', classification: 'breaking' },
+      ...added(fallback, 'additive'),
+    ]);
+  });
+
+  it('reads a listed x00 that is a reference', () => {
+    const doc = { components: { responses: { Problem: problem } } };
+    const ref = { $ref: '#/components/responses/Problem' };
+    const base = { ...ok, 500: ref };
+    expect(responseChanges(doc, { ...base, 503: ref }, doc, base, 'request')).toEqual(removed('503', 'additive'));
+    expect(responseChanges(doc, { ...ok, 503: ref }, doc, ok, 'request')).toEqual(removed('503', 'breaking'));
+  });
+
+  it('keeps the rule of an operation response, which needs no x00', () => {
+    for (const base of [ok, { ...ok, 500: bare }]) {
+      expect(responseChanges({}, { ...base, 503: bare }, {}, base, 'response')).toEqual(removed('503', 'additive'));
+    }
+    expect(responseChanges({}, { ...ok, 500: bare }, {}, ok, 'response')).toEqual(removed('500', 'additive'));
+  });
+});
+
+describe('a Responses Object with a value that is not a response (follow-up of #968)', () => {
+  it.each([true, false, null, 0, 'text', [], {}, { $ref: '#/components/responses/Missing' }])(
+    'gives a verdict for a listed x00 or 2xx with the value %j',
+    (value) => {
+      expect(
+        responseChanges({}, { 200: value, 500: value, 503: bare }, {}, { 200: value, 500: value }, 'request'),
+      ).toEqual(removed('503', 'additive'));
+      expect(responseChanges({}, { 200: value }, {}, { 200: value, default: bare }, 'response')).toEqual(
+        added('default', 'additive'),
+      );
+      for (const side of ['request', 'response'] as const) {
+        expect(responseChanges({}, value, {}, { ...ok, default: bare, 503: bare }, side)).toHaveLength(3);
+        expect(responseChanges({}, { ...ok, default: bare, 503: bare }, {}, value, side)).toHaveLength(3);
+      }
+    },
+  );
 });
