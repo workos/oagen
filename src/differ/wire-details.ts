@@ -121,6 +121,8 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
 }
 
 const compositions = ['oneOf', 'anyOf', 'allOf'];
+/** The keywords that list the permitted values of a schema. */
+const valueKeywords = ['enum', 'const'];
 
 /** The keywords of a declaration that move into the new members of an
  * allOf list or of a union, or back. `coarse` holds the edits of the move
@@ -167,10 +169,25 @@ function wrappedReference(
   return undefined;
 }
 
+/** A declaration that the walk pairs with a declaration of the other
+ * document. `place` is its pointer in the site. A declaration behind a
+ * reference has the place of that reference, so two uses of one component
+ * have two places. */
+interface Use {
+  source: Source;
+  place: string;
+}
+
+/** For each declaration of the old document, the declarations of the new
+ * document that the walk pairs with it. Then the same for each declaration
+ * of the new document. The keys are pointers. */
+type Paired = [Map<string, Use[]>, Map<string, Use[]>];
+
 /** Walk paired declarations, following bundled references. A shared or
  * recursive component contributes each edit only once per HTTP site.
  * Keys in a property map are names, even when named "description".
- * `moved` gets each move of a declaration into the members of a list. */
+ * `moved` gets each move of a declaration into the members of a list,
+ * and `paired` gets each pair of declarations. */
 function edits(
   before: Source,
   after: Source,
@@ -178,6 +195,7 @@ function edits(
   bodyOnly: boolean,
   inbound?: [Endpoint, Endpoint],
   moved: Move[] = [],
+  paired?: Paired,
 ) {
   let found: Edit[] = [];
   let moves = moved;
@@ -187,13 +205,24 @@ function edits(
   const dispatched = new Set<string>();
   const waiting: (() => void)[] = [];
   const readers = new Map<WireObject, ReturnType<typeof declarations>>();
+  // The target of each reference that the walk is behind, with its
+  // document (0 is the old one) and the place of the reference.
+  let bases: [side: number, target: string, place: string][] = [];
+  // Give the place of a declaration in the site. Behind a reference, it
+  // is the place of that reference and the path below the target.
+  function place(node: Source, side: number) {
+    const inside = bases.filter(([at, target]) => at === side && (node.pointer + '/').startsWith(target + '/'));
+    const [, target, at] = inside.at(-1) ?? [side, '', ''];
+    return at + node.pointer.slice(target.length);
+  }
   // Read the types of a schema as the comparison reads them: behind its
   // references, with its allOf members combined.
-  function typeNames(schema: Source) {
+  function combined(schema: Source) {
     let read = readers.get(schema.document);
     if (!read) readers.set(schema.document, (read = declarations(schema.document)));
-    return [object(read(schema.value)).type].flat().filter((name) => typeof name === 'string');
+    return object(read(schema.value));
   }
+  const typeNames = (schema: Source) => [combined(schema).type].flat().filter((name) => typeof name === 'string');
   // A declaration can move into a new allOf member, or into the branches
   // of a new union, and a member can move back. The edits at the
   // declaration then hold the move and each edit inside it together. Pair
@@ -214,8 +243,13 @@ function edits(
       const declared = members.map((member) => declaredKeys(member));
       const kept = holder.entries().map(([name]) => name);
       const names = plain.entries().map(([name]) => name);
+      // Two or more branches of a union divide the values of the
+      // declaration. A `const` is then an `enum` of one value.
+      const divided = key !== 'allOf' && members.length > 1;
+      const declares = (keys: Set<string>, name: string) =>
+        keys.has(name) || (divided && valueKeywords.includes(name) && valueKeywords.some((other) => keys.has(other)));
       const movedKeys = names.filter(
-        (name) => !isAnnotation(name) && !kept.includes(name) && declared.some((keys) => keys.has(name)),
+        (name) => !isAnnotation(name) && !kept.includes(name) && declared.some((keys) => declares(keys, name)),
       );
       if (!movedKeys.length) continue;
       const roots = movedKeys.map((name) => plain.at(name)!.pointer + '/');
@@ -227,16 +261,20 @@ function edits(
         return roots.some((root) => (here.pointer + '/').startsWith(root));
       });
       const types = typeNames(plain);
+      const permitted = allowedValues(combined(plain), false);
       const move: Move = { coarse, inner: [], moves: [] };
+      // The walk of the move is behind the same references as this pair.
+      const entered = bases;
       moves.push(move);
       waiting.push(() => {
         found = move.inner;
         moves = move.moves;
+        bases = entered;
         for (const [i, member] of members.entries()) {
           // A branch that takes no keyword of the declaration is another
           // alternative, such as `const: null`. The check of the move
           // tells if the union accepts the same values with it.
-          if (key !== 'allOf' && !movedKeys.some((name) => declared[i].has(name))) continue;
+          if (key !== 'allOf' && !movedKeys.some((name) => declares(declared[i], name))) continue;
           // A keyword that stays at the declaration pairs there. A keyword
           // that this member does not declare is not in this member. The
           // same holds for each move inside this member.
@@ -245,6 +283,10 @@ function edits(
           // Each branch of a union takes some types of a type list.
           const taken = typeNames(member);
           if (key !== 'allOf' && taken.length && taken.every((name) => types.includes(name))) apart.add('type');
+          // Each branch takes some values of the declaration in the same way.
+          const given = divided && allowedValues(combined(member), false);
+          if (given && given.every((value) => permitted?.some((other) => equal(other, value))))
+            for (const name of valueKeywords) apart.add(name);
           if (wrapped) visit(plain, member, undefined, response, apart);
           else visit(member, plain, undefined, response, apart);
         }
@@ -297,6 +339,10 @@ function edits(
     const pair = JSON.stringify([a.pointer, b.pointer, map, response]);
     if (seen.has(pair)) return;
     seen.add(pair);
+    paired?.forEach((uses, side) => {
+      const [from, to] = side ? [b, a] : [a, b];
+      uses.set(from.pointer, [...(uses.get(from.pointer) ?? []), { source: to, place: place(to, 1 - side) }]);
+    });
     if (map === 'content') {
       // Pair media types as the HTTP compatibility check does. A key that
       // only has a new spelling keeps its declaration, so an edit below it
@@ -339,8 +385,12 @@ function edits(
         if (reference.at(key)) continue;
         const other = wrappedReference(inline.at(key), target.pointer);
         if (!other) continue;
-        if (leftTarget) visit(leftTarget, other, undefined, response);
-        else if (rightTarget) visit(other, rightTarget, undefined, response);
+        // Each of the two components has the place of this declaration.
+        const entered = bases;
+        const [left, right] = leftTarget ? [leftTarget, other] : [other, rightTarget as Source];
+        bases = [...bases, [0, left.pointer, place(a, 0)], [1, right.pointer, place(b, 1)]];
+        visit(left, right, undefined, response);
+        bases = entered;
         wrapper = key;
         reference = undefined;
         break;
@@ -350,7 +400,12 @@ function edits(
       // On inlining, match each sibling with its inline counterpart
       // here and leave the remaining keys to the referenced declaration.
       const skipped = reference ? new Set([...(excluded ?? []), ...reference.entries().map(([key]) => key)]) : excluded;
+      // A target has the place of its reference.
+      const entered = bases;
+      if (leftTarget) bases = [...bases, [0, leftTarget.pointer, place(a, 0)]];
+      if (rightTarget) bases = [...bases, [1, rightTarget.pointer, place(b, 1)]];
       visit(leftTarget || a, rightTarget || b, undefined, response, skipped);
+      bases = entered;
     }
     const keys = new Set([...a.entries(), ...b.entries()].map(([key]) => key));
     const from = found.length;
@@ -474,11 +529,12 @@ function edits(
   return site;
 }
 
-const tokens = (source: Source) =>
-  source.pointer
+const parts = (pointer: string) =>
+  pointer
     .split('/')
     .slice(1)
     .map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
+const tokens = (source: Source) => parts(source.pointer);
 
 /** Read the schema beside an `encoding` map: the schema of its media type. */
 function formSchema(encoding: Source) {
@@ -657,9 +713,17 @@ function withEdit(
  * when a property has the name of a keyword, such as "properties". */
 const isEntry = ({ key, keyword }: Edit) => maps.has(keyword) || (lists.has(keyword) && key !== keyword);
 
-/** Give the path of the declaration that has the keyword, the map or the
- * list of an edit, in the document of one side. */
-const declarationOf = (edit: Edit, side: Source) => (isEntry(edit) ? tokens(side).slice(0, -1) : tokens(side));
+/** Give the place of the declaration that gives an edit its value: the new
+ * declaration, or with `reverse` the old one. The place is the path of the
+ * declaration in the site. Thus a declaration behind a reference is where
+ * the reference is. For an entry of a map or of a list, it is the
+ * declaration that has the map or the list. */
+function giver(edit: Edit, reverse: boolean, paired?: Paired) {
+  const [to, from] = reverse ? [edit.b, edit.a] : [edit.a, edit.b];
+  const use = paired?.[Number(reverse)].get(to.pointer)?.find(({ source }) => source.pointer === from.pointer);
+  const path = parts(use?.place ?? from.pointer);
+  return isEntry(edit) ? path.slice(0, -1) : path;
+}
 
 const position = /^\d+$/;
 
@@ -711,10 +775,11 @@ function asMember(site: Source, edit: Edit, reverse: boolean) {
  * move into two members of one allOf list, and the two members can give
  * one keyword of it. Both values apply. Thus the second value goes into
  * a new allOf member of the declaration, and it does not replace the
- * first value. The order of the members then does not change the result. */
-function applier(reverse: boolean, supply: boolean) {
+ * first value. The order of the members then does not change the result.
+ * With `paired`, a member behind a reference is where its reference is. */
+function applier(reverse: boolean, supply: boolean, paired?: Paired) {
   const written = new Map<string, Edit>();
-  const source = (edit: Edit) => declarationOf(edit, reverse ? edit.a : edit.b);
+  const source = (edit: Edit) => giver(edit, reverse, paired);
   return (site: Source, edit: Edit) => {
     const id = JSON.stringify([(reverse ? edit.b : edit.a).pointer, edit.key, edit.keyword]);
     const first = written.get(id);
@@ -725,25 +790,75 @@ function applier(reverse: boolean, supply: boolean) {
   };
 }
 
-/** Tell if two branches of one union give different values to one keyword
- * of a declaration. One value cannot stand for the two branches, so such
- * edits do not give one document from the other. */
-function givenByBranches(edits: Edit[]) {
-  for (const reverse of [false, true]) {
-    const given = new Map<string, [string[], unknown][]>();
-    for (const edit of edits) {
-      const [to, from] = reverse ? [edit.b, edit.a] : [edit.a, edit.b];
-      const name = reverse ? edit.member?.left : edit.member?.right;
-      const value = edit.member ? name?.value : from.at(edit.key)?.value;
-      const id = JSON.stringify([to.pointer, edit.key, edit.keyword]);
-      const source = declarationOf(edit, from);
-      const others = given.get(id) ?? [];
-      const branches = (other: string[]) => listsBetween(other, source).some((list) => list !== 'allOf');
-      if (others.some(([other, given]) => !equal(value, given) && branches(other))) return true;
-      given.set(id, [...others, [source, value]]);
+/** List the edits that one document has no place for: the old document,
+ * which takes the new value of each edit, or with `reverse` the new
+ * document, which takes the old value. A declaration has one place for a
+ * keyword, and two cases give that place two values:
+ * - Two branches of one union give different values to one keyword of a
+ *   declaration. Each branch has its own rules.
+ * - Two declarations that are not members of one list pair with one
+ *   declaration, such as a shared component, and they do not agree on the
+ *   value. One of the two can have no edit there.
+ * The other document has a place for each such value. Two allOf members
+ * are not such a case: the two values apply together (see `applier`). */
+function unheld(edits: Edit[], reverse: boolean, paired: Paired) {
+  const found = new Set<Edit>();
+  const given = new Map<string, [Edit, string[], unknown][]>();
+  for (const edit of edits) {
+    const [to, from] = reverse ? [edit.b, edit.a] : [edit.a, edit.b];
+    const name = reverse ? edit.member?.left : edit.member?.right;
+    const value = edit.member ? name?.value : from.at(edit.key)?.value;
+    const id = JSON.stringify([to.pointer, edit.key, edit.keyword]);
+    const source = giver(edit, reverse, paired);
+    const others = given.get(id) ?? [];
+    for (const [other, path, held] of others) {
+      if (equal(value, held) || !listsBetween(path, source).some((list) => list !== 'allOf')) continue;
+      found.add(edit).add(other);
+    }
+    given.set(id, [...others, [edit, source, value]]);
+    // A required name is one entry of a list. Read if a declaration has it.
+    const entry = (edit.member?.left ?? edit.member?.right)?.value;
+    const gives = (side: Source) =>
+      edit.member ? [side.at(edit.key)?.value].flat().includes(entry) : side.at(edit.key)?.value;
+    // A reference and its target have one place: they are one use.
+    for (const other of paired[Number(reverse)].get(to.pointer) ?? []) {
+      const path = isEntry(edit) ? parts(other.place).slice(0, -1) : parts(other.place);
+      if (equal(path, source) || listsBetween(path, source).length) continue;
+      if (!equal(gives(other.source), gives(from))) found.add(edit);
     }
   }
-  return false;
+  return found;
+}
+
+/** Bring the two documents of a site to one state. Apply the edits that
+ * `applied` selects to the old document, and revert the other edits in the
+ * new document. */
+function between(a: Source, b: Source, edits: Edit[], applied: (edit: Edit) => boolean, paired: Paired) {
+  const old = edits.filter(applied).reduce(applier(false, true, paired), a);
+  const next = edits.filter((edit) => !applied(edit)).reduce(applier(true, true, paired), b);
+  return [old, next] as const;
+}
+
+/** Judge one edit in the surroundings of the document that has no place
+ * for it. The other document gives those surroundings: the new document
+ * with each edit reverted (`reverse`) has the old state, and the old
+ * document with each edit applied has the new state. That document must
+ * have a place for each edit. */
+function elsewhere(
+  a: Source,
+  b: Source,
+  all: Edit[],
+  edit: Edit,
+  reverse: boolean,
+  compare: Compare,
+  paired: Paired,
+  apart: Set<Edit>[],
+) {
+  if (apart[Number(reverse)].size) return undefined;
+  const state = (edits: Edit[]) => edits.reduce(applier(reverse, true, paired), reverse ? b : a);
+  const whole = state(all);
+  const without = state(all.filter((other) => other !== edit));
+  return reverse ? compare(whole, without) : compare(without, whole);
 }
 
 /** List a group, then the group without one edit, then without two edits.
@@ -762,9 +877,9 @@ function* withoutSome(group: Edit[]) {
 // a new anyOf before the removal of enum). A real edit can change the
 // same declaration. Thus, for each declaration, find the largest group
 // of edits that is no change in both surroundings.
-function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare) {
-  const apply = (group: Edit[]) => group.reduce(applier(false, false), a);
-  const revert = (group: Edit[]) => group.reduce(applier(true, false), b);
+function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare, paired: Paired, apart: Set<Edit>[]) {
+  const apply = (group: Edit[]) => group.reduce(applier(false, false, paired), a);
+  const revert = (group: Edit[]) => group.reduce(applier(true, false, paired), b);
   const whole = compare(a, b);
   // Each ancestor of an edited declaration is a possible scope of a rewrite.
   const scopes = new Set<string>();
@@ -792,10 +907,16 @@ function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare)
       for (const rewrite of withoutSome(group)) {
         const rest = pending.filter((edit) => !rewrite.includes(edit));
         if (rewrite.length < 2 || !rest.length) continue;
-        if (compare(a, apply(rewrite)) || compare(revert(rewrite), b)) continue;
+        const applied = apply(rewrite);
+        const reverted = revert(rewrite);
+        if (compare(a, applied) || compare(reverted, b)) continue;
         // Keep the site verdict authoritative. The other edits must give
-        // that verdict without the rewrite.
-        if (compare(a, apply(rest)) !== whole || compare(revert(rest), b) !== whole) continue;
+        // that verdict without the rewrite. A document that has no place
+        // for one of them cannot take them. The other document without
+        // the rewrite has the same state.
+        const [old, next] = apart.map((set) => rest.some((edit) => set.has(edit)));
+        if (compare(a, old ? reverted : apply(rest)) !== whole) continue;
+        if (compare(next ? applied : revert(rest), b) !== whole) continue;
         for (const edit of rewrite) unchanged.add(edit);
         break;
       }
@@ -830,20 +951,33 @@ function deepest(move: Move): Edit[] {
  * skipped move hides no break. A member can hold a second move. Thus try
  * the edits inside all the moves of a declaration first, then the edits
  * inside the outermost move only. */
-function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare: Compare) {
+function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare: Compare, paired: Paired) {
   if (!moves.length) return all;
   const whole = compare(a, b);
+  // Give the verdict of the two steps from the old document to the new
+  // one, through the two documents of one state. An additive step and a
+  // breaking step can give each verdict together.
+  const steps = ([old, next]: readonly [Source, Source]) => {
+    const first = old === a ? undefined : compare(a, old);
+    const last = next === b ? undefined : compare(next, b);
+    return first && last && first !== last ? whole : (first ?? last);
+  };
   let edits = all;
   const pending = [...moves];
   for (const move of pending) {
     for (const inner of move.moves.length ? [deepest(move), move.inner] : [move.inner]) {
       const next = withInside(edits, move, inner);
       // The site has a verdict, so one edit stays in the list.
-      if (!next?.length || givenByBranches(next)) continue;
-      const applied = next.reduce(applier(false, true), a);
-      const reverted = next.reduce(applier(true, true), b);
-      if (compare(applied, b) || compare(a, reverted)) continue;
-      if (compare(a, applied) !== whole || compare(reverted, b) !== whole) continue;
+      if (!next?.length) continue;
+      // Each document takes the edits that it has a place for, and the
+      // other document takes the other edits. An edit with no place in
+      // the two documents has no check.
+      const [old, last] = [false, true].map((reverse) => unheld(next, reverse, paired));
+      if (next.some((edit) => old.has(edit) && last.has(edit))) continue;
+      const applied = between(a, b, next, (edit) => !old.has(edit), paired);
+      const reverted = between(a, b, next, (edit) => last.has(edit), paired);
+      if (compare(...applied) || compare(...reverted)) continue;
+      if (steps(applied) !== whole || steps(reverted) !== whole) continue;
       edits = next;
       // The moves of the members are still in the list after the second try.
       if (inner === move.inner) pending.push(...move.moves);
@@ -867,6 +1001,7 @@ function split(
 ): WireChange[] {
   if (a && b && (compare || change.classification === 'documentation')) {
     const moves: Move[] = [];
+    const paired: Paired = [new Map(), new Map()];
     const found = edits(
       a,
       b,
@@ -874,27 +1009,33 @@ function split(
       change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
       inbound,
       moves,
+      paired,
     );
     // An edit inside a schema that only moves has its own entry.
-    const all = compare ? editsInMoves(a, b, found, moves, compare) : found;
-    const unchanged = compare && all.length > 2 ? equivalentRewrites(a, b, all, compare) : undefined;
+    const all = compare ? editsInMoves(a, b, found, moves, compare, paired) : found;
+    // A document judges only the edits that it has a place for.
+    const apart = [false, true].map((reverse) => (compare ? unheld(all, reverse, paired) : new Set<Edit>()));
+    const unchanged = compare && all.length > 2 ? equivalentRewrites(a, b, all, compare, paired, apart) : undefined;
     // One edit beside a rewrite is the complete change. It takes the
     // site verdict without isolation, as the only edit of a site does.
     const pending = all.filter((edit) => !unchanged?.has(edit));
     const details: WireChange[] = [];
     const needed: Edit[] = [];
+    const breaks: Edit[] = [];
     let applied = a;
     let residual = b;
-    const apply = applier(false, true);
-    const revert = applier(true, true);
+    const apply = applier(false, true, paired);
+    const revert = applier(true, true, paired);
     for (const edit of pending) {
       let classification = change.classification;
       if (compare && pending.length > 1) {
         // Judge the edit alone in each document. When no document can judge
         // a dispatched child that way, remove the child as a group does.
+        const [old, next] = apart.map((set) => set.has(edit));
+        const other = (reverse: boolean) => elsewhere(a, b, all, edit, reverse, compare, paired, apart);
         const verdicts = (alone: boolean) => [
-          compare(a, withEdit(a, edit, false, false, alone)),
-          compare(withEdit(b, edit, true, false, alone), b),
+          old && !next ? other(true) : compare(a, withEdit(a, edit, false, false, alone)),
+          next && !old ? other(false) : compare(withEdit(b, edit, true, false, alone), b),
         ];
         let [first, last] = verdicts(true);
         if (!first && !last && edit.keyword === 'schemas') [first, last] = verdicts(false);
@@ -915,6 +1056,7 @@ function split(
         if (forward === applied || reverted === residual) needed.push(edit);
         applied = forward;
         residual = reverted;
+        breaks.push(edit);
       }
       details.push({ ...change, classification, ...location(edit) } as WireChange);
     }
@@ -923,6 +1065,12 @@ function split(
       applied = apply(applied, edit);
       residual = revert(residual, edit);
     }
+    // A document with no place for one of the breaks cannot take them.
+    // The other document without the other edits has the same state.
+    const others = all.filter((edit) => !breaks.includes(edit));
+    const [old, next] = apart.map((set) => [breaks, others].map((list) => list.some((edit) => set.has(edit))));
+    if (old[0] && !next[1]) applied = others.reduce(applier(true, true, paired), b);
+    if (next[0] && !old[1]) residual = others.reduce(applier(false, true, paired), a);
     // Revert identified breaks together, and apply them together. If the
     // remaining edits still break this site in one of the two
     // surroundings, keep every candidate visible so no single approval can
