@@ -139,6 +139,8 @@ Some edits change only how a schema is written, and such an edit has no entry. T
 - Exit `2` means at least one break remains unapproved, or an approval is invalid or matches nothing.
 - Exit `3` means the comparison failed.
 
+An annotation of a component is text of the document, not of one operation. When an edit of such an annotation has a `documentation-changed` entry with no `operation`, no operation that refers to the component lists the edit again. For example, `GET /pets` and `POST /pets` refer to `#/components/schemas/Pet`, and the new document changes the `description` of `Pet` and of each operation. The report has three entries: one for each operation, and one with the pointer `/components/schemas/Pet/description` and no `operation`. A new `default` of a component that the API sends has one entry for each operation that sends the component.
+
 A component with a `discriminator` and no `oneOf` or `anyOf` is a parent. Each component that names the parent in its `allOf` list is a child. A child that the new document adds has its own entry with `keyword: "schemas"` and `newPointer: "/components/schemas/Bird"`. This entry is additive in a request and breaking in a response. A reference to the child from another edit of the same body does not change the entry. For example, a new body property `friend` with `$ref: "#/components/schemas/Bird"` has its own breaking entry, and the `Bird` entry stays additive in a request.
 
 #### Approving an HTTP change
