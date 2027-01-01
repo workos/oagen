@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { reportLanguage } from '../compat/report.js';
 import type { CompatReport, CompatReportChange } from '../compat/report.js';
 import type { CompatDiffResult } from '../compat/differ.js';
 import type { LanguageId } from '../compat/ir.js';
@@ -19,7 +20,7 @@ export async function compatSummaryCommand(opts: { report: string | string[]; ou
   const paths = Array.isArray(opts.report) ? opts.report : [opts.report];
   const reports = paths.map((p) => JSON.parse(readFileSync(p, 'utf-8')) as CompatReport);
 
-  const md = reports.length === 1 ? formatSingleReport(reports[0]) : formatCrossLanguageRollup(reports);
+  const md = reports.length === 1 ? formatSingleReport(reports[0]) : formatCrossLanguageRollup(reports, paths);
 
   if (opts.output) {
     writeFileSync(opts.output, md);
@@ -37,13 +38,14 @@ function formatSingleReport(report: CompatReport): string {
   const lines: string[] = [];
   const { breaking, softRisk, additive } = report.summary;
   const total = breaking + softRisk + additive;
+  const language = reportLanguage(report);
 
   if (breaking > 0) {
-    lines.push(`## :x: Compat check failed — ${report.language}`);
+    lines.push(`## :x: Compat check failed — ${language}`);
   } else if (softRisk > 0) {
-    lines.push(`## :warning: Compat check has warnings — ${report.language}`);
+    lines.push(`## :warning: Compat check has warnings — ${language}`);
   } else {
-    lines.push(`## :white_check_mark: Compat check passed — ${report.language}`);
+    lines.push(`## :white_check_mark: Compat check passed — ${language}`);
   }
 
   lines.push('');
@@ -95,13 +97,48 @@ function formatSingleReport(report: CompatReport): string {
 // Cross-language rollup
 // ---------------------------------------------------------------------------
 
-function formatCrossLanguageRollup(reports: CompatReport[]): string {
-  const languages = reports.map((r) => r.language);
+/** One column of a rollup. Each report has one column. */
+interface RollupColumn {
+  /** The key of the report in the `impact` of a conceptual change. */
+  key: string;
+  /** The text of the table cell that names the report. */
+  label: string;
+}
 
-  // Convert reports to the shape buildConceptualRollup expects
-  const perLanguage = reports.map((r) => ({
+/**
+ * The columns of a rollup, one for each report, in the order of the reports.
+ *
+ * The key of a column is the position of its report, and not the language.
+ * Two reports can name one language: each report of an older version says
+ * `unknown`, and a person can give two reports of one SDK. With the language
+ * as the key, the severity of the later report replaces the severity of the
+ * earlier report, and a breaking change can show as a soft-risk change.
+ *
+ * The label of a column is the language of its report. When two reports name
+ * one language, the label of each gives the path of its file too, so a
+ * reader can tell the columns apart. `tableCell` writes the label, as it
+ * writes each other cell: a `|` in a language or in a path does not start a
+ * new cell.
+ */
+function rollupColumns(reports: CompatReport[], paths: string[]): RollupColumn[] {
+  const languages = reports.map(reportLanguage);
+  const reportCount = new Map<string, number>();
+  for (const language of languages) reportCount.set(language, (reportCount.get(language) ?? 0) + 1);
+  return languages.map((language, index) => {
+    const shared = (reportCount.get(language) ?? 0) > 1;
+    const text = shared ? `${language} (${codeSpan(paths[index])})` : language;
+    return { key: String(index), label: tableCell(text) };
+  });
+}
+
+function formatCrossLanguageRollup(reports: CompatReport[], paths: string[]): string {
+  const columns = rollupColumns(reports, paths);
+
+  // Convert reports to the shape buildConceptualRollup expects. The key of
+  // a report is the key of its column.
+  const perLanguage = reports.map((r, index) => ({
     diff: { changes: r.changes, summary: r.summary } as CompatDiffResult,
-    language: r.language as LanguageId,
+    language: columns[index].key as LanguageId,
   }));
   const rollup = buildConceptualRollup(perLanguage);
   const summary = summarizeConceptualChanges(rollup);
@@ -110,13 +147,13 @@ function formatCrossLanguageRollup(reports: CompatReport[]): string {
 
   // Header
   if (summary.breaking > 0) {
-    lines.push(`## :x: Compat check failed — ${summary.breaking} breaking across ${languages.length} languages`);
+    lines.push(`## :x: Compat check failed — ${summary.breaking} breaking across ${columns.length} languages`);
   } else if (summary.softRisk > 0) {
     lines.push(
-      `## :warning: Compat check has warnings — ${summary.softRisk} soft-risk across ${languages.length} languages`,
+      `## :warning: Compat check has warnings — ${summary.softRisk} soft-risk across ${columns.length} languages`,
     );
   } else {
-    lines.push(`## :white_check_mark: Compat check passed — ${languages.length} languages`);
+    lines.push(`## :white_check_mark: Compat check passed — ${columns.length} languages`);
   }
 
   lines.push('');
@@ -124,9 +161,9 @@ function formatCrossLanguageRollup(reports: CompatReport[]): string {
   // Per-language summary table
   lines.push('| Language | Breaking | Soft-risk | Additive |');
   lines.push('| --- | --- | --- | --- |');
-  for (const r of reports) {
-    lines.push(`| ${r.language} | ${r.summary.breaking} | ${r.summary.softRisk} | ${r.summary.additive} |`);
-  }
+  reports.forEach((r, index) => {
+    lines.push(`| ${columns[index].label} | ${r.summary.breaking} | ${r.summary.softRisk} | ${r.summary.additive} |`);
+  });
 
   if (rollup.conceptualChanges.length === 0) {
     lines.push('');
@@ -140,7 +177,7 @@ function formatCrossLanguageRollup(reports: CompatReport[]): string {
     lines.push('');
     lines.push('### Breaking changes');
     lines.push('');
-    lines.push(formatConceptualTable(breakingConcepts, languages));
+    lines.push(formatConceptualTable(breakingConcepts, columns));
   }
 
   const softRiskConcepts = rollup.conceptualChanges.filter((c) => highestSeverity(c) === 'soft-risk');
@@ -149,7 +186,7 @@ function formatCrossLanguageRollup(reports: CompatReport[]): string {
     lines.push('<details>');
     lines.push(`<summary>Soft-risk changes (${softRiskConcepts.length})</summary>`);
     lines.push('');
-    lines.push(formatConceptualTable(softRiskConcepts, languages));
+    lines.push(formatConceptualTable(softRiskConcepts, columns));
     lines.push('</details>');
   }
 
@@ -159,7 +196,7 @@ function formatCrossLanguageRollup(reports: CompatReport[]): string {
     lines.push('<details>');
     lines.push(`<summary>Additive changes (${additiveConcepts.length})</summary>`);
     lines.push('');
-    lines.push(formatConceptualTable(additiveConcepts, languages));
+    lines.push(formatConceptualTable(additiveConcepts, columns));
     lines.push('</details>');
   }
 
@@ -168,14 +205,14 @@ function formatCrossLanguageRollup(reports: CompatReport[]): string {
 
 function formatConceptualTable(
   concepts: Array<{ symbol: string; category: string; impact: Partial<Record<string, CompatChangeSeverity>> }>,
-  languages: string[],
+  columns: RollupColumn[],
 ): string {
   const lines: string[] = [];
-  const langHeaders = languages.map((l) => l).join(' | ');
+  const langHeaders = columns.map((column) => column.label).join(' | ');
   lines.push(`| Symbol | Category | ${langHeaders} |`);
-  lines.push(`| --- | --- | ${languages.map(() => '---').join(' | ')} |`);
+  lines.push(`| --- | --- | ${columns.map(() => '---').join(' | ')} |`);
   for (const c of concepts) {
-    const severities = languages.map((l) => severityIcon(c.impact[l])).join(' | ');
+    const severities = columns.map((column) => severityIcon(c.impact[column.key])).join(' | ');
     lines.push(`| ${codeCell(c.symbol)} | ${codeCell(c.category)} | ${severities} |`);
   }
   return lines.join('\n');
