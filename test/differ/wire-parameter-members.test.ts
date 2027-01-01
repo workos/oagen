@@ -458,6 +458,23 @@ describe('two values with one text in a parameter member (#1064)', () => {
       expect(verdicts(parameter, tuple(one, both), tuple(one, one))).toEqual(narrower);
       expect(verdicts(parameter, tuple(one, text), tuple(text, text))).toEqual(narrower);
       expect(verdicts(parameter, tuple(one, { const: 2 }), tuple(text, { const: '2' }))).toEqual(noChange);
+      // The two values with one text are in one position, so one array holds one of them.
+      expect(verdicts(parameter, tuple(both, { const: 2 }), tuple(text, { const: 2 }))).toEqual(noChange);
+      expect(verdicts(parameter, tuple(both), tuple(text))).toEqual(noChange);
+    }
+  });
+
+  it('reads an array with one item as an array with no second value', () => {
+    for (const parameter of senders) {
+      const one = { maxItems: 1 };
+      expect(verdicts(parameter, unique(both, one), unique({ enum: ['1'] }, one))).toEqual(noChange);
+      expect(verdicts(parameter, unique(both, one), unique({ enum: [1] }, one))).toEqual(noChange);
+      // Two items can be `1` and `"1"`.
+      const two = { maxItems: 2 };
+      expect(verdicts(parameter, unique(both, two), unique({ enum: ['1'] }, two))).toEqual(narrower);
+      // One item of the tuple and one item after it.
+      const after = (items: unknown) => ({ ...unique(items, two), prefixItems: [{ const: 1 }] });
+      expect(verdicts(parameter, after(both), after({ enum: [1] }))).toEqual(narrower);
     }
   });
 

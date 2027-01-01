@@ -1225,11 +1225,12 @@ function splitsBoolean(schema: WireObject): boolean {
   return declared.includes('boolean') && declared.some((type) => type !== 'boolean' && type !== 'null');
 }
 
-/** Tell if two JSON values in the positions of an array can have one text:
- * a string beside a number or a boolean with that spelling. Read all the
- * positions together, each by its finite values, else by its declared
+/** Tell if an array can hold two JSON values with one text: a string in
+ * one position, and a number or a boolean with that spelling in another
+ * position. Read each position by its finite values, else by its declared
  * types, through the members of a union. A position with no type can hold
- * each value. */
+ * each value. The schema after a tuple is one position for each item that
+ * the array can hold there. An array with one item has no second value. */
 function sharesText(
   schema: WireObject,
   lookup: (ref: string) => unknown,
@@ -1237,29 +1238,36 @@ function sharesText(
   read: (value: unknown) => unknown,
 ): boolean {
   const { prefix, tail, capacity } = arrayItems(schema, lookup, pair, read);
-  const positions = capacity > prefix.length ? [...prefix, tail] : prefix.slice(0, capacity);
-  const strings = new Set<string>();
-  const others = new Set<string>();
-  let anyString = false;
-  let anyNumber = false;
-  for (const position of positions) {
+  const slot = (position: unknown) => {
+    const held = { strings: new Set<string>(), others: new Set<string>(), anyString: false, anyNumber: false };
     for (const leaf of leafChoices(position, read)) {
       const listed = values(leaf, false);
       for (const value of listed ?? []) {
-        if (typeof value === 'string') strings.add(value);
-        else if (typeof value === 'number' || typeof value === 'boolean') others.add(String(value));
+        if (typeof value === 'string') held.strings.add(value);
+        else if (typeof value === 'number' || typeof value === 'boolean') held.others.add(String(value));
       }
       if (listed) continue;
       const declared = types(leaf, false);
-      if (allowsType(declared, 'string')) anyString = true;
-      if (allowsType(declared, 'number') || allowsType(declared, 'integer')) anyNumber = true;
-      if (allowsType(declared, 'boolean')) ['true', 'false'].forEach((text) => others.add(text));
+      if (allowsType(declared, 'string')) held.anyString = true;
+      if (allowsType(declared, 'number') || allowsType(declared, 'integer')) held.anyNumber = true;
+      if (allowsType(declared, 'boolean')) ['true', 'false'].forEach((text) => held.others.add(text));
     }
+    return held;
+  };
+  const slots = prefix.slice(0, capacity).map(slot);
+  // Two items after the tuple have the same schema.
+  for (let after = capacity - prefix.length; after > 0 && slots.length < prefix.length + 2; after--) {
+    slots.push(slot(tail));
   }
-  if (anyString) return anyNumber || others.size > 0;
   // A number has one text: the string must be that text exactly.
   const numeric = (text: string) => text !== '' && Number.isFinite(Number(text)) && String(Number(text)) === text;
-  return [...strings].some((text) => others.has(text) || (anyNumber && numeric(text)));
+  return slots.some((text, i) =>
+    slots.some((other, k) => {
+      if (i === k) return false;
+      if (text.anyString) return other.anyNumber || other.others.size > 0;
+      return [...text.strings].some((value) => other.others.has(value) || (other.anyNumber && numeric(value)));
+    }),
+  );
 }
 
 // A rule can read the JSON value beside it: `not` and `if` read the value
@@ -1389,8 +1397,8 @@ function accepted(
   // values. `uniqueItems` compares JSON values too: `1` and `"1"` are two
   // items and one text. A receiver with that rule can refuse the text two
   // times. Thus the items keep their JSON types when the sender can write
-  // two values with one text. A sender with one text for each value writes
-  // each text one time only, and the text comparison is exact.
+  // two values with one text in one array. A sender with one text for each
+  // value writes each text one time only, and the text comparison is exact.
   function membersAsText(a: WireObject, b: WireObject): boolean {
     if (readsMembers(a) || readsMembers(b)) return false;
     return b.uniqueItems !== true || !sharesText(a, (ref) => pointer(sender, ref), pair, fromSender);
