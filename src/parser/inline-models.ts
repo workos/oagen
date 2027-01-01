@@ -56,6 +56,7 @@ import {
   arraySchemaOf,
   implicitArrayItems,
   admitsNoItemFrom,
+  evaluatesEachItem,
   tuplePrefix,
   namedArraySchemaOf,
   mapSchemaOf,
@@ -5161,8 +5162,9 @@ function oneTypeOfList(schema: SchemaObject): string | undefined {
 /**
  * Use a simple unevaluatedItems tail when present (#988), keeping complex
  * rules as constraints. Otherwise supply `items: {}` where omitted (#866).
- * A tuple with no position after its prefix gets `items: false`, also in
- * place of the `items` that it writes (`lengthLimitClosesTuple`; #1067).
+ * A rule with no position to check gives no tail, and an untyped union
+ * branch that is a closed tuple gets `items: false` and the `type` of its
+ * array schema (`limitedTupleBranches`; #1067).
  * JSON Schema reads an array without item constraints as
  * an array of any value, and `items: {}` says the same thing. The readers
  * read `items: {}` as `unknown[]`. Thus each reader reads the two spellings
@@ -5188,37 +5190,26 @@ function oneTypeOfList(schema: SchemaObject): string | undefined {
  * `default`, an `example`, a `const`, an `enum` member and an `x-*` value
  * are data, and they stay as written. The document handed in is never
  * written to. The pass returns the document itself where each array
- * declares `items` and no length limit closes a tuple. Else the answer is
- * a copy, and each `items` it writes is an object of its own.
+ * declares `items` and no branch is such a tuple. Else the answer is a
+ * copy, and each `items` it writes is an object of its own.
  */
 export function arraysWithItems<T>(document: T, siblings: SiblingDocs = documentRefSiblings()): T {
   if (!isRecord(document)) return document;
   const written = schemasReadIn(document);
   const bare = new Set<unknown>(written.schemas.filter(isArrayWithoutItems));
-  const closed = new Set<unknown>(
-    written.schemas.filter((schema) => lengthLimitClosesTuple(schema, written.components, siblings)),
-  );
-  if (bare.size === 0 && closed.size === 0) return document;
+  const tuples = limitedTupleBranches(written.schemas, written.components, siblings);
+  if (bare.size === 0 && tuples.size === 0) return document;
   const { copy, sources } = copyOfDocument(document, written);
   const read = schemasReadIn(copy);
   for (const twin of read.schemas) {
     const source = sources.get(twin);
     if (!isSchemaObject(source)) continue;
-    // No item can stand after the prefix (workos/oagen#1067). The tuple
-    // is closed, whatever its tail says: no position is left for a
-    // written items, and none for an unevaluatedItems rule to check.
-    if (closed.has(source)) {
-      Object.assign(twin, { items: false });
+    if (tuples.has(source)) {
+      Object.assign(twin, { type: 'array', items: false });
       continue;
     }
     if (!bare.has(source)) continue;
     const tail = twin.unevaluatedItems;
-    // With no prefix there is no tuple to close. Where the length limit
-    // admits no item at all, the array reads as one without the rule.
-    if (admitsNoItemFrom(source, 0, written.components, siblings)) {
-      implicitArrayItems.add((twin.items = {}));
-      continue;
-    }
     if (tail === undefined || tail === true || twin.contains === true) {
       twin.items = {};
       if (tail === undefined && twin.contains !== true) implicitArrayItems.add(twin.items);
@@ -5228,32 +5219,64 @@ export function arraysWithItems<T>(document: T, siblings: SiblingDocs = document
     // our prefix. Leave the rule on Constraints in that case. With no
     // prefix the IR has no closed tuple to carry a false tail either.
     if (canEvaluateTail(source, written.components)) continue;
-    if (!tuplePrefix(twin).length && namedSchema(tail, read.components) === false) continue;
+    // A rule with no position to check gives no tail (workos/oagen#1067):
+    // the array reads as one without the rule. That is a tuple whose
+    // length limit leaves no position after the prefix, which the reader
+    // of its type closes (`closedByLimit`), and an array whose limit
+    // admits no item. A false rule on such a tuple is the closed tail
+    // that it is below.
+    const prefix = tuplePrefix(twin).length;
+    const idle =
+      prefix > 0
+        ? tail !== false && admitsNoItemFrom(source, prefix, written.components, siblings)
+        : evaluatesEachItem(source, written.components, siblings);
+    if (idle) {
+      implicitArrayItems.add((twin.items = {}));
+      continue;
+    }
+    if (!prefix && namedSchema(tail, read.components) === false) continue;
     if (tail === false || isSchemaObject(tail)) Object.assign(twin, { items: tail });
   }
   return copy;
 }
 
 /**
- * Whether `schema` is a tuple that its length limit closes: an array
- * schema with a prefix, and with a limit that admits no item after the
- * prefix (`admitsNoItemFrom`). What the tuple and the schemas beside it
- * say of a later position does not count, because no array has one. Thus
- * `{ prefixItems: [A], maxItems: 1 }` is one tuple with no `items`, with
- * `items: {}`, with `items: { type: 'integer' }` and with a `contains`,
- * as it is with `items: false`.
+ * The union branches that the pass types as closed tuples: a branch of an
+ * array schema (`type: 'array'`) that writes a prefix and no tail, and
+ * types nothing else. The branch has no tail where it writes `items:
+ * false`, or where it writes no `items` and its length limit leaves no
+ * position after the prefix (`admitsNoItemFrom`). `{ type: 'array', anyOf:
+ * [{ items: A }, { prefixItems: [B], maxItems: 1 }] }` admits `[B]` by its
+ * second branch. Without a `type` the branch is `unknown` to the readers,
+ * and the IR carries its limit and not its prefix. As the closed tuple
+ * `[B]`, the IR carries the two, so an `unevaluatedItems` rule beside the
+ * union has no position to check, and an edit that brings the prefix is a
+ * change of the type (workos/oagen#1067). The same branch with `items:
+ * false` is the same tuple. A branch with other `items` is an array to
+ * the readers as written.
  */
-function lengthLimitClosesTuple(
-  schema: SchemaObject,
+function limitedTupleBranches(
+  schemas: readonly SchemaObject[],
   components: Record<string, SchemaObject>,
   siblings: SiblingDocs,
-): boolean {
-  const tail: unknown = schema.items;
-  const prefix = tuplePrefix(schema).length;
-  if (tail === false || prefix === 0) return false;
-  // The test of an array schema asks for one that writes no `items`.
-  const tuple = tail === undefined ? schema : { ...schema, items: undefined };
-  return isArrayWithoutItems(tuple) && admitsNoItemFrom(schema, prefix, components, siblings);
+): Set<unknown> {
+  const tuples = new Set<unknown>();
+  for (const owner of schemas) {
+    // The branch is a variant only where the union types the schema.
+    if (owner.type !== 'array' || classifyInlineSchema(owner) !== 'union') continue;
+    for (const variants of unionAxesOf(owner)) {
+      if (!Array.isArray(variants)) continue;
+      for (const branch of variants) {
+        if (!isSchemaObject(branch)) continue;
+        const { items, ...rest } = branch;
+        const tail: unknown = items;
+        const prefix = tuplePrefix(branch).length;
+        if (prefix === 0 || (tail !== undefined && tail !== false) || unionTypesSchema([rest])) continue;
+        if (tail === false || admitsNoItemFrom(branch, prefix, components, siblings)) tuples.add(branch);
+      }
+    }
+  }
+  return tuples;
 }
 
 // Check the original declarations before this pass fills in missing items.

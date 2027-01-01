@@ -195,6 +195,25 @@ describe('items and properties of a parameter with schema (#1064)', () => {
     expect(schemaVerdict(doc, one, doc, two, 'request')).toBe('additive');
   });
 
+  it.each(['anyOf', 'oneOf'])('keeps a nested %s as one member where the values are text (#1062)', (keyword) => {
+    const nestedUnion = { [keyword]: [{ [keyword]: [string, integer] }, boolean] };
+    const flat = { [keyword]: [string, integer, boolean] };
+    const query = { in: 'query' };
+    // The text `1` is a string and an integer in a URL. The comparison of a
+    // union is not exact there, so the member stays, as for the parameter value.
+    const kept = keyword === 'anyOf' ? ['breaking', 'additive'] : breaking;
+    expect(verdicts(query, nestedUnion, flat)).toEqual(kept);
+    for (const at of [list, (value: unknown) => fields({ tame: value }), map]) {
+      expect(verdicts(query, at(nestedUnion), at(flat))).toEqual(kept);
+    }
+    // A value below an item or a property value has JSON types, as in a body.
+    for (const [, at] of nested) expect(verdicts(query, at(nestedUnion), at(flat))).toEqual(noChange);
+    expect([
+      schemaVerdict(doc, list(nestedUnion), doc, list(flat), 'request'),
+      schemaVerdict(doc, list(flat), doc, list(nestedUnion), 'request'),
+    ]).toEqual(noChange);
+  });
+
   it('applies the rule to a response header and to a webhook parameter', () => {
     const header = (schema: unknown) => ({ schema });
     for (const [, at] of members) {
@@ -283,6 +302,77 @@ describe('structured values of a parameter with schema (#1064, #1036)', () => {
       const shape = (value: unknown) => ({ type: 'object', [key]: key === 'enum' ? [value] : value });
       expect(verdicts(query, shape({ tame: true }), shape({ tame: 'true' }))).toEqual(noChange);
       expect(verdicts(query, list(allowed([1])), list(allowed(['1'])))).toEqual(breaking);
+    }
+  });
+});
+
+describe('a rule that reads JSON values beside a parameter member (#1064)', () => {
+  const query = { in: 'query' };
+  const flag = { const: true };
+  const tame = (value: unknown, rest: Schema = {}) => fields({ tame: value }, rest);
+  // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema's then keyword holds a schema.
+  const when = (test: unknown, rule: unknown): Schema => ({ if: test, then: rule });
+
+  it.each([
+    ['contains', { contains: flag }],
+    ['not', { not: { contains: flag } }],
+    ['if', when({ minItems: 2 }, { contains: flag })],
+    ['a const that is an array', { const: [true] }],
+    ['an enum of arrays', { enum: [[true], [false]] }],
+    ['contains in an allOf member', { allOf: [{ contains: flag }] }],
+    ['two contains rules', { allOf: [{ contains: flag }, { contains: { const: false } }] }],
+  ])('keeps the JSON types of the items beside %s', (_, rule) => {
+    // The rule matches the boolean `true`, and not the string 'true'.
+    expect(verdicts(query, list(boolean, rule), list(words, rule))).toEqual(breaking);
+    expect(verdicts(query, list(boolean, rule), list(boolean, structuredClone(rule)))).toEqual(noChange);
+    const union = (items: unknown) => ({ anyOf: [list(items)], ...rule });
+    expect(verdicts(query, union(boolean), union(words))).toEqual(breaking);
+  });
+
+  it.each([
+    ['not', { not: tame(flag, { required: ['tame'] }) }],
+    ['if', when(tame(flag, { required: ['tame'] }), { required: ['name'] })],
+    ['dependentSchemas', { dependentSchemas: { tame: { required: ['name'] } } }],
+    ['a const that is an object', { const: { tame: true } }],
+  ])('keeps the JSON types of the properties beside %s', (_, rule) => {
+    for (const parameter of [query, { in: 'query', style: 'deepObject', explode: true }, { in: 'header' }]) {
+      expect(verdicts(parameter, tame(boolean, rule), tame(words, rule))).toEqual(breaking);
+      expect(verdicts(parameter, tame(boolean, rule), tame(boolean, structuredClone(rule)))).toEqual(noChange);
+    }
+  });
+
+  it('reads the members as text beside a rule that does not read their values', () => {
+    for (const rule of [{ minItems: 1 }, { maxItems: 3 }, { uniqueItems: true }]) {
+      expect(verdicts(query, list(boolean, rule), list(words, rule))).toEqual(noChange);
+    }
+    for (const rule of [
+      { required: ['tame'] },
+      { minProperties: 1 },
+      { propertyNames: { maxLength: 9 } },
+      { dependentRequired: { tame: ['name'] } },
+    ]) {
+      expect(verdicts(query, tame(boolean, rule), tame(words, rule))).toEqual(noChange);
+    }
+  });
+
+  it('keeps the JSON types of a member that has its own if, or a not with no finite answer', () => {
+    const conditional = when(flag, false);
+    const odd = { not: { multipleOf: 2 } };
+    const [ones, digits] = [
+      { type: 'integer', enum: [1, 2] },
+      { type: 'string', enum: ['1', '2'] },
+    ];
+    for (const at of [list, (value: unknown) => tame(value), map]) {
+      expect(verdicts(query, at({ ...boolean, ...conditional }), at({ ...words, ...conditional }))).toEqual(breaking);
+      expect(verdicts(query, at({ ...ones, ...odd }), at({ ...digits, ...odd }))).toEqual(breaking);
+      expect(verdicts(query, at({ ...boolean, ...conditional }), at({ ...boolean, ...conditional }))).toEqual(noChange);
+      const twice = (value: Schema) => at({ allOf: [{ ...value, not: flag }, { not: { type: 'null' } }] });
+      expect(verdicts(query, twice(boolean), twice(words))).toEqual(breaking);
+      // The comparison applies a `not` that has a constant to the JSON values, then it reads the text.
+      expect(verdicts(query, at({ ...boolean, not: flag }), at({ ...words, not: flag }))).toEqual([
+        'additive',
+        'breaking',
+      ]);
     }
   });
 });

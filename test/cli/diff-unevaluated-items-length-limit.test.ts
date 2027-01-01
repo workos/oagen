@@ -75,6 +75,36 @@ describe.each(['3.1.0', '3.0.3'])('oagen diff on a length-limited array (OpenAPI
     }
   });
 
+  // The IR does not carry these limits and prefixes, so the rule stays and the edit is breaking.
+  it.each<[string, object, object]>([
+    [
+      'limits in each branch',
+      { type: 'array' },
+      { type: 'array', anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'x' }] },
+    ],
+    [
+      'a prefix in each branch',
+      { type: 'array', maxItems: 2 },
+      {
+        type: 'array',
+        maxItems: 2,
+        anyOf: [{ prefixItems: [string, { type: 'integer' }] }, { prefixItems: [{ type: 'integer' }, string] }],
+      },
+    ],
+    [
+      'a prefix in an allOf member',
+      { type: 'array', maxItems: 1 },
+      { type: 'array', maxItems: 1, allOf: [{ prefixItems: [string] }] },
+    ],
+  ])('exits 2 when one edit brings the rule with %s', async (_name, before, after) => {
+    const old = spec(before, 'request', openapi);
+    const next = spec({ ...after, unevaluatedItems: false }, 'request', openapi);
+    for (const wire of [false, true]) {
+      expect((await diff(old, next, wire)).exit).toBe(2);
+      expect((await diff(next, old, wire)).exit).toBe(1);
+    }
+  });
+
   it('still exits 2 for the rule on an array that can hold an item', async () => {
     const tags = { type: 'array', maxItems: 1 };
     const old = spec(tags, 'request', openapi);

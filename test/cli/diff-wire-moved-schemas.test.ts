@@ -104,6 +104,37 @@ it('fails for a rule that names the limit when the move is a change itself', asy
   expect(report.summary).toMatchObject({ breaking: 3, approvedBreaking: 0, unapprovedBreaking: 3 });
 });
 
+it.each(['3.0.3', '3.1.0'])('gives no entry for a description inside a moved schema (OpenAPI %s)', async (openapi) => {
+  // A known limit, as before #1069: the documentation verdict pairs a
+  // declaration with the same key of the other document only. Thus it does
+  // not read the new `allOf` member, and the new description has no entry.
+  const before = document(openapi, { owner: owner() });
+  const described = document(openapi, { owner: { allOf: [owner({ description: 'The id.' })] } });
+  for (const [first, second] of [
+    [before, described],
+    [described, before],
+  ]) {
+    const report = await run(first, second, 0);
+    expect(report.changes).toEqual([]);
+    expect(report.summary).toMatchObject({ breaking: 0, additive: 0, documentation: 0 });
+  }
+  // Beside a limit inside the member, the report has the entry of the limit only.
+  const limited = document(openapi, { owner: { allOf: [owner({ description: 'The id.', maxLength: 9 })] } });
+  const limit = root + '/owner/allOf/0/properties/id/maxLength';
+  const report = await run(before, limited, 1, [limit]);
+  expect(report.changes).toEqual([
+    {
+      kind,
+      operation,
+      classification: 'breaking',
+      keyword: 'maxLength',
+      newPointer: limit,
+      approval: { index: 0, reason },
+    },
+  ]);
+  expect(report.summary).toMatchObject({ breaking: 1, additive: 0, documentation: 0, approvedBreaking: 1 });
+});
+
 it('reads the rule from diff.allow of oagen.config.ts', () => {
   const limit = root + '/owner/allOf/0/properties/id/maxLength';
   const config = join(dir, 'oagen.config.ts');
