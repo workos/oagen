@@ -1,7 +1,13 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { unescapePointerFragment } from '@redocly/openapi-core';
 import type { Constraints } from '../ir/types.js';
-import { assertionShape, isDocumentationKeyword } from '../utils/schema-shape.js';
+import {
+  assertionShape,
+  isDocumentationKeyword,
+  NAMED_SCHEMA_MAPS,
+  SCHEMA_KEYWORDS,
+  SCHEMA_LIST_KEYWORDS,
+} from '../utils/schema-shape.js';
 import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
 import { localClosure } from '../utils/object-closure.js';
 import { defaultShift } from './classify.js';
@@ -412,6 +418,64 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
     }
   }
   return result.length ? result : [{}];
+}
+
+/** Tell if the comparison of a union is not exact somewhere below `root`.
+ * Look at each schema that the root can reach, through each keyword.
+ * The value of an annotation, a `default`, a `const` or an `enum` is data
+ * and not a schema, so the walk does not go into it. A key of `properties`
+ * and of each other map of names is a name and not a keyword. At a place
+ * that is not known as the place of a schema, the walk reads each key.
+ *
+ * A union that reaches itself through its own branches: `includes` takes
+ * the second visit of one pair as a pass. That is not correct for a
+ * receiving union that is one of its own branches, because each source then
+ * passes. Below a rule beside a union, `branches` makes a new declaration
+ * for each branch, so no pair comes back and the walk does not end.
+ *
+ * The flag `nullable` without a `type` beside it: the comparison reads it
+ * as one more null member of a union. That member does not get the rules
+ * beside the union, and a `type` from an `allOf` takes the flag for itself. */
+function inexactUnions(doc: WireObject, root: unknown, read: (input: unknown) => unknown): boolean {
+  const open = new Set<unknown>();
+  const closed = new Set<unknown>();
+  function cycle(value: WireObject): boolean {
+    for (const union of unionConjuncts(value) ?? [value]) {
+      const members = union.oneOf ?? union.anyOf;
+      if (!Array.isArray(members) || closed.has(members)) continue;
+      if (open.has(members)) return true;
+      open.add(members);
+      if (members.some((member) => cycle(object(read(member))))) return true;
+      open.delete(members);
+      closed.add(members);
+    }
+    return false;
+  }
+  const data = (key: string) => isDocumentationKeyword(key) || key === 'default' || key === 'const' || key === 'enum';
+  const schemas = new Set<unknown>();
+  const others = new Set<unknown>();
+  const pending: [value: unknown, known: boolean][] = [[root, true]];
+  for (const [value, known] of pending) {
+    const seen = known ? schemas : others;
+    if (!value || typeof value !== 'object' || seen.has(value)) continue;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const child of value) pending.push([child, known]);
+      continue;
+    }
+    const schema = object(value);
+    if (schema.nullable === true && schema.type === undefined) return true;
+    if ((Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) && cycle(schema)) return true;
+    if (typeof schema.$ref === 'string') pending.push([pointer(doc, schema.$ref), true]);
+    for (const [key, child] of Object.entries(schema)) {
+      if (!known) pending.push([child, false]);
+      else if (data(key)) continue;
+      else if (NAMED_SCHEMA_MAPS.has(key) && child && typeof child === 'object' && !Array.isArray(child))
+        for (const named of Object.values(child)) pending.push([named, true]);
+      else pending.push([child, SCHEMA_KEYWORDS.has(key) || SCHEMA_LIST_KEYWORDS.has(key)]);
+    }
+  }
+  return false;
 }
 
 // With two branches whose assertions only apply to objects, every
@@ -1169,6 +1233,7 @@ function accepted(
   const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
+  let inexact: boolean | undefined;
   function includes(left: unknown, right: unknown, url = false, supplied = false): boolean {
     const { active, completed } = supplied ? required : ordinary;
     const cached = !url ? completed.get(left)?.get(right) : undefined;
@@ -1236,23 +1301,25 @@ function accepted(
     const required = Array.isArray(schema.required) ? schema.required.filter((key) => !hidden.has(key)) : [];
     return { properties, required, hidden };
   }
-  function disjoint(x: unknown, y: unknown, url: boolean, objectsOnly: boolean): boolean {
+  // The second schema is a branch of the receiver. To compare two branches
+  // of one sending union, give the reader of the sender as `other`.
+  function disjoint(x: unknown, y: unknown, url: boolean, objectsOnly: boolean, other = byReceiver): boolean {
     const left = fromSender(x);
-    const right = byReceiver(y);
+    const right = other(y);
     if (left === false || right === false) return true;
     const a = object(left);
     const b = object(right);
-    if (excludes(a, b, url, objectsOnly)) return true;
+    if (excludes(a, b, url, objectsOnly, other)) return true;
     if (!a.oneOf && !a.anyOf && !b.oneOf && !b.anyOf) return false;
     // Dropping the wrapper's constraints can only widen a member. If
     // every pair of leaves still excludes each other, so do the unions.
-    const targets = leafChoices(y, byReceiver);
-    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, url, objectsOnly)));
+    const targets = leafChoices(y, other);
+    return leafChoices(x, fromSender).every((v) => targets.every((w) => excludes(v, w, url, objectsOnly, other)));
   }
-  function excludes(a: WireObject, b: WireObject, url: boolean, objectsOnly: boolean): boolean {
+  function excludes(a: WireObject, b: WireObject, url: boolean, objectsOnly: boolean, other = byReceiver): boolean {
     if (distinctValues(a, b, url)) return true;
     const original = visible(a, fromSender);
-    const target = visible(b, byReceiver);
+    const target = visible(b, other);
     // Required keys only distinguish objects. Nullable alternatives, for
     // example, can still share null even when their keys are exclusive.
     const objectOnly = (schema: WireObject) => {
@@ -1269,7 +1336,7 @@ function accepted(
         Object.hasOwn(original.properties, key) &&
         Object.hasOwn(target.properties, key) &&
         leafChoices(original.properties[key], fromSender).every((v) =>
-          leafChoices(target.properties[key], byReceiver).every((w) => distinctValues(v, w, false)),
+          leafChoices(target.properties[key], other).every((w) => distinctValues(v, w, false)),
         ),
     );
   }
@@ -1300,19 +1367,7 @@ function accepted(
       const targets = to.map((branch) => (dispatch ? branch.schema : branchSchema(branch)));
       const objectsOnly = oneOfRequiresObject(a, fromSender);
       let unchanged: boolean | undefined;
-      // A union member may itself send several types. Let each type
-      // find its own receiver, preserving the original dispatch tag and
-      // retaining reference identity for members that need no split.
-      const sources =
-        branchesA && branchesB
-          ? from.flatMap((branch) => {
-              const member = object(fromSender(branch.schema));
-              if (member.anyOf || member.oneOf) return branch;
-              const parts = sentTypes(member, branch.schema);
-              return parts.length === 1 ? branch : parts.map(({ schema }) => ({ ...branch, schema }));
-            })
-          : from;
-      return sources.every((branch) => {
+      const received = (branch: Branch) => {
         const x = dispatch ? branch.schema : branchSchema(branch);
         const match = targets.findIndex(
           (y, i) =>
@@ -1328,6 +1383,91 @@ function accepted(
         if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, url, objectsOnly)))
           return true;
         return (unchanged ??= sameAlternatives(sender, a, receiver, b));
+      };
+      if (!branchesA || !branchesB) return from.every(received);
+      // A union member may itself send several types. Let each type
+      // find its own receiver, preserving the original dispatch tag and
+      // retaining reference identity for members that need no split.
+      const typed = (branch: Branch, member: WireObject) => {
+        const parts = sentTypes(member, branch.schema);
+        return parts.length === 1 ? received(branch) : parts.every(({ schema }) => received({ ...branch, schema }));
+      };
+      const keyword = Array.isArray(a.oneOf) ? 'oneOf' : 'anyOf';
+      const replaced = new Set<unknown>();
+      // Tell if a source accepts no value: a schema that is false, an
+      // object that requires a name it cannot have, or a union of such
+      // sources. Each receiver includes that source, and the first one has
+      // it. The verdict for a receiving oneOf then changes with the order
+      // of its members.
+      const vacant = (value: unknown): boolean => {
+        const schema = fromSender(value);
+        if (schema === false) return true;
+        const source = object(schema);
+        const names = Array.isArray(source.required) ? source.required : [];
+        const fields = object(source.properties);
+        // A closed object does not declare the name, or the field is false.
+        if (forbidsRequired(source, names)) return true;
+        if (names.some((name) => Object.hasOwn(fields, String(name)) && fromSender(fields[String(name)]) === false))
+          return true;
+        const own = branches(sender, source, fromSender);
+        return !!own && own.every((branch) => vacant(branchSchema(branch)));
+      };
+      // List the members that a nested union sends, through each union with
+      // the keyword of the parent below it. A union is the same set of values
+      // as its members only when it is a member list and no more. A rule
+      // beside the list, the nullable flag and a discriminator each change
+      // what a member sends. An annotation beside the list is not a rule.
+      // Give no list when one part of the union is not such a union.
+      const ownMembers = (union: WireObject): unknown[] | undefined => {
+        const members = union[keyword];
+        const alone = Reflect.ownKeys(union).every(
+          (key) => key === keyword || (typeof key === 'string' && isDocumentationKeyword(key)),
+        );
+        if (!Array.isArray(members) || !alone) return undefined;
+        // Two members can name one union. Its members are sources already.
+        if (replaced.has(members)) return [];
+        replaced.add(members);
+        // A oneOf is the union of its members only when no value matches
+        // two of them. The comparison must show that.
+        const exclusive = (x: unknown, i: number) =>
+          members.slice(i + 1).every((y) => disjoint(x, y, url, false, fromSender));
+        if (keyword === 'oneOf' && !members.every(exclusive)) return undefined;
+        const leaves: unknown[] = [];
+        for (const member of members) {
+          const schema = object(fromSender(member));
+          const below = schema.anyOf || schema.oneOf ? ownMembers(schema) : vacant(member) ? undefined : [member];
+          if (!below) return undefined;
+          for (const leaf of below) leaves.push(leaf);
+        }
+        return leaves;
+      };
+      return from.every((branch) => {
+        const member = object(fromSender(branch.schema));
+        if (!member.anyOf && !member.oneOf) return typed(branch, member);
+        // Compare the member as one declaration first. That is the
+        // comparison from before this rule, and its result stays.
+        if (received(branch)) return true;
+        // A member that is a union with the keyword of its parent sends the
+        // values of its own members (#1062). Give each of them its own
+        // receiver, as when the parent lists them itself. A tag of the
+        // parent selects one receiver for the member, so the member stays.
+        if (a.discriminator !== undefined) return false;
+        // The spellings of a parameter are text. A string, a number and a
+        // boolean share spellings there, and the comparison of a union is
+        // not exact for them. Keep the member.
+        if (url) return false;
+        // Keep the member when the comparison of a union is not exact
+        // somewhere in the two schemas. The members would make one more
+        // comparison pass, and a verdict that is not correct for another
+        // part of the schemas would then be the verdict of the whole.
+        inexact ??= inexactUnions(sender, sent, fromSender) || inexactUnions(receiver, read, byReceiver);
+        if (inexact) return false;
+        // With one more comparison that passes, a source that accepts no
+        // value would make the verdict change with the order of the
+        // receivers. Keep the member when the union sends such a source.
+        if (from.some((other) => vacant(branchSchema(other)))) return false;
+        const leaves = ownMembers(member);
+        return !!leaves && leaves.every((schema) => typed({ schema }, object(fromSender(schema))));
       });
     }
     if (url) {
