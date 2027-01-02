@@ -2,7 +2,12 @@ import type { Constraints, TypeRef } from '../ir/types.js';
 import { assertNever, typeRefConstraints } from '../ir/types.js';
 import { closedObjectLimits } from '../ir/declared-schema.js';
 import { leavesNoItemPosition } from '../utils/schema-rules.js';
-import { SCHEMA_CONSTRAINTS, renderSchema, schemaConstraintsTightened } from './schema-constraints.js';
+import {
+  SCHEMA_CONSTRAINTS,
+  comparableLimits,
+  renderSchema,
+  schemaConstraintsTightened,
+} from './schema-constraints.js';
 import { addedUnionVariants, typeRefsEqual } from './models.js';
 
 /**
@@ -462,7 +467,8 @@ function childLevels(path: string, a: TypeRef, b: TypeRef, memo: PairMemo, pairi
 
 /** The lines of `details` one level contributes: each keyword that differs, in `KEYWORDS` order, old → new, after the level's path. */
 function renderLevel({ path, before, after }: LevelShift): string[] {
-  return KEYWORDS.filter((keyword) => !sameKeyword(keyword, before?.[keyword], after?.[keyword])).map(
+  const [old, next] = [comparableLimits(before), comparableLimits(after)];
+  return KEYWORDS.filter((keyword) => !sameKeyword(keyword, old?.[keyword], next?.[keyword])).map(
     (keyword) =>
       `${path}${keyword} ${renderKeyword(keyword, before?.[keyword])} → ${renderKeyword(keyword, after?.[keyword])}`,
   );
@@ -771,8 +777,8 @@ function orderedConditions(limits: Constraints | undefined): Constraints | undef
 }
 
 function sameConstraints(a: Constraints | undefined, b: Constraints | undefined): boolean {
-  const left = orderedConditions(a);
-  const right = orderedConditions(b);
+  const left = orderedConditions(comparableLimits(a));
+  const right = orderedConditions(comparableLimits(b));
   return KEYWORDS.every((keyword) => sameKeyword(keyword, left?.[keyword], right?.[keyword]));
 }
 
