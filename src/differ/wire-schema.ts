@@ -1301,6 +1301,69 @@ type ParameterMode = boolean | { style?: unknown; required?: boolean; content?: 
 const SPELLED_LEVELS = 2;
 const memberLevels = (spelled: number) => Math.max(spelled - 1, 0);
 
+// Two rules make the text comparison exact: the split of a type list that
+// holds `boolean`, and JSON types for a value with a `not` or an `if` that
+// stays. The rules apply to an item and to a property value. The parameter
+// value itself does not have them yet. This is the one gate for the two
+// rules: a later change can give it each level that has a text.
+const exactText = (spelled: number) => spelled > 0 && spelled < SPELLED_LEVELS;
+
+/** Tell if a type list holds `boolean` beside another type than `null`. A
+ * style writes a boolean as `true` or `false`. Thus the list is those two
+ * texts beside the texts of the other types, and not an open string. An
+ * `enum` or a `const` gives a finite set, which the comparison reads value
+ * by value. */
+function splitsBoolean(schema: WireObject): boolean {
+  if (values(schema, false)) return false;
+  const declared = types(schema, false);
+  return declared.includes('boolean') && declared.some((type) => type !== 'boolean' && type !== 'null');
+}
+
+/** Tell if an array can hold two JSON values with one text: a string in
+ * one position, and a number or a boolean with that spelling in another
+ * position. Read each position by its finite values, else by its declared
+ * types, through the members of a union. A position with no type can hold
+ * each value. The schema after a tuple is one position for each item that
+ * the array can hold there. An array with one item has no second value. */
+function sharesText(
+  schema: WireObject,
+  lookup: (ref: string) => unknown,
+  pair: (a: unknown, b: unknown) => unknown,
+  read: (value: unknown) => unknown,
+): boolean {
+  const { prefix, tail, capacity } = arrayItems(schema, lookup, pair, read);
+  const slot = (position: unknown) => {
+    const held = { strings: new Set<string>(), others: new Set<string>(), anyString: false, anyNumber: false };
+    for (const leaf of leafChoices(position, read)) {
+      const listed = values(leaf, false);
+      for (const value of listed ?? []) {
+        if (typeof value === 'string') held.strings.add(value);
+        else if (typeof value === 'number' || typeof value === 'boolean') held.others.add(String(value));
+      }
+      if (listed) continue;
+      const declared = types(leaf, false);
+      if (allowsType(declared, 'string')) held.anyString = true;
+      if (allowsType(declared, 'number') || allowsType(declared, 'integer')) held.anyNumber = true;
+      if (allowsType(declared, 'boolean')) ['true', 'false'].forEach((text) => held.others.add(text));
+    }
+    return held;
+  };
+  const slots = prefix.slice(0, capacity).map(slot);
+  // Two items after the tuple have the same schema.
+  for (let after = capacity - prefix.length; after > 0 && slots.length < prefix.length + 2; after--) {
+    slots.push(slot(tail));
+  }
+  // A number has one text: the string must be that text exactly.
+  const numeric = (text: string) => text !== '' && Number.isFinite(Number(text)) && String(Number(text)) === text;
+  return slots.some((text, i) =>
+    slots.some((other, k) => {
+      if (i === k) return false;
+      if (text.anyString) return other.anyNumber || other.others.size > 0;
+      return [...text.strings].some((value) => other.others.has(value) || (other.anyNumber && numeric(value)));
+    }),
+  );
+}
+
 // A rule can read the JSON value beside it: `not` and `if` read the value
 // of their own schema, and `contains` and `dependentSchemas` read the
 // members of an array or of an object. An `enum` or a `const` that lists
@@ -1423,6 +1486,17 @@ function accepted(
       if (!seen.size) active.delete(a);
     }
   }
+  // One place decides if the items and the property values of a pair
+  // compare by their text. A rule that reads their values reads JSON
+  // values. `uniqueItems` compares JSON values too: `1` and `"1"` are two
+  // items and one text. A receiver with that rule can refuse the text two
+  // times. Thus the items keep their JSON types when the sender can write
+  // two values with one text in one array. A sender with one text for each
+  // value writes each text one time only, and the text comparison is exact.
+  function membersAsText(a: WireObject, b: WireObject): boolean {
+    if (readsMembers(a) || readsMembers(b)) return false;
+    return b.uniqueItems !== true || !sharesText(a, (ref) => pointer(sender, ref), pair, fromSender);
+  }
   function visible(schema: WireObject, resolveField: (value: unknown) => unknown) {
     const flag = side === 'request' || side === 'payload' ? 'readOnly' : 'writeOnly';
     const hidden = new Set<string>();
@@ -1492,9 +1566,10 @@ function accepted(
     }
     // A union member is the same value as the union. An item, a property
     // value and a map value are one level below it. They keep their JSON
-    // types beside a rule that reads their values.
+    // types where their text is not exact.
     const url = spelled > 0;
-    const below = readsMembers(a) || readsMembers(b) ? 0 : memberLevels(spelled);
+    const lower = memberLevels(spelled);
+    const below = lower && membersAsText(a, b) ? lower : 0;
     const emptyNull = emptyNullAt(spelled);
     const branchesA = branches(sender, a, fromSender);
     const branchesB = branches(receiver, b, byReceiver);
@@ -1629,13 +1704,35 @@ function accepted(
       if (emptyNull && !values(a, false) && declared.includes('null') && declared.some((type) => type !== 'null')) {
         return sentTypes(a).every(({ schema }) => includes(schema, b, spelled, supplied));
       }
+      // A type list with `boolean` beside another type is not an open
+      // string. Compare each type of the sender alone, then each type of
+      // the receiver alone, as the `anyOf` spelling of the list does.
+      if (exactText(spelled) && (splitsBoolean(a) || splitsBoolean(b))) {
+        const finite = values(a, false);
+        const parts = finite ? [] : sentTypes(a);
+        if (parts.length > 1) return parts.every(({ schema }) => includes(schema, b, spelled, supplied));
+        if (splitsBoolean(b)) {
+          const accepts = (source: unknown) =>
+            sentTypes(b).some(({ schema }) => includes(source, schema, spelled, supplied));
+          if (!finite) return accepts(a);
+          // Two values of the sender with one text are one text on the
+          // wire. One value for each text must have a receiver.
+          const texts = new Map<string, unknown[]>();
+          for (const value of finite) {
+            const text = JSON.stringify(httpText(value, 1));
+            texts.set(text, [...(texts.get(text) ?? []), value]);
+          }
+          const { const: _one, ...rest } = a;
+          return [...texts.values()].every((group) => group.some((value) => accepts({ ...rest, enum: [value] })));
+        }
+      }
       const [source, target] = [a, b];
       a = finiteParameter(a, emptyNull, fromSender);
       b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
       // The lines above apply a `not` to a finite set of JSON values only,
-      // and they apply no `if`. An item or a property value with a rule
-      // that stays keeps its JSON types. The parameter value stays as it is.
-      if (spelled < SPELLED_LEVELS && (hasRule(a, VALUE_RULES) || hasRule(b, VALUE_RULES)))
+      // and they apply no `if`. A value with a rule that stays keeps its
+      // JSON types.
+      if (exactText(spelled) && (hasRule(a, VALUE_RULES) || hasRule(b, VALUE_RULES)))
         return compare(source, target, 0, namedEnum, supplied);
       // A string pattern never constrained a JSON null. If only the
       // sender can use null, its empty spelling must pass the receiver's
