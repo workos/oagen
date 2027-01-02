@@ -156,13 +156,19 @@ export function isFormMediaType(contentType: string): boolean {
 }
 
 /**
- * The media types of a JSON sequence that have no `+json-seq` suffix. Each
- * line or each record of such a body is one JSON value.
+ * The media types of a parsed text syntax whose name has no `json` token
+ * and no `yaml` token: the JSON line formats (each line is one JSON value),
+ * JSON5, and the report of a Content Security Policy, which is JSON.
  */
-const JSON_SEQUENCE_MEDIA_TYPES: readonly string[] = [
+const PARSED_SYNTAX_MEDIA_TYPES: readonly string[] = [
   'application/jsonl',
+  'application/jsonlines',
+  'application/x-jsonlines',
+  'application/ndjson',
   'application/x-ndjson',
-  'application/json-seq',
+  'application/x-ldjson',
+  'application/json5',
+  'application/csp-report',
 ];
 
 /**
@@ -170,21 +176,19 @@ const JSON_SEQUENCE_MEDIA_TYPES: readonly string[] = [
  * values, by essence. The schema of such a body describes those values:
  *
  * - JSON (`isJsonMediaType`) and XML (`isXmlMediaType`);
- * - YAML: `application/yaml`, its old name `application/x-yaml`, and the
- *   `+yaml` suffix (RFC 9512);
- * - a JSON sequence: `application/jsonl`, `application/x-ndjson`,
- *   `application/json-seq`, and the `+json-seq` suffix (RFC 8091).
+ * - a subtype with the token `json` or `yaml`, where `.`, `-` and `+`
+ *   divide the tokens: `application/x-amz-json-1.1`, `application/x-json`,
+ *   `application/json-seq`, `application/geo+json-seq`, `application/yaml`,
+ *   `application/x-yaml`, `application/vnd.yaml` and the `+yaml` suffix;
+ * - the names of `PARSED_SYNTAX_MEDIA_TYPES`.
+ *
+ * This reading is wider than `isJsonMediaType`. That function says which
+ * body the parser types as JSON, and it does not change here.
  */
 function isParsedSyntaxMediaType(essence: string): boolean {
-  return (
-    isJsonMediaType(essence) ||
-    isXmlMediaType(essence) ||
-    essence === 'application/yaml' ||
-    essence === 'application/x-yaml' ||
-    essence.endsWith('+yaml') ||
-    JSON_SEQUENCE_MEDIA_TYPES.includes(essence) ||
-    essence.endsWith('+json-seq')
-  );
+  if (isJsonMediaType(essence) || isXmlMediaType(essence) || PARSED_SYNTAX_MEDIA_TYPES.includes(essence)) return true;
+  const tokens = essence.slice(essence.indexOf('/') + 1).split(/[.+-]/);
+  return tokens.includes('json') || tokens.includes('yaml');
 }
 
 /**
@@ -202,8 +206,8 @@ function isParsedSyntaxMediaType(essence: string): boolean {
  *   `application/*+json`): a range also includes structured types
  *   (`image/svg+xml`, `application/json`);
  * - a `text/*` type and a form (`isFormMediaType`);
- * - a text syntax that a client parses into values (JSON, XML, YAML, a JSON
- *   sequence: `isParsedSyntaxMediaType`);
+ * - a text syntax that a client parses into values (JSON, XML, YAML, the
+ *   JSON line formats: `isParsedSyntaxMediaType`);
  * - a key that is not `type/subtype`.
  *
  * The function compares the media type by essence, so parameters and
@@ -221,6 +225,24 @@ export function isRawBytesMediaType(contentType: string): boolean {
   const [type, subtype, ...rest] = essence.split('/');
   if (!type || !subtype || rest.length > 0 || essence.includes('*')) return false;
   return type !== 'text' && !isFormMediaType(essence) && !isParsedSyntaxMediaType(essence);
+}
+
+/**
+ * Whether a raw bytes media type can name only bytes:
+ * `application/octet-stream` and `application/pdf`
+ * (`BINARY_RESPONSE_MEDIA_TYPES`), and each image type that is raw bytes
+ * (`image/png`, `image/tiff`; not `image/svg+xml`). No parsed format has
+ * such a name, so a schema under it always describes a byte string.
+ *
+ * Another raw bytes media type can name a parsed format that no list knows
+ * (`application/cbor`, `application/msgpack`, `application/x-protobuf`).
+ * There the document decides: `oagen diff` uses the raw bytes reading only
+ * while no version declares a parsed value (`bodySchemaVerdict`).
+ */
+export function isBytesOnlyMediaType(contentType: string): boolean {
+  const essence = mediaTypeEssence(contentType);
+  if (!isRawBytesMediaType(essence)) return false;
+  return BINARY_RESPONSE_MEDIA_TYPES.includes(essence) || essence.startsWith('image/');
 }
 
 /** How a request body is put on the wire (`Operation.requestBodyEncoding`). */
