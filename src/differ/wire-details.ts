@@ -52,6 +52,10 @@ function location({ a, b, key, keyword, member, renamed }: Edit) {
   return member ? pointers(keyword, member.left, member.right) : pointers(keyword, a.at(key), b.at(renamed ?? key));
 }
 
+/** Make the name of an entry from its keyword and its pointers. Two
+ * entries with the same name compare the same two values. */
+const entryName = (edit: Edit) => JSON.stringify(location(edit));
+
 // A required constant can identify a variant whose other fields changed.
 // A value shared by multiple variants (such as a version) is not a tag.
 // Read each variant as the compatibility check reads it: through its
@@ -229,7 +233,11 @@ function wrappedReference(
 /** Walk paired declarations, following bundled references. A shared or
  * recursive component contributes each edit only once per HTTP site.
  * Keys in a property map are names, even when named "description".
- * `moved` gets each move of a declaration into the members of a list. */
+ * `moved` gets each move of a declaration into the members of a list.
+ * `listed` names the entries of the document, for the walk of an operation.
+ * That walk reaches a component through its references, and the comparison
+ * of the two documents reads the same component. An annotation edit that
+ * the document lists is thus not an edit of the operation. */
 function edits(
   before: Source,
   after: Source,
@@ -237,6 +245,7 @@ function edits(
   bodyOnly: boolean,
   inbound?: [Endpoint, Endpoint],
   moved: Move[] = [],
+  listed?: ReadonlySet<string>,
 ) {
   let found: Edit[] = [];
   let moves = moved;
@@ -528,7 +537,10 @@ function edits(
           );
         }
       } else if (annotation === documentation && !equal(left?.value, right?.value)) {
-        found.push({ a, b, key, keyword: map ?? key });
+        const edit = { a, b, key, keyword: map ?? key };
+        // A default that the API sends is an edit of each operation that
+        // sends it, also when the entries of the document hold it.
+        if (!isAnnotation(key) || !listed?.has(entryName(edit))) found.push(edit);
       }
     }
     // A reference pairs its keywords at its target, and a reference that
@@ -962,6 +974,7 @@ function split(
   b?: Source,
   compare?: Compare,
   inbound?: [Endpoint, Endpoint],
+  listed?: ReadonlySet<string>,
 ): WireChange[] {
   if (a && b && (compare || change.classification === 'documentation')) {
     const moves: Move[] = [];
@@ -972,6 +985,7 @@ function split(
       change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
       inbound,
       moves,
+      listed,
     );
     // An edit inside a schema that only moves has its own entry.
     const all = compare ? editsInMoves(a, b, found, moves, compare) : found;
@@ -1131,8 +1145,15 @@ function index(input: WireSpec) {
 }
 
 /** Use the endpoint pairs selected by the HTTP comparison. The SDK index
- * supplies the exact source locations, including inherited declarations. */
-export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<string, Site>, newOps: Map<string, Site>) {
+ * supplies the exact source locations, including inherited declarations.
+ * `documented` tells if the comparison of the two documents gave a change. */
+export function wireDetails(
+  before: WireSpec,
+  after: WireSpec,
+  oldOps: Map<string, Site>,
+  newOps: Map<string, Site>,
+  documented = false,
+) {
   const old = index(before);
   const next = index(after);
   const pairs = new Map<string, { a?: Endpoint; b?: Endpoint }>();
@@ -1144,6 +1165,11 @@ export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<strin
     const operation = right?.operation ?? left!.operation;
     pairs.set(operation, { a, b });
   }
+  // Name the entries of the document, when the report has them. An
+  // operation does not list one of them again (see `edits`).
+  let named: ReadonlySet<string> | undefined;
+  const ofDocument = () =>
+    (named ??= new Set(documented ? edits(old.root, next.root, true, false).map(entryName) : []));
   return (change: WireChange): WireChange[] => {
     if ('schemeName' in change) {
       const at = (root: Source) => root.at('components', 'securitySchemes', change.schemeName)?.resolve();
@@ -1219,8 +1245,10 @@ export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<strin
         b.method.at('security') ?? next.root.at('security'),
       );
     }
-    if (change.kind === 'documentation-changed')
-      return split(change, 'documentation', a.method, b.method, undefined, inbound ? [a, b] : undefined);
+    if (change.kind === 'documentation-changed') {
+      const sites: [Endpoint, Endpoint] | undefined = inbound ? [a, b] : undefined;
+      return split(change, 'documentation', a.method, b.method, undefined, sites, ofDocument());
+    }
     if ('url' in change || change.kind === 'base-url-changed') {
       locateServer(change, servers(old.root, a), servers(next.root, b));
       if (change.kind === 'server-modified') {
