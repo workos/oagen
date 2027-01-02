@@ -1604,3 +1604,343 @@ it('gives a report for each kind of member and of value in a new union', async (
     }
   }
 });
+
+/**
+ * Follow-up of #1083. A move that is a change stays at its declaration, with
+ * the edits inside its members. An edit in a component that a reference of
+ * the moved schema names is no part of the move: the component did not
+ * move. The edits of a move that stays are one change.
+ */
+
+const holder = { type: 'object', properties: { pet: ref('Pet') } };
+const pet = (limits: Schema = {}) => ({ type: 'object', properties: { name: id(limits) } });
+const plain = { type: 'object', properties: { id: string } };
+const nameLimit = component + 'Pet/properties/name/maxLength';
+/** The entries of a schema that moves into a union with one more branch, and back. */
+const intoUnion = (root: string, classes: string[], field = 'pet', list = 'anyOf'): Entry[] => [
+  [classes[0], 'type', root + '/owner/type', undefined],
+  [classes[1], 'properties', `${root}/owner/properties/${field}`, undefined],
+  [classes[2], list, undefined, `${root}/owner/${list}`],
+];
+const outOfUnion = (root: string, classes: string[], field = 'pet', list = 'anyOf'): Entry[] => [
+  [classes[0], list, `${root}/owner/${list}`, undefined],
+  [classes[1], 'type', undefined, root + '/owner/type'],
+  [classes[2], 'properties', undefined, `${root}/owner/properties/${field}`],
+];
+const additive = ['additive', 'additive', 'additive'];
+
+it.each(Object.keys(sites) as Site[])(
+  'lists the edit of a component behind a move that is a change of a %s',
+  async (site) => {
+    const { root, sender } = sites[site];
+    const fields = root + '/properties';
+    const old = await load({ owner: holder }, site, '3.1.0', { Pet: pet() });
+    const next = await load({ owner: { anyOf: [holder, string] } }, site, '3.1.0', { Pet: pet({ maxLength: 9 }) });
+    // A new branch is additive for a sender and a break for a receiver. A
+    // new limit is a break for a sender and additive for a receiver.
+    expect(located(old, next)).toEqual(
+      sender
+        ? [...intoUnion(fields, additive), ['breaking', 'maxLength', undefined, nameLimit]]
+        : [...intoUnion(fields, ['breaking', 'breaking', 'additive']), ['additive', 'maxLength', undefined, nameLimit]],
+    );
+    expect(located(next, old)).toEqual(
+      sender
+        ? [...outOfUnion(fields, ['additive', 'breaking', 'breaking']), ['additive', 'maxLength', nameLimit, undefined]]
+        : [...outOfUnion(fields, additive), ['breaking', 'maxLength', nameLimit, undefined]],
+    );
+    // The limit is the only break in one direction, so its rule approves the site.
+    const [before, after] = sender ? [old, next] : [next, old];
+    expect(reviewWireChanges(diffWire(before, after, true).changes, [rule(nameLimit, site)])).toMatchObject({
+      failed: false,
+      approvedBreaking: 1,
+    });
+    // The move alone and the edit alone give the same entries.
+    const moved = await load({ owner: { anyOf: [holder, string] } }, site, '3.1.0', { Pet: pet() });
+    expect(located(old, moved)).toEqual(intoUnion(fields, sender ? additive : ['breaking', 'breaking', 'additive']));
+    const edited = await load({ owner: holder }, site, '3.1.0', { Pet: pet({ maxLength: 9 }) });
+    expect(located(old, edited)).toEqual([[sender ? 'breaking' : 'additive', 'maxLength', undefined, nameLimit]]);
+  },
+);
+
+const behindMove: [name: string, before: Schema, after: Schema, was: Schema, now: Schema, entries: Entry[]][] = [
+  [
+    'a oneOf list',
+    { owner: holder },
+    { owner: { oneOf: [holder, string] } },
+    { Pet: pet() },
+    { Pet: pet({ maxLength: 9 }) },
+    [...intoUnion(properties, additive, 'pet', 'oneOf'), ['breaking', 'maxLength', undefined, nameLimit]],
+  ],
+  [
+    'a null branch',
+    { owner: holder },
+    { owner: { anyOf: [holder, nil] } },
+    { Pet: pet() },
+    { Pet: pet({ maxLength: 9 }) },
+    [...intoUnion(properties, additive), ['breaking', 'maxLength', undefined, nameLimit]],
+  ],
+  [
+    'a component behind two references',
+    { owner: holder },
+    { owner: { anyOf: [holder, string] } },
+    { Pet: { type: 'object', properties: { tag: ref('Tag') } }, Tag: string },
+    { Pet: { type: 'object', properties: { tag: ref('Tag') } }, Tag: id({ maxLength: 9 }) },
+    [...intoUnion(properties, additive), ['breaking', 'maxLength', undefined, component + 'Tag/maxLength']],
+  ],
+  [
+    'a recursive component',
+    { owner: { type: 'object', properties: { pet: ref('Node') } } },
+    { owner: { anyOf: [{ type: 'object', properties: { pet: ref('Node') } }, string] } },
+    { Node: { type: 'object', properties: { name: string, next: ref('Node') } } },
+    { Node: { type: 'object', properties: { name: id({ maxLength: 9 }), next: ref('Node') } } },
+    [
+      ...intoUnion(properties, additive),
+      ['breaking', 'maxLength', undefined, component + 'Node/properties/name/maxLength'],
+    ],
+  ],
+  [
+    // The component moves into allOf, and that move is no change.
+    'a component that moves too',
+    { owner: holder },
+    { owner: { anyOf: [holder, string] } },
+    { Pet: pet() },
+    { Pet: { allOf: [pet({ maxLength: 9 })] } },
+    [
+      ...intoUnion(properties, additive),
+      ['breaking', 'maxLength', undefined, component + 'Pet/allOf/0/properties/name/maxLength'],
+    ],
+  ],
+  [
+    'a second move inside the member',
+    { owner: { type: 'object', properties: { inner: holder } } },
+    { owner: { anyOf: [{ type: 'object', properties: { inner: { allOf: [holder] } } }, string] } },
+    { Pet: pet() },
+    { Pet: pet({ maxLength: 9 }) },
+    [...intoUnion(properties, additive, 'inner'), ['breaking', 'maxLength', undefined, nameLimit]],
+  ],
+  [
+    'two moves that are a change',
+    { owner: holder, keeper: holder },
+    { owner: { anyOf: [holder, string] }, keeper: { anyOf: [holder, { type: 'integer' }] } },
+    { Pet: pet() },
+    { Pet: pet({ maxLength: 9 }) },
+    [
+      ...intoUnion(properties, additive),
+      ['breaking', 'maxLength', undefined, nameLimit],
+      ...intoUnion(properties, additive).map(
+        (entry) => entry.map((part) => part?.replace('/owner/', '/keeper/')) as Entry,
+      ),
+    ],
+  ],
+];
+
+it.each(behindMove)(
+  'lists the edit of a component behind a move that is a change: %s',
+  async (_, before, after, was, now, entries) => {
+    for (const openapi of versions) {
+      // OpenAPI 3.0.3 has no type `null`.
+      if (openapi === '3.0.3' && JSON.stringify(after).includes('"null"')) continue;
+      const old = await load(before, 'request', openapi, was);
+      const next = await load(after, 'request', openapi, now);
+      const changes = diffWire(old, next, true).changes;
+      expect(located(old, next)).toEqual(entries);
+      // The rule for the limit approves the site: the move is additive.
+      const limit = entries.find(([, keyword]) => keyword === 'maxLength')![3]!;
+      expect(reviewWireChanges(changes, [rule(limit)])).toMatchObject({ failed: false, approvedBreaking: 1 });
+      // The removal of the branch is the break in the other direction.
+      const back = located(next, old);
+      expect(back.filter(([classification]) => classification === 'breaking').map(([, keyword]) => keyword)).toEqual(
+        entries.flatMap(([, keyword]) => (keyword === 'type' || keyword === 'properties' ? [keyword] : [])),
+      );
+      expect(back).toContainEqual(['additive', 'maxLength', limit, undefined]);
+    }
+  },
+);
+
+it('lists the edit of a component once behind two moves, in each order of the moves', async () => {
+  // `owner` moves into a union with a new branch. `keeper` moves into
+  // allOf, which is no change. The two reach one component.
+  const schemas = { Pet: pet({ maxLength: 9 }) };
+  const moves = { owner: { anyOf: [holder, string] }, keeper: { allOf: [holder] } };
+  for (const names of [
+    ['owner', 'keeper'],
+    ['keeper', 'owner'],
+  ] as const) {
+    const old = await load(Object.fromEntries(names.map((name) => [name, holder])), 'request', '3.1.0', {
+      Pet: pet(),
+    });
+    const next = await load(Object.fromEntries(names.map((name) => [name, moves[name]])), 'request', '3.1.0', schemas);
+    const limit: Entry = ['breaking', 'maxLength', undefined, nameLimit];
+    const union = intoUnion(properties, additive);
+    expect(located(old, next)).toEqual(names[0] === 'owner' ? [...union, limit] : [limit, ...union]);
+    expect(reviewWireChanges(diffWire(old, next, true).changes, [rule(nameLimit)])).toMatchObject({
+      failed: false,
+      approvedBreaking: 1,
+    });
+  }
+});
+
+it('lists the edit of a component behind a move that closes the object', async () => {
+  // `additionalProperties` does not read the properties of an allOf member,
+  // so the move is a break. The rule for the limit does not approve it.
+  const old = await load({ owner: holder }, 'request', '3.1.0', { Pet: pet() });
+  const closed = { owner: { allOf: [holder], additionalProperties: false } };
+  const next = await load(closed, 'request', '3.1.0', { Pet: pet({ maxLength: 9 }) });
+  const move: Entry[] = [
+    removed('additive', 'type', '/owner/type'),
+    removed('breaking', 'properties', '/owner/properties/pet'),
+    added('breaking', 'allOf', '/owner/allOf/0'),
+  ];
+  const rest = added('breaking', 'additionalProperties', '/owner/additionalProperties');
+  expect(located(old, next)).toEqual([...move, ['breaking', 'maxLength', undefined, nameLimit], rest]);
+  expect(reviewWireChanges(diffWire(old, next, true).changes, [rule(nameLimit)])).toMatchObject({
+    failed: true,
+    approvedBreaking: 1,
+  });
+  // The move alone has the same entries.
+  expect(located(old, await load(closed, 'request', '3.1.0', { Pet: pet() }))).toEqual([...move, rest]);
+  // A wider limit of the component is an additive entry beside the move.
+  const narrow = await load({ owner: holder }, 'request', '3.1.0', { Pet: pet({ maxLength: 5 }) });
+  expect(located(narrow, next)).toEqual([...move, ['additive', 'maxLength', nameLimit, nameLimit], rest]);
+});
+
+it.each(Object.keys(sites) as Site[])(
+  'judges the edits of a move that stays as one change beside a break of a %s',
+  async (site) => {
+    const { root, sender } = sites[site];
+    const fields = root + '/properties';
+    const limit = fields + '/other/maxLength';
+    const old = await load({ owner: plain, other: string }, site);
+    const next = await load({ owner: { anyOf: [plain, string] }, other: id({ maxLength: 3 }) }, site);
+    // The new branch is no break for a sender. The removal of the branch
+    // is no break for a receiver. The limit of `other` is the break.
+    expect(located(old, next)).toEqual(
+      sender
+        ? [...intoUnion(fields, additive, 'id'), ['breaking', 'maxLength', undefined, limit]]
+        : [
+            ...intoUnion(fields, ['breaking', 'breaking', 'additive'], 'id'),
+            ['additive', 'maxLength', undefined, limit],
+          ],
+    );
+    expect(located(next, old)).toEqual(
+      sender
+        ? [
+            ...outOfUnion(fields, ['additive', 'breaking', 'breaking'], 'id'),
+            ['additive', 'maxLength', limit, undefined],
+          ]
+        : [...outOfUnion(fields, additive, 'id'), ['breaking', 'maxLength', limit, undefined]],
+    );
+    const [before, after] = sender ? [old, next] : [next, old];
+    expect(reviewWireChanges(diffWire(before, after, true).changes, [rule(limit, site)])).toMatchObject({
+      failed: false,
+      approvedBreaking: 1,
+    });
+  },
+);
+
+it.each([
+  [
+    'a oneOf list',
+    { owner: plain },
+    { owner: { oneOf: [plain, string] } },
+    intoUnion(properties, additive, 'id', 'oneOf'),
+  ],
+  [
+    'a scalar with a null branch',
+    { owner: string },
+    { owner: { anyOf: [string, nil] } },
+    [removed('additive', 'type', '/owner/type'), added('additive', 'anyOf', '/owner/anyOf')],
+  ],
+  [
+    // The limit inside the member gets wider, so the move is additive.
+    'a wider limit inside the member',
+    { owner: { type: 'object', properties: { id: id({ maxLength: 3 }) } } },
+    { owner: { anyOf: [{ type: 'object', properties: { id: id({ maxLength: 9 }) } }, string] } },
+    intoUnion(properties, additive, 'id'),
+  ],
+] as [string, Schema, Schema, Entry[]][])(
+  'judges the edits of a move that stays as one change beside a break: %s',
+  async (_, before, after, entries) => {
+    const limit = properties + '/other/maxLength';
+    const old = await load({ ...before, other: string });
+    const next = await load({ ...after, other: id({ maxLength: 3 }) });
+    expect(located(old, next)).toEqual([...entries, ['breaking', 'maxLength', undefined, limit]]);
+    expect(reviewWireChanges(diffWire(old, next, true).changes, [rule(limit)])).toMatchObject({
+      failed: false,
+      approvedBreaking: 1,
+    });
+  },
+);
+
+it.each([
+  [
+    'a branch that the new document removes',
+    { owner: { anyOf: [plain, string] } },
+    { owner: plain },
+    outOfUnion(properties, ['additive', 'breaking', 'breaking'], 'id'),
+  ],
+  [
+    // The limit is inside the member, so it has no entry of its own.
+    'a new limit inside the member',
+    { owner: plain },
+    { owner: { anyOf: [{ type: 'object', properties: { id: id({ maxLength: 9 }) } }, string] } },
+    intoUnion(properties, ['additive', 'additive', 'breaking'], 'id'),
+  ],
+  [
+    'a closed allOf list',
+    { owner: plain },
+    { owner: { allOf: [plain], additionalProperties: false } },
+    [
+      removed('additive', 'type', '/owner/type'),
+      removed('breaking', 'properties', '/owner/properties/id'),
+      added('breaking', 'allOf', '/owner/allOf/0'),
+      added('breaking', 'additionalProperties', '/owner/additionalProperties'),
+    ],
+  ],
+] as [string, Schema, Schema, Entry[]][])(
+  'keeps the breaking entries of a move that is the break beside a second break: %s',
+  async (_, before, after, entries) => {
+    const limit = properties + '/other/maxLength';
+    const old = await load({ ...before, other: string });
+    const next = await load({ ...after, other: id({ maxLength: 3 }) });
+    expect(located(old, next)).toEqual([...entries, ['breaking', 'maxLength', undefined, limit]]);
+    // The rule for the limit does not approve the move.
+    expect(reviewWireChanges(diffWire(old, next, true).changes, [rule(limit)])).toMatchObject({
+      failed: true,
+      approvedBreaking: 1,
+    });
+    // The move alone has the same entries.
+    expect(located(await load(before), await load(after))).toEqual(entries);
+  },
+);
+
+it('keeps the verdict of each edit of a move that has no verdict together', async () => {
+  // An open list of values becomes a closed list, and the limit goes. The
+  // site reads that as a break. The edits of the move together are no
+  // change with the limit, and no change without it. `enum` alone is the
+  // break, and it stays the only breaking entry.
+  const closed = id({ enum: ['available', 'sold'] });
+  const old = await load({ status: { anyOf: [closed, string], maxLength: 5 } });
+  const next = await load({ status: closed });
+  expect(located(old, next)).toEqual([
+    ['additive', 'maxLength', properties + '/status/maxLength', undefined],
+    ['breaking', 'enum', undefined, properties + '/status/enum'],
+  ]);
+});
+
+it('keeps an edit inside a move that is a change in the move', async () => {
+  // The schema moves into a new component. The two documents do not have
+  // that declaration at one pointer, so its limit is inside the move.
+  const inline = await load({ owner: { type: 'object', properties: { name: string } } });
+  const named = await load({ owner: { anyOf: [ref('Person'), string] } }, 'request', '3.1.0', {
+    Person: pet({ maxLength: 9 }),
+  });
+  expect(located(inline, named)).toEqual(intoUnion(properties, ['additive', 'additive', 'breaking'], 'name'));
+  // The component has a new name in the new document.
+  const old = await load({ owner: holder }, 'request', '3.1.0', { Pet: pet() });
+  const other = { type: 'object', properties: { pet: ref('Animal') } };
+  const next = await load({ owner: { anyOf: [other, string] } }, 'request', '3.1.0', {
+    Animal: pet({ maxLength: 9 }),
+  });
+  expect(located(old, next)).toEqual(intoUnion(properties, ['additive', 'breaking', 'breaking']));
+});
