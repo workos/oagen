@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import * as os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -645,7 +645,11 @@ describe('compatSummaryCommand — the language of a report and the columns of a
   });
 
   it('prints the example of docs/cli.md for two reports of an older version', async () => {
-    const docs = readFileSync(fileURLToPath(new URL('../../docs/cli.md', import.meta.url)), 'utf-8');
+    // A checkout can have `\r\n` line endings. The command writes `\n`.
+    const docs = readFileSync(fileURLToPath(new URL('../../docs/cli.md', import.meta.url)), 'utf-8').replace(
+      /\r\n/g,
+      '\n',
+    );
     const start = docs.indexOf('## :x: Compat check failed — 1 breaking across 2 languages\n');
     const example = docs.slice(start, docs.indexOf('\n```', start) + 1);
     expect(example.split('\n')).toHaveLength(13);
@@ -661,8 +665,15 @@ describe('compatSummaryCommand — the language of a report and the columns of a
       ['php/compat-report.json', report('breaking')],
       ['go/compat-report.json', report('soft-risk')],
     );
-    // The docs give the paths as the command got them: relative to the working directory.
-    expect(summary.output.split(`${tmpDir}/`).join('')).toBe(example);
+    // The docs give the paths as the command got them: relative to the
+    // working directory, with `/`. The test gives each file by its full
+    // path, with the separator of the platform. Thus the test shows each
+    // path of the output as the page shows it.
+    const shown = summary.paths.reduce(
+      (text, path) => text.split(path).join(relative(tmpDir, path).split(sep).join('/')),
+      summary.output,
+    );
+    expect(shown).toBe(example);
   });
 
   it('reads `unknown` and a report with no `language` key as one language', async () => {
@@ -852,11 +863,14 @@ describe('compatSummaryCommand — the language of a report and the columns of a
     expect(readTableRow(summary.rename[0])).toHaveLength(4);
   });
 
-  it('writes the path of a shared language as a code span in one cell', async () => {
-    // A file name with a pipe and a backtick.
+  /**
+   * Two reports of the language `node|deno`, in files with the given names.
+   * Each label is one cell, and the code span of the label gives the path back.
+   */
+  async function expectOneCellForEachLabel(first: string, second: string): Promise<void> {
     const summary = await summaryOf(
-      ['re|port`a.json', reportOf('node|deno', 'breaking')],
-      ['re|port`b.json', reportOf('node|deno', 'soft-risk')],
+      [first, reportOf('node|deno', 'breaking')],
+      [second, reportOf('node|deno', 'soft-risk')],
     );
     expect(summary.heading).toBe(FAILED);
     for (const [index, counts] of [
@@ -873,5 +887,30 @@ describe('compatSummaryCommand — the language of a report and the columns of a
     expect(columns).toHaveLength(4);
     expect(columns.slice(2).map((cell) => readCodeSpans(cell))).toEqual(summary.paths.map((path) => [path]));
     expect(readTableRow(summary.rename[0])).toEqual(['`Auth.check`', '`parameter_renamed`', BREAKING_CELL, SOFT_CELL]);
+  }
+
+  // Windows permits no `|` in a file name, so the two files cannot be there.
+  // The next test has the `|` of the language and runs on each platform.
+  it.skipIf(process.platform === 'win32')(
+    'writes the path of a shared language as a code span in one cell',
+    async () => {
+      // A file name with a pipe and a backtick.
+      await expectOneCellForEachLabel('re|port`a.json', 're|port`b.json');
+    },
+  );
+
+  it('writes the label of a shared language as one cell when the language holds a pipe', async () => {
+    // The `|` is in the language, and the file name holds a backtick. Each
+    // platform permits a backtick in a file name.
+    await expectOneCellForEachLabel('re`port-a.json', 're`port-b.json');
+    // The `|` of the language has a backslash in the row, and the path has a fence of two backticks.
+    const summary = await summaryOf(
+      ['re`port-a.json', reportOf('node|deno', 'breaking')],
+      ['re`port-b.json', reportOf('node|deno', 'soft-risk')],
+    );
+    expect(summary.reports).toEqual([
+      `| node\\|deno (\`\`${summary.paths[0]}\`\`) | 1 | 0 | 0 |`,
+      `| node\\|deno (\`\`${summary.paths[1]}\`\`) | 0 | 1 | 0 |`,
+    ]);
   });
 });
