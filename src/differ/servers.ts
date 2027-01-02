@@ -4,6 +4,7 @@ import {
   baseUrlBeyondDefault,
   isDefaultServerList,
   normalizeServerUrl,
+  readServerEntry,
   resolveServerUrl,
   serverUrlPlaceholders,
   serversOrDefault,
@@ -168,6 +169,43 @@ export function diffServers(
   }
 
   return changes;
+}
+
+/**
+ * Pair the Server Objects of two `servers` lists as the two documents write
+ * them. The result has one `[old position, new position]` pair for each
+ * server that the two lists have, in the order of the new list.
+ *
+ * The pairs are the pairs of `diffServers`. Two servers pair when their
+ * `url` templates have the same normalized form. The servers of one
+ * template pair by their variables first and by position last
+ * (`pairServers`). Thus a server keeps its pair when the list has a new
+ * order, and a server with a new `url` has no pair. The documentation walks
+ * of the HTTP report use these pairs. A text edit and a variable edit of one
+ * server then have the same two positions.
+ *
+ * An entry with no usable `url` is no server (`readServerEntry`). Such
+ * entries pair with each other by position, so a text edit in one of them
+ * stays in the report.
+ */
+export function pairedServers(before: unknown, after: unknown): Array<[number, number]> {
+  const read = (list: unknown) => (Array.isArray(list) ? list.map(readServerEntry) : []);
+  const olds = read(before);
+  const news = read(after);
+  const declared = (entries: Array<ServerEntry | undefined>) =>
+    entries.filter((entry): entry is ServerEntry => entry !== undefined);
+  const newByUrl = groupByUrl(declared(news));
+  const pairs: Array<[number, number]> = [];
+  for (const [url, group] of groupByUrl(declared(olds))) {
+    for (const [oldServer, newServer] of pairServers(group, newByUrl.get(url) ?? []).pairs) {
+      pairs.push([olds.indexOf(oldServer), news.indexOf(newServer)]);
+    }
+  }
+  const unusable = (entries: Array<ServerEntry | undefined>) => entries.flatMap((entry, i) => (entry ? [] : [i]));
+  const oldRest = unusable(olds);
+  const newRest = unusable(news);
+  for (let i = 0; i < Math.min(oldRest.length, newRest.length); i++) pairs.push([oldRest[i], newRest[i]]);
+  return pairs.sort((a, b) => a[1] - b[1]);
 }
 
 /**

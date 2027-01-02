@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { validateSnapshot } from '../compat/schema.js';
 import { diffSnapshots } from '../compat/differ.js';
-import { generateReport, formatHumanSummary } from '../compat/report.js';
+import { generateReport, formatHumanSummary, languageName } from '../compat/report.js';
 import { applyCompatFailPolicy, resolveCompatFailPolicy } from '../compat/policy.js';
 import type { CompatSnapshot } from '../compat/ir.js';
 
@@ -36,7 +36,13 @@ export async function compatDiffCommand(opts: {
 
   // Machine-readable output to file
   if (opts.output) {
-    const report = generateReport(diff);
+    // The report names the language of the comparison. The differ classifies
+    // each change with the language of the baseline, so that language comes
+    // first. A baseline that records no language is of the same SDK as the
+    // candidate: the candidate names the language then. `compat-summary`
+    // shows the language, and a rollup has one column for each report.
+    const language = languageName(baseline.source.language) ?? languageName(candidate.source.language);
+    const report = generateReport(diff, language);
     writeFileSync(opts.output, JSON.stringify(report, null, 2));
     console.log(`Report written to ${opts.output}`);
   }

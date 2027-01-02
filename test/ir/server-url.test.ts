@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeServerUrl, resolveServerUrl, serverUrlPlaceholders } from '../../src/ir/server-url.js';
+import {
+  normalizeServerUrl,
+  readServerEntry,
+  resolveServerUrl,
+  serverUrlPlaceholders,
+} from '../../src/ir/server-url.js';
 import type { ServerVariable } from '../../src/ir/types.js';
 
 /**
@@ -551,5 +556,81 @@ describe('serverUrlPlaceholders', () => {
     ]) {
       expect(resolveServerUrl({ url }).unresolved).toEqual(serverUrlPlaceholders(url));
     }
+  });
+});
+
+/**
+ * Covers `readServerEntry`: the one reading of a Server Object as the
+ * document writes it. The parser builds `ApiSpec.servers` with it
+ * (test/parser/servers.test.ts), and the differ pairs the servers of two
+ * documents with it (test/differ/wire-server-annotations.test.ts).
+ */
+describe('readServerEntry', () => {
+  it.each([
+    ['null', null],
+    ['true', true],
+    ['a number', 3],
+    ['a string', 'https://api.example.com'],
+    ['a list', [{ url: 'https://api.example.com' }]],
+    ['an object with no url', { description: 'No URL here' }],
+    ['an empty url', { url: '' }],
+    ['a url that is no string', { url: 7 }],
+    ['a reference', { $ref: '#/servers/0' }],
+  ])('reads no server from %s', (_, raw) => {
+    expect(readServerEntry(raw)).toBeUndefined();
+  });
+
+  it('keeps the url as written, and a description that is a string', () => {
+    expect(readServerEntry({ url: '/v1' })).toStrictEqual({ url: '/v1', description: undefined });
+    expect(readServerEntry({ url: 'HTTPS://API.example.com', description: 'Production' })).toStrictEqual({
+      url: 'HTTPS://API.example.com',
+      description: 'Production',
+    });
+    expect(readServerEntry({ url: '/v1', description: 7 })).toStrictEqual({ url: '/v1', description: undefined });
+  });
+
+  it('reads a variable that has a default, with its enum and its description', () => {
+    const raw = {
+      url: 'https://{region}.example.com:{port}',
+      variables: {
+        region: { default: 'us', enum: ['us', 'eu'], description: 'The region.' },
+        port: { default: 8443, enum: [8443, true, null, {}] },
+      },
+    };
+    expect(readServerEntry(raw)?.variables).toStrictEqual({
+      region: { default: 'us', enum: ['us', 'eu'], description: 'The region.' },
+      port: { default: '8443', enum: ['8443', 'true'] },
+    });
+  });
+
+  it('omits a variable that has no usable default, and an empty enum', () => {
+    const variables = { a: {}, b: { default: null }, c: true, d: { default: ['x'] }, e: { default: 'x', enum: [] } };
+    expect(readServerEntry({ url: '/{a}/{e}', variables })).toStrictEqual({
+      url: '/{a}/{e}',
+      description: undefined,
+      variables: { e: { default: 'x' } },
+    });
+  });
+
+  it.each([
+    ['no variables', undefined],
+    ['an empty map', {}],
+    ['a list', [{ default: 'x' }]],
+    ['a string', 'x'],
+    ['only variables with no default', { region: {} }],
+  ])('gives no variables key for %s', (_, variables) => {
+    const entry = readServerEntry({ url: 'https://api.example.com', variables });
+    expect(entry).toStrictEqual({ url: 'https://api.example.com', description: undefined });
+    expect(Object.hasOwn(entry!, 'variables')).toBe(false);
+  });
+
+  it('keeps a variable with the name of an Object.prototype member as an own key', () => {
+    const raw = JSON.parse(
+      '{"url":"/{__proto__}","variables":{"__proto__":{"default":"eu"},"constructor":{"default":"c"}}}',
+    );
+    const variables = readServerEntry(raw)!.variables!;
+    expect(Object.keys(variables)).toEqual(['__proto__', 'constructor']);
+    expect(Object.getPrototypeOf(variables)).toBe(Object.prototype);
+    expect(variables['__proto__']).toStrictEqual({ default: 'eu' });
   });
 });

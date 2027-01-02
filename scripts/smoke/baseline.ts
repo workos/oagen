@@ -16,6 +16,7 @@
  */
 
 import { writeFileSync } from 'node:fs';
+import { runScript } from './run.js';
 import {
   planOperations,
   generatePayload,
@@ -92,7 +93,4 @@ async function main() {
   console.log('Written to smoke-results-spec-baseline.json');
 }
 
-main().catch((err) => {
-  console.error('Baseline generation failed:', err);
-  process.exit(1);
-});
+runScript(main, 'Baseline generation failed:');

@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { expect, it } from 'vitest';
 
 const src = resolve(import.meta.dirname, '../../src');
+const scripts = resolve(import.meta.dirname, '../../scripts');
 
 /** Tell if the source text reads `process.exit`, in a call or as a value. */
 function usesProcessExit(path: string): boolean {
@@ -21,4 +22,37 @@ it('uses process.exit only in src/cli/exit.ts', () => {
     .filter((name) => name.endsWith('.ts') && usesProcessExit(join(src, name)))
     .map((name) => name.replaceAll('\\', '/'));
   expect(users).toEqual(['cli/exit.ts']);
+});
+
+/** The name of the function that contains each read of `process.exit` in the file. */
+function exitSites(path: string): string[] {
+  const file = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
+  const sites: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.expression.getText(file) === 'process' &&
+      node.name.text === 'exit'
+    ) {
+      const owner = ts.findAncestor(node, ts.isFunctionDeclaration);
+      sites.push(owner?.name?.text ?? '(top level)');
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return sites;
+}
+
+// A smoke script stops through `runScript` of `scripts/smoke/run.ts`, which
+// exits through `exitProcess` (#1060). One read of `process.exit` stays:
+// `parseCliArgs` of `scripts/smoke/shared.ts`. That function is public API
+// (`@workos/oagen/smoke`), and the smoke runners of other repositories call
+// it. `exitProcess` returns before the exit, so it cannot stop such a caller.
+// The function prints one line to stderr before the exit, and it is the
+// first step of a script. Thus the exit drops no report.
+it('uses process.exit in scripts/ only in parseCliArgs of smoke/shared.ts', () => {
+  const sites = readdirSync(scripts, { recursive: true, encoding: 'utf8' })
+    .filter((name) => name.endsWith('.ts'))
+    .flatMap((name) => exitSites(join(scripts, name)).map((site) => `${name.replaceAll('\\', '/')}: ${site}`));
+  expect(sites).toEqual(['smoke/shared.ts: parseCliArgs']);
 });
