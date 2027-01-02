@@ -258,7 +258,9 @@ type Paired = [Map<string, Use[]>, Map<string, Use[]>];
  * the document lists is thus not an edit of the operation.
  * `paired` gets each pair of declarations.
  * `named` gives the parameters of a path item: they pair by location and
- * name, so the walk does not read the `parameters` list of the path item. */
+ * name, so the walk does not read the `parameters` list of the path item.
+ * `aliased` gets the two keys of each declaration that has another key in
+ * the new document: a parent of this site, and a child with a new key. */
 function edits(
   before: Source,
   after: Source,
@@ -269,6 +271,7 @@ function edits(
   listed?: ReadonlySet<string>,
   paired?: Paired,
   named?: Named,
+  aliased: [string, string][] = [],
 ) {
   let found: Edit[] = [];
   let moves = moved;
@@ -384,6 +387,9 @@ function edits(
       dispatched.add(pair);
       const a = new Source(left.document).at('components', 'schemas')!;
       const b = new Source(right.document).at('components', 'schemas')!;
+      // The site pairs two parents. They are one declaration with two keys
+      // when no document has the key of the other document.
+      if (from.key !== to.key && !a.at(to.key) && !b.at(from.key)) aliased.push([from.key, to.key]);
       const oldNames = new Set(from.mapping.values());
       const newNames = new Set(to.mapping.values());
       const removed: string[] = [];
@@ -401,6 +407,7 @@ function edits(
           ? [...newNames].find((name) => !a.at(name) && equal(a.at(key)?.value, b.at(name)?.value))
           : undefined;
         if (renamed) newNames.delete(renamed);
+        if (renamed) aliased.push([key, renamed]);
         found.push({ a, b, key, keyword: 'schemas', renamed });
       }
       for (const key of newNames) {
@@ -676,6 +683,38 @@ function supplyReferences(root: WireObject, donor: WireObject, values: unknown[]
   }
 }
 
+// One alias object for each key: the comparison finds a cycle by the
+// identity of a schema. The reference reads back as the same key.
+const aliases = new Map<string, WireObject>();
+function alias(key: string) {
+  const token = key.replaceAll('%', '%25').replaceAll('~', '~0').replaceAll('/', '~1');
+  let schema = aliases.get(key);
+  if (!schema) aliases.set(key, (schema = { $ref: '#/components/schemas/' + token }));
+  return schema;
+}
+
+/** Give the document of one site the keys that the other document has
+ * for its declarations. The two documents can give one declaration two
+ * keys: a parent that the site reaches by each key, or a child with a new
+ * key. A value that goes from one document to the other names the key of
+ * its own document. That key is an alias here: a plain reference, which is
+ * no child, no parent and no base of its own. Thus the value finds the
+ * declaration of this document, and no second copy of it comes with the
+ * value. No reference of this document names the alias, so the alias
+ * changes no verdict of the document. */
+function withKeys(site: Source, aliased: [string, string][], reverse: boolean) {
+  if (!aliased.length) return site;
+  const root = { ...site.document };
+  const components: WireObject = (root.components = { ...object(root.components) });
+  const schemas: WireObject = (components.schemas = { ...object(components.schemas) });
+  for (const [before, after] of aliased) {
+    const [own, other] = reverse ? [after, before] : [before, after];
+    if (Object.hasOwn(schemas, other)) continue;
+    Object.defineProperty(schemas, other, { value: alias(own), enumerable: true, configurable: true });
+  }
+  return new Source(root).at(...tokens(site))!;
+}
+
 /** List the pointers that the references below one site name. Do not
  * look inside `skipped`, which can only refer to itself. With `dispatched`,
  * also read the children that a parent dispatches to, as the comparison
@@ -755,7 +794,17 @@ function withEdit(
     else node[token] = { ...object(child) };
     node = node[token] as WireObject;
   }
-  if (renamed) delete node[reverse ? renamed : key];
+  // A child with a new key keeps its other key as an alias in a group of
+  // edits. A reference to that key then follows the child, and has a
+  // target. The edit alone has the child with one key only, as before.
+  if (renamed && alone) delete node[reverse ? renamed : key];
+  else if (renamed) {
+    Object.defineProperty(node, reverse ? renamed : key, {
+      value: alias(targetKey),
+      enumerable: true,
+      configurable: true,
+    });
+  }
   if (wrapsReference) {
     if (replacement) delete node.$ref;
     else node.$ref = (reverse ? a : b).at('$ref')!.value;
@@ -1114,19 +1163,20 @@ function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare:
 function split(
   change: WireChange,
   keyword: string,
-  a?: Source,
-  b?: Source,
+  before?: Source,
+  after?: Source,
   compare?: Compare,
   inbound?: [Endpoint, Endpoint],
   listed?: ReadonlySet<string>,
   named?: Named,
 ): WireChange[] {
-  if (a && b && (compare || change.classification === 'documentation')) {
+  if (before && after && (compare || change.classification === 'documentation')) {
     const moves: Move[] = [];
     const paired: Paired = [new Map(), new Map()];
+    const aliased: [string, string][] = [];
     const found = edits(
-      a,
-      b,
+      before,
+      after,
       change.classification === 'documentation',
       change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
       inbound,
@@ -1134,7 +1184,12 @@ function split(
       listed,
       paired,
       named,
+      aliased,
     );
+    // For the comparisons, each document knows the key that the other
+    // document has for one of its declarations. See `withKeys`.
+    const a = compare ? withKeys(before, aliased, false) : before;
+    const b = compare ? withKeys(after, aliased, true) : after;
     // An edit inside a schema that only moves has its own entry.
     const all = compare ? editsInMoves(a, b, found, moves, compare, paired) : found;
     // A document judges only the edits that it has a place for.
@@ -1262,7 +1317,7 @@ function split(
       return [...distinct.values()];
     }
   }
-  return [{ ...change, ...pointers(keyword, a, b) }];
+  return [{ ...change, ...pointers(keyword, before, after) }];
 }
 
 function body(side: BodySite, readContent?: WireSpec['readContent']): Compare {
