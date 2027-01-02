@@ -11,9 +11,19 @@ import type {
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
-import { closedObjectLimits, discriminatorComponents, dispatchAliases } from '../ir/declared-schema.js';
+import {
+  closedObjectLimits,
+  discriminatorComponents,
+  dispatchAliases,
+  idleLengthLimits,
+} from '../ir/declared-schema.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
-import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../utils/schema-rules.js';
+import {
+  conjoinSchemaRules,
+  constraintSchema,
+  evaluatedProperties,
+  leavesNoItemPosition,
+} from '../utils/schema-rules.js';
 import { parentDispatches } from '../utils/discriminator.js';
 import { localClosure } from '../utils/object-closure.js';
 import { toPascalCase, cleanSchemaName, stripListItemMarkers, splitWords, numberedName } from '../utils/naming.js';
@@ -1058,7 +1068,20 @@ export function extractConstraints(schema: SchemaObject): Constraints | undefine
   // model that could keep them, so `{ allOf: [{ $ref: Owner }, { $ref:
   // Limited }] }` over `Limited: { minProperties: 1 }` carries the limit,
   // as `{ minProperties: 1 }` written as the member does.
-  return conjoinedKeywords(schema, read, combineConstraints);
+  const limits = conjoinedKeywords(schema, read, combineConstraints);
+  // In an OAS 3.0 document a keyword beside a `$ref` has no effect. The
+  // limits above carry a `maxItems` that stands there, as they did before
+  // workos/oagen#1067. Where the schema as written admits a longer array,
+  // record the limit, so that the SDK diff does not count it against an
+  // `unevaluatedItems` rule (`idleLengthLimits`).
+  if (
+    limits?.maxItems !== undefined &&
+    activeRefSiblings === 'ignore' &&
+    !admitsNoItemFrom(unsplicedAllOf(schema), limits.maxItems, activeComponentSchemas, activeRefSiblings)
+  ) {
+    idleLengthLimits.add(limits);
+  }
+  return limits;
 
   function read(member: SchemaObject): Constraints | undefined {
     const limits = ownConstraints(member);
@@ -1218,13 +1241,13 @@ function unionReadInPlace(schema: SchemaObject): boolean {
 let unionsReadInPlace = new WeakMap<SchemaObject, boolean>();
 
 /** A validation rule can refer to a primitive component that has no SDK model of its own. */
-function readConstraintSchema(value: unknown): ConstraintSchema | undefined {
+function readConstraintSchema(
+  value: unknown,
+  schemas: Record<string, SchemaObject> | undefined = activeComponentSchemas,
+  siblings: SiblingDocs = activeRefSiblings,
+): ConstraintSchema | undefined {
   if (value === undefined) return undefined;
-  return constraintSchema(
-    value,
-    (ref) => schemaRefValue(ref, activeComponentSchemas),
-    activeRefSiblings === 'override',
-  );
+  return constraintSchema(value, (ref) => schemaRefValue(ref, schemas), siblings === 'override');
 }
 
 // An empty schema synthesized for SDK typing does not evaluate positions
@@ -1233,29 +1256,70 @@ export const implicitArrayItems = new WeakSet<object>();
 
 // Even with minContains: 0, a matching item is evaluated. Save these
 // exemptions before combining members so sibling rules stay independent.
-function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScope'] | 'all' {
+//
+// A length limit can leave no position to check too (workos/oagen#1067).
+// No item can stand at a position from `maxItems` on, so `maxItems: 0`
+// leaves an array no item at all. The limit is the lowest `maxItems` among
+// the schemas that apply to one array: the schema, each `allOf` member,
+// each `$ref` target. The rule goes only for a limit that the IR carries,
+// so that an edit which brings the limit together with the rule is still
+// a change: the limit of the schema itself is in its `constraints`, and
+// the limit of a branch is on its variant where the union types the
+// schema (`unionTypesSchema`). A union that types nothing leaves no
+// branch in the IR, so its limits do not count. A prefix counts only for
+// a schema that the readers type as a tuple, which they close where its
+// limit leaves no position after the prefix (`closedByLimit`). The IR
+// carries no prefix of an `allOf` member or of a branch.
+//
+// With `tailFrom`, the walk answers for the length limit alone: 'all'
+// where no array that the schema admits holds an item at that position or
+// after it. The keywords that evaluate positions do not count there, and
+// each branch counts: the caller closes a tuple by the answer, and the
+// closed tuple is what the IR carries.
+function evaluatedItems(
+  schema: SchemaObject,
+  schemas: Record<string, SchemaObject> | undefined = activeComponentSchemas,
+  siblings: SiblingDocs = activeRefSiblings,
+  tailFrom?: number,
+): Constraints['unevaluatedItemsScope'] | 'all' {
   // A recursive branch cannot establish coverage through its own back
   // edge. Cache completed branches too, since references can be shared.
-  const covered = new Map<SchemaObject, boolean>();
-  function coversAll(branch: unknown): boolean {
+  // A branch has one answer where its limit counts and one where it does
+  // not, so each has its own cache.
+  const covered = { limited: new Map<SchemaObject, boolean>(), other: new Map<SchemaObject, boolean>() };
+  function coversAll(branch: unknown, carried: boolean): boolean {
     if (!isSchemaObject(branch)) return branch === false;
-    const known = covered.get(branch);
+    const answers = carried ? covered.limited : covered.other;
+    const known = answers.get(branch);
     if (known !== undefined) return known;
-    covered.set(branch, false);
-    const all = walk(branch) === 'all';
-    covered.set(branch, all);
+    answers.set(branch, false);
+    const all = walk(branch, carried) === 'all';
+    answers.set(branch, all);
     return all;
   }
 
-  function walk(root: SchemaObject): Constraints['unevaluatedItemsScope'] | 'all' {
+  // A schema that the readers type as a tuple with no written tail, and
+  // that its length limit leaves no position after the prefix.
+  function closedTuple(member: SchemaObject): boolean {
+    const prefix = tuplePrefix(member).length;
+    if (prefix === 0 || (member.items !== undefined && !implicitArrayItems.has(member.items))) return false;
+    return classifyInlineSchema(member) === 'array' && evaluatedItems(member, schemas, siblings, prefix) === 'all';
+  }
+
+  // `carried` says whether the IR carries the length limit of `root`.
+  function walk(root: SchemaObject, carried: boolean): Constraints['unevaluatedItemsScope'] | 'all' {
     const pending = new Set([root]);
     const contains: ConstraintSchema[] = [];
+    const unions: SchemaObject[][] = [];
     let prefixLength = 0;
+    let maxItems: number | undefined;
     for (const member of pending) {
       if (member.$ref) {
-        const target = schemaRefTarget(member.$ref, activeComponentSchemas);
+        const target = schemaRefTarget(member.$ref, schemas);
         if (isSchemaObject(target)) pending.add(target);
-        if (activeRefSiblings === 'ignore') continue;
+        // The rule is a keyword of `schema`, so the keywords beside it
+        // count where it does, also beside a `$ref` in OAS 3.0.
+        if (siblings === 'ignore' && member !== schema) continue;
       }
       // A branch that cannot match an array leaves no positions to check.
       // An enum with no array value and a const that is not an array are
@@ -1264,23 +1328,98 @@ function evaluatedItems(schema: SchemaObject): Constraints['unevaluatedItemsScop
       if (Array.isArray(member.type) && !member.type.includes('array')) return 'all';
       if (Array.isArray(member.enum) && !member.enum.some(Array.isArray)) return 'all';
       if (Object.hasOwn(member, 'const') && !Array.isArray(member.const)) return 'all';
-      if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
-      if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
-      if (member.contains === true) return 'all';
-      prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
-      const match = readConstraintSchema(member.contains);
-      if (match !== undefined && match !== false) contains.push(match);
-      for (const child of member.allOf ?? []) if (isSchemaObject(child)) pending.add(child);
-      // Only positions guaranteed to be evaluated in every alternative
-      // can exempt the union. Keep partial branch scopes separate.
-      for (const variants of unionAxesOf(member)) {
-        if (Array.isArray(variants) && variants.every(coversAll)) return 'all';
+      if (tailFrom === undefined) {
+        if (member.items !== undefined && !implicitArrayItems.has(member.items)) return 'all';
+        if (member !== schema && member.unevaluatedItems !== undefined) return 'all';
+        if (member.contains === true) return 'all';
+        // The reader of the type closes a tuple with no position after
+        // its prefix, so the IR carries that limit and that prefix
+        // together, and each item of the tuple is evaluated.
+        if (carried && closedTuple(member)) return 'all';
+        prefixLength = Math.max(prefixLength, tuplePrefix(member).length);
+        const match = readConstraintSchema(member.contains, schemas, siblings);
+        if (match !== undefined && match !== false) contains.push(match);
       }
+      if (typeof member.maxItems === 'number') maxItems = Math.min(maxItems ?? Infinity, member.maxItems);
+      // A reader of the composition reports an allOf that is no list.
+      if (Array.isArray(member.allOf)) for (const child of member.allOf) if (isSchemaObject(child)) pending.add(child);
+      for (const variants of unionAxesOf(member)) if (Array.isArray(variants)) unions.push(variants);
+    }
+    if (carried && leavesNoItemPosition(maxItems, tailFrom)) return 'all';
+    // Only positions guaranteed to be evaluated in every alternative
+    // can exempt the union. Keep partial branch scopes separate.
+    for (const variants of unions) {
+      const typed = tailFrom !== undefined || (carried && unionTypesSchema(variants));
+      if (variants.every((branch) => coversAll(branch, typed))) return 'all';
     }
     if (!prefixLength && !contains.length) return;
     return { ...(prefixLength && { prefixLength }), ...(contains.length && { contains }) };
   }
-  return walk(schema);
+  return walk(schema, true);
+}
+
+/**
+ * Whether an `unevaluatedItems` rule on `schema` has no position to check
+ * (`evaluatedItems`): each item of each array that the schema admits is
+ * evaluated, or the IR carries a length limit that admits no item. For a
+ * reader that runs before the schemas are extracted, and thus hands in the
+ * components and the reading of the keywords beside a `$ref`.
+ */
+export function evaluatesEachItem(
+  schema: SchemaObject,
+  schemas: Record<string, SchemaObject> | undefined,
+  siblings: SiblingDocs,
+): boolean {
+  return evaluatedItems(schema, schemas, siblings) === 'all';
+}
+
+/**
+ * Whether no array that `schema` admits holds an item at position `from`
+ * or after it: the length limit of the array is at or below `from`
+ * (`evaluatedItems`, the one reading of `maxItems`). With the prefix
+ * length for `from`, the array has no tail. Each branch of a union counts
+ * here, also where the union types nothing: the caller makes the answer
+ * a closed tuple, which the IR carries.
+ */
+export function admitsNoItemFrom(
+  schema: SchemaObject,
+  from: number,
+  schemas: Record<string, SchemaObject> | undefined,
+  siblings: SiblingDocs,
+): boolean {
+  return evaluatedItems(schema, schemas, siblings, from) === 'all';
+}
+
+/**
+ * Whether the length limit of the tuple `schema` closes it: no array that
+ * the schema admits holds an item after the prefix (`admitsNoItemFrom`;
+ * workos/oagen#1067). What the schemas beside the tuple say of a later
+ * position does not count, because no array has one. The reader of the
+ * type asks this for a schema that it types as a tuple and whose tail
+ * types no item (`isUntypedTail`). Thus `{ prefixItems: [A], maxItems: 1
+ * }` is one closed tuple with no `items`, with `items: {}`, with an
+ * `unevaluatedItems` rule and with a `contains`, as it is with `items:
+ * false`. A tail that types its items stays as written, so a `$ref` to
+ * those `items` still reads their type. The document keeps what it
+ * writes: the closed tuple is in the IR, which is where an
+ * `unevaluatedItems` rule must find it to be idle (`evaluatedItems`).
+ *
+ * In an OAS 3.0 document a `maxItems` beside a `$ref` has no effect, so it
+ * closes no tuple. The reader hands in the schema with its `allOf` members
+ * read in place (`spliceNestedAllOf`), where `{ $ref: Head, maxItems: 1 }`
+ * is the member `{ maxItems: 1 }` and the schema of `Head`. The walk
+ * cannot see the `$ref` there. Thus it reads the members as the document
+ * writes them (`unsplicedAllOf`), and skips the keywords beside the `$ref`.
+ */
+function closedByLimit(schema: SchemaObject): boolean {
+  const prefix = tuplePrefix(schema).length;
+  const written = activeRefSiblings === 'ignore' ? unsplicedAllOf(schema) : schema;
+  return prefix > 0 && admitsNoItemFrom(written, prefix, activeComponentSchemas, activeRefSiblings);
+}
+
+/** Whether the tail of a tuple types no item: `items` that admit each value and carry no limit. */
+function isUntypedTail(items: TypeRef): boolean {
+  return items.kind === 'primitive' && items.type === 'unknown' && Object.keys(items).length === 2;
 }
 
 /** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
@@ -14337,21 +14476,23 @@ function buildTypeRef(
     const prefixItems = tupleEntries(schema, contextName, parentModelName, siblingProperties).map(([name, item]) =>
       schemaToTypeRef(item, name, parentModelName, undefined, reserved),
     );
-    const closed = prefixItems.length > 0 && namedSchema(schema.items) === false;
+    const noTail = prefixItems.length > 0 && namedSchema(schema.items) === false;
+    const items: TypeRef =
+      !noTail && schema.items
+        ? schemaToTypeRef(
+            schema.items,
+            elementContext(contextName, 'item', siblingProperties, parentModelName, schema.items),
+            parentModelName,
+            undefined,
+            reserved,
+          )
+        : { kind: 'primitive', type: 'unknown' };
+    const closed = noTail || (prefixItems.length > 0 && isUntypedTail(items) && closedByLimit(schema));
     return {
       kind: 'array',
       ...(prefixItems.length > 0 && { prefixItems }),
       ...(closed && { closed: true }),
-      items:
-        !closed && schema.items
-          ? schemaToTypeRef(
-              schema.items,
-              elementContext(contextName, 'item', siblingProperties, parentModelName, schema.items),
-              parentModelName,
-              undefined,
-              reserved,
-            )
-          : { kind: 'primitive', type: 'unknown' },
+      items,
     };
   }
 

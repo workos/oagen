@@ -1,6 +1,7 @@
 import type { Constraints, TypeRef } from '../ir/types.js';
 import { assertNever, typeRefConstraints } from '../ir/types.js';
-import { closedObjectLimits } from '../ir/declared-schema.js';
+import { closedObjectLimits, idleLengthLimits } from '../ir/declared-schema.js';
+import { leavesNoItemPosition } from '../utils/schema-rules.js';
 import { SCHEMA_CONSTRAINTS, renderSchema, schemaConstraintsTightened } from './schema-constraints.js';
 import { addedUnionVariants, typeRefsEqual } from './models.js';
 
@@ -150,15 +151,31 @@ interface LevelShift {
 // A closed tuple already rejects every position beyond its prefix.
 // Compare that restriction with the other side's explicit tail rule
 // without adding synthetic keywords to the reported declarations.
+//
+// A length limit on the other side can leave an unevaluatedItems rule of
+// this side no position to check (workos/oagen#1067): each array that the
+// other side admits ends in the tuple prefix of this side. The rule then
+// rejects none of those arrays, so the comparison reads this side without
+// it. Only the prefix of the type counts. The IR does not carry the types
+// of a prefix that an allOf member or a union branch writes.
+//
+// A limit that has no effect in its document keeps no array short: a
+// maxItems beside a $ref in an OAS 3.0 document, which the parser records
+// (idleLengthLimits). The rule counts against such a limit.
 function comparisonLimits(limits: Constraints | undefined, type: TypeRef | undefined, other: Constraints | undefined) {
   const read = readLimits(limits, type);
-  if (
-    !type ||
-    read?.unevaluatedItems !== undefined ||
-    (other?.unevaluatedItems === undefined && !other?.allOf?.some((r) => r.unevaluatedItems !== undefined))
-  )
-    return read;
+  if (!type) return read;
   const array = unwrap(type);
+  if (read?.unevaluatedItems !== undefined) {
+    const own = array.kind === 'array' ? (array.prefixItems?.length ?? 0) : 0;
+    const exempt = Math.min(own, read.unevaluatedItemsScope?.prefixLength ?? 0);
+    const idle = other !== undefined && idleLengthLimits.has(other);
+    if (idle || !leavesNoItemPosition(other?.maxItems, exempt)) return read;
+    const { unevaluatedItems: _rule, unevaluatedItemsScope: _scope, ...rest } = read;
+    return rest;
+  }
+  if (other?.unevaluatedItems === undefined && !other?.allOf?.some((r) => r.unevaluatedItems !== undefined))
+    return read;
   if (array.kind !== 'array' || !array.closed || !array.prefixItems) return read;
   return { ...read, unevaluatedItems: false, unevaluatedItemsScope: { prefixLength: array.prefixItems.length } };
 }

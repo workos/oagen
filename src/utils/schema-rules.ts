@@ -212,6 +212,20 @@ export function evaluatedProperties(
   return result === true || Object.keys(result).length ? result : undefined;
 }
 
+/**
+ * Whether a length limit leaves no array position after the evaluated
+ * ones (workos/oagen#1067). No item can stand at a position from
+ * `maxItems` on. Thus an `unevaluatedItems` rule has no position to check
+ * where the limit is at or below the count of leading positions that are
+ * evaluated: `maxItems: 0`, or `maxItems: 1` after one prefix position.
+ * The one reading of the limit for the parser, which decides whether the
+ * rule stays, and for the SDK diff, which decides whether the rule of
+ * one side rejects an array that the limit of the other side admits.
+ */
+export function leavesNoItemPosition(maxItems: number | undefined, evaluated = 0): boolean {
+  return maxItems !== undefined && maxItems <= evaluated;
+}
+
 const GROUPS = [
   ['contains', 'minContains', 'maxContains'],
   ['unevaluatedItems', 'unevaluatedItemsScope'],
