@@ -17,26 +17,45 @@ export function callbackKey(callback: CallbackParent): string[] {
   return [callback.name, callback.expression, callback.httpMethod];
 }
 
-/** List the parameters that a path item or an operation declares, by
- * location and name. A header name is case-insensitive. */
-export function declaredParameters(site: Source) {
-  const result = new Map<string, Source>();
-  for (const [, entry] of site.at('parameters')?.entries() ?? []) {
-    const param = entry.resolve();
-    const name = param.at('name')?.value;
-    const loc = param.at('in')?.value;
-    if (typeof name !== 'string') continue;
-    if (loc === 'path' || loc === 'query' || loc === 'cookie' || loc === 'header') {
-      result.set(parameterKey(loc, name), param);
-    }
-  }
-  return result;
+/** Give a key to each parameter of a path item, in the order of its list.
+ * `declared` holds each entry of the list behind its reference. Two
+ * parameters with one key are one parameter in the two documents: the key
+ * is the location and the name, and a header name is case-insensitive. A
+ * path parameter has the key of its slot in `template`, as in the
+ * compatibility check, so a new name in the template is the same
+ * parameter. An entry with no usable name or location is no parameter for
+ * the parser. Such entries pair with each other by position.
+ *
+ * The documentation verdict and the located entries of a path item pair
+ * its parameters with this one function. */
+export function pathItemParameterKeys(declared: unknown[], template = '') {
+  const slots = Array.from(template.matchAll(/\{([^{}]+)\}/g), (match) => match[1]);
+  let rest = 0;
+  return declared.map((entry) => {
+    const { name, in: location } = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+    const usable = location === 'path' || location === 'query' || location === 'cookie' || location === 'header';
+    if (typeof name !== 'string' || !usable) return `#${rest++}`;
+    const slot = location === 'path' ? slots.indexOf(name) : -1;
+    return slot < 0 ? parameterKey(location, name) : `path:#${slot + 1}`;
+  });
 }
 
 /** Match the parser's parameter override order, including inherited
  * parameters and case-insensitive header names. */
 function parameters(item: Source, method: Source) {
-  return new Map([...declaredParameters(item), ...declaredParameters(method)]);
+  const result = new Map<string, Source>();
+  for (const site of [item, method]) {
+    for (const [, entry] of site.at('parameters')?.entries() ?? []) {
+      const param = entry.resolve();
+      const name = param.at('name')?.value;
+      const loc = param.at('in')?.value;
+      if (typeof name !== 'string') continue;
+      if (loc === 'path' || loc === 'query' || loc === 'cookie' || loc === 'header') {
+        result.set(parameterKey(loc, name), param);
+      }
+    }
+  }
+  return result;
 }
 
 /** Index only operations the parser actually read. Keep callback path
