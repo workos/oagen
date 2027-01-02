@@ -1052,6 +1052,11 @@ const NUMERIC_CONSTRAINT_KEYS = [
  * branch's keywords, since the IR collapses it to `nullable<T>`. Values of
  * the wrong type (a string `maxLength`, say) are ignored rather than
  * carried.
+ *
+ * A `oneOf` or `anyOf` that types nothing only limits the schema. The
+ * limits that each of its branches writes are limits of the schema, and
+ * they are read with the own keywords (`agreedBranchLimits`;
+ * workos/oagen#1067).
  */
 export function extractConstraints(schema: SchemaObject): Constraints | undefined {
   // The schema's own keywords conjoined with its `allOf` members' (recursively;
@@ -1198,8 +1203,10 @@ function conjoinedKeywords<T>(
   // A nullable wrapper — `oneOf`/`anyOf` with exactly one non-null branch —
   // collapses to `nullable<T>` in the IR, so that branch's keywords are the
   // value's own too and conjoin with the rest. A `$ref` branch keeps its
-  // limits on the referenced model, and a genuine multi-variant union carries
-  // none.
+  // limits on the referenced model. A union of several variants that types
+  // the schema carries none here: each variant has its own. A union that
+  // types nothing gives the limits that each branch writes, which `own`
+  // reads for the limits (`agreedBranchLimits`).
   const branch = singleNonNullBranch(schema);
   return branch ? combine(out, conjoinedKeywords(branch, own, combine)) : out;
 }
@@ -1266,7 +1273,10 @@ export const implicitArrayItems = new WeakSet<object>();
 // a change: the limit of the schema itself is in its `constraints`, and
 // the limit of a branch is on its variant where the union types the
 // schema (`unionTypesSchema`). A union that types nothing leaves no
-// branch in the IR, so its limits do not count. A prefix counts only for
+// branch in the IR. Its `constraints` carry the `maxItems` that each
+// branch writes, with the highest value (`agreedBranchLimits`), so that
+// limit counts. A limit that one branch alone writes is not in the IR,
+// and it does not count. A prefix counts only for
 // a schema that the readers type as a tuple, which they close where its
 // limit leaves no position after the prefix (`closedByLimit`). The IR
 // carries no prefix of an `allOf` member or of a branch.
@@ -1341,6 +1351,13 @@ function evaluatedItems(
         if (match !== undefined && match !== false) contains.push(match);
       }
       if (typeof member.maxItems === 'number') maxItems = Math.min(maxItems ?? Infinity, member.maxItems);
+      // The `maxItems` that each branch of a union that types nothing
+      // writes is a limit of the member too: the highest one, as the
+      // `constraints` carry it (`agreedBranchLimits`).
+      for (const branches of limitingUnions(member)) {
+        const agreed = highestMaxItems(branches);
+        if (agreed !== undefined) maxItems = Math.min(maxItems ?? Infinity, agreed);
+      }
       // A reader of the composition reports an allOf that is no list.
       if (Array.isArray(member.allOf)) for (const child of member.allOf) if (isSchemaObject(child)) pending.add(child);
       for (const variants of unionAxesOf(member)) if (Array.isArray(variants)) unions.push(variants);
@@ -1422,7 +1439,12 @@ function isUntypedTail(items: TypeRef): boolean {
   return items.kind === 'primitive' && items.type === 'unknown' && Object.keys(items).length === 2;
 }
 
-/** The keywords declared strictly on `schema`, normalized — without the nullable-branch fallback. */
+/**
+ * The keywords declared strictly on `schema`, normalized — without the
+ * nullable-branch fallback. A union of `schema` that types nothing is such
+ * a keyword: the limits that each of its branches writes are conjoined
+ * with the others (`agreedBranchLimits`).
+ */
 function ownConstraints(schema: SchemaObject): Constraints | undefined {
   const out: Constraints = {};
 
@@ -1483,7 +1505,103 @@ function ownConstraints(schema: SchemaObject): Constraints | undefined {
 
   const dependentRequired = readDependentRequired(schema.dependentRequired);
   if (dependentRequired) out.dependentRequired = dependentRequired;
-  return Object.keys(out).length > 0 ? out : undefined;
+  return combineConstraints(Object.keys(out).length > 0 ? out : undefined, agreedBranchLimits(schema));
+}
+
+/**
+ * The branches of each union that `schema` writes and that only limits it:
+ * a `oneOf` or an `anyOf` of two branches or more, each a Schema Object,
+ * that types nothing (`unionTypesSchema`). The readers type such a schema
+ * from its other keywords. A union of one branch is not here: the walk of
+ * the limits reads that branch as the schema (`singleNonNullBranch`). A
+ * branch that is no Schema Object (`true`, `false`, a number) writes no
+ * limit, so a union that holds one is not here either.
+ */
+function limitingUnions(schema: SchemaObject): SchemaObject[][] {
+  const unions: SchemaObject[][] = [];
+  for (const variants of [schema.oneOf, schema.anyOf] as unknown[]) {
+    if (!Array.isArray(variants) || variants.length < 2 || !variants.every(isSchemaObject)) continue;
+    if (!unionTypesSchema(variants)) unions.push(variants);
+  }
+  return unions;
+}
+
+/** The lower bounds that the branches of a union can agree on (`agreedBranchLimits`). */
+const AGREED_MIN_KEYS = ['minimum', 'exclusiveMinimum', 'minLength', 'minItems', 'minProperties'] as const;
+/** The upper bounds that the branches of a union can agree on (`agreedBranchLimits`). */
+const AGREED_MAX_KEYS = ['maximum', 'exclusiveMaximum', 'maxLength', 'maxItems', 'maxProperties'] as const;
+
+/**
+ * The limits that each branch of a union that types nothing writes
+ * (`limitingUnions`; workos/oagen#1067). A value that a `oneOf` or an
+ * `anyOf` admits is valid for one branch at least. Thus a limit that each
+ * branch writes holds for each such value, and it is a limit of the
+ * schema:
+ *
+ * - a bound takes the loosest value among the branches: the highest
+ *   `maxItems`, the lowest `minItems`. `{ type: 'array', anyOf: [{
+ *   maxItems: 0 }, { maxItems: 2, title: 'Pair' }] }` carries `maxItems:
+ *   2`;
+ * - `pattern` and `multipleOf` count where each branch writes the same
+ *   value, and `uniqueItems` where each branch writes `true`.
+ *
+ * A keyword that one branch does not write gives nothing: that branch
+ * admits a value that the keyword refuses. So `anyOf: [{ maxItems: 0 }, {
+ * title: 'Open' }]` and `oneOf: [{ maxItems: 0 }, { minItems: 2 }]` carry
+ * no limit, and the result is never tighter than the schema. The bounds
+ * `minContains` and `maxContains` give nothing: each counts the matches of
+ * the `contains` of its own branch. A rule that is a schema (`not`,
+ * `contains`, `if`) gives nothing either.
+ *
+ * Each branch is read as the own keywords of a schema are
+ * (`ownConstraints`), so an OAS 3.0 `exclusiveMinimum: true` is the bound
+ * that it makes exclusive, and a value of the wrong type is no limit. A
+ * branch has no union of its own: a `oneOf` or an `anyOf` in a branch
+ * makes the union one that types the schema.
+ *
+ * Before, such a union left nothing in the IR. Thus `oagen diff --sdk`
+ * gave no change for `{ type: 'array' }` changed to `{ type: 'array',
+ * anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'None' }] }`, which
+ * admits the empty array only.
+ */
+function agreedBranchLimits(schema: SchemaObject): Constraints | undefined {
+  let agreed: Constraints | undefined;
+  for (const branches of limitingUnions(schema)) {
+    const written = branches.map((branch) => ownConstraints(branch));
+    if (written.some((limits) => limits === undefined)) continue;
+    const limits = written as Constraints[];
+    const union: Constraints = {};
+    for (const key of AGREED_MIN_KEYS) {
+      const bounds = limits.map((limit) => limit[key]);
+      if (bounds.every((bound) => bound !== undefined)) union[key] = Math.min(...(bounds as number[]));
+    }
+    for (const key of AGREED_MAX_KEYS) {
+      const bounds = limits.map((limit) => limit[key]);
+      if (bounds.every((bound) => bound !== undefined)) union[key] = Math.max(...(bounds as number[]));
+    }
+    const [first] = limits;
+    if (first.pattern !== undefined && limits.every((limit) => limit.pattern === first.pattern)) {
+      union.pattern = first.pattern;
+    }
+    if (first.multipleOf !== undefined && limits.every((limit) => limit.multipleOf === first.multipleOf)) {
+      union.multipleOf = first.multipleOf;
+    }
+    if (limits.every((limit) => limit.uniqueItems === true)) union.uniqueItems = true;
+    if (Object.keys(union).length > 0) agreed = combineConstraints(agreed, union);
+  }
+  return agreed;
+}
+
+/**
+ * The highest `maxItems` among `branches`, the branches of a union that
+ * types nothing (`limitingUnions`), where each branch writes one:
+ * `agreedBranchLimits` for that one keyword, read from the document. For
+ * the walk that asks whether an `unevaluatedItems` rule has a position to
+ * check (`evaluatedItems`), which runs before the limits are read too.
+ */
+function highestMaxItems(branches: readonly SchemaObject[]): number | undefined {
+  const limits = branches.map((branch) => branch.maxItems);
+  return limits.every((limit) => typeof limit === 'number') ? Math.max(...(limits as number[])) : undefined;
 }
 
 /** The one non-null, non-`$ref` branch of a `oneOf`/`anyOf`, or `undefined` for anything else. */
