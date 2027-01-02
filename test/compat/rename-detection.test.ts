@@ -650,3 +650,215 @@ describe('detectEnumRenames — enum canonical-flip detection', () => {
     expect(removal!.severity).toBe('breaking');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Follow-up of #1079: the field name in the hint of a transitive rename
+// ---------------------------------------------------------------------------
+
+// Before: the hint read the field name back from the key of the lookup, which
+// has the name in lower case. A field `ownerRef` was `ownerref` in the hint,
+// and the SDK has no field with that name.
+describe('inferTransitiveTypeRenames — the field name in the hint', () => {
+  type Member = 'field' | 'property';
+
+  /** A type with one member symbol for each entry: the name of the member, and the name of its type. */
+  function typeOf(name: string, members: Array<[string, string]>, kind: Member = 'field'): CompatSymbol[] {
+    return [
+      sym({ fqName: name, kind: 'alias' }),
+      ...members.map(([member, type]) =>
+        sym({ fqName: `${name}.${member}`, kind, ownerFqName: name, typeRef: { name: type } }),
+      ),
+    ];
+  }
+
+  /**
+   * The baseline has `Pet` with the member `oldMember` of the type
+   * `PetOwner`. The candidate has the same type with the name `PetRecord`,
+   * and its member `newMember` has the type `PetRecordOwner`.
+   */
+  function diffOf(oldMember: string, newMember: string, kind: Member = 'field') {
+    return diffSnapshots(
+      makeSnapshot([
+        ...typeOf(
+          'Pet',
+          [
+            ['id', 'string'],
+            [oldMember, 'PetOwner'],
+          ],
+          kind,
+        ),
+        sym({ fqName: 'PetOwner', kind: 'alias' }),
+      ]),
+      makeSnapshot([
+        ...typeOf(
+          'PetRecord',
+          [
+            ['id', 'string'],
+            [newMember, 'PetRecordOwner'],
+          ],
+          kind,
+        ),
+        sym({ fqName: 'PetRecordOwner', kind: 'alias' }),
+      ]),
+    );
+  }
+
+  type Changes = ReturnType<typeof diffSnapshots>['changes'];
+  const removalOf = (changes: Changes, symbol: string) =>
+    changes.find((c) => c.category === 'symbol_removed' && c.old.symbol === symbol);
+
+  /** The hint on the removal of `from`, with the text of the code span of the field. */
+  const hint = (field: string, from = 'PetOwner', to = 'PetRecordOwner'): string =>
+    `Type \`${from}\` appears to have been renamed to \`${to}\` — ` +
+    'inferred transitively because the renamed parent `Pet` → `PetRecord` ' +
+    `has a ${field} field whose type swapped from \`${from}\` to \`${to}\`. ` +
+    `Consider emitting a deprecated alias \`type ${from} = ${to}\` in languages that support it.`;
+
+  it.each([
+    // The name has no capital letter: the text of before.
+    { baseline: 'owner', candidate: 'owner', shown: '`owner`' },
+    { baseline: 'owner_ref', candidate: 'owner_ref', shown: '`owner_ref`' },
+    // Before: `ownerref`.
+    { baseline: 'ownerRef', candidate: 'ownerRef', shown: '`ownerRef`' },
+    { baseline: 'OwnerRef', candidate: 'OwnerRef', shown: '`OwnerRef`' },
+    // Before: `owner`.
+    { baseline: 'OWNER', candidate: 'OWNER', shown: '`OWNER`' },
+    // The two snapshots differ in case only. They pair as before, and the
+    // hint has the spelling of the baseline.
+    { baseline: 'ownerRef', candidate: 'OwnerRef', shown: '`ownerRef`' },
+    { baseline: 'OwnerRef', candidate: 'ownerRef', shown: '`OwnerRef`' },
+    { baseline: 'ownerRef', candidate: 'ownerref', shown: '`ownerRef`' },
+    { baseline: 'ownerref', candidate: 'ownerRef', shown: '`ownerref`' },
+    { baseline: 'OWNER_REF', candidate: 'owner_ref', shown: '`OWNER_REF`' },
+    // A name with a backtick has a fence of two backticks, and it keeps its case.
+    { baseline: 'owner`Ref', candidate: 'owner`Ref', shown: '``owner`Ref``' },
+    { baseline: 'owner|Ref', candidate: 'owner|Ref', shown: '`owner|Ref`' },
+  ])('names the field $baseline of the baseline as $shown', ({ baseline, candidate, shown }) => {
+    const { changes, summary } = diffOf(baseline, candidate);
+    const removal = removalOf(changes, 'PetOwner');
+    expect(removal?.remediation).toBe(hint(shown));
+    // The spelling of the name changes no severity and no count.
+    expect(removal?.severity).toBe('breaking');
+    expect(summary).toEqual({ breaking: 2, softRisk: 2, additive: 4 });
+    expect(changes.map((c) => `${c.category} ${c.severity} ${c.symbol}`)).toEqual([
+      'symbol_removed breaking Pet',
+      'symbol_removed soft-risk Pet.id',
+      `symbol_removed soft-risk Pet.${baseline}`,
+      'symbol_removed breaking PetOwner',
+      'symbol_added additive PetRecord',
+      'symbol_added additive PetRecord.id',
+      `symbol_added additive PetRecord.${candidate}`,
+      'symbol_added additive PetRecordOwner',
+    ]);
+  });
+
+  it('names a property as the baseline writes it', () => {
+    const { changes } = diffOf('ownerRef', 'ownerRef', 'property');
+    expect(removalOf(changes, 'PetOwner')?.remediation).toBe(hint('`ownerRef`'));
+  });
+
+  it('names each field of the parent in the hint of its own type', () => {
+    const { changes } = diffSnapshots(
+      makeSnapshot([
+        ...typeOf('Pet', [
+          ['id', 'string'],
+          ['ownerRef', 'PetOwner'],
+          ['homeAddress', 'PetAddress'],
+        ]),
+        sym({ fqName: 'PetOwner', kind: 'alias' }),
+        sym({ fqName: 'PetAddress', kind: 'alias' }),
+      ]),
+      makeSnapshot([
+        ...typeOf('PetRecord', [
+          ['id', 'string'],
+          ['ownerRef', 'PetRecordOwner'],
+          ['homeAddress', 'PetRecordAddress'],
+        ]),
+        sym({ fqName: 'PetRecordOwner', kind: 'alias' }),
+        sym({ fqName: 'PetRecordAddress', kind: 'alias' }),
+      ]),
+    );
+    // Before: `ownerref` and `homeaddress`.
+    expect(removalOf(changes, 'PetOwner')?.remediation).toBe(hint('`ownerRef`'));
+    expect(removalOf(changes, 'PetAddress')?.remediation).toBe(hint('`homeAddress`', 'PetAddress', 'PetRecordAddress'));
+  });
+
+  it.each([
+    { order: 'ownerRef, then OwnerRef', fields: ['ownerRef', 'OwnerRef'], named: 'OwnerRef' },
+    { order: 'OwnerRef, then ownerRef', fields: ['OwnerRef', 'ownerRef'], named: 'ownerRef' },
+  ])(
+    'two baseline fields that differ in case only ($order): the later field gives the type and the name',
+    ({ fields, named }) => {
+      // The two fields have one key in the lookup. As before, the later field
+      // gives the type. The hint has the name of that field, and not the name
+      // of the other field.
+      const [first, later] = fields;
+      const { changes } = diffSnapshots(
+        makeSnapshot([
+          ...typeOf('Pet', [
+            ['id', 'string'],
+            [first, 'FirstOwner'],
+            [later, 'PetOwner'],
+          ]),
+          sym({ fqName: 'FirstOwner', kind: 'alias' }),
+          sym({ fqName: 'PetOwner', kind: 'alias' }),
+        ]),
+        makeSnapshot([
+          ...typeOf('PetRecord', [
+            ['id', 'string'],
+            ['ownerRef', 'PetRecordOwner'],
+          ]),
+          sym({ fqName: 'PetRecordOwner', kind: 'alias' }),
+        ]),
+      );
+      expect(removalOf(changes, 'PetOwner')?.remediation).toBe(hint(`\`${named}\``));
+      expect(removalOf(changes, 'FirstOwner')?.severity).toBe('breaking');
+      expect(removalOf(changes, 'FirstOwner')?.remediation).toBeUndefined();
+    },
+  );
+
+  it('gives no such hint when the field keeps its type, or when the parent keeps its name', () => {
+    // The parent has a new name, and the field has the type of before.
+    const sameType = diffSnapshots(
+      makeSnapshot([
+        ...typeOf('Pet', [
+          ['id', 'string'],
+          ['ownerRef', 'PetOwner'],
+        ]),
+        sym({ fqName: 'PetOwner', kind: 'alias' }),
+      ]),
+      makeSnapshot([
+        ...typeOf('PetRecord', [
+          ['id', 'string'],
+          ['ownerRef', 'PetOwner'],
+        ]),
+        sym({ fqName: 'PetOwner', kind: 'alias' }),
+      ]),
+    );
+    expect(sameType.changes.filter((c) => c.remediation?.includes('inferred transitively'))).toEqual([]);
+
+    // The parent keeps its name, and the type of the field has a new name.
+    const sameParent = diffSnapshots(
+      makeSnapshot([
+        ...typeOf('Pet', [
+          ['id', 'string'],
+          ['ownerRef', 'PetOwner'],
+        ]),
+        sym({ fqName: 'PetOwner', kind: 'alias' }),
+      ]),
+      makeSnapshot([
+        ...typeOf('Pet', [
+          ['id', 'string'],
+          ['ownerRef', 'PetRecordOwner'],
+        ]),
+        sym({ fqName: 'PetRecordOwner', kind: 'alias' }),
+      ]),
+    );
+    expect(sameParent.changes.map((c) => `${c.category} ${c.severity} ${c.symbol}`)).toEqual([
+      'field_type_changed breaking Pet.ownerRef',
+      'symbol_removed breaking PetOwner',
+      'symbol_added additive PetRecordOwner',
+    ]);
+    expect(removalOf(sameParent.changes, 'PetOwner')?.remediation).toBeUndefined();
+  });
+});
