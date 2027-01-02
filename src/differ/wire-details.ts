@@ -122,6 +122,29 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
 
 const compositions = ['oneOf', 'anyOf', 'allOf'];
 
+/** The keywords of a declaration that move into the new members of an
+ * allOf list or of a union, or back. `coarse` holds the edits of the move
+ * at the declaration. `inner` holds the edits between the declaration and
+ * each member, and `moves` holds the moves that those members hold. */
+interface Move {
+  coarse: Edit[];
+  inner: Edit[];
+  moves: Move[];
+}
+
+/** List the keys that a member declares. Look behind its references and
+ * in the members of its own lists: a member can hold a second move. */
+function declaredKeys(member: Source, keys = new Set<string>(), seen = new Set<unknown>()) {
+  for (let node: Source | undefined = member; node && !seen.has(node.value); node = node.target()) {
+    seen.add(node.value);
+    for (const [key, list] of node.entries()) {
+      keys.add(key);
+      if (compositions.includes(key)) for (const [, nested] of list.entries()) declaredKeys(nested, keys, seen);
+    }
+  }
+  return keys;
+}
+
 /** Find a reference to one component in a list of members. Look through
  * nested unions and allOf lists, and through the components between them. */
 function wrappedReference(
@@ -146,19 +169,88 @@ function wrappedReference(
 
 /** Walk paired declarations, following bundled references. A shared or
  * recursive component contributes each edit only once per HTTP site.
- * Keys in a property map are names, even when named "description". */
+ * Keys in a property map are names, even when named "description".
+ * `moved` gets each move of a declaration into the members of a list. */
 function edits(
   before: Source,
   after: Source,
   documentation: boolean,
   bodyOnly: boolean,
   inbound?: [Endpoint, Endpoint],
+  moved: Move[] = [],
 ) {
-  const found: Edit[] = [];
+  let found: Edit[] = [];
+  let moves = moved;
   const seen = new Set<string>();
   const absentBefore = new Source(before.document, undefined, {});
   const absentAfter = new Source(after.document, undefined, {});
   const dispatched = new Set<string>();
+  const waiting: (() => void)[] = [];
+  const readers = new Map<WireObject, ReturnType<typeof declarations>>();
+  // Read the types of a schema as the comparison reads them: behind its
+  // references, with its allOf members combined.
+  function typeNames(schema: Source) {
+    let read = readers.get(schema.document);
+    if (!read) readers.set(schema.document, (read = declarations(schema.document)));
+    return [object(read(schema.value)).type].flat().filter((name) => typeof name === 'string');
+  }
+  // A declaration can move into a new allOf member, or into the branches
+  // of a new union, and a member can move back. The edits at the
+  // declaration then hold the move and each edit inside it together. Pair
+  // the declaration with each such member to find the edits inside. Do
+  // that after the walk of the site: that walk then has each edit that it
+  // can reach, and no pair of declarations is walked twice.
+  function membersMoved(a: Source, b: Source, from: number, response: boolean | 'schema', excluded?: Set<string>) {
+    for (const key of compositions) {
+      const left = Array.isArray(a.at(key)?.value) ? a.at(key)!.entries() : [];
+      const right = Array.isArray(b.at(key)?.value) ? b.at(key)!.entries() : [];
+      // The members of allOf pair by position, so the last members are
+      // new. A union moves only as a whole list.
+      const paired = Math.min(left.length, right.length);
+      if (left.length === right.length || (key !== 'allOf' && paired)) continue;
+      const wrapped = right.length > left.length;
+      const [plain, holder] = wrapped ? [a, b] : [b, a];
+      const members = (wrapped ? right : left).slice(paired).map(([, member]) => member);
+      const declared = members.map((member) => declaredKeys(member));
+      const kept = holder.entries().map(([name]) => name);
+      const names = plain.entries().map(([name]) => name);
+      const movedKeys = names.filter(
+        (name) => !isAnnotation(name) && !kept.includes(name) && declared.some((keys) => keys.has(name)),
+      );
+      if (!movedKeys.length) continue;
+      const roots = movedKeys.map((name) => plain.at(name)!.pointer + '/');
+      const list = holder.at(key)!.pointer;
+      const coarse = found.slice(from).filter((edit) => {
+        const [here, there] = wrapped ? [edit.a, edit.b] : [edit.b, edit.a];
+        if (here === plain) return movedKeys.includes(edit.key) || (key !== 'allOf' && edit.key === key);
+        if (key === 'allOf' && there.pointer === list && Number(edit.key) >= paired) return true;
+        return roots.some((root) => (here.pointer + '/').startsWith(root));
+      });
+      const types = typeNames(plain);
+      const move: Move = { coarse, inner: [], moves: [] };
+      moves.push(move);
+      waiting.push(() => {
+        found = move.inner;
+        moves = move.moves;
+        for (const [i, member] of members.entries()) {
+          // A branch that takes no keyword of the declaration is another
+          // alternative, such as `const: null`. The check of the move
+          // tells if the union accepts the same values with it.
+          if (key !== 'allOf' && !movedKeys.some((name) => declared[i].has(name))) continue;
+          // A keyword that stays at the declaration pairs there. A keyword
+          // that this member does not declare is not in this member. The
+          // same holds for each move inside this member.
+          const apart = new Set(excluded);
+          for (const name of names) if (kept.includes(name) || !declared[i].has(name)) apart.add(name);
+          // Each branch of a union takes some types of a type list.
+          const taken = typeNames(member);
+          if (key !== 'allOf' && taken.length && taken.every((name) => types.includes(name))) apart.add('type');
+          if (wrapped) visit(plain, member, undefined, response, apart);
+          else visit(member, plain, undefined, response, apart);
+        }
+      });
+    }
+  }
   // A parent can reach a child without a forward reference. Follow the
   // same tables as the compatibility check at each schema use, before
   // walking its allOf bases. A named child's base does not dispatch.
@@ -261,6 +353,7 @@ function edits(
       visit(leftTarget || a, rightTarget || b, undefined, response, skipped);
     }
     const keys = new Set([...a.entries(), ...b.entries()].map(([key]) => key));
+    const from = found.length;
     let unpaired: Set<string> | undefined;
     for (const key of keys) {
       if (excluded?.has(key) || (reference && !reference.at(key))) continue;
@@ -363,6 +456,9 @@ function edits(
         found.push({ a, b, key, keyword: map ?? key });
       }
     }
+    // A reference pairs its keywords at its target, and a reference that
+    // moves into a list has its own edit.
+    if (!map && !documentation && !leftTarget && !rightTarget) membersMoved(a, b, from, response, excluded);
   }
   visit(before, after);
   if (documentation && inbound) {
@@ -372,7 +468,10 @@ function edits(
       if (next) visit(param, next, undefined, true);
     }
   }
-  return found;
+  const site = found;
+  // A walk of a move can find a second move. The list grows in the loop.
+  for (const walk of waiting) walk();
+  return site;
 }
 
 const tokens = (source: Source) =>
@@ -553,6 +652,100 @@ function withEdit(
   return new Source(root).at(...tokens(site))!;
 }
 
+/** Tell if the key of an edit is an entry of a map or of a list. Each such
+ * entry has its own edit, so the key is a name or an index then, also
+ * when a property has the name of a keyword, such as "properties". */
+const isEntry = ({ key, keyword }: Edit) => maps.has(keyword) || (lists.has(keyword) && key !== keyword);
+
+/** Give the path of the declaration that has the keyword, the map or the
+ * list of an edit, in the document of one side. */
+const declarationOf = (edit: Edit, side: Source) => (isEntry(edit) ? tokens(side).slice(0, -1) : tokens(side));
+
+const position = /^\d+$/;
+
+/** List the keywords of the lists between two declarations that pair with
+ * one declaration of the other document. Each of the two is then a member
+ * of such a list, or a member of a member. The rules of two allOf members
+ * apply together. Each branch of a union has its own rules. */
+function listsBetween(left: string[], right: string[]) {
+  let start = 0;
+  while (start < left.length && left[start] === right[start]) start++;
+  // Two members of one list differ in their index. Start at their keyword.
+  if (position.test(left[start] ?? '') && position.test(right[start] ?? '') && compositions.includes(left[start - 1]))
+    start--;
+  let end = 0;
+  while (end < Math.min(left.length, right.length) - start && left.at(-1 - end) === right.at(-1 - end)) end++;
+  // A member is a keyword and an index. Do not divide the two.
+  if ((left.length - start - end) % 2) end--;
+  const between = [left, right].flatMap((path) => path.slice(start, path.length - end));
+  const members = between.every((token, i) => (i % 2 ? position.test(token) : compositions.includes(token)));
+  return end >= 0 && members ? between.filter((_, i) => i % 2 === 0) : [];
+}
+
+/** Make the edit that puts the value of an edit into a new allOf member
+ * of its declaration. The value is a keyword of a schema, a property of
+ * a schema, or a member of its allOf list. */
+function asMember(site: Source, edit: Edit, reverse: boolean) {
+  const { a, b, key, keyword, member, retained, wrapsReference, renamed } = edit;
+  const [to, from] = reverse ? [b, a] : [a, b];
+  const value = from.at(key);
+  if (!value || member || retained || wrapsReference || renamed) return undefined;
+  const entry = isEntry(edit);
+  if (entry && keyword !== 'allOf' && keyword !== 'properties' && keyword !== 'patternProperties') return undefined;
+  const rule = !entry
+    ? { [key]: value.value }
+    : keyword === 'allOf'
+      ? value.value
+      : { [keyword]: { [key]: value.value } };
+  const owner = entry ? to.pointer.slice(0, to.pointer.lastIndexOf('/')) : to.pointer;
+  const members = new Source(to.document, undefined, [], owner + '/allOf');
+  const present = new Source(site.document).at(...tokens(members))?.value;
+  const at = String(Array.isArray(present) ? present.length : 0);
+  const donor = new Source(from.document, undefined, { [at]: rule });
+  return reverse
+    ? { a: donor, b: members, key: at, keyword: 'allOf' }
+    : { a: members, b: donor, key: at, keyword: 'allOf' };
+}
+
+/** Apply edits one after the other, or revert them. A declaration can
+ * move into two members of one allOf list, and the two members can give
+ * one keyword of it. Both values apply. Thus the second value goes into
+ * a new allOf member of the declaration, and it does not replace the
+ * first value. The order of the members then does not change the result. */
+function applier(reverse: boolean, supply: boolean) {
+  const written = new Map<string, Edit>();
+  const source = (edit: Edit) => declarationOf(edit, reverse ? edit.a : edit.b);
+  return (site: Source, edit: Edit) => {
+    const id = JSON.stringify([(reverse ? edit.b : edit.a).pointer, edit.key, edit.keyword]);
+    const first = written.get(id);
+    if (!first) written.set(id, edit);
+    const between = first && first !== edit ? listsBetween(source(first), source(edit)) : [];
+    const both = between.length > 0 && between.every((list) => list === 'allOf');
+    return withEdit(site, (both && asMember(site, edit, reverse)) || edit, reverse, supply);
+  };
+}
+
+/** Tell if two branches of one union give different values to one keyword
+ * of a declaration. One value cannot stand for the two branches, so such
+ * edits do not give one document from the other. */
+function givenByBranches(edits: Edit[]) {
+  for (const reverse of [false, true]) {
+    const given = new Map<string, [string[], unknown][]>();
+    for (const edit of edits) {
+      const [to, from] = reverse ? [edit.b, edit.a] : [edit.a, edit.b];
+      const name = reverse ? edit.member?.left : edit.member?.right;
+      const value = edit.member ? name?.value : from.at(edit.key)?.value;
+      const id = JSON.stringify([to.pointer, edit.key, edit.keyword]);
+      const source = declarationOf(edit, from);
+      const others = given.get(id) ?? [];
+      const branches = (other: string[]) => listsBetween(other, source).some((list) => list !== 'allOf');
+      if (others.some(([other, given]) => !equal(value, given) && branches(other))) return true;
+      given.set(id, [...others, [source, value]]);
+    }
+  }
+  return false;
+}
+
 /** List a group, then the group without one edit, then without two edits.
  * A larger group gives only itself, so the search stays small. */
 function* withoutSome(group: Edit[]) {
@@ -570,8 +763,8 @@ function* withoutSome(group: Edit[]) {
 // same declaration. Thus, for each declaration, find the largest group
 // of edits that is no change in both surroundings.
 function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare) {
-  const apply = (group: Edit[]) => group.reduce((site, edit) => withEdit(site, edit), a);
-  const revert = (group: Edit[]) => group.reduce((site, edit) => withEdit(site, edit, true), b);
+  const apply = (group: Edit[]) => group.reduce(applier(false, false), a);
+  const revert = (group: Edit[]) => group.reduce(applier(true, false), b);
   const whole = compare(a, b);
   // Each ancestor of an edited declaration is a possible scope of a rewrite.
   const scopes = new Set<string>();
@@ -611,6 +804,55 @@ function equivalentRewrites(a: Source, b: Source, all: Edit[], compare: Compare)
   return unchanged;
 }
 
+/** Put the edits inside a move where the first edit of the move is. Two
+ * lists of one declaration can share an edit, and an earlier move can
+ * take it. A move with no edit in the list gives nothing. */
+function withInside(edits: Edit[], move: Move, inner: Edit[]) {
+  const coarse = new Set(move.coarse);
+  const first = edits.findIndex((edit) => coarse.has(edit));
+  if (first < 0) return undefined;
+  return edits.flatMap((edit, i) => (i === first ? inner : coarse.has(edit) ? [] : [edit]));
+}
+
+/** List the edits inside a move, and inside each move of its members. */
+function deepest(move: Move): Edit[] {
+  return move.moves.reduce((edits, nested) => withInside(edits, nested, deepest(nested)) ?? edits, move.inner);
+}
+
+/** A real edit can be inside a part that moves into a new allOf member,
+ * or into the branches of a new union. Then the edits at the declaration
+ * hold the move and the real edit together. Replace them by the edits
+ * inside the move when the move is then no change: the edits inside,
+ * with the other edits of the site, give each document from the other
+ * document. Those edits must also give the site verdict in the two
+ * surroundings, because the comparison is not transitive. The last list
+ * that passes this check holds each edit that the report can list, so a
+ * skipped move hides no break. A member can hold a second move. Thus try
+ * the edits inside all the moves of a declaration first, then the edits
+ * inside the outermost move only. */
+function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare: Compare) {
+  if (!moves.length) return all;
+  const whole = compare(a, b);
+  let edits = all;
+  const pending = [...moves];
+  for (const move of pending) {
+    for (const inner of move.moves.length ? [deepest(move), move.inner] : [move.inner]) {
+      const next = withInside(edits, move, inner);
+      // The site has a verdict, so one edit stays in the list.
+      if (!next?.length || givenByBranches(next)) continue;
+      const applied = next.reduce(applier(false, true), a);
+      const reverted = next.reduce(applier(true, true), b);
+      if (compare(applied, b) || compare(a, reverted)) continue;
+      if (compare(a, applied) !== whole || compare(reverted, b) !== whole) continue;
+      edits = next;
+      // The moves of the members are still in the list after the second try.
+      if (inner === move.inner) pending.push(...move.moves);
+      break;
+    }
+  }
+  return edits;
+}
+
 /** Keep the site verdict authoritative. For multiple edits check each
  * against both surroundings: one can, for example, tighten a request
  * field while another widens its sibling. Never downgrade a site break
@@ -624,13 +866,17 @@ function split(
   inbound?: [Endpoint, Endpoint],
 ): WireChange[] {
   if (a && b && (compare || change.classification === 'documentation')) {
-    const all = edits(
+    const moves: Move[] = [];
+    const found = edits(
       a,
       b,
       change.classification === 'documentation',
       change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
       inbound,
+      moves,
     );
+    // An edit inside a schema that only moves has its own entry.
+    const all = compare ? editsInMoves(a, b, found, moves, compare) : found;
     const unchanged = compare && all.length > 2 ? equivalentRewrites(a, b, all, compare) : undefined;
     // One edit beside a rewrite is the complete change. It takes the
     // site verdict without isolation, as the only edit of a site does.
@@ -639,6 +885,8 @@ function split(
     const needed: Edit[] = [];
     let applied = a;
     let residual = b;
+    const apply = applier(false, true);
+    const revert = applier(true, true);
     for (const edit of pending) {
       let classification = change.classification;
       if (compare && pending.length > 1) {
@@ -662,8 +910,8 @@ function split(
         // gives the edit its value. Bring the declarations that the value
         // refers to: a reference with no target must not turn an additive
         // edit beside it into a break.
-        const forward = withEdit(applied, edit, false, true);
-        const reverted = withEdit(residual, edit, true, true);
+        const forward = apply(applied, edit);
+        const reverted = revert(residual, edit);
         if (forward === applied || reverted === residual) needed.push(edit);
         applied = forward;
         residual = reverted;
@@ -672,8 +920,8 @@ function split(
     }
     // A later edit can revert the reference that kept a declaration.
     for (const edit of needed) {
-      applied = withEdit(applied, edit, false, true);
-      residual = withEdit(residual, edit, true, true);
+      applied = apply(applied, edit);
+      residual = revert(residual, edit);
     }
     // Revert identified breaks together, and apply them together. If the
     // remaining edits still break this site in one of the two
