@@ -115,3 +115,61 @@ describe.each(['3.1.0', '3.0.3'])('oagen diff on a length-limited array (OpenAPI
     }
   });
 });
+
+describe('oagen diff on a maxItems beside a $ref (#1067)', () => {
+  const head = { prefixItems: [string] };
+  const any = { $ref: '#/components/schemas/Any' };
+  /** The document with the two components that the `$ref`s name. */
+  function withTargets(tags: unknown, side: 'request' | 'response', openapi: string) {
+    const doc = spec(tags, side, openapi);
+    return { ...doc, components: { schemas: { ...doc.components.schemas, Any: { description: 'Any value.' } } } };
+  }
+
+  it.each<[string, object]>([
+    ['a tuple', { type: 'array', ...head, allOf: [{ ...any, maxItems: 1 }] }],
+    ['an array', { type: 'array', allOf: [{ ...any, maxItems: 0 }] }],
+  ])('reports unevaluatedItems: false in OpenAPI 3.0.3 and not in 3.1.0, on %s', async (_name, tags) => {
+    const ruled = { ...tags, unevaluatedItems: false };
+    for (const wire of [false, true]) {
+      // OAS 3.0 gives the limit beside the $ref no effect, so the rule rejects arrays.
+      expect(
+        (await diff(withTargets(tags, 'request', '3.0.3'), withTargets(ruled, 'request', '3.0.3'), wire)).exit,
+      ).toBe(2);
+      expect(
+        (await diff(withTargets(ruled, 'request', '3.0.3'), withTargets(tags, 'request', '3.0.3'), wire)).exit,
+      ).toBe(1);
+      expect(
+        (await diff(withTargets(tags, 'response', '3.0.3'), withTargets(ruled, 'response', '3.0.3'), wire)).exit,
+      ).toBe(1);
+      expect(
+        (await diff(withTargets(ruled, 'response', '3.0.3'), withTargets(tags, 'response', '3.0.3'), wire)).exit,
+      ).toBe(2);
+      for (const side of ['request', 'response'] as const) {
+        const old = withTargets(tags, side, '3.1.0');
+        const next = withTargets(ruled, side, '3.1.0');
+        expect(await diff(old, next, wire)).toEqual({ exit: 0, changes: [] });
+        expect(await diff(next, old, wire)).toEqual({ exit: 0, changes: [] });
+      }
+    }
+  });
+});
+
+describe('oagen diff on a length limit beside a rule that is a schema (#1067)', () => {
+  it.each(['3.1.0', '3.0.3'])('exits 2 when the limit comes and 1 when it goes (OpenAPI %s)', async (openapi) => {
+    const tags = { type: 'array', unevaluatedItems: { type: 'integer' } };
+    const old = spec(tags, 'request', openapi);
+    const next = spec({ ...tags, maxItems: 0 }, 'request', openapi);
+    for (const wire of [false, true]) {
+      expect((await diff(old, next, wire)).exit).toBe(2);
+      expect((await diff(next, old, wire)).exit).toBe(1);
+    }
+  });
+
+  it('exits 1 in each direction on a response with --sdk', async () => {
+    const tags = { type: 'array', unevaluatedItems: { type: 'integer' } };
+    const old = spec(tags, 'response', '3.1.0');
+    const next = spec({ ...tags, maxItems: 0 }, 'response', '3.1.0');
+    expect((await diff(old, next, false)).exit).toBe(1);
+    expect((await diff(next, old, false)).exit).toBe(1);
+  });
+});
