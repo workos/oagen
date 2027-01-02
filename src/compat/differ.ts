@@ -921,20 +921,8 @@ function inferTransitiveTypeRenames(
 
   // Index field/property symbols by `${ownerFqName}.${localName}` so we
   // can read the typeRef both sides of the rename.
-  const baselineFieldType = new Map<string, string>();
-  for (const sym of baseline.symbols) {
-    if (sym.kind !== 'field' && sym.kind !== 'property') continue;
-    if (!sym.ownerFqName || !sym.typeRef) continue;
-    const localName = sym.fqName.includes('.') ? sym.fqName.slice(sym.fqName.lastIndexOf('.') + 1) : sym.fqName;
-    baselineFieldType.set(`${sym.ownerFqName}.${localName.toLowerCase()}`, sym.typeRef.name);
-  }
-  const candidateFieldType = new Map<string, string>();
-  for (const sym of candidate.symbols) {
-    if (sym.kind !== 'field' && sym.kind !== 'property') continue;
-    if (!sym.ownerFqName || !sym.typeRef) continue;
-    const localName = sym.fqName.includes('.') ? sym.fqName.slice(sym.fqName.lastIndexOf('.') + 1) : sym.fqName;
-    candidateFieldType.set(`${sym.ownerFqName}.${localName.toLowerCase()}`, sym.typeRef.name);
-  }
+  const baselineFieldType = indexFieldTypes(baseline);
+  const candidateFieldType = indexFieldTypes(candidate);
 
   // Index parent `symbol_removed` changes for downgrade.
   const parentRemovalByName = new Map<string, ClassifiedChange>();
@@ -952,14 +940,15 @@ function inferTransitiveTypeRenames(
   for (const [oldOwner, newOwner] of initialEntries) {
     // Find every baseline field on the renamed owner whose typeRef points
     // at a *different* type than the same-named field on the new owner.
-    for (const [baselineKey, baselineFieldTypeRef] of baselineFieldType) {
+    for (const [baselineKey, baselineField] of baselineFieldType) {
       if (!baselineKey.startsWith(`${oldOwner}.`)) continue;
-      const localName = baselineKey.slice(oldOwner.length + 1);
-      const candidateKey = `${newOwner}.${localName}`;
-      const candidateFieldTypeRef = candidateFieldType.get(candidateKey);
+      // The key of the lookup: it has the local name in lower case.
+      const localKey = baselineKey.slice(oldOwner.length + 1);
+      const candidateKey = `${newOwner}.${localKey}`;
+      const candidateFieldTypeRef = candidateFieldType.get(candidateKey)?.type;
       if (!candidateFieldTypeRef) continue;
 
-      const oldT = bareTypeName(baselineFieldTypeRef);
+      const oldT = bareTypeName(baselineField.type);
       const newT = bareTypeName(candidateFieldTypeRef);
       if (!oldT || !newT || oldT === newT) continue;
       if (typeRenames.has(oldT)) continue; // already recorded
@@ -969,14 +958,51 @@ function inferTransitiveTypeRenames(
       if (removal) {
         // Severity stays `breaking` — see `detectTypeRenames` for the
         // rationale. We only attach a remediation hint here.
+        // The hint names the field as the baseline SDK writes it. The key
+        // of the lookup has the name in lower case, and the SDK has no
+        // field with that name (`ownerref` for `ownerRef`).
+        const fieldName = baselineField.written.slice(oldOwner.length + 1);
         removal.remediation =
           `Type ${codeSpan(oldT)} appears to have been renamed to ${codeSpan(newT)} — ` +
           `inferred transitively because the renamed parent ${codeSpan(oldOwner)} → ${codeSpan(newOwner)} ` +
-          `has a ${codeSpan(localName)} field whose type swapped from ${codeSpan(oldT)} to ${codeSpan(newT)}. ` +
+          `has a ${codeSpan(fieldName)} field whose type swapped from ${codeSpan(oldT)} to ${codeSpan(newT)}. ` +
           `Consider emitting a deprecated alias ${codeSpan(`type ${oldT} = ${newT}`)} in languages that support it.`;
       }
     }
   }
+}
+
+/** A field or a property of a snapshot, as `inferTransitiveTypeRenames` reads it. */
+interface IndexedFieldType {
+  /** The name of the type of the field: `typeRef.name`. */
+  type: string;
+  /** `${ownerFqName}.${localName}`, with the local name as the SDK writes it. */
+  written: string;
+}
+
+/**
+ * Index the field and property symbols of a snapshot by
+ * `${ownerFqName}.${localName}`.
+ *
+ * The key has the local name in lower case, so one field pairs across two
+ * spellings of its name (`ownerRef` in the baseline, `OwnerRef` in the
+ * candidate). The key is for the lookup only. A text for a person takes the
+ * name from `written`, which keeps the name as the SDK writes it. Two
+ * fields of one owner that differ in case only have one key: the later
+ * field gives the type and the written name.
+ */
+function indexFieldTypes(snapshot: CompatSnapshot): Map<string, IndexedFieldType> {
+  const index = new Map<string, IndexedFieldType>();
+  for (const sym of snapshot.symbols) {
+    if (sym.kind !== 'field' && sym.kind !== 'property') continue;
+    if (!sym.ownerFqName || !sym.typeRef) continue;
+    const localName = sym.fqName.includes('.') ? sym.fqName.slice(sym.fqName.lastIndexOf('.') + 1) : sym.fqName;
+    index.set(`${sym.ownerFqName}.${localName.toLowerCase()}`, {
+      type: sym.typeRef.name,
+      written: `${sym.ownerFqName}.${localName}`,
+    });
+  }
+  return index;
 }
 
 /**
