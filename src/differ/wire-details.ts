@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import type { Operation, Webhook } from '../ir/types.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS as lists } from '../utils/schema-shape.js';
 import { compatibleCredentials } from './auth.js';
-import { declaredParameters, endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
+import { endpoints, headerAt, pathItemParameterKeys, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { unpairedParts } from './form-encoding.js';
 import { Source } from './schema-pointers.js';
 import { pairedServers } from './servers.js';
@@ -13,6 +13,7 @@ import {
   NESTED_DECLARATIONS as nested,
   hasDefaultEntries,
   isAnnotation,
+  isTextEntry,
   namesDeclaration,
   pairsByUrl,
 } from './wire-keywords.js';
@@ -493,7 +494,14 @@ function edits(
     for (const key of keys) {
       if (excluded?.has(key) || (reference && !reference.at(key))) continue;
       if (bodyOnly && a === before && key !== 'content' && key !== 'required') continue;
-      if (map && !namesDeclaration(map, key)) continue;
+      if (map && !namesDeclaration(map, key)) {
+        // A key that names no declaration is an annotation of the map
+        // object, such as an extension of `flows`. It has its own keyword.
+        if (documentation && isAnnotation(key) && !equal(a.at(key)?.value, b.at(key)?.value)) {
+          found.push({ a, b, key, keyword: key });
+        }
+        continue;
+      }
       if (!map && key === '$ref') continue;
       if (!documentation && key === wrapper) {
         found.push({ a, b, key, keyword: key, wrapsReference: true });
@@ -502,6 +510,13 @@ function edits(
       let left = a.at(key);
       let right = b.at(key);
       if (documentation && inbound && a === before && key === 'parameters') continue;
+      // The value of a text entry is the text, such as the description of
+      // a scope. The name is data: a scope that one document has is an
+      // addition or a removal, and not a text edit.
+      if (documentation && map && left && right && isTextEntry(map, left.value, right.value)) {
+        if (!equal(left.value, right.value)) found.push({ a, b, key, keyword: map });
+        continue;
+      }
       // The servers of a list pair by `url`, as in the compatibility check.
       // A server with a new position keeps its pair, and each pointer of
       // an edit names the position in its own document.
@@ -1463,27 +1478,17 @@ export function pathItemChange(operation: string): WireChange {
   return change;
 }
 
-/** List the parameters of the path item of a site, by location and name. A
- * path parameter has the key of its slot in the template, as in the
- * compatibility check. A new name in the template is then the same
- * parameter. An entry with no usable name or location is no parameter for
- * the parser. Such entries pair with each other by position, so a text
- * edit in one of them keeps its entry. */
+/** List the parameters of the path item of a site by their keys
+ * (`pathItemParameterKeys`), each behind its reference. The verdict of
+ * the path item pairs the parameters with the same keys. */
 function pathLevel(site: Endpoint) {
-  const slots = 'path' in site.node ? Array.from(site.node.path.matchAll(/\{([^{}]+)\}/g), (match) => match[1]) : [];
-  const result = new Map<string, Source>();
-  const declared = declaredParameters(site.item);
-  for (const [key, param] of declared) {
-    const slot = key.startsWith('path:') ? slots.indexOf(key.slice(5)) : -1;
-    result.set(slot < 0 ? key : `path:#${slot + 1}`, param);
-  }
-  const read = new Set([...declared.values()].map((param) => param.pointer));
-  let rest = 0;
-  for (const [, entry] of site.item.at('parameters')?.entries() ?? []) {
-    const param = entry.resolve();
-    if (!read.has(param.pointer)) result.set(`#${rest++}`, param);
-  }
-  return result;
+  const list = site.item.at('parameters');
+  const declared = Array.isArray(list?.value) ? list.entries().map(([, entry]) => entry.resolve()) : [];
+  const keys = pathItemParameterKeys(
+    declared.map((param) => param.value),
+    'path' in site.node ? site.node.path : undefined,
+  );
+  return new Map(keys.map((key, i) => [key, declared[i]]));
 }
 
 /** Give one entry to one documentation edit of a path item. The walk of a
