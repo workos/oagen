@@ -56,7 +56,7 @@ export function responseChanges(
   const changes: ResponseChange[] = [];
   const site = side === 'request' ? 'reply' : 'response';
   /** The body and header changes between two responses. The loop and the
-   * rule for a new 2xx status use this one comparison. */
+   * rule for a new 201 status use this one comparison. */
   const compared = (status: string, a: WireObject, b: WireObject) => {
     const found: ResponseChange[] = [];
     const lostBody = Object.keys(object(a.content)).length > 0 && Object.keys(object(b.content)).length === 0;
@@ -83,15 +83,18 @@ export function responseChanges(
       // The API is the HTTP client of an acknowledgement. It reads a 4xx or
       // 5xx that the new document does not list as the x00 of its class.
       // Thus the removal is compatible when the new document lists that x00.
-      // A client reads a 2xx status that it does not know as the 200. Thus a
-      // new 2xx is compatible when the client can read it as the 200 entry
-      // of the old document. A removed 2xx stays a change for the client.
+      // A client reads a 201 that it does not know as the 200. Thus a new
+      // 201 is compatible when the client can read it as the 200 entry of
+      // the old document. Each other 2xx code has a meaning of its own: a
+      // 202 is not the result, a 204 has no content, a 206 is a part of the
+      // body. A 2XX range covers those codes, so they stay a change. A
+      // removed 2xx stays a change for the client.
       const error = /^[45]/.test(status);
       const ok = before.get('200');
       const readAsOk = () =>
         !!b &&
         !!ok &&
-        status[0] === '2' &&
+        status === '201' &&
         compared(status, ok, b).every((change) => change.classification !== 'breaking');
       const additive =
         side === 'request'

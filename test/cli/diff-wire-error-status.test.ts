@@ -143,20 +143,20 @@ describe.each(['3.0.3', '3.1.0'])('a new error status with --wire (#968, %s)', (
     }
   });
 
-  it.each(['201', '2XX'])('reports a new %s with the body of the listed 200 as additive', async (status) => {
+  it('reports a new 201 with the body of the listed 200 as additive', async () => {
     const before = pets(base);
-    const after = pets({ ...base, [status]: base[200] });
+    const after = pets({ ...base, 201: base[200] });
     const forward = await run(before, after, 1, { openapi });
-    expect(forward.changes).toEqual([added(status, 'additive')]);
+    expect(forward.changes).toEqual([added('201', 'additive')]);
     expect(forward.summary).toMatchObject({ breaking: 0, additive: 1, unapprovedBreaking: 0 });
     // A client can have a branch for the status, so its removal stays breaking.
     const reverse = await run(after, before, 2, { openapi });
-    expect(reverse.changes).toEqual([removed(status, 'breaking')]);
+    expect(reverse.changes).toEqual([removed('201', 'breaking')]);
   });
 
-  it('keeps a new redirect status, and a changed listed error, breaking', async () => {
+  it('keeps a new success or redirect status, and a changed listed error, breaking', async () => {
     const before = pets(base);
-    for (const status of ['302', '3XX']) {
+    for (const status of ['302', '2XX', '3XX']) {
       const report = await run(before, pets({ ...base, [status]: base[200] }), 2, { openapi });
       expect(report.changes).toEqual([added(status, 'breaking')]);
     }
@@ -432,16 +432,34 @@ describe('a removed error acknowledgement with --wire (follow-up of #968)', () =
   });
 });
 
-describe('a new 2xx status beside a listed 200 with --wire (follow-up of #968)', () => {
+describe('a new 201 beside a listed 200 with --wire (follow-up of #968)', () => {
   const ok = base[200];
   const empty = { description: 'Response' };
   const pet = { type: 'object', properties: { id: text, name: text } };
   const rate = { 'X-Rate-Limit': { required: true, schema: { type: 'integer' } } };
 
-  it.each(['202', '2xx'])('reports a new %s with the body of the listed 200 as additive', async (key) => {
+  // Each other 2xx code has a meaning that a 200 does not have, and a 2XX
+  // range covers those codes.
+  it.each(['202', '207', '299', '2xx'])('keeps a new %s with the body of the listed 200 breaking', async (key) => {
     const status = key.toUpperCase();
-    const report = await run(pets(base), pets({ ...base, [key]: ok }), 1);
-    expect(report.changes).toEqual([{ ...added(status, 'additive'), newPointer: at + key }]);
+    const forward = await run(pets(base), pets({ ...base, [key]: ok }), 2);
+    expect(forward.changes).toEqual([{ ...added(status, 'breaking'), newPointer: at + key }]);
+    const reverse = await run(pets({ ...base, [key]: ok }), pets(base), 2);
+    expect(reverse.changes).toEqual([{ ...removed(status, 'breaking'), oldPointer: at + key }]);
+  });
+
+  it('keeps a new 206 with a Content-Range header breaking beside a 200 with the same body', async () => {
+    const file = {
+      description: 'File',
+      content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } },
+    };
+    const part = { ...file, headers: { 'Content-Range': { required: true, schema: text } } };
+    const partial = await run(pets({ 200: file }), pets({ 200: file, 206: part }), 2);
+    expect(partial.changes).toEqual([added('206', 'breaking')]);
+    expect(partial.summary).toMatchObject({ breaking: 1, additive: 0, unapprovedBreaking: 1 });
+    // A 201 with the same entry is a complete response for the client.
+    const created = await run(pets({ 200: file }), pets({ 200: file, 201: part }), 1);
+    expect(created.changes).toEqual([added('201', 'additive')]);
   });
 
   it('locates a referenced new response', async () => {
@@ -481,17 +499,21 @@ describe('a new 2xx status beside a listed 200 with --wire (follow-up of #968)',
     expect(reverse.changes).toEqual([removed('201', 'breaking')]);
   });
 
-  it('reads a new 204 by the same comparison', async () => {
-    const bodiless = await run(pets({ 200: empty }), pets({ 200: empty, 204: empty }), 1);
-    expect(bodiless.changes).toEqual([added('204', 'additive')]);
+  it('keeps a new 204 breaking beside a 200 with a body and beside a 200 without one', async () => {
+    const bodiless = await run(pets({ 200: empty }), pets({ 200: empty, 204: empty }), 2);
+    expect(bodiless.changes).toEqual([added('204', 'breaking')]);
     const lost = await run(pets({ 200: ok }), pets({ 200: ok, 204: empty }), 2);
     expect(lost.changes).toEqual([added('204', 'breaking')]);
+    // A 201 without a body is the entry of the 200 without a body.
+    const created = await run(pets({ 200: empty }), pets({ 200: empty, 201: empty }), 1);
+    expect(created.changes).toEqual([added('201', 'additive')]);
   });
 
-  it('keeps a new 2xx breaking when the old document lists no 200', async () => {
+  it('keeps a new 201 or 200 breaking when the old document lists no 200', async () => {
+    const accepted = { 202: ok };
+    const second = await run(pets(accepted), pets({ ...accepted, 201: ok }), 2);
+    expect(second.changes).toEqual([added('201', 'breaking')]);
     const created = { 201: ok };
-    const accepted = await run(pets(created), pets({ ...created, 202: ok }), 2);
-    expect(accepted.changes).toEqual([added('202', 'breaking')]);
     const success = await run(pets(created), pets({ ...created, 200: ok }), 2);
     expect(success.changes).toEqual([added('200', 'breaking')]);
     const onlyNew = await run(pets({ 400: problem }), pets({ ...base, 201: ok }), 2);
