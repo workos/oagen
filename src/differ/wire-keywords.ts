@@ -56,9 +56,21 @@ export const NESTED_DECLARATIONS: ReadonlySet<string> = new Set([
 ]);
 
 /** Tell if a key of a map names a declaration. The `flows` object can
- * have extensions beside its flows, and an extension is not a flow. */
+ * have extensions beside its flows, and an extension is not a flow. A key
+ * that names no declaration is an annotation of the map object: the walks
+ * compare its value, and its entry has the key as its keyword. */
 export function namesDeclaration(map: string, key: string) {
   return map !== 'flows' || !key.startsWith('x-');
+}
+
+/** Tell if the value of an entry of a map is the text of that entry, not a
+ * declaration. The `scopes` map of an OAuth flow gives each scope name its
+ * description. The name is data. The value is the text: another value for
+ * a name that the two documents have is a documentation edit. Two values
+ * that are objects stay declarations, as for each other map. */
+export function isTextEntry(map: string, before: unknown, after: unknown) {
+  const declaration = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
+  return map === 'scopes' && !(declaration(before) && declaration(after));
 }
 
 /** Tell if the members of a list pair by their `url`. A server keeps its
