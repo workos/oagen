@@ -1,4 +1,5 @@
 import type { Constraints, ConstraintSchema, PropertyEvaluation } from '../ir/types.js';
+import { type DefaultSite, withoutUnusedDefaults } from '../utils/schema-rules.js';
 import { schemaShape } from '../utils/schema-shape.js';
 
 /** Keywords whose effects on a reader and a writer are judged separately (#942). */
@@ -35,6 +36,57 @@ export function renderSchema(keyword: keyof Constraints, value: unknown): string
     );
   }
   return JSON.stringify(schemaShape(value));
+}
+
+/**
+ * The place of each rule for its `default` (workos/oagen#1066). A rule
+ * that only tests a value has no default that applies. An unevaluated
+ * value is present, as an item or a map value is, so the `default` of its
+ * rule does not apply. A `then`, an `else` and a `dependentSchemas` rule
+ * read the value of their parent, which can be absent.
+ */
+const RULE_SITES = [
+  ['not', 'test'],
+  ['if', 'test'],
+  ['contains', 'test'],
+  ['propertyNames', 'test'],
+  ['unevaluatedProperties', 'present'],
+  ['unevaluatedItems', 'present'],
+  ['then', 'open'],
+  ['else', 'open'],
+] as const satisfies readonly (readonly [keyof Constraints, DefaultSite])[];
+
+/**
+ * Give the limits as the differ compares them: each rule without the
+ * `default`s that no server can apply (`withoutUnusedDefaults`). The test
+ * for an SDK entry, the list of keywords in `details` and the verdict of
+ * each direction read the rules through this one function. Thus they
+ * agree that a change of `contains: { type: string, default: small }` to
+ * `default: large` is no change of the limits. `details` prints a keyword
+ * that did change as the document wrote it (`renderSchema`).
+ */
+export function comparableLimits<T extends Constraints | undefined>(limits: T): T {
+  if (!limits) return limits;
+  const result: Constraints = { ...limits };
+  for (const [key, site] of RULE_SITES) {
+    if (result[key] !== undefined) result[key] = withoutUnusedDefaults(result[key], site);
+  }
+  if (result.dependentSchemas) {
+    result.dependentSchemas = Object.fromEntries(
+      Object.entries(result.dependentSchemas).map(([name, rule]) => [name, withoutUnusedDefaults(rule, 'open')]),
+    );
+  }
+  // A `contains` that exempts items is compared with the rule for the other
+  // positions (`unevaluatedItemsTightened`), so it has the place of that rule.
+  const exempt = result.unevaluatedItemsScope?.contains;
+  if (Array.isArray(exempt)) {
+    result.unevaluatedItemsScope = {
+      ...result.unevaluatedItemsScope,
+      contains: exempt.map((rule) => withoutUnusedDefaults(rule, 'present')),
+    };
+  }
+  if (Array.isArray(result.allOf)) result.allOf = result.allOf.map((rule) => comparableLimits(rule));
+  return result as T;
 }
 
 /** A missing assertion, `true` and the empty schema all accept every instance. */
@@ -132,8 +184,9 @@ function losesEvaluation(prior?: PropertyEvaluation, scope?: PropertyEvaluation)
 /** Each new rule must be covered by a prior one. Compare the rules for
  * each keyword independently, regardless of which allOf member held it. */
 export function schemaConstraintsTightened(before: Constraints = {}, after: Constraints = {}): boolean {
-  const prior = [before, ...(before.allOf ?? [])];
-  return [after, ...(after.allOf ?? [])].some((rule) => uncoveredRule(prior, rule));
+  const [old, next] = [comparableLimits(before), comparableLimits(after)];
+  const prior = [old, ...(old.allOf ?? [])];
+  return [next, ...(next.allOf ?? [])].some((rule) => uncoveredRule(prior, rule));
 }
 
 function uncoveredRule(prior: Constraints[], after: Constraints): boolean {

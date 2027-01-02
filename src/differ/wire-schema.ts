@@ -12,8 +12,21 @@ import { conjoinSchemaRules, constraintSchema, evaluatedProperties } from '../ut
 import { localClosure } from '../utils/object-closure.js';
 import { defaultShift } from './classify.js';
 import { admits, constraintsTightened, integerBounds, KEYWORDS_BY_TYPE } from './constraints.js';
-import { filterMultiples, retainConjunctions, retainsMultiples, unionConjuncts } from './wire-conjunctions.js';
-import { arrayItems, retainItemScopes, scopeItems, selectItems } from './wire-items.js';
+import {
+  filterMultiples,
+  nestedUnions,
+  retainConjunctions,
+  retainsMultiples,
+  unionConjuncts,
+} from './wire-conjunctions.js';
+import {
+  arrayItems,
+  readsMixedMembers,
+  type References,
+  retainItemScopes,
+  scopeItems,
+  selectItems,
+} from './wire-items.js';
 import { completeMapping, componentKey, mappedBranch, parentDispatches } from '../utils/discriminator.js';
 
 // Keep additional rules separate from raw allOf members still awaiting resolution.
@@ -81,6 +94,10 @@ function allowsType(types: unknown[], type: unknown): boolean {
   return !types.length || types.includes(type) || (type === 'integer' && types.includes('number'));
 }
 
+function hasUnion(schema: WireObject): boolean {
+  return Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf);
+}
+
 function intersectTypes(a: WireObject, b: WireObject, combined: WireObject) {
   const left = types(a, false);
   const right = types(b, false);
@@ -93,6 +110,34 @@ function intersectTypes(a: WireObject, b: WireObject, combined: WireObject) {
     delete combined.const;
     combined.enum = [];
   }
+}
+
+// The conjunctions with a 3.0 flag `nullable` from a schema object that has
+// no `type` and no union, as in `{ nullable: true, allOf: [...] }`. The
+// comparison reads that flag as the flag of the whole conjunction.
+const looseFlags = new WeakSet<WireObject>();
+
+/** Keep or remove the 3.0 flag `nullable` of a conjunction that has one
+ * `type` or none. The merge of the two operands gives the flag of one
+ * operand to the other operand. The flag beside a union with no `type` is
+ * one more null member of that union. It is not a flag for the `type` of
+ * the other operand. A value must pass the two operands, so null passes
+ * only when that `type` accepts it. */
+function conjoinFlag(left: WireObject, right: WireObject, combined: WireObject) {
+  const typed = [left, right].filter((schema) => types(schema, false).length);
+  // Two types give their common types, with null only when the two have it.
+  if (typed.length === 2) return;
+  // A flag with no `type` and no union beside it stays, in each order of
+  // the operands.
+  const loose = (schema: WireObject) =>
+    schema.nullable === true && (looseFlags.has(schema) || !(typed.includes(schema) || hasUnion(schema)));
+  if (loose(left) || loose(right)) {
+    if (combined.nullable === true) looseFlags.add(combined);
+    return;
+  }
+  const union = typed[0] === left ? right : left;
+  if (typed.length && !types(typed[0], false).includes('null') && hasUnion(union) && union.nullable === true)
+    delete combined.nullable;
 }
 
 // A catch-all exempts only names and patterns declared in its own member.
@@ -211,6 +256,7 @@ function conjoin(left: WireObject, right: WireObject, pair = conjunction): WireO
     combined.enum = allowedA.filter((x) => allowedB.some((y) => equal(x, y)));
   }
   intersectTypes(a, b, combined);
+  conjoinFlag(left, right, combined);
   const allowed = values(combined, false);
   if (allowed && combined.type) {
     const target = types(combined, false);
@@ -452,7 +498,7 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
  *
  * The flag `nullable` without a `type` beside it: the comparison reads it
  * as one more null member of a union. That member does not get the rules
- * beside the union, and a `type` from an `allOf` takes the flag for itself. */
+ * beside the union. */
 function inexactUnions(doc: WireObject, root: unknown, read: (input: unknown) => unknown): boolean {
   const open = new Set<unknown>();
   const closed = new Set<unknown>();
@@ -588,17 +634,77 @@ function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
   return !!closed && sameOpenMembers(members, closed);
 }
 
-function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
+/** Tell if a schema accepts null (`true`) or refuses null (`false`), as the
+ * comparison reads the schema. The result is `undefined` when the
+ * comparison cannot show one of the two. */
+function acceptsNull(
+  value: unknown,
+  read: (input: unknown) => unknown,
+  open = new Set<unknown>(),
+): boolean | undefined {
+  const resolved = read(value);
+  if (resolved === false) return false;
+  const schema = object(resolved);
+  const members = schema.oneOf ?? schema.anyOf;
+  // The flag beside a union is one more alternative, which `branches`
+  // gives without the rules beside the union.
+  if (Array.isArray(members) && schema.nullable === true && !unionConjuncts(schema)) return true;
+  const declared = types(schema, false);
+  if (declared.length && !declared.includes('null')) return false;
+  if (values(schema, false)?.includes(null) === false) return false;
+  // A reference with no target, a rule that reads the value and two
+  // unions in one conjunction give no answer. A union that comes back to
+  // itself gives none.
+  if (schema.$ref !== undefined || hasRule(schema, VALUE_RULES) || unionConjuncts(schema) || open.has(schema))
+    return undefined;
+  if (!Array.isArray(members)) return true;
+  open.add(schema);
+  const answers = members.map((member) => acceptsNull(member, read, open));
+  open.delete(schema);
+  const accepting = answers.filter((answer) => answer === true).length;
+  // Null must match one member of an `anyOf`, and only one member of a `oneOf`.
+  if (!Array.isArray(schema.oneOf)) {
+    if (accepting) return true;
+  } else if (accepting > 1) return false;
+  return answers.includes(undefined) ? undefined : accepting === 1;
+}
+
+const NULL_MEMBER = JSON.stringify(assertionShape({ type: 'null' }));
+
+/** Tell if two `oneOf` lists have the same alternatives, so that a value
+ * matches the same number of them in the two unions. `nulls` tells, for
+ * each member of the union it gets, if that member accepts null.
+ *
+ * The 3.0 flag `nullable` beside one of the unions is one more member that
+ * accepts only null. Thus a list with the flag is the same as that list
+ * with a `{ type: 'null' }` member. A list with the flag is also the same
+ * as the list without the flag when exactly one member accepts null: the
+ * union then accepts null without the flag, so the flag adds no value.
+ * With no such member, and with two or more, only the flag lets null pass. */
+function sameAlternatives(
+  sender: WireObject,
+  before: WireObject,
+  receiver: WireObject,
+  after: WireObject,
+  nulls: (union: WireObject) => (boolean | undefined)[],
+): boolean {
   if (!Array.isArray(before.oneOf) || !Array.isArray(after.oneOf)) return false;
-  const keys = (doc: WireObject, members: unknown[], nullable: unknown) =>
-    (nullable === true ? [...members, { type: 'null' }] : members)
+  const keys = (doc: WireObject, members: unknown[]) =>
+    members
       .map((member) =>
         JSON.stringify(
           assertionShape(constraintSchema(member, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'))),
         ),
       )
       .sort();
-  return equal(keys(sender, before.oneOf, before.nullable), keys(receiver, after.oneOf, after.nullable));
+  const left = keys(sender, before.oneOf);
+  const right = keys(receiver, after.oneOf);
+  if ((before.nullable === true) === (after.nullable === true)) return equal(left, right);
+  const [flagged, plain, union] = before.nullable === true ? [left, right, before] : [right, left, after];
+  if (equal([...flagged, NULL_MEMBER].sort(), plain)) return true;
+  if (!equal(flagged, plain)) return false;
+  const answers = nulls(union);
+  return !answers.includes(undefined) && answers.filter(Boolean).length === 1;
 }
 
 const metacharacter = /[.*+?^$(){}|[\]\\]/;
@@ -1068,7 +1174,23 @@ function finiteParameter(
       candidates.push('');
     }
   }
-  if (!candidates || candidates.some((v) => v !== null && typeof v === 'object')) return schema;
+  if (!candidates) return schema;
+  if (candidates.some((v) => v !== null && typeof v === 'object')) {
+    // An array with two equal items is no value of a schema with
+    // `uniqueItems`. The rule compares JSON values: `[1, "1"]` stays, and
+    // `["1", "1"]` goes, although the two arrays have one text. An array
+    // that is too short or too long is no value also.
+    if (!values(schema, false)) return schema;
+    const { uniqueItems, minItems, maxItems } = schema;
+    const repeats = (list: unknown[]) => list.some((x, i) => list.slice(i + 1).some((y) => equal(x, y)));
+    const refused = (list: unknown[]) =>
+      (uniqueItems === true && repeats(list)) ||
+      (typeof minItems === 'number' && list.length < minItems) ||
+      (typeof maxItems === 'number' && list.length > maxItems);
+    if (!candidates.some((value) => Array.isArray(value) && refused(value))) return schema;
+    const { const: _one, ...rest } = schema;
+    return { ...rest, enum: candidates.filter((value) => !Array.isArray(value) || !refused(value)) };
+  }
   const result: WireObject & { [patterns]?: string[]; [nullSpelling]?: boolean } = { ...numericBounds(schema) };
   const bounds = result as Constraints;
   let included = candidates.filter(
@@ -1207,13 +1329,6 @@ type ParameterMode = boolean | { style?: unknown; required?: boolean; content?: 
 const SPELLED_LEVELS = 2;
 const memberLevels = (spelled: number) => Math.max(spelled - 1, 0);
 
-// Two rules make the text comparison exact: the split of a type list that
-// holds `boolean`, and JSON types for a value with a `not` or an `if` that
-// stays. The rules apply to an item and to a property value. The parameter
-// value itself does not have them yet. This is the one gate for the two
-// rules: a later change can give it each level that has a text.
-const exactText = (spelled: number) => spelled > 0 && spelled < SPELLED_LEVELS;
-
 /** Tell if a type list holds `boolean` beside another type than `null`. A
  * style writes a boolean as `true` or `false`. Thus the list is those two
  * texts beside the texts of the other types, and not an open string. An
@@ -1233,11 +1348,11 @@ function splitsBoolean(schema: WireObject): boolean {
  * the array can hold there. An array with one item has no second value. */
 function sharesText(
   schema: WireObject,
-  lookup: (ref: string) => unknown,
+  references: References,
   pair: (a: unknown, b: unknown) => unknown,
   read: (value: unknown) => unknown,
 ): boolean {
-  const { prefix, tail, capacity } = arrayItems(schema, lookup, pair, read);
+  const { prefix, tail, capacity } = arrayItems(schema, references, pair, read);
   const slot = (position: unknown) => {
     const held = { strings: new Set<string>(), others: new Set<string>(), anyString: false, anyNumber: false };
     for (const leaf of leafChoices(position, read)) {
@@ -1285,9 +1400,38 @@ function readsMembers(schema: WireObject): boolean {
   if (values(schema, false)?.some((value) => value !== null && typeof value === 'object')) return true;
   return hasRule(schema, MEMBER_RULES);
 }
+// A schema for the members reads their JSON types too. An array or an
+// object in an `enum` or a `const` is a value of the schema only when its
+// members pass those rules. `[1, "1"]` and `["1", "1"]` have one text, but
+// `items: { type: 'string' }` accepts the second array only.
+const MEMBER_SCHEMAS = [
+  'items',
+  'prefixItems',
+  'unevaluatedItems',
+  'properties',
+  'additionalProperties',
+  'patternProperties',
+  'unevaluatedProperties',
+];
+function typesMembers(schema: WireObject): boolean {
+  if (hasRule(schema, MEMBER_RULES) || MEMBER_SCHEMAS.some((key) => schema[key] !== undefined)) return true;
+  return extraRules(schema)?.some((rule) => rule.unevaluatedProperties !== undefined) === true;
+}
 
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
+}
+
+// The comparison of unions beside an `unevaluatedItems` rule: `use` asks
+// for the comparison by combination of branches, and `refused` tells that
+// a schema of the pair did not permit it.
+interface Combinations {
+  use: boolean;
+  refused: boolean;
+}
+
+function references(doc: WireObject): References {
+  return { lookup: (ref) => pointer(doc, ref), siblings: String(doc.openapi).startsWith('3.1') };
 }
 
 /**
@@ -1296,7 +1440,7 @@ export function clientWrites(side: SchemaSide): boolean {
  * same shape from an additive change. It also counts optional fields and
  * defaults that differ without affecting which values are accepted.
  */
-function accepted(
+function inclusion(
   sender: WireObject,
   sent: unknown,
   receiver: WireObject,
@@ -1304,6 +1448,7 @@ function accepted(
   side: SchemaSide,
   parameter: ParameterMode,
   checkReverse: boolean,
+  combinations: Combinations,
 ): boolean {
   const response = side === 'response' || side === 'payload';
   const style = typeof parameter === 'object' ? parameter.style : undefined;
@@ -1341,6 +1486,8 @@ function accepted(
   const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
+  const senderReferences = references(sender);
+  const receiverReferences = references(receiver);
   let inexact: boolean | undefined;
   function includes(left: unknown, right: unknown, spelled = 0, supplied = false): boolean {
     const { active, completed } = caches[spelled][supplied ? 'required' : 'ordinary'];
@@ -1401,7 +1548,7 @@ function accepted(
   // value writes each text one time only, and the text comparison is exact.
   function membersAsText(a: WireObject, b: WireObject): boolean {
     if (readsMembers(a) || readsMembers(b)) return false;
-    return b.uniqueItems !== true || !sharesText(a, (ref) => pointer(sender, ref), pair, fromSender);
+    return b.uniqueItems !== true || !sharesText(a, senderReferences, pair, fromSender);
   }
   function visible(schema: WireObject, resolveField: (value: unknown) => unknown) {
     const flag = side === 'request' || side === 'payload' ? 'readOnly' : 'writeOnly';
@@ -1459,12 +1606,26 @@ function accepted(
         ),
     );
   }
+  // Give the groups of the unions of the two schemas. Each group of the
+  // receiver must take the values of one group of the sender.
+  function unionGroups(a: WireObject, b: WireObject) {
+    // An `unevaluatedItems` rule reads the branch that each union beside it
+    // selects. Such unions are not independent groups.
+    let nested = combinations.use ? nestedUnions(a, senderReferences, b, receiverReferences) : undefined;
+    // The branches of a nested `oneOf` hold the members of the other unions.
+    // Beside `unevaluatedProperties`, the check that one member alone takes
+    // an object reads those members too. Only arrays are safe from it.
+    const arrays = (schema: WireObject) => equal(types(schema, false), ['array']);
+    if (nested && (evaluatesRemainder(a) || evaluatesRemainder(b)) && !(arrays(a) && arrays(b))) nested = false;
+    // The comparison does not read each value of such a sender (see `readsMixedMembers`).
+    if (nested === false || (combinations.use && readsMixedMembers(a, senderReferences))) combinations.refused = true;
+    return nested || [unionConjuncts(a), unionConjuncts(b)];
+  }
   function compare(a: WireObject, b: WireObject, spelled: number, namedEnum: boolean, supplied: boolean): boolean {
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
-    const groupsA = unionConjuncts(a);
-    const groupsB = unionConjuncts(b);
+    const [groupsA, groupsB] = unionGroups(a, b);
     if (groupsA || groupsB) {
       return (groupsB ?? [b]).every((target) =>
         (groupsA ?? [a]).some((source) => compare(source, target, spelled, namedEnum, supplied)),
@@ -1476,6 +1637,9 @@ function accepted(
     const url = spelled > 0;
     const lower = memberLevels(spelled);
     const below = lower && membersAsText(a, b) ? lower : 0;
+    // An array or an object in an `enum` or a `const` reads by the text of
+    // its members only when no rule reads the JSON types of those members.
+    const listed = lower && (typesMembers(a) || typesMembers(b)) ? lower : spelled;
     const emptyNull = emptyNullAt(spelled);
     const branchesA = branches(sender, a, fromSender);
     const branchesB = branches(receiver, b, byReceiver);
@@ -1508,7 +1672,13 @@ function accepted(
         if (index >= b.oneOf.length) return true; // Synthetic nullable alternative.
         if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, spelled, objectsOnly)))
           return true;
-        return (unchanged ??= sameAlternatives(sender, a, receiver, b));
+        // Read each member as `branches` gives it, with the rules beside
+        // the union.
+        return (unchanged ??= sameAlternatives(sender, a, receiver, b, (union) => {
+          const [variants, reader] = union === a ? [from, fromSender] : [to, byReceiver];
+          const members = Array.isArray(union.oneOf) ? union.oneOf.length : 0;
+          return variants.slice(0, members).map((variant) => acceptsNull(variant.schema, reader));
+        }));
       };
       if (!branchesA || !branchesB) return from.every(received);
       // A union member may itself send several types. Let each type
@@ -1606,8 +1776,10 @@ function accepted(
       }
       // A type list with `boolean` beside another type is not an open
       // string. Compare each type of the sender alone, then each type of
-      // the receiver alone, as the `anyOf` spelling of the list does.
-      if (exactText(spelled) && (splitsBoolean(a) || splitsBoolean(b))) {
+      // the receiver alone, as the `anyOf` spelling of the list does. The
+      // rule applies at each level that has a text: the parameter value,
+      // an item and a property value.
+      if (splitsBoolean(a) || splitsBoolean(b)) {
         const finite = values(a, false);
         const parts = finite ? [] : sentTypes(a);
         if (parts.length > 1) return parts.every(({ schema }) => includes(schema, b, spelled, supplied));
@@ -1616,10 +1788,13 @@ function accepted(
             sentTypes(b).some(({ schema }) => includes(source, schema, spelled, supplied));
           if (!finite) return accepts(a);
           // Two values of the sender with one text are one text on the
-          // wire. One value for each text must have a receiver.
+          // wire. One value for each text must have a receiver. A null
+          // parameter value can have the empty text of the empty string.
+          // A listed array has the text of its members at the level that
+          // the comparison of the listed values uses.
           const texts = new Map<string, unknown[]>();
           for (const value of finite) {
-            const text = JSON.stringify(httpText(value, 1));
+            const text = JSON.stringify(httpText(value, listed, emptyNull));
             texts.set(text, [...(texts.get(text) ?? []), value]);
           }
           const { const: _one, ...rest } = a;
@@ -1630,10 +1805,14 @@ function accepted(
       a = finiteParameter(a, emptyNull, fromSender);
       b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
       // The lines above apply a `not` to a finite set of JSON values only,
-      // and they apply no `if`. A value with a rule that stays keeps its
-      // JSON types.
-      if (exactText(spelled) && (hasRule(a, VALUE_RULES) || hasRule(b, VALUE_RULES)))
-        return compare(source, target, 0, namedEnum, supplied);
+      // and they apply no `if`. A rule that stays reads JSON values. When
+      // the two schemas keep such a rule, the comparison of the limits
+      // reads the two rules as keywords, and that is correct for equal
+      // JSON types only. Thus that pair keeps its JSON types, at each level
+      // that has a text. A rule of the sender alone can only remove texts.
+      // A rule of the receiver alone is a limit that the sender does not
+      // have. The text comparison is correct for the two.
+      if (hasRule(a, VALUE_RULES) && hasRule(b, VALUE_RULES)) return compare(source, target, 0, namedEnum, supplied);
       // A string pattern never constrained a JSON null. If only the
       // sender can use null, its empty spelling must pass the receiver's
       // remaining patterns independently, even when those patterns match.
@@ -1644,7 +1823,7 @@ function accepted(
       )
         return false;
     }
-    if (!acceptsValues(a, b, spelled, namedEnum)) return false;
+    if (!acceptsValues(a, b, listed, namedEnum)) return false;
     const applicable = applicableTypes(a);
     const received = url ? parameterTypes(a, b, applicable) : applicable;
     if (received.number && !retainsMultiples(applicable.number ? a : {}, b)) return false;
@@ -1674,8 +1853,8 @@ function accepted(
     )
       return false;
     if (applicable.array) {
-      const left = arrayItems(a, (ref) => pointer(sender, ref), pair, fromSender);
-      const right = arrayItems(b, (ref) => pointer(receiver, ref), pair, byReceiver);
+      const left = arrayItems(a, senderReferences, pair, fromSender);
+      const right = arrayItems(b, receiverReferences, pair, byReceiver);
       if (left.capacity > right.capacity) return false;
       const end = Math.max(left.prefix.length, right.prefix.length);
       // An array shorter than the tuple leaves a slot empty. minItems
@@ -1757,6 +1936,28 @@ function accepted(
     return includes(sent, read, parameter.content ? 0 : SPELLED_LEVELS, alwaysSent(parameter.required === true));
   }
   return includes(sent, read, parameter ? SPELLED_LEVELS : 0);
+}
+
+/**
+ * Compare the unions beside an `unevaluatedItems` rule by combination of
+ * branches. Where a schema of the pair does not permit that, compare each
+ * union alone in the complete pair, as for a schema with no such rule. A
+ * sender that the comparison does not read completely is not sound
+ * against a receiver that is compared by combination.
+ */
+function accepted(
+  sender: WireObject,
+  sent: unknown,
+  receiver: WireObject,
+  read: unknown,
+  side: SchemaSide,
+  parameter: ParameterMode,
+  checkReverse: boolean,
+): boolean {
+  const combinations = { use: true, refused: false };
+  const result = inclusion(sender, sent, receiver, read, side, parameter, checkReverse, combinations);
+  if (!combinations.refused) return result;
+  return inclusion(sender, sent, receiver, read, side, parameter, checkReverse, { use: false, refused: false });
 }
 
 /**
