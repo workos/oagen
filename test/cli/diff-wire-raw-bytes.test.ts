@@ -198,3 +198,107 @@ it('normalizes a concrete media type beside a range and locates the change on th
   ]);
   expect(await diff(response(undefined, undefined), response(binary, binary), 1)).toHaveLength(1);
 });
+
+// Regressions of #1077, as the command reports them.
+const item = { type: 'object', required: ['id'], properties: { id: { type: 'string' } } };
+
+describe.each(['3.0.3', '3.1.0'])('oagen diff after #1077 (%s)', (openapi) => {
+  it.each(['oneOf', 'anyOf'])('reads a %s with one member as that member', async (keyword) => {
+    const union = { [keyword]: [binary] };
+    for (const media of ['application/zip', 'application/octet-stream']) {
+      for (const body of [download, upload]) {
+        expect(await diff(body(media, union), body(media, binary), 0, openapi)).toEqual([]);
+        expect(await diff(body(media, binary), body(media, union), 0, openapi)).toEqual([]);
+        expect(await diff(body(media, union), body(media), 0, openapi)).toEqual([]);
+        expect(await diff(body(media), body(media, union), 0, openapi)).toEqual([]);
+      }
+    }
+  });
+
+  it('keeps contentEncoding in the one member breaking in the two directions', async () => {
+    const encoded = { oneOf: [{ type: 'string', contentEncoding: 'base64' }] };
+    const media = 'application/zip';
+    for (const body of [download, upload]) {
+      expect(await diff(body(media, encoded), body(media), 2, openapi)).toMatchObject([
+        { classification: 'breaking', keyword: 'schema' },
+      ]);
+      expect(await diff(body(media), body(media, encoded), 2, openapi)).toMatchObject([
+        { classification: 'breaking', keyword: 'schema' },
+      ]);
+    }
+  });
+
+  it.each([
+    'application/x-amz-json-1.1',
+    'application/x-amz-json-1.0',
+    'application/csp-report',
+    'application/ndjson',
+    'application/cbor',
+    'application/msgpack',
+    'application/x-protobuf',
+    'application/zip',
+    'application/json',
+  ])('reports a first schema under %s as additive for a response and breaking for a request', async (media) => {
+    const at = (method: string, site: string) =>
+      `/paths/~1pets~1{petId}~1archive/${method}/${site}/content/${media.replace('/', '~1')}/schema`;
+    expect(await diff(download(media), download(media, item), 1, openapi)).toMatchObject([
+      {
+        kind: 'response-body-changed',
+        classification: 'additive',
+        keyword: 'schema',
+        newPointer: at('get', 'responses/200'),
+      },
+    ]);
+    expect(await diff(download(media, item), download(media), 2, openapi)).toMatchObject([
+      {
+        kind: 'response-body-changed',
+        classification: 'breaking',
+        keyword: 'schema',
+        oldPointer: at('get', 'responses/200'),
+      },
+    ]);
+    expect(await diff(upload(media), upload(media, item), 2, openapi)).toMatchObject([
+      {
+        kind: 'request-body-changed',
+        classification: 'breaking',
+        keyword: 'schema',
+        newPointer: at('put', 'requestBody'),
+      },
+    ]);
+    expect(await diff(upload(media, item), upload(media), 1, openapi)).toMatchObject([
+      {
+        kind: 'request-body-changed',
+        classification: 'additive',
+        keyword: 'schema',
+        oldPointer: at('put', 'requestBody'),
+      },
+    ]);
+    // A webhook payload is read, as a response is.
+    await diff(event(media), event(media, item), 1, openapi);
+    await diff(event(media, item), event(media), 2, openapi);
+  });
+
+  it.each(['application/octet-stream', 'application/pdf', 'image/png'])(
+    'keeps a first object schema under %s breaking in the two directions',
+    async (media) => {
+      for (const body of [download, upload]) {
+        await diff(body(media), body(media, item), 2, openapi);
+        await diff(body(media, item), body(media), 2, openapi);
+      }
+    },
+  );
+
+  it('compares a JSON media type without the +json suffix as declared', async () => {
+    const media = 'application/x-amz-json-1.1';
+    const text = { type: 'string' };
+    // Under JSON, a binary format and a contentMediaType are part of the schema.
+    await diff(download(media, text), download(media, binary), 1, openapi);
+    await diff(download(media, binary), download(media, text), 2, openapi);
+    await diff(download(media, binary), download(media), 2, openapi);
+    await diff(download(media), download(media, binary), 1, openapi);
+    if (openapi === '3.1.0') {
+      await diff(download(media, text), download(media, { ...text, contentMediaType: 'image/png' }), 1, openapi);
+      await diff(download(media, { ...text, contentMediaType: 'image/png' }), download(media, text), 2, openapi);
+    }
+  });
+});
