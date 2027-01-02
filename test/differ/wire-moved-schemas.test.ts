@@ -640,30 +640,49 @@ it.each([
 it.each([
   [5, 9],
   [9, 5],
-])('keeps the allOf entry beside a union branch with the same keyword (%i, %i)', async (member, branch) => {
-  // The member and the branch are in two lists of one declaration, and
-  // only the values of allOf members apply together. The union moves, and
-  // the member keeps its entry, whichever limit is the stricter one.
-  const old = await load({ tag: string });
-  const next = await load({ tag: { allOf: [id({ maxLength: member })], anyOf: [id({ maxLength: branch })] } });
-  expect(located(old, next)).toEqual([
-    ['breaking', 'maxLength', undefined, properties + '/tag/anyOf/0/maxLength'],
-    ['breaking', 'allOf', undefined, properties + '/tag/allOf/0'],
-  ]);
-});
+])(
+  'lists the limit of an allOf member beside a union branch with the same keyword (%i, %i)',
+  async (member, branch) => {
+    // The member and the branch are in two lists of one declaration. The old
+    // declaration has one place for the limit, and the new document has a
+    // place in the member and a place in the branch. Each limit has its
+    // entry, whichever limit is the stricter one.
+    const old = await load({ tag: string });
+    const next = await load({ tag: { allOf: [id({ maxLength: member })], anyOf: [id({ maxLength: branch })] } });
+    expect(located(old, next)).toEqual([
+      ['breaking', 'maxLength', undefined, properties + '/tag/anyOf/0/maxLength'],
+      ['breaking', 'maxLength', undefined, properties + '/tag/allOf/0/maxLength'],
+    ]);
+    expect(located(next, old)).toEqual([
+      ['additive', 'maxLength', properties + '/tag/allOf/0/maxLength', undefined],
+      ['additive', 'maxLength', properties + '/tag/anyOf/0/maxLength', undefined],
+    ]);
+    // The two lists in the two documents give the same entries.
+    const lists = await load({ tag: { allOf: [string], anyOf: [string] } });
+    expect(located(lists, next).map(([, , , pointer]) => pointer)).toEqual([
+      properties + '/tag/allOf/0/maxLength',
+      properties + '/tag/anyOf/0/maxLength',
+    ]);
+  },
+);
 
 it.each([
   [5, 9],
   [9, 5],
-])('keeps the entries of a union when two branches give one keyword (%i, %i)', async (first, second) => {
-  // Each branch has its own limit, and one value of the declaration cannot
-  // stand for the two. The entries are the same in each order.
+])('lists the limit of each branch when two branches give one keyword (%i, %i)', async (first, second) => {
+  // Each branch has its own limit. The old declaration has one place for
+  // the limit, and the new document has a place in each branch. The
+  // entries are the same in each order.
   const old = await load({ tag: string });
   const next = await load({ tag: { anyOf: [id({ maxLength: first }), id({ maxLength: second })] } });
-  expect(located(old, next)).toEqual([
-    ['additive', 'type', properties + '/tag/type', undefined],
-    ['breaking', 'anyOf', undefined, properties + '/tag/anyOf'],
+  const entries: Entry[] = [0, 1].map((i) => [
+    'breaking',
+    'maxLength',
+    undefined,
+    `${properties}/tag/anyOf/${i}/maxLength`,
   ]);
+  expect(located(old, next)).toEqual(entries);
+  expect(located(next, old)).toEqual(mirror(entries));
   // The same limit in the two branches is one limit of the declaration.
   const same = await load({ tag: { anyOf: [id({ maxLength: 9 }), id({ maxLength: 9 })] } });
   expect(located(old, same)).toEqual([
@@ -921,6 +940,667 @@ it.each(Object.keys(sites) as Site[])('gives the %s the same verdict as before',
       // A break of the site has a breaking entry, and no other site has one.
       expect(entries.includes('breaking')).toBe(verdict[0] === 'breaking');
       expect(entries.length).toBeGreaterThan(0);
+    }
+  }
+});
+
+/**
+ * Follow-up of #1083. A declaration has one place for a keyword. Two
+ * branches of a new union give the old declaration two values, and two
+ * schemas that move into one component give the new declaration two old
+ * values. Each edit is then applied in the document that has its own
+ * place for it.
+ */
+
+const strings = (...limits: number[]) => limits.map((maxLength) => id({ maxLength }));
+const person = (limits: Schema = {}, more: Schema = {}) => ({
+  type: 'object',
+  properties: { id: id(limits) },
+  ...more,
+});
+const wrap = { allOf: [ref('Person')] };
+const shared = component + 'Person/properties/id/maxLength';
+const use = (name: string, root = properties) => `${root}/${name}/properties/id/maxLength`;
+
+it.each(Object.keys(sites) as Site[])('lists the limit of each branch of a new union of a %s', async (site) => {
+  const { root, sender } = sites[site];
+  const old = await load({ code: string }, site);
+  for (const limits of [
+    [5, 9],
+    [9, 5],
+  ]) {
+    const next = await load({ code: { anyOf: strings(...limits) } }, site);
+    const entries: Entry[] = [0, 1].map((i) => [
+      sender ? 'breaking' : 'additive',
+      'maxLength',
+      undefined,
+      `${root}/properties/code/anyOf/${i}/maxLength`,
+    ]);
+    expect(located(old, next)).toEqual(entries);
+    expect(located(next, old)).toEqual(mirror(entries));
+    // Each limit is a break of its own, so each one needs its rule.
+    const [before, after] = sender ? [old, next] : [next, old];
+    const changes = diffWire(before, after, true).changes;
+    const rules = entries.map(([, , , pointer]) => rule(pointer!, site));
+    expect(reviewWireChanges(changes, rules)).toMatchObject({ failed: false, approvedBreaking: 2 });
+    expect(reviewWireChanges(changes, rules.slice(1))).toMatchObject({ failed: true, approvedBreaking: 1 });
+  }
+});
+
+const code = '/code';
+const branches: [name: string, before: Schema, after: Schema, entries: Entry[]][] = [
+  [
+    'three branches',
+    { code: string },
+    { code: { anyOf: strings(5, 9, 7) } },
+    [0, 1, 2].map((i) => ['breaking', 'maxLength', undefined, `${code}/anyOf/${i}/maxLength`]),
+  ],
+  [
+    'a limit of the declaration and a null branch',
+    { code: { type: ['string', 'null'], maxLength: 20 } },
+    { code: { anyOf: [...strings(5, 9), nil] } },
+    [0, 1].map((i) => ['breaking', 'maxLength', code + '/maxLength', `${code}/anyOf/${i}/maxLength`]),
+  ],
+  [
+    'a branch that is an allOf list',
+    { code: string },
+    { code: { anyOf: [{ allOf: strings(5) }, ...strings(9)] } },
+    [
+      ['breaking', 'maxLength', undefined, code + '/anyOf/0/allOf/0/maxLength'],
+      ['breaking', 'maxLength', undefined, code + '/anyOf/1/maxLength'],
+    ],
+  ],
+  [
+    'a union one level deeper',
+    { pet: { type: 'object', properties: { code: string } } },
+    { pet: { type: 'object', properties: { code: { anyOf: strings(5, 9) } } } },
+    [0, 1].map((i) => ['breaking', 'maxLength', undefined, `/pet/properties/code/anyOf/${i}/maxLength`]),
+  ],
+  [
+    'the items of an array',
+    { codes: { type: 'array', items: string } },
+    { codes: { type: 'array', items: { anyOf: strings(5, 9) } } },
+    [0, 1].map((i) => ['breaking', 'maxLength', undefined, `/codes/items/anyOf/${i}/maxLength`]),
+  ],
+  [
+    // The usual form of a real document: the variants of an object.
+    'two variants with their own constant',
+    { pet: { type: 'object', required: ['kind'], properties: { kind: string } } },
+    {
+      pet: {
+        anyOf: ['cat', 'dog'].map((kind) => ({
+          type: 'object',
+          required: ['kind'],
+          properties: { kind: id({ enum: [kind] }) },
+        })),
+      },
+    },
+    [0, 1].map((i) => ['breaking', 'enum', undefined, `/pet/anyOf/${i}/properties/kind/enum`]),
+  ],
+  [
+    'two variants that require their own property',
+    { pet: { type: 'object', properties: { cat: string, dog: string } } },
+    {
+      pet: {
+        anyOf: ['cat', 'dog'].map((name) => ({
+          type: 'object',
+          required: [name],
+          properties: { cat: string, dog: string },
+        })),
+      },
+    },
+    [0, 1].map((i) => ['breaking', 'required', undefined, `/pet/anyOf/${i}/required/0`]),
+  ],
+  [
+    // The limit 9 is the only one with an effect, and the longer `other` breaks a sender.
+    'limits in the two directions beside a break',
+    { code: id({ maxLength: 7 }), other: string },
+    { code: { anyOf: strings(9, 5) }, other: id({ maxLength: 3 }) },
+    [
+      ['additive', 'maxLength', code + '/maxLength', code + '/anyOf/0/maxLength'],
+      ['breaking', 'maxLength', undefined, '/other/maxLength'],
+    ],
+  ],
+  [
+    'limits in the two directions beside a break, in the other order',
+    { code: id({ maxLength: 7 }), other: string },
+    { code: { anyOf: strings(5, 9) }, other: id({ maxLength: 3 }) },
+    [
+      ['additive', 'maxLength', code + '/maxLength', code + '/anyOf/1/maxLength'],
+      ['breaking', 'maxLength', undefined, '/other/maxLength'],
+    ],
+  ],
+  [
+    'an additive edit beside the two limits',
+    { code: string, other: id({ maxLength: 3 }) },
+    { code: { anyOf: strings(9, 5) }, other: id({ maxLength: 9 }) },
+    [
+      ['breaking', 'maxLength', undefined, code + '/anyOf/0/maxLength'],
+      ['breaking', 'maxLength', undefined, code + '/anyOf/1/maxLength'],
+      ['additive', 'maxLength', '/other/maxLength', '/other/maxLength'],
+    ],
+  ],
+];
+
+it.each(branches)('lists the edit of each branch of a new union: %s', async (_, before, after, expected) => {
+  for (const openapi of versions) {
+    // OpenAPI 3.0.3 has no type list.
+    if (openapi === '3.0.3' && JSON.stringify(before).includes('["string","null"]')) continue;
+    const old = await load(before, 'request', openapi);
+    const next = await load(after, 'request', openapi);
+    const entries = expected.map(([classification, keyword, oldPointer, newPointer]): Entry => [
+      classification,
+      keyword,
+      oldPointer && properties + oldPointer,
+      newPointer && properties + newPointer,
+    ]);
+    expect(located(old, next)).toEqual(entries);
+    expect(located(next, old)).toEqual(mirror(entries));
+    // One rule for each break approves the change. The old pointer tells
+    // two entries with one new pointer apart.
+    for (const [from, to, list] of [
+      [old, next, entries],
+      [next, old, mirror(entries)],
+    ] as const) {
+      const breaks = list.filter(([classification]) => classification === 'breaking');
+      const rules = breaks.map(([, , oldPointer, newPointer]) => ({
+        ...rule((newPointer ?? oldPointer)!),
+        oldPointer: oldPointer ?? null,
+      }));
+      expect(reviewWireChanges(diffWire(from, to, true).changes, rules)).toMatchObject({
+        failed: false,
+        approvedBreaking: breaks.length,
+      });
+    }
+  }
+});
+
+it('lists only the limits with an effect when a receiver gets a wider union', async () => {
+  // A response: the limits 9 and 8 permit more than 7. The limit 5 has no effect beside them.
+  const old = await load({ code: id({ maxLength: 7 }) }, 'response');
+  const from = sites.response.root + '/properties/code';
+  for (const limits of [
+    [5, 9, 8],
+    [9, 5, 8],
+    [8, 9, 5],
+  ]) {
+    const next = await load({ code: { anyOf: strings(...limits) } }, 'response');
+    const entries = limits.flatMap((limit, i): Entry[] =>
+      limit > 7 ? [['breaking', 'maxLength', from + '/maxLength', `${from}/anyOf/${i}/maxLength`]] : [],
+    );
+    expect(located(old, next)).toEqual(entries);
+    expect(located(next, old)).toEqual(mirror(entries));
+  }
+});
+
+it('judges a rewrite beside the two limits the same in each order of the branches', async () => {
+  // The new spelling of `status` is no change beside the limits.
+  const old = await load({ tag: id({ maxLength: 7 }), status: id({ enum: ['sold'] }) });
+  for (const limits of [
+    [5, 9],
+    [9, 5],
+  ]) {
+    const next = await load({ tag: { anyOf: strings(...limits) }, status: id({ const: 'sold' }) });
+    const wider = `${properties}/tag/anyOf/${limits.indexOf(9)}/maxLength`;
+    expect(located(old, next)).toEqual([['additive', 'maxLength', properties + '/tag/maxLength', wider]]);
+    expect(located(next, old)).toEqual([['breaking', 'maxLength', wider, properties + '/tag/maxLength']]);
+  }
+});
+
+it('lists the limit of each branch that is a reference, in each order', async () => {
+  const schemas = { Short: id({ maxLength: 5 }), Long: id({ maxLength: 9 }) };
+  for (const names of [
+    ['Short', 'Long'],
+    ['Long', 'Short'],
+  ]) {
+    // The branches of a union.
+    const old = await load({ code: string });
+    const next = await load({ code: { anyOf: names.map(ref) } }, 'request', '3.1.0', schemas);
+    const entries = names.map((name): Entry => ['breaking', 'maxLength', undefined, `${component}${name}/maxLength`]);
+    expect(located(old, next)).toEqual(entries);
+    expect(located(next, old)).toEqual(mirror(entries));
+    // The members of an allOf list: the two limits apply together.
+    const limited = await load({ code: id({ maxLength: 7 }) });
+    const members = await load({ code: { allOf: names.map(ref) } }, 'request', '3.1.0', schemas);
+    expect(located(limited, members)).toEqual(
+      names.map((name) => [
+        name === 'Short' ? 'breaking' : 'additive',
+        'maxLength',
+        properties + '/code/maxLength',
+        `${component}${name}/maxLength`,
+      ]),
+    );
+  }
+});
+
+it.each([
+  [
+    'a union with one more type',
+    { nick: { type: ['string', 'null'] } },
+    { nick: { anyOf: [...strings(5, 9), nil, { type: 'integer' }] } },
+    [removed('additive', 'type', '/nick/type'), added('breaking', 'anyOf', '/nick/anyOf')],
+    [removed('additive', 'anyOf', '/nick/anyOf'), added('breaking', 'type', '/nick/type')],
+  ],
+  [
+    'a union with a new null branch',
+    { nick: string },
+    { nick: { anyOf: [...strings(5, 9), nil] } },
+    [removed('additive', 'type', '/nick/type'), added('breaking', 'anyOf', '/nick/anyOf')],
+    [removed('additive', 'anyOf', '/nick/anyOf'), added('breaking', 'type', '/nick/type')],
+  ],
+  [
+    'a union without one type of the list',
+    { nick: { type: ['string', 'null'], maxLength: 3 } },
+    { nick: { anyOf: strings(5, 9) } },
+    [
+      removed('additive', 'type', '/nick/type'),
+      removed('additive', 'maxLength', '/nick/maxLength'),
+      added('breaking', 'anyOf', '/nick/anyOf'),
+    ],
+    [
+      removed('additive', 'anyOf', '/nick/anyOf'),
+      added('breaking', 'type', '/nick/type'),
+      added('breaking', 'maxLength', '/nick/maxLength'),
+    ],
+  ],
+  [
+    // A value that the two branches accept is no value of `oneOf`.
+    'a oneOf list with branches that accept the same values',
+    { nick: id({ maxLength: 3 }) },
+    { nick: { oneOf: strings(5, 9) } },
+    [
+      removed('additive', 'type', '/nick/type'),
+      removed('additive', 'maxLength', '/nick/maxLength'),
+      added('breaking', 'oneOf', '/nick/oneOf'),
+    ],
+    [
+      removed('additive', 'oneOf', '/nick/oneOf'),
+      added('breaking', 'type', '/nick/type'),
+      added('breaking', 'maxLength', '/nick/maxLength'),
+    ],
+  ],
+] as [string, Schema, Schema, Entry[], Entry[]][])(
+  'keeps the entries of a union that changes the values beside two limits: %s',
+  async (_, before, after, entries, back) => {
+    const old = await load(before);
+    const next = await load(after);
+    expect(located(old, next)).toEqual(entries);
+    expect(located(next, old)).toEqual(back);
+    // No limit has an entry of its own, so its rule approves nothing.
+    const changes = diffWire(old, next, true).changes;
+    const list = Object.keys(after.nick as Schema)[0];
+    expect(reviewWireChanges(changes, [rule(`${properties}/nick/${list}/0/maxLength`)])).toMatchObject({
+      failed: true,
+      approvedBreaking: 0,
+    });
+  },
+);
+
+it('lists the removal of nullable beside the limits of a new union (OpenAPI 3.0.3)', async () => {
+  // `nullable` is a keyword of its own, so its removal is the break. The
+  // wider limits are additive, as they are when the union does not move.
+  const next = await load({ code: { anyOf: strings(5, 9) } }, 'request', '3.0.3');
+  const gone: Entry = ['breaking', 'nullable', properties + '/code/nullable', undefined];
+  const limit = (i: number, from = '/code/maxLength'): Entry => [
+    'additive',
+    'maxLength',
+    properties + from,
+    `${properties}/code/anyOf/${i}/maxLength`,
+  ];
+  const plain = await load({ code: id({ nullable: true, maxLength: 3 }) }, 'request', '3.0.3');
+  expect(located(plain, next)).toEqual([limit(0), limit(1), gone]);
+  expect(located(next, plain)).toEqual(mirror([limit(0), limit(1), gone]));
+  const union = await load({ code: { anyOf: strings(3, 3), nullable: true } }, 'request', '3.0.3');
+  expect(located(union, next)).toEqual([
+    limit(0, '/code/anyOf/0/maxLength'),
+    limit(1, '/code/anyOf/1/maxLength'),
+    gone,
+  ]);
+});
+
+it.each(versions)('lists each schema that moves into one shared component (OpenAPI %s)', async (openapi) => {
+  const schemas = { Person: person({ maxLength: 9 }) };
+  for (const [first, second] of [
+    [12, 15],
+    [15, 12],
+  ]) {
+    const old = await load(
+      { owner: person({ maxLength: first }), keeper: person({ maxLength: second }) },
+      'request',
+      openapi,
+    );
+    const entries: Entry[] = ['owner', 'keeper'].map((name) => ['breaking', 'maxLength', use(name), shared]);
+    // The reference is in a list, or it takes the place of the schema.
+    for (const moved of [wrap, { anyOf: [ref('Person')] }, { oneOf: [ref('Person')] }, ref('Person')]) {
+      const next = await load({ owner: moved, keeper: moved }, 'request', openapi, schemas);
+      expect(located(old, next)).toEqual(entries);
+      expect(located(next, old)).toEqual(mirror(entries));
+      // The entries have one new pointer. A rule names the old pointer.
+      const changes = diffWire(old, next, true).changes;
+      const rules = entries.map(([, , oldPointer]) => ({ ...rule(shared), oldPointer }));
+      expect(reviewWireChanges(changes, rules)).toMatchObject({ failed: false, approvedBreaking: 2 });
+      expect(reviewWireChanges(changes, [rule(shared)])).toMatchObject({ failed: true, approvedBreaking: 0 });
+    }
+  }
+});
+
+it.each(['request', 'response', 'webhook', 'content parameter'] as Site[])(
+  'lists each schema of a %s that moves into one shared component',
+  async (site) => {
+    const { root, sender } = sites[site];
+    const old = await load({ owner: person({ maxLength: 12 }), keeper: person({ maxLength: 15 }) }, site);
+    const next = await load({ owner: wrap, keeper: wrap }, site, '3.1.0', { Person: person({ maxLength: 9 }) });
+    const entries: Entry[] = ['owner', 'keeper'].map((name) => [
+      sender ? 'breaking' : 'additive',
+      'maxLength',
+      use(name, root + '/properties'),
+      shared,
+    ]);
+    expect(located(old, next)).toEqual(entries);
+    expect(located(next, old)).toEqual(mirror(entries));
+  },
+);
+
+it.each([
+  ['the limit of the component', [9, 15], ['keeper']],
+  ['a limit in each direction', [5, 15], ['owner', 'keeper']],
+  ['three schemas', [5, 15, 12], ['owner', 'keeper', 'vet']],
+  ['three schemas in the other order', [5, 12, 15], ['owner', 'keeper', 'vet']],
+] as [string, number[], string[]][])(
+  'judges each schema that moves into one shared component alone: %s',
+  async (_, limits, edited) => {
+    const names = ['owner', 'keeper', 'vet'].slice(0, limits.length);
+    const old = await load(Object.fromEntries(names.map((name, i) => [name, person({ maxLength: limits[i] })])));
+    const entries = edited.map((name): Entry => [
+      limits[names.indexOf(name)] > 9 ? 'breaking' : 'additive',
+      'maxLength',
+      use(name),
+      shared,
+    ]);
+    // A reference in a list and a reference alone give the same entries.
+    for (const moved of [wrap, ref('Person')]) {
+      const next = await load(Object.fromEntries(names.map((name) => [name, moved])), 'request', '3.1.0', {
+        Person: person({ maxLength: 9 }),
+      });
+      expect(located(old, next)).toEqual(entries);
+      expect(located(next, old)).toEqual(mirror(entries));
+    }
+  },
+);
+
+it('lists a rule of the shared component once, and the limit of each schema', async () => {
+  // The limits get wider, and the component requires `id`.
+  const old = await load({ owner: person({ maxLength: 5 }), keeper: person({ maxLength: 7 }) });
+  const entries: Entry[] = [
+    ['additive', 'maxLength', use('owner'), shared],
+    ['breaking', 'required', undefined, component + 'Person/required/0'],
+    ['additive', 'maxLength', use('keeper'), shared],
+  ];
+  for (const moved of [wrap, ref('Person')]) {
+    const next = await load({ owner: moved, keeper: moved }, 'request', '3.1.0', {
+      Person: person({ maxLength: 9 }, { required: ['id'] }),
+    });
+    expect(located(old, next)).toEqual(entries);
+    expect(located(next, old)).toEqual(mirror(entries));
+    const changes = diffWire(old, next, true).changes;
+    expect(reviewWireChanges(changes, [rule(component + 'Person/required/0')])).toMatchObject({
+      failed: false,
+      approvedBreaking: 1,
+    });
+  }
+  // Each schema has its own list of required names.
+  const fields = { id: string, name: string };
+  const before = await load({
+    owner: { type: 'object', required: ['id'], properties: fields },
+    keeper: { type: 'object', properties: fields },
+  });
+  const after = await load({ owner: wrap, keeper: wrap }, 'request', '3.1.0', {
+    Person: { type: 'object', required: ['id', 'name'], properties: fields },
+  });
+  const names: Entry[] = [
+    ['breaking', 'required', undefined, component + 'Person/required/1'],
+    ['breaking', 'required', undefined, component + 'Person/required/0'],
+  ];
+  expect(located(before, after)).toEqual(names);
+  expect(located(after, before)).toEqual(mirror(names));
+});
+
+it('reads a shared component behind its references', async () => {
+  const entries: Entry[] = [
+    ['breaking', 'maxLength', component + 'Id/maxLength', shared],
+    ['breaking', 'maxLength', use('keeper'), shared],
+  ];
+  // The `id` of one schema is a reference in the old document.
+  const old = await load(
+    { owner: { type: 'object', properties: { id: ref('Id') } }, keeper: person({ maxLength: 15 }) },
+    'request',
+    '3.1.0',
+    { Id: id({ maxLength: 12 }) },
+  );
+  const next = await load({ owner: wrap, keeper: wrap }, 'request', '3.1.0', {
+    Id: id({ maxLength: 12 }),
+    Person: person({ maxLength: 9 }),
+  });
+  expect(located(old, next)).toEqual(entries);
+  expect(located(next, old)).toEqual(mirror(entries));
+  // The two schemas are in a component, and the shared component is behind an alias.
+  const pet = (owner: Schema, keeper: Schema) => ({ type: 'object', properties: { owner, keeper } });
+  const inner = component + 'Pet/properties';
+  const before = await load({ pet: ref('Pet') }, 'request', '3.1.0', {
+    Pet: pet(person({ maxLength: 12 }), person({ maxLength: 15 })),
+  });
+  const after = await load({ pet: ref('Pet') }, 'request', '3.1.0', {
+    Pet: pet({ allOf: [ref('Alias')] }, wrap),
+    Alias: ref('Person'),
+    Person: person({ maxLength: 9 }),
+  });
+  const nested: Entry[] = ['owner', 'keeper'].map((name) => ['breaking', 'maxLength', use(name, inner), shared]);
+  expect(located(before, after)).toEqual(nested);
+  expect(located(after, before)).toEqual(mirror(nested));
+});
+
+it('ends for a recursive component that two schemas move into', async () => {
+  const node = (maxLength: number) => ({ type: 'object', properties: { id: id({ maxLength }), next: ref('Node') } });
+  const inside = component + 'Node/properties/id/maxLength';
+  const old = await load({ a: node(12), b: node(15) }, 'request', '3.1.0', { Node: node(20) });
+  const next = await load({ a: { allOf: [ref('Node')] }, b: { anyOf: [ref('Node')] } }, 'request', '3.1.0', {
+    Node: node(9),
+  });
+  const entries: Entry[] = [
+    ['breaking', 'maxLength', use('a'), inside],
+    ['breaking', 'maxLength', inside, inside],
+    ['breaking', 'maxLength', use('b'), inside],
+  ];
+  expect(located(old, next)).toEqual(entries);
+  expect(located(next, old)).toEqual(mirror(entries));
+  // The component itself becomes a union with two limits.
+  const union = await load({ a: ref('Node') }, 'request', '3.1.0', { Node: { anyOf: [node(5), node(9)] } });
+  const plain = await load({ a: ref('Node') }, 'request', '3.1.0', { Node: node(20) });
+  const branches: Entry[] = [0, 1].map((i) => [
+    'breaking',
+    'maxLength',
+    inside,
+    `${component}Node/anyOf/${i}/properties/id/maxLength`,
+  ]);
+  expect(located(plain, union)).toEqual(branches);
+  expect(located(union, plain)).toEqual(mirror(branches));
+});
+
+it('keeps the entries of a move when a second rule is beside the shared component', async () => {
+  // `additionalProperties` does not read the properties of an allOf member.
+  const old = await load({ owner: person({ maxLength: 5 }), keeper: person({ maxLength: 7 }) });
+  const next = await load({ owner: wrap, keeper: { ...wrap, additionalProperties: false } }, 'request', '3.1.0', {
+    Person: person({ maxLength: 9 }),
+  });
+  expect(located(old, next)).toEqual([
+    ['additive', 'maxLength', use('owner'), shared],
+    removed('additive', 'type', '/keeper/type'),
+    removed('breaking', 'properties', '/keeper/properties/id'),
+    added('breaking', 'allOf', '/keeper/allOf/0'),
+    added('breaking', 'additionalProperties', '/keeper/additionalProperties'),
+  ]);
+  expect(located(next, old)).toEqual([
+    ['breaking', 'maxLength', shared, use('owner')],
+    removed('breaking', 'allOf', '/keeper/allOf/0'),
+    removed('additive', 'additionalProperties', '/keeper/additionalProperties'),
+    added('breaking', 'type', '/keeper/type'),
+    added('breaking', 'properties', '/keeper/properties/id'),
+  ]);
+});
+
+it('keeps the move of two schemas into a component that is a union with two limits', async () => {
+  // The old documents and the new document have no place for each value:
+  // two branches give the limit, and two schemas pair with each branch.
+  const old = await load({ a: id({ maxLength: 12 }), b: id({ maxLength: 15 }) });
+  const next = await load({ a: { allOf: [ref('Code')] }, b: { allOf: [ref('Code')] } }, 'request', '3.1.0', {
+    Code: { anyOf: strings(5, 9) },
+  });
+  expect(located(old, next)).toEqual([
+    removed('additive', 'type', '/a/type'),
+    removed('additive', 'maxLength', '/a/maxLength'),
+    ['breaking', 'anyOf', undefined, component + 'Code/anyOf'],
+    removed('additive', 'type', '/b/type'),
+    removed('additive', 'maxLength', '/b/maxLength'),
+  ]);
+});
+
+it('lists the two limits and the two schemas of one site', async () => {
+  const old = await load({ code: string, owner: person({ maxLength: 12 }), keeper: person({ maxLength: 15 }) });
+  const next = await load({ code: { anyOf: strings(5, 9) }, owner: wrap, keeper: wrap }, 'request', '3.1.0', {
+    Person: person({ maxLength: 9 }),
+  });
+  const entries: Entry[] = [
+    ['breaking', 'maxLength', undefined, properties + '/code/anyOf/0/maxLength'],
+    ['breaking', 'maxLength', undefined, properties + '/code/anyOf/1/maxLength'],
+    ['breaking', 'maxLength', use('owner'), shared],
+    ['breaking', 'maxLength', use('keeper'), shared],
+  ];
+  expect(located(old, next)).toEqual(entries);
+  expect(located(next, old)).toEqual(mirror(entries));
+});
+
+/** The branches of a union divide the values of an `enum`. */
+const word = { type: 'string', const: 'a' };
+const number = { type: 'integer', const: 1 };
+const edited = { ...word, maxLength: 0 };
+const values = { type: ['string', 'integer'], enum: ['a', 1] };
+
+it.each([
+  ['two constants', values, [edited, number], 0],
+  ['two constants in the other order', values, [number, edited], 1],
+  ['no type at the declaration', { enum: ['a', 1] }, [edited, number], 0],
+  ['a branch for null', { type: ['string', 'null'], enum: ['a', null] }, [edited, nil], 0],
+  ['a constant for null', { type: ['string', 'null'], enum: ['a', null] }, [edited, { const: null }], 0],
+] as [string, Schema, Schema[], number][])(
+  'lists the limit of a branch that takes a value of an enum: %s',
+  async (_, before, members, index) => {
+    const old = await load({ nick: before });
+    for (const keyword of ['anyOf', 'oneOf']) {
+      const next = await load({ nick: { [keyword]: members } });
+      const limit = `${properties}/nick/${keyword}/${index}/maxLength`;
+      const changes = diffWire(old, next, true).changes;
+      expect(located(old, next)).toEqual([['breaking', 'maxLength', undefined, limit]]);
+      expect(reviewWireChanges(changes, [rule(limit)])).toMatchObject({ failed: false, approvedBreaking: 1 });
+      expect(located(next, old)).toEqual([['additive', 'maxLength', limit, undefined]]);
+    }
+    // The division alone is no change.
+    const moved = members.map((member) => (member === edited ? word : member));
+    expect(located(old, await load({ nick: { anyOf: moved } }))).toEqual([]);
+  },
+);
+
+it('lists the limit of a branch that takes a value of an enum (OpenAPI 3.0.3)', async () => {
+  const old = await load({ nick: { enum: ['a', 1] } }, 'request', '3.0.3');
+  const members = [
+    { type: 'string', enum: ['a'], maxLength: 0 },
+    { type: 'integer', enum: [1] },
+  ];
+  const next = await load({ nick: { anyOf: members } }, 'request', '3.0.3');
+  const limit = properties + '/nick/anyOf/0/maxLength';
+  expect(located(old, next)).toEqual([['breaking', 'maxLength', undefined, limit]]);
+  expect(located(next, old)).toEqual([['additive', 'maxLength', limit, undefined]]);
+});
+
+it.each(['response', 'webhook', 'content parameter'] as Site[])(
+  'lists the limit of a branch that takes a value of an enum of a %s',
+  async (site) => {
+    const { root, sender } = sites[site];
+    const old = await load({ nick: values }, site);
+    const next = await load({ nick: { anyOf: [edited, number] } }, site);
+    const limit = root + '/properties/nick/anyOf/0/maxLength';
+    const entries: Entry[] = [[sender ? 'breaking' : 'additive', 'maxLength', undefined, limit]];
+    expect(located(old, next)).toEqual(entries);
+    expect(located(next, old)).toEqual(mirror(entries));
+  },
+);
+
+it.each([
+  [
+    'a value that no branch takes',
+    { enum: ['a', 1, true] },
+    [{ ...word, maxLength: 5 }, number],
+    [removed('additive', 'enum', '/nick/enum'), added('breaking', 'anyOf', '/nick/anyOf')],
+  ],
+  [
+    'a branch with a value of its own',
+    { enum: ['a', 1] },
+    [word, { type: 'integer', const: 2 }],
+    [removed('additive', 'enum', '/nick/enum'), added('breaking', 'anyOf', '/nick/anyOf')],
+  ],
+  [
+    // The two branches take the same part of the values.
+    'two branches with the same value',
+    id({ enum: ['a', 'b'] }),
+    [id({ enum: ['a'] }), id({ enum: ['a'] })],
+    [removed('additive', 'enum', '/nick/enum'), added('breaking', 'anyOf', '/nick/anyOf')],
+  ],
+] as [string, Schema, Schema[], Entry[]][])(
+  'keeps the entries of a union that does not take each value of an enum: %s',
+  async (_, before, members, entries) => {
+    const old = await load({ nick: before });
+    const next = await load({ nick: { anyOf: members } });
+    expect(located(old, next)).toEqual(entries);
+    expect(diffWire(old, next).changes.map((change) => change.classification)).toEqual(['breaking']);
+  },
+);
+
+it('lists the values of the one branch of a union as an edit of that branch', async () => {
+  // One branch divides nothing: it is the declaration.
+  const old = await load({ nick: id({ enum: ['a', 'b'] }) });
+  const narrower = await load({ nick: { anyOf: [id({ enum: ['a'] })] } });
+  expect(located(old, narrower)).toEqual([
+    ['breaking', 'enum', properties + '/nick/enum', properties + '/nick/anyOf/0/enum'],
+  ]);
+  const constant = await load({ nick: { anyOf: [id({ const: 'a' })] } });
+  expect(located(old, constant)).toEqual([
+    ['breaking', 'const', undefined, properties + '/nick/anyOf/0/const'],
+    ['additive', 'enum', properties + '/nick/enum', undefined],
+  ]);
+});
+
+it('gives a report for each kind of member and of value in a new union', async () => {
+  const old = await load({ n: string }, 'request', '3.1.0', { Self: { anyOf: [ref('Self'), string] } });
+  for (const member of [
+    true,
+    false,
+    {},
+    ref('Self'),
+    { const: null },
+    { enum: [] },
+    { enum: [[], {}] },
+    { const: {} },
+  ]) {
+    const next = await load({ n: { anyOf: [member, ...strings(5, 9)] } }, 'request', '3.1.0', {
+      Self: { anyOf: [ref('Self'), string] },
+    });
+    for (const [from, to] of [
+      [old, next],
+      [next, old],
+    ]) {
+      const verdict = diffWire(from, to).changes.map((change) => change.classification);
+      const entries = diffWire(from, to, true).changes.map((change) => change.classification);
+      expect(entries.includes('breaking')).toBe(verdict.includes('breaking'));
+      expect(entries.length > 0).toBe(verdict.length > 0);
     }
   }
 });
