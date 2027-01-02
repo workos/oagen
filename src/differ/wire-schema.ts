@@ -1207,13 +1207,6 @@ type ParameterMode = boolean | { style?: unknown; required?: boolean; content?: 
 const SPELLED_LEVELS = 2;
 const memberLevels = (spelled: number) => Math.max(spelled - 1, 0);
 
-// Two rules make the text comparison exact: the split of a type list that
-// holds `boolean`, and JSON types for a value with a `not` or an `if` that
-// stays. The rules apply to an item and to a property value. The parameter
-// value itself does not have them yet. This is the one gate for the two
-// rules: a later change can give it each level that has a text.
-const exactText = (spelled: number) => spelled > 0 && spelled < SPELLED_LEVELS;
-
 /** Tell if a type list holds `boolean` beside another type than `null`. A
  * style writes a boolean as `true` or `false`. Thus the list is those two
  * texts beside the texts of the other types, and not an open string. An
@@ -1606,8 +1599,10 @@ function accepted(
       }
       // A type list with `boolean` beside another type is not an open
       // string. Compare each type of the sender alone, then each type of
-      // the receiver alone, as the `anyOf` spelling of the list does.
-      if (exactText(spelled) && (splitsBoolean(a) || splitsBoolean(b))) {
+      // the receiver alone, as the `anyOf` spelling of the list does. The
+      // rule applies at each level that has a text: the parameter value,
+      // an item and a property value.
+      if (splitsBoolean(a) || splitsBoolean(b)) {
         const finite = values(a, false);
         const parts = finite ? [] : sentTypes(a);
         if (parts.length > 1) return parts.every(({ schema }) => includes(schema, b, spelled, supplied));
@@ -1616,10 +1611,11 @@ function accepted(
             sentTypes(b).some(({ schema }) => includes(source, schema, spelled, supplied));
           if (!finite) return accepts(a);
           // Two values of the sender with one text are one text on the
-          // wire. One value for each text must have a receiver.
+          // wire. One value for each text must have a receiver. A null
+          // parameter value can have the empty text of the empty string.
           const texts = new Map<string, unknown[]>();
           for (const value of finite) {
-            const text = JSON.stringify(httpText(value, 1));
+            const text = JSON.stringify(httpText(value, spelled, emptyNull));
             texts.set(text, [...(texts.get(text) ?? []), value]);
           }
           const { const: _one, ...rest } = a;
@@ -1630,10 +1626,14 @@ function accepted(
       a = finiteParameter(a, emptyNull, fromSender);
       b = finiteParameter(b, emptyNull, byReceiver, values(a, true));
       // The lines above apply a `not` to a finite set of JSON values only,
-      // and they apply no `if`. A value with a rule that stays keeps its
-      // JSON types.
-      if (exactText(spelled) && (hasRule(a, VALUE_RULES) || hasRule(b, VALUE_RULES)))
-        return compare(source, target, 0, namedEnum, supplied);
+      // and they apply no `if`. A rule that stays reads JSON values. When
+      // the two schemas keep such a rule, the comparison of the limits
+      // reads the two rules as keywords, and that is correct for equal
+      // JSON types only. Thus that pair keeps its JSON types, at each level
+      // that has a text. A rule of the sender alone can only remove texts.
+      // A rule of the receiver alone is a limit that the sender does not
+      // have. The text comparison is correct for the two.
+      if (hasRule(a, VALUE_RULES) && hasRule(b, VALUE_RULES)) return compare(source, target, 0, namedEnum, supplied);
       // A string pattern never constrained a JSON null. If only the
       // sender can use null, its empty spelling must pass the receiver's
       // remaining patterns independently, even when those patterns match.
