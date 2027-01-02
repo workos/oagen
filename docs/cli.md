@@ -482,7 +482,13 @@ Items and property values also keep their JSON types beside a rule that reads th
 
 `uniqueItems` compares JSON values too: `1` and `"1"` are two items, and they are the text `1` two times. Thus the items keep their JSON types beside `uniqueItems: true` when the sender can write a value and its text as two items. For example, a change of `items: { "enum": [1, "1"] }` to `items: { "enum": ["1"] }` is breaking for a request, because the new schema refuses `1,1`. Items with one text for each value compare by their text.
 
-For an item or a property value, a type list that holds `boolean` beside another type is the texts `true` and `false` beside the texts of the other types. It is not an open string. For example, a change of `items: { "type": ["boolean", "integer"] }` to `items: { "type": ["string", "integer"] }` is additive for a request, because the text `abc` is new.
+An array or an object in an `enum` or a `const` of the parameter compares by the text of its members only when no rule reads those members. Beside `items`, `properties` or another schema for the members, such a value keeps its JSON types. An array that `uniqueItems`, `minItems` or `maxItems` refuses is no value of the schema. For example, `enum: [["1", "1"]]` beside `uniqueItems: true` accepts no array, so a change from `enum: [[1, "1"]]` is breaking for a request.
+
+For a parameter value, an item or a property value, a type list that holds `boolean` beside another type is the texts `true` and `false` beside the texts of the other types. It is not an open string. For example, a change of `{ "type": ["boolean", "integer"] }` to `{ "type": ["string", "integer"] }` is additive for a request, because the text `abc` is new.
+
+A `not` or an `if` reads the JSON value of its own schema. The comparison applies a `not` to a finite set of values when the `not` holds only `const`, `enum`, `type`, string lengths or a `pattern`. It then compares the texts of the values that stay. When another `not`, or an `if`, stays in the two schemas, the parameter value, the item or the property value keeps its JSON types. The default of that schema then compares as a JSON value.
+
+For example, a change of `{ "type": "boolean", "if": { "const": true }, "then": false }` to `{ "type": "string", "enum": ["false", "true"] }` with the same `if` is breaking. The `if` matches the boolean `true`, and it does not match the string `"true"`. When only one of the two schemas keeps such a rule, the values compare by their text. For example, the same change to a new schema with no `if` is additive for a request, because the text `true` is new.
 
 A response-only default documents the value a caller receives, so its change is additive and stays out of `behaviorChanges`. Webhook and callback payloads count as responses. A list envelope also follows the response rule and carries the entry in `envelopeFieldChanges`.
 
