@@ -127,7 +127,7 @@ describe.each(['3.0.3', '3.1.0'])('a new error status with --wire (#968, %s)', (
     }
   });
 
-  it('keeps a new success or redirect status, and a changed listed error, breaking', async () => {
+  it('keeps a new success or redirect status, and a retyped field of a listed error, breaking', async () => {
     const before = pets(base);
     for (const status of ['201', '302', '2XX', '3XX', 'default']) {
       const report = await run(before, pets({ ...base, [status]: base[200] }), 2, { openapi });
@@ -147,6 +147,64 @@ describe.each(['3.0.3', '3.1.0'])('a new error status with --wire (#968, %s)', (
         approval: null,
       },
     ]);
+  });
+
+  // A listed error status has the rules of each other listed status.
+  it('reports a new header on a listed 503 as additive and its removal as breaking', async () => {
+    const listed = { ...base, 503: problem };
+    const pointer = at + '503/headers/Retry-After';
+    const header = (classification: string, pointers: Doc) => ({
+      kind: 'response-header-changed',
+      operation,
+      status: '503',
+      header: 'retry-after',
+      classification,
+      keyword: 'headers',
+      ...pointers,
+      approval: null,
+    });
+    for (const required of [false, true]) {
+      const retry = { 'Retry-After': { required, schema: { type: 'integer' } } };
+      const before = pets(listed);
+      const after = pets({ ...listed, 503: response(message('string'), retry) });
+      const forward = await run(before, after, 1, { openapi });
+      expect(forward.changes).toEqual([header('additive', { newPointer: pointer })]);
+      expect(forward.summary).toMatchObject({ breaking: 0, additive: 1 });
+      const reverse = await run(after, before, 2, { openapi });
+      expect(reverse.changes).toEqual([header('breaking', { oldPointer: pointer })]);
+    }
+  });
+
+  it('reports a tighter body of a listed 400 as additive and a looser body as breaking', async () => {
+    const limited = (maxLength?: number) =>
+      response({
+        type: 'object',
+        required: ['message'],
+        properties: { message: { ...text, ...(maxLength !== undefined && { maxLength }) } },
+      });
+    const pointer = at + '400/content/application~1json/schema/properties/message/maxLength';
+    const body = (classification: string, pointers: Doc) => ({
+      kind: 'response-body-changed',
+      operation,
+      status: '400',
+      classification,
+      keyword: 'maxLength',
+      ...pointers,
+      approval: null,
+    });
+    const both = { oldPointer: pointer, newPointer: pointer };
+    const doc = (maxLength?: number) => pets({ ...base, 400: limited(maxLength) });
+
+    const bounded = await run(doc(), doc(9), 1, { openapi });
+    expect(bounded.changes).toEqual([body('additive', { newPointer: pointer })]);
+    const lowered = await run(doc(20), doc(9), 1, { openapi });
+    expect(lowered.changes).toEqual([body('additive', both)]);
+
+    const unbounded = await run(doc(9), doc(), 2, { openapi });
+    expect(unbounded.changes).toEqual([body('breaking', { oldPointer: pointer })]);
+    const raised = await run(doc(9), doc(20), 2, { openapi });
+    expect(raised.changes).toEqual([body('breaking', both)]);
+    expect(raised.summary).toMatchObject({ breaking: 1, additive: 0, unapprovedBreaking: 1 });
   });
 
   it('keeps the acknowledgement rule of a callback', async () => {

@@ -183,7 +183,7 @@ describe('a new error status on the wire (#968)', () => {
     }
   });
 
-  it('keeps a changed body or header of a listed error breaking', () => {
+  it('keeps an edit of a listed error that a client cannot read breaking', () => {
     const base = { ...ok, 400: json(message('string'), retry(false)) };
     expect(responseChanges({}, base, {}, { ...ok, 400: json(message('integer'), retry(false)) }, 'response')).toEqual([
       { kind: 'response-body-changed', status: '400', classification: 'breaking' },
@@ -191,6 +191,36 @@ describe('a new error status on the wire (#968)', () => {
     expect(responseChanges({}, base, {}, { ...ok, 400: problem }, 'response')).toEqual([
       { kind: 'response-header-changed', status: '400', header: 'retry-after', classification: 'breaking' },
     ]);
+  });
+
+  // A listed error status has the rules of each other listed status.
+  it('reads an edit of a listed error that a client can read as additive', () => {
+    const limited = (maxLength: number) =>
+      json({ type: 'object', required: ['message'], properties: { message: { type: 'string', maxLength } } });
+    const listed = { ...ok, 400: problem, 503: problem };
+    const header = (classification: string) => [
+      { kind: 'response-header-changed', status: '503', header: 'retry-after', classification },
+    ];
+    const body = (classification: string) => [{ kind: 'response-body-changed', status: '400', classification }];
+    const withHeader = (required: boolean) => ({ ...listed, 503: json(message('string'), retry(required)) });
+
+    // The server starts to send a header, or always sends an optional header.
+    for (const required of [false, true]) {
+      expect(responseChanges({}, listed, {}, withHeader(required), 'response')).toEqual(header('additive'));
+      expect(responseChanges({}, withHeader(required), {}, listed, 'response')).toEqual(header('breaking'));
+    }
+    expect(responseChanges({}, withHeader(false), {}, withHeader(true), 'response')).toEqual(header('additive'));
+    expect(responseChanges({}, withHeader(true), {}, withHeader(false), 'response')).toEqual(header('breaking'));
+
+    // A tighter body is one that the client reads already. A looser body is not.
+    expect(responseChanges({}, listed, {}, { ...listed, 400: limited(9) }, 'response')).toEqual(body('additive'));
+    expect(
+      responseChanges({}, { ...listed, 400: limited(20) }, {}, { ...listed, 400: limited(9) }, 'response'),
+    ).toEqual(body('additive'));
+    expect(responseChanges({}, { ...listed, 400: limited(9) }, {}, listed, 'response')).toEqual(body('breaking'));
+    expect(
+      responseChanges({}, { ...listed, 400: limited(9) }, {}, { ...listed, 400: limited(20) }, 'response'),
+    ).toEqual(body('breaking'));
   });
 
   it.each(classes)('keeps the acknowledgement rule for a new %s beside a %s', (status, x00) => {
