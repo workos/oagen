@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import * as os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { compatDiffCommand } from '../../src/cli/compat-diff.js';
 import { compatSummaryCommand } from '../../src/cli/compat-summary.js';
 import type { CompatSnapshot, CompatSymbol } from '../../src/compat/ir.js';
@@ -444,5 +445,472 @@ describe('compatSummaryCommand — code spans in the table (#1059)', () => {
     const cells = readTableRow(rows[0]);
     expect(cells).toHaveLength(4);
     expect(readCodeSpans(cells[0])).toEqual([symbol]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Follow-up of #1079: the language of a report and the columns of a rollup
+// ---------------------------------------------------------------------------
+
+// Before: `compat-diff` wrote `"language": "unknown"` into each report, and a
+// rollup used the language as the key of a column. Two reports with one
+// language had one key: the severity of the later report replaced the
+// severity of the earlier report. A breaking php report and a soft-risk go
+// report gave "Compat check has warnings".
+describe('compatSummaryCommand — the language of a report and the columns of a rollup', () => {
+  let tmpDir: string;
+  let stdoutSpy: ReturnType<typeof vi.spyOn>;
+  let consoleSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(os.tmpdir(), 'oagen-compat-summary-language-'));
+    stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    process.exitCode = undefined;
+  });
+
+  afterEach(() => {
+    stdoutSpy.mockRestore();
+    consoleSpy.mockRestore();
+    rmSync(tmpDir, { recursive: true, force: true });
+    process.exitCode = undefined;
+  });
+
+  type Change = CompatReport['changes'][number];
+  type Severity = Change['severity'];
+
+  /** The rename of a parameter of `Auth.check`. Each report has it with its own severity. */
+  const renamed = (severity: Severity): Change => ({
+    severity,
+    category: 'parameter_renamed',
+    symbol: 'Auth.check',
+    conceptualChangeId: 'chg_parameter_renamed_auth.check_resourceid',
+    provenance: 'unknown',
+    old: { parameter: 'resourceId' },
+    new: { parameter: 'resourceTarget' },
+    message: 'Parameter `resourceId` renamed to `resourceTarget` on `Auth.check`',
+  });
+
+  /** A `language` value of a report file. `NO_KEY` is a report with no such key. */
+  const NO_KEY = Symbol('no key');
+
+  /** A report with the given `language` value and one change for each severity. */
+  function reportOf(language: unknown, ...severities: Severity[]): unknown {
+    const count = (severity: Severity) => severities.filter((s) => s === severity).length;
+    const report: Record<string, unknown> = {
+      ...makeReport({
+        summary: { breaking: count('breaking'), softRisk: count('soft-risk'), additive: count('additive') },
+        changes: severities.map(renamed),
+      }),
+      language,
+    };
+    if (language === NO_KEY) delete report.language;
+    return report;
+  }
+
+  /** Write each report to a file of the given name, and read the summary of the files in that order. */
+  async function summaryOf(...files: Array<[name: string, report: unknown]>) {
+    const paths = files.map(([name, report]) => {
+      const path = join(tmpDir, name);
+      writeFileSync(path, JSON.stringify(report));
+      return path;
+    });
+    stdoutSpy.mockClear();
+    await compatSummaryCommand({ report: paths.length === 1 ? paths[0] : paths });
+    const output: string = stdoutSpy.mock.calls.map((c: unknown[]) => c[0]).join('');
+    const lines = output.split('\n');
+    return {
+      output,
+      paths,
+      heading: lines[0],
+      /** The rows of the table of the reports. */
+      reports: lines.filter((line) => /^\| .* \| \d+ \| \d+ \| \d+ \|$/.test(line)),
+      /** The heading row of each table of changes. */
+      columns: lines.filter((line) => line.startsWith('| Symbol | Category |')),
+      /** The row of the rename in the table of changes. */
+      rename: lines.filter((line) => line.startsWith('| `Auth.check` |')),
+    };
+  }
+
+  const FAILED = '## :x: Compat check failed — 1 breaking across 2 languages';
+  const BREAKING_CELL = ':x: breaking';
+  const SOFT_CELL = ':warning: soft-risk';
+
+  // ── The reports that `compat-diff` writes ─────────────────────────────────
+
+  it('shows the breaking change of php in a rollup of the reports of `compat-diff` for php and go', async () => {
+    // The rename of a parameter is breaking in PHP (named arguments) and
+    // soft-risk in Go.
+    const snapshot = (language: 'php' | 'go', parameter: string): CompatSnapshot => ({
+      schemaVersion: COMPAT_SCHEMA_VERSION,
+      source: { extractedAt: '2026-01-01T00:00:00.000Z', language },
+      policies: getDefaultPolicy(language),
+      symbols: [
+        {
+          id: 'test:Authorization.check',
+          kind: 'callable',
+          fqName: 'Authorization.check',
+          displayName: 'Authorization.check',
+          visibility: 'public',
+          stability: 'stable',
+          sourceKind: 'generated_service_wrapper',
+          parameters: [
+            {
+              publicName: parameter,
+              position: 0,
+              required: true,
+              nullable: false,
+              hasDefault: false,
+              passing: language === 'php' ? 'named' : 'positional',
+              type: { name: 'string' },
+              sensitivity: { order: true, publicName: language === 'php', requiredness: true, type: true },
+            },
+          ],
+        },
+      ],
+    });
+    const reports: string[] = [];
+    for (const language of ['php', 'go'] as const) {
+      const baseline = join(tmpDir, `baseline-${language}.json`);
+      const candidate = join(tmpDir, `candidate-${language}.json`);
+      const report = join(tmpDir, `compat-report-${language}.json`);
+      writeFileSync(baseline, JSON.stringify(snapshot(language, 'resourceId')));
+      writeFileSync(candidate, JSON.stringify(snapshot(language, 'resourceTarget')));
+      await compatDiffCommand({ baseline, candidate, output: report, failOn: 'none' });
+      expect(JSON.parse(readFileSync(report, 'utf-8')).language).toBe(language);
+      reports.push(report);
+    }
+
+    await compatSummaryCommand({ report: reports });
+    const output = stdoutSpy.mock.calls.map((c: unknown[]) => c[0]).join('');
+    expect(output).toBe(
+      [
+        '## :x: Compat check failed — 1 breaking across 2 languages',
+        '',
+        '| Language | Breaking | Soft-risk | Additive |',
+        '| --- | --- | --- | --- |',
+        '| php | 1 | 0 | 0 |',
+        '| go | 0 | 1 | 0 |',
+        '',
+        '### Breaking changes',
+        '',
+        '| Symbol | Category | php | go |',
+        '| --- | --- | --- | --- |',
+        '| `Authorization.check` | `parameter_renamed` | :x: breaking | :warning: soft-risk |',
+        '',
+      ].join('\n'),
+    );
+
+    // One report: the heading names the language.
+    stdoutSpy.mockClear();
+    await compatSummaryCommand({ report: reports[0] });
+    expect(String(stdoutSpy.mock.calls[0][0]).split('\n')[0]).toBe('## :x: Compat check failed — php');
+  });
+
+  // ── Two reports with one language ─────────────────────────────────────────
+
+  describe.each([
+    { kind: 'reports of an older version (language `unknown`)', language: 'unknown' as unknown, label: 'unknown' },
+    { kind: 'reports with no `language` key', language: NO_KEY as unknown, label: 'unknown' },
+    { kind: 'reports with the language `null`', language: null as unknown, label: 'unknown' },
+    { kind: 'reports of php', language: 'php' as unknown, label: 'php' },
+    { kind: 'reports of a language of a plugin', language: 'pets' as unknown, label: 'pets' },
+  ])('two $kind', ({ language, label }) => {
+    it('shows the breaking change when the breaking report comes first', async () => {
+      const summary = await summaryOf(
+        ['first.json', reportOf(language, 'breaking')],
+        ['second.json', reportOf(language, 'soft-risk')],
+      );
+      const [first, second] = summary.paths.map((path) => `${label} (\`${path}\`)`);
+      expect(summary.heading).toBe(FAILED);
+      expect(summary.reports).toEqual([`| ${first} | 1 | 0 | 0 |`, `| ${second} | 0 | 1 | 0 |`]);
+      expect(summary.columns).toEqual([`| Symbol | Category | ${first} | ${second} |`]);
+      expect(summary.rename).toEqual([`| \`Auth.check\` | \`parameter_renamed\` | ${BREAKING_CELL} | ${SOFT_CELL} |`]);
+      expect(summary.output).toContain('### Breaking changes');
+      expect(summary.output).not.toContain('Soft-risk changes');
+    });
+
+    it('shows the same severities in the other order of the reports', async () => {
+      const summary = await summaryOf(
+        ['first.json', reportOf(language, 'soft-risk')],
+        ['second.json', reportOf(language, 'breaking')],
+      );
+      const [first, second] = summary.paths.map((path) => `${label} (\`${path}\`)`);
+      expect(summary.heading).toBe(FAILED);
+      expect(summary.reports).toEqual([`| ${first} | 0 | 1 | 0 |`, `| ${second} | 1 | 0 | 0 |`]);
+      expect(summary.columns).toEqual([`| Symbol | Category | ${first} | ${second} |`]);
+      // Before: `:x: breaking` in the two cells.
+      expect(summary.rename).toEqual([`| \`Auth.check\` | \`parameter_renamed\` | ${SOFT_CELL} | ${BREAKING_CELL} |`]);
+    });
+  });
+
+  it('prints the example of docs/cli.md for two reports of an older version', async () => {
+    // A checkout can have `\r\n` line endings. The command writes `\n`.
+    const docs = readFileSync(fileURLToPath(new URL('../../docs/cli.md', import.meta.url)), 'utf-8').replace(
+      /\r\n/g,
+      '\n',
+    );
+    const start = docs.indexOf('## :x: Compat check failed — 1 breaking across 2 languages\n');
+    const example = docs.slice(start, docs.indexOf('\n```', start) + 1);
+    expect(example.split('\n')).toHaveLength(13);
+
+    const change = { ...renamed('breaking'), symbol: 'Authorization.check' };
+    const report = (severity: Severity) => ({
+      ...(reportOf('unknown', severity) as CompatReport),
+      changes: [{ ...change, severity }],
+    });
+    mkdirSync(join(tmpDir, 'php'));
+    mkdirSync(join(tmpDir, 'go'));
+    const summary = await summaryOf(
+      ['php/compat-report.json', report('breaking')],
+      ['go/compat-report.json', report('soft-risk')],
+    );
+    // The docs give the paths as the command got them: relative to the
+    // working directory, with `/`. The test gives each file by its full
+    // path, with the separator of the platform. Thus the test shows each
+    // path of the output as the page shows it.
+    const shown = summary.paths.reduce(
+      (text, path) => text.split(path).join(relative(tmpDir, path).split(sep).join('/')),
+      summary.output,
+    );
+    expect(shown).toBe(example);
+  });
+
+  it('reads `unknown` and a report with no `language` key as one language', async () => {
+    const summary = await summaryOf(
+      ['php.json', reportOf('unknown', 'breaking')],
+      ['go.json', reportOf(NO_KEY, 'soft-risk')],
+    );
+    const [php, go] = summary.paths.map((path) => `unknown (\`${path}\`)`);
+    expect(summary.heading).toBe(FAILED);
+    expect(summary.reports).toEqual([`| ${php} | 1 | 0 | 0 |`, `| ${go} | 0 | 1 | 0 |`]);
+    expect(summary.rename).toEqual([`| \`Auth.check\` | \`parameter_renamed\` | ${BREAKING_CELL} | ${SOFT_CELL} |`]);
+  });
+
+  it('gives each of three reports of an older version its own column', async () => {
+    const summary = await summaryOf(
+      ['node.json', reportOf('unknown')],
+      ['php.json', reportOf('unknown', 'breaking')],
+      ['go.json', reportOf('unknown', 'soft-risk')],
+    );
+    const labels = summary.paths.map((path) => `unknown (\`${path}\`)`);
+    expect(summary.heading).toBe('## :x: Compat check failed — 1 breaking across 3 languages');
+    expect(summary.reports).toEqual([
+      `| ${labels[0]} | 0 | 0 | 0 |`,
+      `| ${labels[1]} | 1 | 0 | 0 |`,
+      `| ${labels[2]} | 0 | 1 | 0 |`,
+    ]);
+    expect(summary.columns).toEqual([`| Symbol | Category | ${labels.join(' | ')} |`]);
+    expect(summary.rename).toEqual([
+      `| \`Auth.check\` | \`parameter_renamed\` | — | ${BREAKING_CELL} | ${SOFT_CELL} |`,
+    ]);
+  });
+
+  it('gives the path only to the reports that share a language', async () => {
+    const summary = await summaryOf(
+      ['a.json', reportOf('php', 'breaking')],
+      ['b.json', reportOf('go', 'soft-risk')],
+      ['c.json', reportOf('php', 'soft-risk')],
+    );
+    const [a, , c] = summary.paths.map((path) => `php (\`${path}\`)`);
+    expect(summary.reports).toEqual([`| ${a} | 1 | 0 | 0 |`, '| go | 0 | 1 | 0 |', `| ${c} | 0 | 1 | 0 |`]);
+    expect(summary.columns).toEqual([`| Symbol | Category | ${a} | go | ${c} |`]);
+    expect(summary.rename).toEqual([
+      `| \`Auth.check\` | \`parameter_renamed\` | ${BREAKING_CELL} | ${SOFT_CELL} | ${SOFT_CELL} |`,
+    ]);
+  });
+
+  it('gives one report that comes two times two columns', async () => {
+    const path = join(tmpDir, 'php.json');
+    writeFileSync(path, JSON.stringify(reportOf('php', 'breaking')));
+    await compatSummaryCommand({ report: [path, path] });
+    const lines = stdoutSpy.mock.calls
+      .map((c: unknown[]) => c[0])
+      .join('')
+      .split('\n');
+    const label = `php (\`${path}\`)`;
+    expect(lines[0]).toBe(FAILED);
+    expect(lines).toContain(`| Symbol | Category | ${label} | ${label} |`);
+    expect(lines).toContain(`| \`Auth.check\` | \`parameter_renamed\` | ${BREAKING_CELL} | ${BREAKING_CELL} |`);
+  });
+
+  it('shows the soft-risk change of two reports of one language when the later report has an additive change', async () => {
+    // Before: the two cells said additive, and the heading said "passed".
+    const summary = await summaryOf(['a.json', reportOf('php', 'soft-risk')], ['b.json', reportOf('php', 'additive')]);
+    expect(summary.heading).toBe('## :warning: Compat check has warnings — 1 soft-risk across 2 languages');
+    expect(summary.rename).toEqual([
+      '| `Auth.check` | `parameter_renamed` | :warning: soft-risk | :white_check_mark: additive |',
+    ]);
+  });
+
+  it('keeps the breaking change of a report that has a soft-risk change with the same ID after it', async () => {
+    // Before: the php cell said soft-risk, and the heading said "has warnings".
+    const summary = await summaryOf(
+      ['php.json', reportOf('php', 'breaking', 'soft-risk')],
+      ['go.json', reportOf('go', 'soft-risk')],
+    );
+    expect(summary.heading).toBe(FAILED);
+    expect(summary.reports).toEqual(['| php | 1 | 1 | 0 |', '| go | 0 | 1 | 0 |']);
+    expect(summary.rename).toEqual([`| \`Auth.check\` | \`parameter_renamed\` | ${BREAKING_CELL} | ${SOFT_CELL} |`]);
+  });
+
+  // ── A report that names no language ───────────────────────────────────────
+
+  it.each([
+    { name: 'no `language` key', language: NO_KEY as unknown },
+    { name: 'the text `unknown`', language: 'unknown' as unknown },
+    { name: 'null', language: null as unknown },
+    { name: 'an empty string', language: '' as unknown },
+    { name: 'a space', language: ' ' as unknown },
+    { name: 'a number', language: 3 as unknown },
+    { name: 'true', language: true as unknown },
+    { name: 'false', language: false as unknown },
+    { name: 'an array', language: ['php'] as unknown },
+    { name: 'an object', language: { id: 'php' } as unknown },
+  ])('shows `unknown` for a report with $name as its language', async ({ language }) => {
+    // Before: `undefined`, `null`, no text, `3`, `true`, `false`, `php` and `[object Object]`.
+    expect((await summaryOf(['report.json', reportOf(language, 'breaking')])).heading).toBe(
+      '## :x: Compat check failed — unknown',
+    );
+    expect((await summaryOf(['report.json', reportOf(language, 'soft-risk')])).heading).toBe(
+      '## :warning: Compat check has warnings — unknown',
+    );
+    expect((await summaryOf(['report.json', reportOf(language)])).heading).toBe(
+      '## :white_check_mark: Compat check passed — unknown',
+    );
+    // In a rollup with a report that names its language, the label has no path.
+    const rollup = await summaryOf(['a.json', reportOf(language, 'breaking')], ['b.json', reportOf('go', 'soft-risk')]);
+    expect(rollup.heading).toBe(FAILED);
+    expect(rollup.reports).toEqual(['| unknown | 1 | 0 | 0 |', '| go | 0 | 1 | 0 |']);
+    expect(rollup.columns).toEqual(['| Symbol | Category | unknown | go |']);
+    expect(rollup.rename).toEqual([`| \`Auth.check\` | \`parameter_renamed\` | ${BREAKING_CELL} | ${SOFT_CELL} |`]);
+  });
+
+  // ── Reports that name different languages: as before ──────────────────────
+
+  it('keeps the rollup of reports with different languages', async () => {
+    const summary = await summaryOf(
+      ['php.json', reportOf('php', 'breaking')],
+      ['go.json', reportOf('go', 'soft-risk')],
+      ['python.json', reportOf('python', 'breaking')],
+      ['ruby.json', reportOf('ruby')],
+    );
+    expect(summary.output).toBe(
+      [
+        '## :x: Compat check failed — 1 breaking across 4 languages',
+        '',
+        '| Language | Breaking | Soft-risk | Additive |',
+        '| --- | --- | --- | --- |',
+        '| php | 1 | 0 | 0 |',
+        '| go | 0 | 1 | 0 |',
+        '| python | 1 | 0 | 0 |',
+        '| ruby | 0 | 0 | 0 |',
+        '',
+        '### Breaking changes',
+        '',
+        '| Symbol | Category | php | go | python | ruby |',
+        '| --- | --- | --- | --- | --- | --- |',
+        '| `Auth.check` | `parameter_renamed` | :x: breaking | :warning: soft-risk | :x: breaking | — |',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('keeps the warning of a rollup with no breaking change', async () => {
+    const summary = await summaryOf(
+      ['php.json', reportOf('php', 'soft-risk')],
+      ['go.json', reportOf('go', 'additive')],
+    );
+    expect(summary.heading).toBe('## :warning: Compat check has warnings — 1 soft-risk across 2 languages');
+    expect(summary.rename).toEqual([
+      '| `Auth.check` | `parameter_renamed` | :warning: soft-risk | :white_check_mark: additive |',
+    ]);
+    const clean = await summaryOf(['a.json', reportOf('unknown')], ['b.json', reportOf('unknown')]);
+    expect(clean.heading).toBe('## :white_check_mark: Compat check passed — 2 languages');
+    expect(clean.reports.map((row) => readTableRow(row).slice(1))).toEqual([
+      ['0', '0', '0'],
+      ['0', '0', '0'],
+    ]);
+  });
+
+  it('keeps the heading of one report that names its language', async () => {
+    for (const language of ['node', 'php', 'pets', 'node|deno']) {
+      expect((await summaryOf(['report.json', reportOf(language, 'breaking')])).heading).toBe(
+        `## :x: Compat check failed — ${language}`,
+      );
+    }
+  });
+
+  // ── A label is one table cell ─────────────────────────────────────────────
+
+  it.each([
+    { name: 'a pipe', language: 'node|deno', cell: 'node\\|deno', read: 'node|deno' },
+    { name: 'a backslash and a pipe', language: 'node\\|deno', cell: 'node\\\\|deno', read: 'node\\|deno' },
+    { name: 'two pipes', language: '|node||', cell: '\\|node\\|\\|', read: '|node||' },
+    { name: 'a line feed', language: 'node\ndeno', cell: 'node deno', read: 'node deno' },
+    { name: 'a carriage return and a line feed', language: 'node\r\ndeno', cell: 'node deno', read: 'node deno' },
+    { name: 'a backtick', language: 'node`deno', cell: 'node`deno', read: 'node`deno' },
+  ])('writes a language with $name as one cell', async ({ language, cell, read }) => {
+    // Before: `node|deno` gave five cells for four columns.
+    const summary = await summaryOf(
+      ['a.json', reportOf(language, 'breaking')],
+      ['b.json', reportOf('go', 'soft-risk')],
+    );
+    expect(summary.reports).toEqual([`| ${cell} | 1 | 0 | 0 |`, '| go | 0 | 1 | 0 |']);
+    expect(summary.columns).toEqual([`| Symbol | Category | ${cell} | go |`]);
+    expect(readTableRow(summary.reports[0])).toEqual([read, '1', '0', '0']);
+    expect(readTableRow(summary.columns[0])).toEqual(['Symbol', 'Category', read, 'go']);
+    expect(readTableRow(summary.rename[0])).toHaveLength(4);
+  });
+
+  /**
+   * Two reports of the language `node|deno`, in files with the given names.
+   * Each label is one cell, and the code span of the label gives the path back.
+   */
+  async function expectOneCellForEachLabel(first: string, second: string): Promise<void> {
+    const summary = await summaryOf(
+      [first, reportOf('node|deno', 'breaking')],
+      [second, reportOf('node|deno', 'soft-risk')],
+    );
+    expect(summary.heading).toBe(FAILED);
+    for (const [index, counts] of [
+      ['1', '0', '0'],
+      ['0', '1', '0'],
+    ].entries()) {
+      const cells = readTableRow(summary.reports[index]);
+      expect(cells).toHaveLength(4);
+      expect(cells.slice(1)).toEqual(counts);
+      expect(cells[0].startsWith('node|deno (')).toBe(true);
+      expect(readCodeSpans(cells[0])).toEqual([summary.paths[index]]);
+    }
+    const columns = readTableRow(summary.columns[0]);
+    expect(columns).toHaveLength(4);
+    expect(columns.slice(2).map((cell) => readCodeSpans(cell))).toEqual(summary.paths.map((path) => [path]));
+    expect(readTableRow(summary.rename[0])).toEqual(['`Auth.check`', '`parameter_renamed`', BREAKING_CELL, SOFT_CELL]);
+  }
+
+  // Windows permits no `|` in a file name, so the two files cannot be there.
+  // The next test has the `|` of the language and runs on each platform.
+  it.skipIf(process.platform === 'win32')(
+    'writes the path of a shared language as a code span in one cell',
+    async () => {
+      // A file name with a pipe and a backtick.
+      await expectOneCellForEachLabel('re|port`a.json', 're|port`b.json');
+    },
+  );
+
+  it('writes the label of a shared language as one cell when the language holds a pipe', async () => {
+    // The `|` is in the language, and the file name holds a backtick. Each
+    // platform permits a backtick in a file name.
+    await expectOneCellForEachLabel('re`port-a.json', 're`port-b.json');
+    // The `|` of the language has a backslash in the row, and the path has a fence of two backticks.
+    const summary = await summaryOf(
+      ['re`port-a.json', reportOf('node|deno', 'breaking')],
+      ['re`port-b.json', reportOf('node|deno', 'soft-risk')],
+    );
+    expect(summary.reports).toEqual([
+      `| node\\|deno (\`\`${summary.paths[0]}\`\`) | 1 | 0 | 0 |`,
+      `| node\\|deno (\`\`${summary.paths[1]}\`\`) | 0 | 1 | 0 |`,
+    ]);
   });
 });
