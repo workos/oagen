@@ -54,6 +54,10 @@ function location({ a, b, key, keyword, member, renamed }: Edit) {
   return member ? pointers(keyword, member.left, member.right) : pointers(keyword, a.at(key), b.at(renamed ?? key));
 }
 
+/** Make the name of an entry from its keyword and its pointers. Two
+ * entries with the same name compare the same two values. */
+const entryName = (edit: Edit) => JSON.stringify(location(edit));
+
 // A required constant can identify a variant whose other fields changed.
 // A value shared by multiple variants (such as a version) is not a tag.
 // Read each variant as the compatibility check reads it: through its
@@ -79,28 +83,83 @@ function uniqueTags(members: Source[]) {
   return tags;
 }
 
-// Tuple slots are positional. For unions, match unchanged variants and
-// recognizable declarations before pairing remaining edits in order.
-// This keeps a prepended variant from displacing a referenced schema.
-function retainedMembers(left: Source, right: Source, positional: boolean) {
+const isSchemaObject = (member: Source) => !!member.value && typeof member.value === 'object';
+
+const nameSet = (names: unknown[]) => [...new Set(names.filter((name) => typeof name === 'string'))].sort();
+
+// A variant with no tag can have a key that stays the same when its other
+// keywords change. Each key reads only the keywords of the variant itself.
+// The order of this list is the order of use.
+const stableKeys: ((member: Source) => unknown)[] = [
+  (member) => {
+    const title = member.at('title')?.value;
+    return typeof title === 'string' && title ? title : undefined;
+  },
+  (member) => {
+    const members = member.at('allOf')?.value;
+    return Array.isArray(members) && members.length ? members : undefined;
+  },
+  // The order of the names is not a part of this key.
+  (member) => {
+    const required = member.at('required')?.value;
+    const names = [Array.isArray(required) ? required : [], Object.keys(object(member.at('properties')?.value))];
+    return names.some((list) => list.length) ? names.map(nameSet) : undefined;
+  },
+  (member) => {
+    const types = [member.at('type')?.value].flat();
+    return types.length && types.every((type) => typeof type === 'string') ? nameSet(types) : undefined;
+  },
+];
+
+/** Pair the members of two lists. Give the index of each pair, in the
+ * order of the old list. Tuple slots pair by position. The variants of a
+ * union pair by content, for each length of the list: equal variants
+ * first, then a tag, then an equal `$ref`, then equal `properties`, then
+ * a stable key, then the document order. Thus a new variant, or a new
+ * order, does not give a schema another counterpart. A variant that is
+ * not an object (`true` or `false`) has no keyword to pair, so it pairs
+ * only with an equal variant. A member with no pair is not in the result. */
+export function retainedMembers(left: Source, right: Source, positional = false) {
   const before = left.entries().map(([, source]) => source);
   const after = right.entries().map(([, source]) => source);
   const oldSlots = new Set(before.keys());
   const newSlots = new Set(after.keys());
   const pairs: [number, number][] = [];
+  function take(i: number, j: number) {
+    pairs.push([i, j]);
+    oldSlots.delete(i);
+    newSlots.delete(j);
+  }
   function pair(matches: (a: Source, b: Source) => boolean) {
     for (const i of oldSlots) {
       for (const j of newSlots) {
         if (!matches(before[i], after[j])) continue;
-        pairs.push([i, j]);
-        oldSlots.delete(i);
-        newSlots.delete(j);
+        take(i, j);
         break;
       }
     }
   }
-  if (!positional) {
+  // A key pairs two variants only when no other variant that still has
+  // no pair has that key, in the old list and in the new list. Thus a
+  // small edit cannot move a variant to another counterpart.
+  function pairByKey(read: (member: Source) => unknown) {
+    const keyed = (members: Source[], slots: Set<number>) =>
+      [...slots].flatMap((slot) => {
+        const key = read(members[slot]);
+        return key === undefined ? [] : [{ slot, key }];
+      });
+    const old = keyed(before, oldSlots);
+    const next = keyed(after, newSlots);
+    for (const { slot, key } of old) {
+      const same = next.filter((entry) => equal(entry.key, key));
+      if (same.length === 1 && old.filter((entry) => equal(entry.key, key)).length === 1) take(slot, same[0].slot);
+    }
+  }
+  if (positional) pair(() => true);
+  else {
     pair((a, b) => equal(a.value, b.value));
+    // Most lists only have equal variants. The other steps read each variant.
+    if (!oldSlots.size || !newSlots.size) return pairs;
     const tags = uniqueTags(after);
     const matches = new Map<Source, Source | undefined>();
     function link(a: Source, b: Source) {
@@ -119,9 +178,11 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
     for (const field of ['$ref', 'properties']) {
       pair((a, b) => !!a.at(field) && equal(a.at(field)?.value, b.at(field)?.value));
     }
+    for (const read of stableKeys) pairByKey(read);
+    pair((a, b) => isSchemaObject(a) && isSchemaObject(b));
   }
-  pair(() => true);
-  return pairs;
+  // The order of the old list, whichever step gives a pair.
+  return pairs.sort(([i], [j]) => i - j);
 }
 
 const compositions = ['oneOf', 'anyOf', 'allOf'];
@@ -175,6 +236,10 @@ function wrappedReference(
  * recursive component contributes each edit only once per HTTP site.
  * Keys in a property map are names, even when named "description".
  * `moved` gets each move of a declaration into the members of a list.
+ * `listed` names the entries of the document, for the walk of an operation.
+ * That walk reaches a component through its references, and the comparison
+ * of the two documents reads the same component. An annotation edit that
+ * the document lists is thus not an edit of the operation.
  * `named` gives the parameters of a path item: they pair by location and
  * name, so the walk does not read the `parameters` list of the path item. */
 function edits(
@@ -184,6 +249,7 @@ function edits(
   bodyOnly: boolean,
   inbound?: [Endpoint, Endpoint],
   moved: Move[] = [],
+  listed?: ReadonlySet<string>,
   named?: Named,
 ) {
   let found: Edit[] = [];
@@ -438,20 +504,29 @@ function edits(
         typeof left.value === 'object' &&
         typeof right.value === 'object'
       ) {
-        if (
-          !documentation &&
-          !map &&
-          key !== 'allOf' &&
-          lists.has(key) &&
-          left.entries().length !== right.entries().length
-        ) {
-          const retained = retainedMembers(left, right, key === 'prefixItems');
+        // Pair the variants of a union for each length of the list: the
+        // order of the variants is not a change. The members of allOf
+        // pair by position, as the slots of a tuple do.
+        let retained: [number, number][] | undefined;
+        let size = 0;
+        if (!documentation && !map && key !== 'allOf' && lists.has(key)) {
+          const [before, after] = [left.value, right.value];
+          if (Array.isArray(before) && Array.isArray(after)) {
+            retained = retainedMembers(left, right, key === 'prefixItems');
+            size = Math.max(before.length, after.length);
+            // When each pair is in place, the walk by index gives the same pairs.
+            if (before.length === after.length && retained.every(([i, j]) => i === j)) retained = undefined;
+          }
+        }
+        if (retained) {
           for (const [i, j] of retained) {
             visit(left.at(i)!, right.at(j)!, undefined, response);
             children(left.at(i)!, right.at(j)!);
           }
-          // Revert membership last so nested edits still use their own indices.
-          found.push({ a, b, key, keyword: key, retained });
+          // A list that only has a new order has a counterpart for each
+          // member, and thus no membership edit. Revert membership last
+          // so nested edits still use their own indices.
+          if (retained.length < size) found.push({ a, b, key, keyword: key, retained });
         } else {
           const schema = map
             ? NAMED_SCHEMA_MAPS.has(map) || (lists.has(map) && map !== 'allOf')
@@ -467,7 +542,10 @@ function edits(
           );
         }
       } else if (annotation === documentation && !equal(left?.value, right?.value)) {
-        found.push({ a, b, key, keyword: map ?? key });
+        const edit = { a, b, key, keyword: map ?? key };
+        // A default that the API sends is an edit of each operation that
+        // sends it, also when the entries of the document hold it.
+        if (!isAnnotation(key) || !listed?.has(entryName(edit))) found.push(edit);
       }
     }
     // A reference pairs its keywords at its target, and a reference that
@@ -906,6 +984,7 @@ function split(
   b?: Source,
   compare?: Compare,
   inbound?: [Endpoint, Endpoint],
+  listed?: ReadonlySet<string>,
   named?: Named,
 ): WireChange[] {
   if (a && b && (compare || change.classification === 'documentation')) {
@@ -917,6 +996,7 @@ function split(
       change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
       inbound,
       moves,
+      listed,
       named,
     );
     // An edit inside a schema that only moves has its own entry.
@@ -1135,8 +1215,15 @@ function index(input: WireSpec) {
 }
 
 /** Use the endpoint pairs selected by the HTTP comparison. The SDK index
- * supplies the exact source locations, including inherited declarations. */
-export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<string, Site>, newOps: Map<string, Site>) {
+ * supplies the exact source locations, including inherited declarations.
+ * `documented` tells if the comparison of the two documents gave a change. */
+export function wireDetails(
+  before: WireSpec,
+  after: WireSpec,
+  oldOps: Map<string, Site>,
+  newOps: Map<string, Site>,
+  documented = false,
+) {
   const old = index(before);
   const next = index(after);
   const pairs = new Map<string, { a?: Endpoint; b?: Endpoint }>();
@@ -1148,6 +1235,11 @@ export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<strin
     const operation = right?.operation ?? left!.operation;
     pairs.set(operation, { a, b });
   }
+  // Name the entries of the document, when the report has them. An
+  // operation does not list one of them again (see `edits`).
+  let named: ReadonlySet<string> | undefined;
+  const ofDocument = () =>
+    (named ??= new Set(documented ? edits(old.root, next.root, true, false).map(entryName) : []));
   return (change: WireChange): WireChange[] => {
     if ('schemeName' in change) {
       const at = (root: Source) => root.at('components', 'securitySchemes', change.schemeName)?.resolve();
@@ -1178,12 +1270,14 @@ export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<strin
       return details.length ? details : split(change, 'securitySchemes', left, right);
     }
     // The walk of a path item starts where the document declares the path
-    // item. Each of its entries is an entry of a path item for `withoutCopies`.
+    // item. It reaches a component through its references, as the walk of
+    // an operation does, and does not list an entry of the document again.
+    // Each of its entries is an entry of a path item for `withoutCopies`.
     const site = pathItems.get(change);
     if (site !== undefined) {
       const { a, b } = pairs.get(site) ?? {};
-      const named: Named | undefined = a && b && [pathLevel(a), pathLevel(b)];
-      const entries = split(change, 'documentation', a?.site, b?.site, undefined, undefined, named);
+      const parameters: Named | undefined = a && b && [pathLevel(a), pathLevel(b)];
+      const entries = split(change, 'documentation', a?.site, b?.site, undefined, undefined, ofDocument(), parameters);
       for (const entry of entries) pathItems.set(entry, site);
       return entries;
     }
@@ -1233,8 +1327,10 @@ export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<strin
         b.method.at('security') ?? next.root.at('security'),
       );
     }
-    if (change.kind === 'documentation-changed')
-      return split(change, 'documentation', a.method, b.method, undefined, inbound ? [a, b] : undefined);
+    if (change.kind === 'documentation-changed') {
+      const sites: [Endpoint, Endpoint] | undefined = inbound ? [a, b] : undefined;
+      return split(change, 'documentation', a.method, b.method, undefined, sites, ofDocument());
+    }
     if ('url' in change || change.kind === 'base-url-changed') {
       locateServer(change, servers(old.root, a), servers(next.root, b));
       if (change.kind === 'server-modified') {
