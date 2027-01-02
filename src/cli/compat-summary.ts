@@ -239,17 +239,31 @@ function formatChangesTable(changes: CompatReportChange[]): string {
   lines.push('| Category | Symbol | Detail |');
   lines.push('| --- | --- | --- |');
   for (const c of changes) {
-    const detail = c.message ?? formatOldNew(c.old, c.new);
+    // An empty message is no message: `generateReport` writes no `message`
+    // key for it. The cell then shows the values of `old` and `new`.
+    const message = c.message === '' ? undefined : c.message;
+    const detail = message ?? formatOldNew(c.old, c.new);
     lines.push(`| ${codeCell(c.category)} | ${codeCell(c.symbol)} | ${tableCell(detail)} |`);
   }
   return lines.join('\n');
 }
 
+/**
+ * The `Detail` text of a change with no message: each key of `old` that
+ * `new` has too, when the two values are not equal.
+ *
+ * `new` has a key when the key is its own property. An inherited property,
+ * such as `constructor`, is not a value of the report. Each value of `new`
+ * counts, also a value that is not truthy: an empty string, which shows as
+ * `(empty)`, `null`, `0` and `false`. A key that only one side has gives no
+ * text. The cell shows a change of a value, and such a key has no pair.
+ */
 function formatOldNew(old: Record<string, string>, updated: Record<string, string>): string {
   const parts: string[] = [];
   for (const key of Object.keys(old)) {
-    if (updated[key] && old[key] !== updated[key]) {
-      parts.push(`${key}: ${codeSpan(old[key])} → ${codeSpan(updated[key])}`);
+    const next = updated[key];
+    if (Object.hasOwn(updated, key) && old[key] !== next) {
+      parts.push(`${key}: ${codeSpan(old[key])} → ${codeSpan(next)}`);
     }
   }
   return parts.length > 0 ? parts.join(', ') : '';
