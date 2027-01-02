@@ -141,6 +141,23 @@ describe('the limits that each branch of a union that types nothing writes (#106
       expect(extractConstraints({ [union]: [{ maximum: 9, exclusiveMaximum: true }, { maximum: 4 }] })).toBeUndefined();
     });
 
+    it('drops an unevaluatedItems rule exactly where the branches give maxItems: 0', () => {
+      // The walk that finds the positions of the rule and the reader of the limits are one reading.
+      const options = [
+        { maxItems: 0 },
+        { maxItems: 1 },
+        { maxItems: 0, title: 'None' },
+        { maxItems: '0' },
+        { title: 'Open' },
+      ];
+      for (const count of [2, 3]) {
+        for (const variants of tuples(options as SchemaObject[], count)) {
+          const limits = extractConstraints({ [union]: variants, unevaluatedItems: false });
+          expect(limits?.unevaluatedItems === undefined, JSON.stringify(variants)).toBe(limits?.maxItems === 0);
+        }
+      }
+    });
+
     it('reads no limit from a union that types the schema, or that has a branch that is no schema', () => {
       // Each variant of a union that types the schema has its own limits.
       for (const typing of [
