@@ -38,6 +38,12 @@ describe('an unevaluatedItems rule with no position to check (#1067)', () => {
     ['the lowest maxItems of two', { maxItems: 5, allOf: [{ maxItems: 0 }] }, { maxItems: 0 }],
     ['a contains beside maxItems: 0', { contains: integer, maxItems: 0 }, { contains: integer, maxItems: 0 }],
     ['maxItems: 0 beside the branches', { maxItems: 0, anyOf: [{ minItems: 0 }, { title: 'Tags' }] }, { maxItems: 0 }],
+    // The constraints carry the limit that each branch of a union that types nothing writes.
+    [
+      'maxItems: 0 in each branch of a union that types nothing',
+      { anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'Tags' }] },
+      { maxItems: 0 },
+    ],
     [
       'a branch with maxItems: 0 in a union that types the schema',
       { oneOf: [{ items: string }, { maxItems: 0 }] },
@@ -64,7 +70,12 @@ describe('an unevaluatedItems rule with no position to check (#1067)', () => {
   it.each<[string, SchemaObject, object]>([
     ['a prefix that no array type carries', { ...head, maxItems: 1 }, { prefixLength: 1 }],
     ['a prefix in an allOf member', { maxItems: 1, allOf: [head] }, { prefixLength: 1 }],
-    ['limits in a union that types nothing', { anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'Tags' }] }, {}],
+    ['a limit in one branch of a union that types nothing', { anyOf: [{ maxItems: 0 }, { title: 'Tags' }] }, {}],
+    [
+      'branch limits that leave a position, in a union that types nothing',
+      { anyOf: [{ maxItems: 0 }, { maxItems: 1 }] },
+      {},
+    ],
     ['prefixes in a union that types nothing', { maxItems: 1, anyOf: [head, { prefixItems: [integer] }] }, {}],
     ['a branch prefix under the limit of the schema', { maxItems: 1, anyOf: [head, { items: string }] }, {}],
     [
@@ -106,11 +117,15 @@ describe('an unevaluatedItems rule with no position to check (#1067)', () => {
     // One object is a branch of a union that types the schema and of a union that types nothing.
     const empty = { maxItems: 0 };
     const other = { maxItems: 0 };
+    const open = { minItems: 0 };
     const kept = (schema: SchemaObject) => extractConstraints({ ...schema, ...rule })?.unevaluatedItems;
-    expect(kept({ anyOf: [empty, other] })).toBe(false);
+    // A union that types nothing: the IR carries the limit that each branch writes, and no other.
+    expect(kept({ anyOf: [empty, other] })).toBeUndefined();
+    expect(kept({ anyOf: [empty, open] })).toBe(false);
     expect(kept({ oneOf: [empty, { items: string }] })).toBeUndefined();
     expect(kept({ oneOf: [empty, other], anyOf: [empty, { items: string }] })).toBeUndefined();
-    expect(kept({ oneOf: [empty, other, array], anyOf: [empty, other] })).toBe(false);
+    expect(kept({ oneOf: [empty, other, array], anyOf: [empty, other] })).toBeUndefined();
+    expect(kept({ oneOf: [empty, other, array], anyOf: [empty, open] })).toBe(false);
   });
 
   it('does not use a recursive branch to prove its own limit', () => {
