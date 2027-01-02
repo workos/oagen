@@ -1177,6 +1177,8 @@ export function wireDetails(before: WireSpec, after: WireSpec, oldOps: Map<strin
       }
       return details.length ? details : split(change, 'securitySchemes', left, right);
     }
+    // The walk of a path item starts where the document declares the path
+    // item. Each of its entries is an entry of a path item for `withoutCopies`.
     const site = pathItems.get(change);
     if (site !== undefined) {
       const { a, b } = pairs.get(site) ?? {};
