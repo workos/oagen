@@ -1246,11 +1246,11 @@ function splitsBoolean(schema: WireObject): boolean {
  * the array can hold there. An array with one item has no second value. */
 function sharesText(
   schema: WireObject,
-  lookup: (ref: string) => unknown,
+  references: References,
   pair: (a: unknown, b: unknown) => unknown,
   read: (value: unknown) => unknown,
 ): boolean {
-  const { prefix, tail, capacity } = arrayItems(schema, lookup, pair, read);
+  const { prefix, tail, capacity } = arrayItems(schema, references, pair, read);
   const slot = (position: unknown) => {
     const held = { strings: new Set<string>(), others: new Set<string>(), anyString: false, anyNumber: false };
     for (const leaf of leafChoices(position, read)) {
@@ -1429,7 +1429,7 @@ function inclusion(
   // value writes each text one time only, and the text comparison is exact.
   function membersAsText(a: WireObject, b: WireObject): boolean {
     if (readsMembers(a) || readsMembers(b)) return false;
-    return b.uniqueItems !== true || !sharesText(a, (ref) => pointer(sender, ref), pair, fromSender);
+    return b.uniqueItems !== true || !sharesText(a, senderReferences, pair, fromSender);
   }
   function visible(schema: WireObject, resolveField: (value: unknown) => unknown) {
     const flag = side === 'request' || side === 'payload' ? 'readOnly' : 'writeOnly';
