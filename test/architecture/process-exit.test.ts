@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 
@@ -50,9 +50,14 @@ function exitSites(path: string): string[] {
 // it. `exitProcess` returns before the exit, so it cannot stop such a caller.
 // The function prints one line to stderr before the exit, and it is the
 // first step of a script. Thus the exit drops no report.
+//
+// The check does not read a smoke runner (`sdk-<lang>.ts`). The runners are
+// files of the emitter projects, and a contributor can have one in
+// `scripts/smoke`, beside `sdk-test.ts`.
 it('uses process.exit in scripts/ only in parseCliArgs of smoke/shared.ts', () => {
+  const runner = /^sdk-(?!test\.ts$).+\.ts$/;
   const sites = readdirSync(scripts, { recursive: true, encoding: 'utf8' })
-    .filter((name) => name.endsWith('.ts'))
+    .filter((name) => name.endsWith('.ts') && !runner.test(basename(name)))
     .flatMap((name) => exitSites(join(scripts, name)).map((site) => `${name.replaceAll('\\', '/')}: ${site}`));
   expect(sites).toEqual(['smoke/shared.ts: parseCliArgs']);
 });

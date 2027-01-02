@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -37,6 +37,9 @@ const input = (name: string) => join(dir, name);
 // repository has no runner. So the directory gets a copy of the scripts with
 // a runner for the language "fake". The copy imports `src` through a link,
 // and `npx` of `sdk-test.ts` finds tsx and tsc through the `node_modules` link.
+// A contributor can have a runner of an emitter project in `scripts/smoke`.
+// The copy leaves out each runner, so "fake" is its only language.
+const runner = /^sdk-(?!test\.ts$).+\.ts$/;
 const script = (name: string) => join(root, 'scripts/smoke', name);
 const copied = (name: string) => join(dir, 'scripts/smoke', name);
 
@@ -94,7 +97,8 @@ beforeAll(() => {
     ].join('\n'),
   );
 
-  cpSync(join(root, 'scripts'), join(dir, 'scripts'), { recursive: true });
+  const filter = (source: string) => !runner.test(basename(source));
+  cpSync(join(root, 'scripts'), join(dir, 'scripts'), { recursive: true, filter });
   cpSync(join(root, 'package.json'), join(dir, 'package.json'));
   cpSync(join(root, 'tsconfig.json'), join(dir, 'tsconfig.json'));
   symlinkSync(join(root, 'src'), join(dir, 'src'));
