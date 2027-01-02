@@ -172,7 +172,7 @@ describe('a new error status on the wire (#968)', () => {
     ]);
   });
 
-  it.each(['100', '201', '302', '1XX', '2XX', '3XX'])('keeps a new %s response breaking', (status) => {
+  it.each(['100', '302', '1XX', '2XX', '3XX'])('keeps a new %s response breaking', (status) => {
     for (const base of [ok, { ...ok, 400: problem, 500: problem }]) {
       expect(responseChanges({}, base, {}, { ...base, [status]: ok[200] }, 'response')).toEqual(
         added(status, 'breaking'),
@@ -496,6 +496,256 @@ describe('a Responses Object with a value that is not a response (follow-up of #
       for (const side of ['request', 'response'] as const) {
         expect(responseChanges({}, value, {}, { ...ok, default: bare, 503: bare }, side)).toHaveLength(3);
         expect(responseChanges({}, { ...ok, default: bare, 503: bare }, {}, value, side)).toHaveLength(3);
+      }
+    },
+  );
+});
+
+describe('a new 201 beside a listed 200 on the wire (follow-up of #968)', () => {
+  const list = { type: 'array', items: { type: 'string' } };
+  const pet = { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' } } };
+  const pets = json(list);
+  const loose = json(pet);
+  const strict = json({ ...pet, required: ['id'] });
+  const body = (status: string, classification = 'breaking') => [
+    { kind: 'response-body-changed', status, classification },
+  ];
+
+  // A client reads a 201 that it does not know as the 200 (RFC 9110 section
+  // 15). The 201 is compatible when the client can read it as the 200 entry
+  // of the old document.
+  it('reads a new 201 with the response of the listed 200 as additive', () => {
+    for (const listed of [pets, bare, json(list, retry(true)), json(list, retry(false))]) {
+      for (const base of [{ 200: listed }, { 200: listed, 400: problem, 500: problem }]) {
+        const next = { ...base, 201: listed };
+        expect(responseChanges({}, base, {}, next, 'response')).toEqual(added('201', 'additive'));
+        // A client can have a branch for the status, so its removal stays breaking.
+        expect(responseChanges({}, next, {}, base, 'response')).toEqual(removed('201', 'breaking'));
+      }
+    }
+  });
+
+  // #1084 pinned the first half as breaking in "keeps a new %s response breaking".
+  it('reads the new 201 of that test as additive when it is the entry of the 200', () => {
+    for (const base of [ok, { ...ok, 400: problem, 500: problem }]) {
+      expect(responseChanges({}, base, {}, { ...base, 201: ok[200] }, 'response')).toEqual(added('201', 'additive'));
+      // The 200 has no body, so the client cannot read the body of the new status.
+      expect(responseChanges({}, base, {}, { ...base, 201: problem }, 'response')).toEqual(added('201', 'breaking'));
+    }
+  });
+
+  // Each other 2xx code has a meaning that a 200 does not have, and a 2XX
+  // range covers those codes. A client that reads one as the 200 gets it wrong.
+  const binary = {
+    description: 'File',
+    content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } },
+  };
+  const part = { ...binary, headers: { 'Content-Range': { required: true, schema: { type: 'string' } } } };
+  it.each([
+    ['202', 'the result is not ready', pets, pets],
+    ['203', 'a proxy changed the body', pets, pets],
+    ['204', 'no content, beside a 200 without a body', bare, bare],
+    ['205', 'no content, beside a 200 without a body', bare, bare],
+    ['206', 'a part of the body, with Content-Range', binary, part],
+    ['206', 'a part of the body, with the entry of the 200', binary, binary],
+    ['207', 'a body of parts', pets, pets],
+    ['208', 'a repeated member', pets, pets],
+    ['226', 'a delta of the body', pets, pets],
+    ['299', 'a code that has no registration', pets, pets],
+    ['2XX', 'each of those codes', pets, pets],
+    ['2xx', 'each of those codes', pets, pets],
+    ['2XX', 'each of those codes, with no body', bare, bare],
+  ])('keeps a new %s breaking beside a compatible 200 (%s)', (key, _, listed, response) => {
+    const status = key.toUpperCase();
+    for (const base of [{ 200: listed }, { 200: listed, 400: problem, 500: problem }]) {
+      const next = { ...base, [key]: response };
+      expect(responseChanges({}, base, {}, next, 'response')).toEqual(added(status, 'breaking'));
+      expect(responseChanges({}, next, {}, base, 'response')).toEqual(removed(status, 'breaking'));
+    }
+  });
+
+  it('reads a new 201 with an additive difference from the 200 as additive', () => {
+    // A narrower body, and a header that the 200 does not have.
+    expect(responseChanges({}, { 200: loose }, {}, { 200: loose, 201: strict }, 'response')).toEqual(
+      added('201', 'additive'),
+    );
+    expect(responseChanges({}, { 200: pets }, {}, { 200: pets, 201: json(list, retry(true)) }, 'response')).toEqual(
+      added('201', 'additive'),
+    );
+    expect(responseChanges({}, { 200: binary }, {}, { 200: binary, 201: part }, 'response')).toEqual(
+      added('201', 'additive'),
+    );
+  });
+
+  it.each([
+    ['another body', pets, loose],
+    ['a wider body', strict, loose],
+    ['no body', pets, bare],
+    ['a body that the 200 does not have', bare, pets],
+    ['another media type', pets, { description: 'Text', content: { 'text/plain': { schema: list } } }],
+    ['no required header of the 200', json(list, retry(true)), pets],
+    ['no optional header of the 200', json(list, retry(false)), pets],
+    [
+      'another type of a header of the 200',
+      json(list, retry(true)),
+      json(list, { 'Retry-After': { required: true, schema: { type: 'string' } } }),
+    ],
+  ])('keeps a new 201 breaking when it has %s', (_, listed, response) => {
+    for (const status of ['201', '204', '2XX']) {
+      const base = { 200: listed };
+      const next = { ...base, [status]: response };
+      expect(responseChanges({}, base, {}, next, 'response')).toEqual(added(status, 'breaking'));
+      expect(responseChanges({}, next, {}, base, 'response')).toEqual(removed(status, 'breaking'));
+    }
+  });
+
+  it('keeps a new 204 breaking beside a 200 with a body and beside a 200 without one', () => {
+    expect(responseChanges({}, { 200: bare }, {}, { 200: bare, 204: bare }, 'response')).toEqual(
+      added('204', 'breaking'),
+    );
+    expect(responseChanges({}, { 200: pets }, {}, { 200: pets, 204: bare }, 'response')).toEqual(
+      added('204', 'breaking'),
+    );
+  });
+
+  it.each([
+    ['a 202', { 202: pets }, '201'],
+    ['a 201', { 201: pets }, '200'],
+    ['a 204', { 204: bare }, '201'],
+    ['a 299', { 299: pets }, '201'],
+    ['a 400', { 400: problem }, '201'],
+    ['a 302', { 302: bare }, '201'],
+    ['no response', {}, '201'],
+    ['a 20X key', { '20X': pets }, '201'],
+    ['an x-200 key', { 'x-200': pets }, '201'],
+  ])('keeps a new 201 or 200 breaking when the old document lists %s and no 200 (%#)', (_, base, status) => {
+    for (const response of [pets, bare]) {
+      const next = { ...base, [status]: response };
+      expect(responseChanges({}, base, {}, next, 'response')).toEqual(added(status, 'breaking'));
+      expect(responseChanges({}, next, {}, base, 'response')).toEqual(removed(status, 'breaking'));
+    }
+  });
+
+  it('keeps a new 201 breaking when only the new document lists the 200', () => {
+    const before = { 400: problem };
+    const after = { 200: pets, 201: pets, 400: problem };
+    expect(responseChanges({}, before, {}, after, 'response')).toEqual([
+      ...added('200', 'breaking'),
+      ...added('201', 'breaking'),
+    ]);
+  });
+
+  it('compares the new status with the 200 of the old document', () => {
+    // The 200 becomes narrower in the same step. The 201 has the old body.
+    expect(responseChanges({}, { 200: loose }, {}, { 200: strict, 201: loose }, 'response')).toEqual([
+      ...body('200', 'additive'),
+      ...added('201', 'additive'),
+    ]);
+    // The 200 becomes wider. A 201 with the new body is wider than the old 200.
+    expect(responseChanges({}, { 200: strict }, {}, { 200: loose, 201: loose }, 'response')).toEqual([
+      ...body('200'),
+      ...added('201', 'breaking'),
+    ]);
+  });
+
+  it('reads a status that moves from 200 to 201 as a breaking removal and an additive addition', () => {
+    expect(responseChanges({}, { 200: pets }, {}, { 201: pets }, 'response')).toEqual([
+      ...removed('200', 'breaking'),
+      ...added('201', 'additive'),
+    ]);
+    expect(responseChanges({}, { 201: pets }, {}, { 200: pets }, 'response')).toEqual([
+      ...removed('201', 'breaking'),
+      ...added('200', 'breaking'),
+    ]);
+  });
+
+  it('reads a new 201 beside a new 202, a new 2XX and a new default', () => {
+    const base = { 200: pets };
+    expect(responseChanges({}, base, {}, { ...base, 201: pets, 202: pets }, 'response')).toEqual([
+      ...added('201', 'additive'),
+      ...added('202', 'breaking'),
+    ]);
+    // The new 2XX range covers the 201 in the new document only. The 201 is still new.
+    expect(responseChanges({}, base, {}, { '2XX': pets, default: problem, 200: pets, 201: pets }, 'response')).toEqual([
+      ...added('201', 'additive'),
+      ...added('2XX', 'breaking'),
+      ...added('default', 'additive'),
+    ]);
+    expect(responseChanges({}, base, {}, { default: problem, '2XX': pets, 200: pets }, 'response')).toEqual([
+      ...added('default', 'additive'),
+      ...added('2XX', 'breaking'),
+    ]);
+  });
+
+  // An exact status, then a range, then a default of the old document covers
+  // the new status. That comparison comes before the rule for the 200.
+  it.each(['2XX', 'default'])('compares a new 201 with the %s of the old document', (fallback) => {
+    const base = { 200: loose, [fallback]: pets };
+    expect(responseChanges({}, base, {}, { ...base, 201: pets }, 'response')).toEqual([]);
+    expect(responseChanges({}, base, {}, { ...base, 201: loose }, 'response')).toEqual(body('201'));
+  });
+
+  it.each([
+    ['101', '100'],
+    ['301', '300'],
+    ['1XX', '100'],
+    ['3XX', '300'],
+  ])('keeps a new %s breaking beside a listed %s', (status, x00) => {
+    const base = { ...ok, [x00]: bare };
+    const next = { ...base, [status]: bare };
+    expect(responseChanges({}, base, {}, next, 'response')).toEqual(added(status, 'breaking'));
+    expect(responseChanges({}, next, {}, base, 'response')).toEqual(removed(status, 'breaking'));
+  });
+
+  it('keeps the rule of a 2xx acknowledgement', () => {
+    for (const status of ['201', '202', '2XX']) {
+      for (const [listed, response] of [
+        [pets, pets],
+        [pets, loose],
+        [bare, bare],
+      ]) {
+        const base = { 200: listed };
+        const next = { ...base, [status]: response };
+        expect(responseChanges({}, base, {}, next, 'request')).toEqual(added(status, 'additive'));
+        expect(responseChanges({}, next, {}, base, 'request')).toEqual(removed(status, 'breaking'));
+      }
+    }
+  });
+
+  it('follows a reference to the 200, to the new response and to their schemas', () => {
+    const doc = { components: { responses: { Pets: pets, Pet: loose }, schemas: { List: list } } };
+    const ref = (name: string) => ({ $ref: '#/components/responses/' + name });
+    const inline = json({ $ref: '#/components/schemas/List' });
+    const base = { 200: ref('Pets') };
+    expect(responseChanges(doc, base, doc, { ...base, 201: ref('Pets') }, 'response')).toEqual(
+      added('201', 'additive'),
+    );
+    expect(responseChanges(doc, base, doc, { ...base, 201: inline }, 'response')).toEqual(added('201', 'additive'));
+    expect(responseChanges(doc, base, doc, { ...base, 201: ref('Pet') }, 'response')).toEqual(added('201', 'breaking'));
+    // The new document gives the component another body.
+    const moved = { components: { responses: { Pets: loose } } };
+    expect(responseChanges(doc, base, moved, { ...base, 201: ref('Pets') }, 'response')).toEqual([
+      ...body('200'),
+      ...added('201', 'breaking'),
+    ]);
+  });
+
+  it.each([true, false, null, 0, 'text', [], {}, { $ref: '#/components/responses/Missing' }])(
+    'gives a verdict for a listed 200 with the value %j',
+    (value) => {
+      expect(responseChanges({}, { 200: value }, {}, { 200: value, 201: value }, 'response')).toEqual(
+        added('201', 'additive'),
+      );
+      expect(responseChanges({}, { 200: value }, {}, { 200: value, 201: pets }, 'response')).toEqual(
+        added('201', 'breaking'),
+      );
+      for (const part of ['content', 'headers']) {
+        const odd = { description: 'Odd', [part]: value };
+        expect(responseChanges({}, { 200: odd }, {}, { 200: odd, 201: odd }, 'response')).toEqual(
+          added('201', 'additive'),
+        );
+        expect(responseChanges({}, { 200: pets }, {}, { 200: pets, 201: odd }, 'response')).toHaveLength(1);
+        expect(responseChanges({}, { 200: odd }, {}, { 200: odd, 201: pets }, 'response')).toHaveLength(1);
       }
     },
   );
