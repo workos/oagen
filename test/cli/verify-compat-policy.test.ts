@@ -753,7 +753,10 @@ describe('#G12 verify: the fail policy decides the exit code of the compat step'
         // no run prints. This test reads the examples from the page, so that
         // they stay the output of this run.
         const page = 'docs/core/verify-compat.md';
-        const lines = readFileSync(fileURLToPath(new URL(`../../${page}`, import.meta.url)), 'utf-8').split('\n');
+        // A checkout can have `\r\n` line endings. The command writes `\n`.
+        const lines = readFileSync(fileURLToPath(new URL(`../../${page}`, import.meta.url)), 'utf-8')
+          .replace(/\r\n/g, '\n')
+          .split('\n');
         /** The text of the first fenced block below `heading` that opens with `fence`. */
         const exampleBelow = (heading: string, fence: string): string => {
           const from = lines.indexOf(heading);
