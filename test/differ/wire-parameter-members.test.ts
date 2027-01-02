@@ -537,6 +537,36 @@ describe('two values with one text in a parameter member (#1064)', () => {
   });
 });
 
+describe('a type list with number beside integer in a parameter member (#1064)', () => {
+  const senders = [{ in: 'query' }, { in: 'query', style: 'pipeDelimited', explode: false }, { in: 'header' }];
+  const wide = { type: ['boolean', 'number', 'integer'] };
+  const narrow = { type: ['boolean', 'number'] };
+  const tame = (value: unknown) => fields({ tame: value });
+
+  it('ends, and reads number as a type that includes integer', () => {
+    // The `number` part of a list with `number` and `integer` is that list
+    // again. The comparison must not divide such a list with no end.
+    for (const parameter of senders) {
+      for (const at of [list, tame, map]) {
+        const pair = (before: unknown, after: unknown) => verdicts(parameter, at(before), at(after));
+        expect(pair(wide, narrow)).toEqual(noChange);
+        expect(pair({ ...wide, type: [...wide.type, 'null'] }, { ...narrow, type: [...narrow.type, 'null'] })).toEqual(
+          noChange,
+        );
+        expect(pair({ type: ['number', 'integer'] }, wide)).toEqual(['additive', 'breaking']);
+        expect(pair({ type: ['number', 'integer'] }, narrow)).toEqual(['additive', 'breaking']);
+        expect(pair({ type: ['boolean', 'integer'] }, wide)).toEqual(['additive', 'breaking']);
+        expect(pair(wide, { type: ['boolean', 'number', 'integer', 'string'] })).toEqual(['additive', 'breaking']);
+      }
+    }
+    // A response header and a webhook parameter have the API as the sender.
+    for (const side of ['response', 'payload'] as const) {
+      expect(parameterVerdict(doc, { schema: list(wide) }, doc, { schema: list(narrow) }, side)).toBeUndefined();
+      expect(parameterVerdict(doc, { schema: tame(narrow) }, doc, { schema: tame(wide) }, side)).toBeUndefined();
+    }
+  });
+});
+
 describe('an enum or a const of the array or of the object itself (#1064)', () => {
   const senders = [{ in: 'query' }, { in: 'query', style: 'form', explode: false }, { in: 'header' }];
   const narrower = ['breaking', 'additive'];
@@ -709,6 +739,16 @@ describe('located entries of a parameter member (#1064)', () => {
       const type = root + '/items/type';
       expect(located(diffWire(flags, open, true).changes)).toEqual([['additive', 'type', type, type]]);
       expect(located(diffWire(open, flags, true).changes)).toEqual([['breaking', 'type', type, type]]);
+    }
+  });
+
+  it('reports no change for a type list with number beside integer', async () => {
+    const wide = { type: ['boolean', 'number', 'integer'] };
+    const narrow = { type: ['boolean', 'number'] };
+    for (const at of [list, (value: unknown) => fields({ tame: value })]) {
+      const [old, next] = [await load(filter(at(wide)), '3.1.0'), await load(filter(at(narrow)), '3.1.0')];
+      expect(diffWire(old, next, true).changes).toEqual([]);
+      expect(diffWire(next, old, true).changes).toEqual([]);
     }
   });
 

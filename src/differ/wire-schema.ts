@@ -1646,7 +1646,12 @@ function accepted(
       if (exactText(spelled) && (splitsBoolean(a) || splitsBoolean(b))) {
         const finite = values(a, false);
         const parts = finite ? [] : sentTypes(a);
-        if (parts.length > 1) return parts.every(({ schema }) => includes(schema, b, spelled, supplied));
+        // Each part must hold fewer types than the sender, or the split has
+        // no end. `number` includes `integer`: the `number` part of a list
+        // with the two types is that list again. Such a sender is one part.
+        const fewer = types(a, false).length;
+        const divides = parts.length > 1 && parts.every(({ schema }) => types(object(schema), false).length < fewer);
+        if (divides) return parts.every(({ schema }) => includes(schema, b, spelled, supplied));
         if (splitsBoolean(b)) {
           const accepts = (source: unknown) =>
             sentTypes(b).some(({ schema }) => includes(source, schema, spelled, supplied));
