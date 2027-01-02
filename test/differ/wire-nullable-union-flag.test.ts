@@ -99,6 +99,22 @@ describe.each(keywords)('the 3.0 nullable flag of a %s with no type (#1062)', (k
     expect(verdicts(old, { nullable: true, allOf: [union] }, old, union)).toEqual(narrower);
   });
 
+  it('reads a flag beside a type as null for the schema, also beside a union in an allOf member', () => {
+    // This test holds a reading, and not the text of OpenAPI 3.0.3. The
+    // comparison and the parser read a flag beside a `type` as null for the
+    // schema. The union in the `allOf` member has no flag, and its members
+    // refuse null. OpenAPI 3.0.3 says that "other Schema Object constraints
+    // retain their defined behavior, and therefore may disallow the use of
+    // null as a value". Thus a strict reader refuses null in `before`.
+    const before = { type: 'string', nullable: true, allOf: [union] };
+    expect(verdicts(old, before, old, nullableString)).toEqual(same);
+    // The second schema accepts null in the two readings: its type has the
+    // flag, and the union below has the flag. For a strict reader, null is
+    // a new value there, and the comparison gives no entry.
+    expect(verdicts(old, before, old, { type: 'string', nullable: true, [keyword]: [flagged] })).toEqual(same);
+    expect(verdicts(old, before, old, string)).toEqual(narrower);
+  });
+
   it('gives the same verdict in a field, in the items of an array and in a JSON parameter', () => {
     const before = { type: 'string', allOf: [flagged] };
     const field = (title: object) => ({ type: 'object', required: ['title'], properties: { title } });
