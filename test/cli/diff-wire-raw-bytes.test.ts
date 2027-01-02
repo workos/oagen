@@ -302,3 +302,102 @@ describe.each(['3.0.3', '3.1.0'])('oagen diff after #1077 (%s)', (openapi) => {
     }
   });
 });
+
+// Follow-up of #1077: `null` cannot travel as raw bytes, so the null marker
+// on a raw bytes body is no change.
+describe('oagen diff with a null marker on a raw bytes body', () => {
+  const nothing = { type: 'null' };
+  const listed = { type: ['string', 'null'], format: 'binary' };
+  const spellings: Array<[string, unknown, string]> = [
+    ['nullable: true', { ...binary, nullable: true }, '3.0.3'],
+    ['null in the type list', listed, '3.1.0'],
+    ['a null member of a oneOf', { oneOf: [binary, nothing] }, '3.1.0'],
+    ['a null member of an anyOf', { anyOf: [nothing, binary] }, '3.1.0'],
+  ];
+  const at = (media: string, keyword: string) =>
+    `/paths/~1pets~1{petId}~1archive/get/responses/200/content/${media.replace('/', '~1')}/schema/${keyword}`;
+
+  it.each(spellings)('reports no change for %s', async (_, schema, openapi) => {
+    for (const media of ['application/zip', 'application/octet-stream']) {
+      for (const body of [download, upload, event]) {
+        expect(await diff(body(media, binary), body(media, schema), 0, openapi)).toEqual([]);
+        expect(await diff(body(media, schema), body(media, binary), 0, openapi)).toEqual([]);
+        expect(await diff(body(media), body(media, schema), 0, openapi)).toEqual([]);
+        expect(await diff(body(media, schema), body(media), 0, openapi)).toEqual([]);
+      }
+    }
+  });
+
+  it('reports only the second change beside the marker', async () => {
+    const media = 'application/zip';
+    const short = { ...listed, maxLength: 5 };
+    expect(await diff(download(media, binary), download(media, short), 1)).toMatchObject([
+      {
+        kind: 'response-body-changed',
+        classification: 'additive',
+        keyword: 'maxLength',
+        newPointer: at(media, 'maxLength'),
+      },
+    ]);
+    expect(await diff(download(media, short), download(media, binary), 2)).toMatchObject([
+      {
+        kind: 'response-body-changed',
+        classification: 'breaking',
+        keyword: 'maxLength',
+        oldPointer: at(media, 'maxLength'),
+      },
+    ]);
+  });
+
+  it.each(['application/json', 'text/plain', 'image/*'])('keeps the marker a change under %s', async (media) => {
+    const pointer = at(media, 'type');
+    expect(await diff(download(media, binary), download(media, listed), 2)).toMatchObject([
+      {
+        kind: 'response-body-changed',
+        classification: 'breaking',
+        keyword: 'type',
+        oldPointer: pointer,
+        newPointer: pointer,
+      },
+    ]);
+    expect(await diff(download(media, listed), download(media, binary), 1)).toMatchObject([
+      {
+        kind: 'response-body-changed',
+        classification: 'additive',
+        keyword: 'type',
+        oldPointer: pointer,
+        newPointer: pointer,
+      },
+    ]);
+    await diff(upload(media, binary), upload(media, listed), 1);
+    await diff(upload(media, listed), upload(media, binary), 2);
+  });
+
+  it('keeps a schema that accepts only null breaking in the two directions', async () => {
+    const media = 'application/zip';
+    for (const schema of [binary, listed, undefined]) {
+      await diff(download(media, schema), download(media, nothing), 2);
+      await diff(download(media, nothing), download(media, schema), 2);
+    }
+  });
+
+  it('reads an omitted schema with a marker beside an object as an omitted schema', async () => {
+    const flag = { nullable: true };
+    // A byte string is not an object under a media type that can name only bytes.
+    for (const media of ['application/octet-stream', 'application/pdf', 'image/png']) {
+      await diff(download(media, flag), download(media, item), 2, '3.0.3');
+      await diff(download(media, item), download(media, flag), 2, '3.0.3');
+      await diff(upload(media, flag), upload(media, item), 2, '3.0.3');
+      await diff(upload(media, item), upload(media, flag), 2, '3.0.3');
+    }
+    // The object is evidence of a parsed body under another raw bytes media type.
+    await diff(download('application/zip', flag), download('application/zip', item), 1, '3.0.3');
+    await diff(download('application/zip', item), download('application/zip', flag), 2, '3.0.3');
+  });
+
+  it('keeps the marker of an object under a media type that can name only bytes', async () => {
+    const media = 'application/octet-stream';
+    await diff(download(media, { type: 'object' }), download(media, { type: ['object', 'null'] }), 2);
+    await diff(download(media, { type: ['object', 'null'] }), download(media, { type: 'object' }), 1);
+  });
+});
