@@ -1129,7 +1129,8 @@ function behind(move: Move, found: { edits: Edit[]; moves: Move[] } = { edits: [
 
 /** Give each edit of a move that stays at its declaration the edits of
  * that move. They are one change. An edit can be in two such moves: two
- * lists of one declaration share it. The first move has it then. */
+ * lists of one declaration share it. The two moves are one change then,
+ * because no part of that change has the shared edit to itself. */
 function staying(moves: Move[], all: Edit[]) {
   const listed = new Set(all);
   const parts = new Map<Edit, Edit[]>();
@@ -1137,7 +1138,10 @@ function staying(moves: Move[], all: Edit[]) {
   for (const move of pending) {
     pending.push(...move.moves);
     const group = move.coarse.filter((edit) => listed.has(edit));
-    if (group.length > 1) for (const edit of group) if (!parts.has(edit)) parts.set(edit, group);
+    if (group.length < 2) continue;
+    const joined = new Set(group.flatMap((edit) => [edit, ...(parts.get(edit) ?? [])]));
+    const change = all.filter((edit) => joined.has(edit));
+    for (const edit of change) parts.set(edit, change);
   }
   return parts;
 }

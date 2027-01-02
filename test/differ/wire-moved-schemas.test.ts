@@ -1944,3 +1944,30 @@ it('keeps an edit inside a move that is a change in the move', async () => {
   });
   expect(located(old, next)).toEqual(intoUnion(properties, ['additive', 'breaking', 'breaking']));
 });
+
+it('judges two moves of one declaration that share an edit as one change', async () => {
+  // OpenAPI 3.0: the `type` of the `allOf` member hides the `null` of the
+  // flag. The `type` comes out of the union and out of the `allOf` member,
+  // so the two moves share the new `type`. The two moves together are the
+  // break: the schema accepts `null` without them. The union with the new
+  // `type` is no break, but that part does not have the `type` to itself.
+  // Thus the entry of the union stays breaking, as it is alone.
+  const flagged = { anyOf: [string, { type: 'integer' }], nullable: true, allOf: [string] };
+  const direct = { ...string, nullable: true };
+  const response = sites.response.root + '/properties/note';
+  expect(
+    located(await load({ note: flagged }, 'response', '3.0.3'), await load({ note: direct }, 'response', '3.0.3')),
+  ).toEqual([
+    ['breaking', 'anyOf', response + '/anyOf', undefined],
+    ['breaking', 'allOf', response + '/allOf/0', undefined],
+    ['additive', 'type', undefined, response + '/type'],
+  ]);
+  // A request refuses `null` with the two lists.
+  expect(
+    located(await load({ note: direct }, 'request', '3.0.3'), await load({ note: flagged }, 'request', '3.0.3')),
+  ).toEqual([
+    ['additive', 'type', properties + '/note/type', undefined],
+    ['breaking', 'anyOf', undefined, properties + '/note/anyOf'],
+    ['breaking', 'allOf', undefined, properties + '/note/allOf/0'],
+  ]);
+});
