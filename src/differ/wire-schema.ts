@@ -94,6 +94,10 @@ function allowsType(types: unknown[], type: unknown): boolean {
   return !types.length || types.includes(type) || (type === 'integer' && types.includes('number'));
 }
 
+function hasUnion(schema: WireObject): boolean {
+  return Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf);
+}
+
 function intersectTypes(a: WireObject, b: WireObject, combined: WireObject) {
   const left = types(a, false);
   const right = types(b, false);
@@ -106,6 +110,34 @@ function intersectTypes(a: WireObject, b: WireObject, combined: WireObject) {
     delete combined.const;
     combined.enum = [];
   }
+}
+
+// The conjunctions with a 3.0 flag `nullable` from a schema object that has
+// no `type` and no union, as in `{ nullable: true, allOf: [...] }`. The
+// comparison reads that flag as the flag of the whole conjunction.
+const looseFlags = new WeakSet<WireObject>();
+
+/** Keep or remove the 3.0 flag `nullable` of a conjunction that has one
+ * `type` or none. The merge of the two operands gives the flag of one
+ * operand to the other operand. The flag beside a union with no `type` is
+ * one more null member of that union. It is not a flag for the `type` of
+ * the other operand. A value must pass the two operands, so null passes
+ * only when that `type` accepts it. */
+function conjoinFlag(left: WireObject, right: WireObject, combined: WireObject) {
+  const typed = [left, right].filter((schema) => types(schema, false).length);
+  // Two types give their common types, with null only when the two have it.
+  if (typed.length === 2) return;
+  // A flag with no `type` and no union beside it stays, in each order of
+  // the operands.
+  const loose = (schema: WireObject) =>
+    schema.nullable === true && (looseFlags.has(schema) || !(typed.includes(schema) || hasUnion(schema)));
+  if (loose(left) || loose(right)) {
+    if (combined.nullable === true) looseFlags.add(combined);
+    return;
+  }
+  const union = typed[0] === left ? right : left;
+  if (typed.length && !types(typed[0], false).includes('null') && hasUnion(union) && union.nullable === true)
+    delete combined.nullable;
 }
 
 // A catch-all exempts only names and patterns declared in its own member.
@@ -224,6 +256,7 @@ function conjoin(left: WireObject, right: WireObject, pair = conjunction): WireO
     combined.enum = allowedA.filter((x) => allowedB.some((y) => equal(x, y)));
   }
   intersectTypes(a, b, combined);
+  conjoinFlag(left, right, combined);
   const allowed = values(combined, false);
   if (allowed && combined.type) {
     const target = types(combined, false);
@@ -465,7 +498,7 @@ function leafChoices(value: unknown, read: (input: unknown) => unknown): WireObj
  *
  * The flag `nullable` without a `type` beside it: the comparison reads it
  * as one more null member of a union. That member does not get the rules
- * beside the union, and a `type` from an `allOf` takes the flag for itself. */
+ * beside the union. */
 function inexactUnions(doc: WireObject, root: unknown, read: (input: unknown) => unknown): boolean {
   const open = new Set<unknown>();
   const closed = new Set<unknown>();
@@ -601,17 +634,77 @@ function opensEnum(alternatives: WireObject[], targets: WireObject[]): boolean {
   return !!closed && sameOpenMembers(members, closed);
 }
 
-function sameAlternatives(sender: WireObject, before: WireObject, receiver: WireObject, after: WireObject): boolean {
+/** Tell if a schema accepts null (`true`) or refuses null (`false`), as the
+ * comparison reads the schema. The result is `undefined` when the
+ * comparison cannot show one of the two. */
+function acceptsNull(
+  value: unknown,
+  read: (input: unknown) => unknown,
+  open = new Set<unknown>(),
+): boolean | undefined {
+  const resolved = read(value);
+  if (resolved === false) return false;
+  const schema = object(resolved);
+  const members = schema.oneOf ?? schema.anyOf;
+  // The flag beside a union is one more alternative, which `branches`
+  // gives without the rules beside the union.
+  if (Array.isArray(members) && schema.nullable === true && !unionConjuncts(schema)) return true;
+  const declared = types(schema, false);
+  if (declared.length && !declared.includes('null')) return false;
+  if (values(schema, false)?.includes(null) === false) return false;
+  // A reference with no target, a rule that reads the value and two
+  // unions in one conjunction give no answer. A union that comes back to
+  // itself gives none.
+  if (schema.$ref !== undefined || hasRule(schema, VALUE_RULES) || unionConjuncts(schema) || open.has(schema))
+    return undefined;
+  if (!Array.isArray(members)) return true;
+  open.add(schema);
+  const answers = members.map((member) => acceptsNull(member, read, open));
+  open.delete(schema);
+  const accepting = answers.filter((answer) => answer === true).length;
+  // Null must match one member of an `anyOf`, and only one member of a `oneOf`.
+  if (!Array.isArray(schema.oneOf)) {
+    if (accepting) return true;
+  } else if (accepting > 1) return false;
+  return answers.includes(undefined) ? undefined : accepting === 1;
+}
+
+const NULL_MEMBER = JSON.stringify(assertionShape({ type: 'null' }));
+
+/** Tell if two `oneOf` lists have the same alternatives, so that a value
+ * matches the same number of them in the two unions. `nulls` tells, for
+ * each member of the union it gets, if that member accepts null.
+ *
+ * The 3.0 flag `nullable` beside one of the unions is one more member that
+ * accepts only null. Thus a list with the flag is the same as that list
+ * with a `{ type: 'null' }` member. A list with the flag is also the same
+ * as the list without the flag when exactly one member accepts null: the
+ * union then accepts null without the flag, so the flag adds no value.
+ * With no such member, and with two or more, only the flag lets null pass. */
+function sameAlternatives(
+  sender: WireObject,
+  before: WireObject,
+  receiver: WireObject,
+  after: WireObject,
+  nulls: (union: WireObject) => (boolean | undefined)[],
+): boolean {
   if (!Array.isArray(before.oneOf) || !Array.isArray(after.oneOf)) return false;
-  const keys = (doc: WireObject, members: unknown[], nullable: unknown) =>
-    (nullable === true ? [...members, { type: 'null' }] : members)
+  const keys = (doc: WireObject, members: unknown[]) =>
+    members
       .map((member) =>
         JSON.stringify(
           assertionShape(constraintSchema(member, (ref) => pointer(doc, ref), String(doc.openapi).startsWith('3.1'))),
         ),
       )
       .sort();
-  return equal(keys(sender, before.oneOf, before.nullable), keys(receiver, after.oneOf, after.nullable));
+  const left = keys(sender, before.oneOf);
+  const right = keys(receiver, after.oneOf);
+  if ((before.nullable === true) === (after.nullable === true)) return equal(left, right);
+  const [flagged, plain, union] = before.nullable === true ? [left, right, before] : [right, left, after];
+  if (equal([...flagged, NULL_MEMBER].sort(), plain)) return true;
+  if (!equal(flagged, plain)) return false;
+  const answers = nulls(union);
+  return !answers.includes(undefined) && answers.filter(Boolean).length === 1;
 }
 
 const metacharacter = /[.*+?^$(){}|[\]\\]/;
@@ -1550,7 +1643,13 @@ function inclusion(
         if (index >= b.oneOf.length) return true; // Synthetic nullable alternative.
         if (targets.slice(0, b.oneOf.length).every((y, i) => i === index || disjoint(x, y, spelled, objectsOnly)))
           return true;
-        return (unchanged ??= sameAlternatives(sender, a, receiver, b));
+        // Read each member as `branches` gives it, with the rules beside
+        // the union.
+        return (unchanged ??= sameAlternatives(sender, a, receiver, b, (union) => {
+          const [variants, reader] = union === a ? [from, fromSender] : [to, byReceiver];
+          const members = Array.isArray(union.oneOf) ? union.oneOf.length : 0;
+          return variants.slice(0, members).map((variant) => acceptsNull(variant.schema, reader));
+        }));
       };
       if (!branchesA || !branchesB) return from.every(received);
       // A union member may itself send several types. Let each type
