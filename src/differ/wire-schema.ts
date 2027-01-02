@@ -1068,7 +1068,23 @@ function finiteParameter(
       candidates.push('');
     }
   }
-  if (!candidates || candidates.some((v) => v !== null && typeof v === 'object')) return schema;
+  if (!candidates) return schema;
+  if (candidates.some((v) => v !== null && typeof v === 'object')) {
+    // An array with two equal items is no value of a schema with
+    // `uniqueItems`. The rule compares JSON values: `[1, "1"]` stays, and
+    // `["1", "1"]` goes, although the two arrays have one text. An array
+    // that is too short or too long is no value also.
+    if (!values(schema, false)) return schema;
+    const { uniqueItems, minItems, maxItems } = schema;
+    const repeats = (list: unknown[]) => list.some((x, i) => list.slice(i + 1).some((y) => equal(x, y)));
+    const refused = (list: unknown[]) =>
+      (uniqueItems === true && repeats(list)) ||
+      (typeof minItems === 'number' && list.length < minItems) ||
+      (typeof maxItems === 'number' && list.length > maxItems);
+    if (!candidates.some((value) => Array.isArray(value) && refused(value))) return schema;
+    const { const: _one, ...rest } = schema;
+    return { ...rest, enum: candidates.filter((value) => !Array.isArray(value) || !refused(value)) };
+  }
   const result: WireObject & { [patterns]?: string[]; [nullSpelling]?: boolean } = { ...numericBounds(schema) };
   const bounds = result as Constraints;
   let included = candidates.filter(
@@ -1278,6 +1294,23 @@ function readsMembers(schema: WireObject): boolean {
   if (values(schema, false)?.some((value) => value !== null && typeof value === 'object')) return true;
   return hasRule(schema, MEMBER_RULES);
 }
+// A schema for the members reads their JSON types too. An array or an
+// object in an `enum` or a `const` is a value of the schema only when its
+// members pass those rules. `[1, "1"]` and `["1", "1"]` have one text, but
+// `items: { type: 'string' }` accepts the second array only.
+const MEMBER_SCHEMAS = [
+  'items',
+  'prefixItems',
+  'unevaluatedItems',
+  'properties',
+  'additionalProperties',
+  'patternProperties',
+  'unevaluatedProperties',
+];
+function typesMembers(schema: WireObject): boolean {
+  if (hasRule(schema, MEMBER_RULES) || MEMBER_SCHEMAS.some((key) => schema[key] !== undefined)) return true;
+  return extraRules(schema)?.some((rule) => rule.unevaluatedProperties !== undefined) === true;
+}
 
 export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
@@ -1469,6 +1502,9 @@ function accepted(
     const url = spelled > 0;
     const lower = memberLevels(spelled);
     const below = lower && membersAsText(a, b) ? lower : 0;
+    // An array or an object in an `enum` or a `const` reads by the text of
+    // its members only when no rule reads the JSON types of those members.
+    const listed = lower && (typesMembers(a) || typesMembers(b)) ? lower : spelled;
     const emptyNull = emptyNullAt(spelled);
     const branchesA = branches(sender, a, fromSender);
     const branchesB = branches(receiver, b, byReceiver);
@@ -1644,7 +1680,7 @@ function accepted(
       )
         return false;
     }
-    if (!acceptsValues(a, b, spelled, namedEnum)) return false;
+    if (!acceptsValues(a, b, listed, namedEnum)) return false;
     const applicable = applicableTypes(a);
     const received = url ? parameterTypes(a, b, applicable) : applicable;
     if (received.number && !retainsMultiples(applicable.number ? a : {}, b)) return false;
