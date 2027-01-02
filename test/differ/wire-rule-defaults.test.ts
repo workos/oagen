@@ -156,6 +156,29 @@ describe('defaults inside a rule (#1066)', () => {
     }
   });
 
+  it('reads a contains beside an unevaluatedItems rule as an item schema at each depth', () => {
+    const closed = (value: Schema) => list({ contains: value, unevaluatedItems: false });
+    const places: ((value: Schema) => Schema)[] = [
+      (value) => closed(value),
+      (value) => fields({ tags: list() }, when(thenRule(fields({ tags: closed(value) })))),
+      (value) => fields({ kind: size() }, { dependentSchemas: { kind: fields({ tags: closed(value) }) } }),
+      (value) => alone(closed(value)),
+      (value) =>
+        fields({}, when(thenRule(fields({ tags: list({ allOf: [{ contains: value }], unevaluatedItems: false }) })))),
+      // The `then` rule holds the `contains`, and its parent holds the `unevaluatedItems` rule.
+      (value) => list({ unevaluatedItems: false, if: { minItems: 1 }, ...thenRule({ contains: value }) }),
+    ];
+    for (const at of places) {
+      // The item is present, so its own default does not apply.
+      expect(request(at(size('small')), at(size('large')))).toEqual(noChange);
+      // An item can omit an optional field.
+      expect(request(at(fields({ size: size('small') })), at(fields({ size: size('large') })))).toEqual(breaking);
+    }
+    // Below a test, the rule is a part of the test.
+    const negated = (value: string) => list({ not: closed(fields({ size: size(value) })) });
+    expect(request(negated('small'), negated('large'))).toEqual(noChange);
+  });
+
   it('compares one component as a rule and as an optional field separately', () => {
     const ref = { $ref: '#/components/schemas/Size' };
     const components = (value: string) => ({ ...doc, components: { schemas: { Size: size(value) } } });

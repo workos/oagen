@@ -102,7 +102,15 @@ const PRESENT_KEYWORDS = new Set([
   'unevaluatedProperties',
 ]);
 const OPEN_KEYWORDS = new Set(['properties', 'prefixItems', '$defs', 'definitions']);
+/** A keyword whose subschema reads the same value as the schema that holds it. */
+const IN_PLACE_KEYWORDS = new Set(['allOf', 'anyOf', 'oneOf', 'then', 'else', 'dependentSchemas']);
 const LOCAL_DEFINITION = '#/$defs/';
+
+/** The place of a schema, and if an `unevaluatedItems` rule can read its `contains`. */
+interface DefaultPlace {
+  at: DefaultSite;
+  exempts: boolean;
+}
 
 /**
  * Give a copy of a detached rule (`constraintSchema`) without each
@@ -114,17 +122,26 @@ const LOCAL_DEFINITION = '#/$defs/';
  * the references have different places, the place that keeps the most
  * defaults wins. A rule that keeps no keyword is `true`. The function
  * does not change the rule that it reads.
+ *
+ * A `contains` beside an `unevaluatedItems` rule is not only a test. The
+ * rule lets an item stay when the `contains` schema matches it, so the
+ * differ reads that schema as the schema of items that are present. The
+ * rule can be in the same schema or in a schema that reads the same
+ * value. The parent of an `open` rule is not known and can hold the rule.
  */
 export function withoutUnusedDefaults<T>(rule: T, site: DefaultSite): T | true {
   if (!object(rule)) return rule;
   const definitions = object(rule.$defs) ? rule.$defs : {};
-  const sites = new Map<string, DefaultSite>();
+  const places = new Map<string, DefaultPlace>();
   const pending: string[] = [];
-  const use = (name: string, at: DefaultSite) => {
+  const use = (name: string, { at, exempts }: DefaultPlace) => {
     if (!Object.hasOwn(definitions, name)) return;
-    const known = sites.get(name);
-    if (known !== undefined && SITE_RANK[known] >= SITE_RANK[at]) return;
-    sites.set(name, at);
+    const known = places.get(name);
+    const next = known
+      ? { at: SITE_RANK[known.at] >= SITE_RANK[at] ? known.at : at, exempts: known.exempts || exempts }
+      : { at, exempts };
+    if (known && known.at === next.at && known.exempts === next.exempts) return;
+    places.set(name, next);
     pending.push(name);
   };
   const below = (keyword: string, at: DefaultSite): DefaultSite => {
@@ -132,8 +149,10 @@ export function withoutUnusedDefaults<T>(rule: T, site: DefaultSite): T | true {
     if (PRESENT_KEYWORDS.has(keyword)) return 'present';
     return OPEN_KEYWORDS.has(keyword) ? 'open' : at;
   };
-  function strip(schema: unknown, at: DefaultSite, root = false): unknown {
+  function strip(schema: unknown, { at, exempts }: DefaultPlace, root = false): unknown {
     if (!object(schema)) return schema;
+    const closes = schema.unevaluatedItems !== undefined && schema.unevaluatedItems !== true;
+    const reads = at !== 'test' && (exempts || closes);
     const entries: [string, unknown][] = [];
     for (const [key, value] of Object.entries(schema)) {
       if (key === 'default' && at !== 'open') continue;
@@ -142,9 +161,12 @@ export function withoutUnusedDefaults<T>(rule: T, site: DefaultSite): T | true {
         // A pointer into a definition can stand at a place of each kind, so
         // that definition keeps each default.
         const [name, ...deeper] = value.slice(LOCAL_DEFINITION.length).split('/');
-        use(name, deeper.length ? 'open' : at);
+        use(name, deeper.length ? { at: 'open', exempts: true } : { at, exempts: reads });
       }
-      const next = below(key, at);
+      const next: DefaultPlace = {
+        at: key === 'contains' && reads ? 'present' : below(key, at),
+        exempts: reads && IN_PLACE_KEYWORDS.has(key),
+      };
       if (SCHEMA_KEYWORDS.has(key)) entries.push([key, strip(value, next)]);
       else if (SCHEMA_LIST_KEYWORDS.has(key) && Array.isArray(value))
         entries.push([key, value.map((member) => strip(member, next))]);
@@ -157,18 +179,18 @@ export function withoutUnusedDefaults<T>(rule: T, site: DefaultSite): T | true {
     }
     return Object.fromEntries(entries);
   }
-  const result = strip(rule, site, true) as ObjectSchema;
+  const result = strip(rule, { at: site, exempts: site === 'open' }, true) as ObjectSchema;
   // A rule with no keyword accepts each value, as `true` does (`constraintSchema`).
   if (!object(rule.$defs)) return Object.keys(result).length ? (result as T) : true;
   const stripped = new Map<string, unknown>();
   const settle = () => {
     for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
-      stripped.set(name, strip(definitions[name], sites.get(name)!));
+      stripped.set(name, strip(definitions[name], places.get(name)!));
     }
   };
   settle();
   // A definition with no reference applies to no value.
-  for (const name of Object.keys(definitions)) if (!sites.has(name)) use(name, site);
+  for (const name of Object.keys(definitions)) if (!places.has(name)) use(name, { at: site, exempts: false });
   settle();
   // A reference with no keyword of the shape beside it is its target
   // (`constraintSchema`). Detach the rule again when the `default` was its

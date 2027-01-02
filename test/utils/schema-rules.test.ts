@@ -79,7 +79,68 @@ describe('withoutUnusedDefaults (#1066)', () => {
 
   it.each(['not', 'if', 'contains', 'propertyNames'])('reads the schema in %s as a test', (keyword) => {
     const rule = { [keyword]: { ...size, properties: { size } } };
-    expect(withoutUnusedDefaults(rule, 'open')).toEqual({ [keyword]: { ...bare, properties: { size: bare } } });
+    expect(withoutUnusedDefaults(rule, 'present')).toEqual({ [keyword]: { ...bare, properties: { size: bare } } });
+    expect(withoutUnusedDefaults({ properties: { tags: rule } }, 'open')).toEqual({
+      properties: { tags: { [keyword]: { ...bare, properties: { size: bare } } } },
+    });
+  });
+
+  it('reads a contains beside an unevaluatedItems rule as the schema of items that are present', () => {
+    const item = { ...size, properties: { size } };
+    const kept = { ...bare, properties: { size } };
+    const tested = { ...bare, properties: { size: bare } };
+    const closed = (rule: unknown) => ({ contains: item, unevaluatedItems: rule });
+    for (const rule of [false, bare, {}]) {
+      expect(withoutUnusedDefaults(closed(rule), 'present')).toEqual({ contains: kept, unevaluatedItems: rule });
+      // The same inside a rule that reads another value.
+      expect(withoutUnusedDefaults({ items: closed(rule) }, 'present')).toEqual({
+        items: { contains: kept, unevaluatedItems: rule },
+      });
+    }
+    // The rule reads a `contains` of each schema that reads the same array.
+    for (const member of [
+      { allOf: [{ contains: item }] },
+      { anyOf: [{ contains: item }] },
+      { oneOf: [{ contains: item }] },
+      branch({ contains: item }),
+      { else: { contains: item } },
+      { dependentSchemas: { kind: { contains: item } } },
+      { allOf: [{ allOf: [{ contains: item }] }] },
+    ]) {
+      const [[keyword, value]] = Object.entries(member);
+      const result = withoutUnusedDefaults({ ...member, unevaluatedItems: false }, 'present') as Record<
+        string,
+        unknown
+      >;
+      expect(JSON.stringify(result[keyword])).toBe(
+        JSON.stringify(value).replaceAll(JSON.stringify(item), JSON.stringify(kept)),
+      );
+    }
+    const target = { $ref: '#/$defs/rule0', unevaluatedItems: false, $defs: { rule0: { contains: item } } };
+    expect(withoutUnusedDefaults(target, 'present')).toEqual({ ...target, $defs: { rule0: { contains: kept } } });
+    // With no rule, with a rule that accepts each item, below a test, or in another value, it is a test.
+    expect(withoutUnusedDefaults({ contains: item }, 'present')).toEqual({ contains: tested });
+    expect(withoutUnusedDefaults(closed(true), 'present')).toEqual({ contains: tested, unevaluatedItems: true });
+    expect(withoutUnusedDefaults({ not: closed(false) }, 'open')).toEqual({
+      not: { contains: tested, unevaluatedItems: false },
+    });
+    expect(
+      withoutUnusedDefaults({ properties: { tags: { contains: item } }, unevaluatedItems: false }, 'present'),
+    ).toEqual({ properties: { tags: { contains: tested } }, unevaluatedItems: false });
+    expect(withoutUnusedDefaults({ allOf: [{ contains: item }, { unevaluatedItems: false }] }, 'present')).toEqual({
+      allOf: [{ contains: tested }, { unevaluatedItems: false }],
+    });
+  });
+
+  it('keeps the field defaults of a contains in a rule whose parent is not known', () => {
+    const item = { ...size, properties: { size } };
+    // The parent of a `then` rule can hold the `unevaluatedItems` rule.
+    expect(withoutUnusedDefaults({ contains: item }, 'open')).toEqual({
+      contains: { ...bare, properties: { size } },
+    });
+    expect(withoutUnusedDefaults({ allOf: [{ contains: item }] }, 'open')).toEqual({
+      allOf: [{ contains: { ...bare, properties: { size } } }],
+    });
   });
 
   it('gives a definition the place of its references', () => {
