@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pathItemParameterKeys } from '../../src/differ/endpoint-pointers.js';
 import { diffWire } from '../../src/differ/wire.js';
 import { parseSpec } from '../../src/parser/parse.js';
 
@@ -221,6 +222,23 @@ describe.each(kinds)('a text of a path item (%s, OpenAPI %s)', (kind, openapi) =
     await expectEntries(kind, before, after, expected, options);
   });
 
+  // The walk of the `parameters` list pairs by position. It finds no edit
+  // here: each position keeps its text. Each name has a new text.
+  it('gives each parameter its entry when two names change places and each text stays', async () => {
+    const before = { parameters: [header('a', 'X-A'), header('b', 'X-B')] };
+    const after = { parameters: [header('a', 'X-B'), header('b', 'X-A')] };
+    const expected: Entry[] = [
+      [undefined, 'description', `${root}/parameters/0/description`, `${root}/parameters/1/description`],
+      [undefined, 'description', `${root}/parameters/1/description`, `${root}/parameters/0/description`],
+    ];
+    // The other direction has the same two pairs of positions.
+    for (const methods of [options, two]) {
+      const [a, b] = [await api(kind, before, methods), await api(kind, after, methods)];
+      expect(documented(a, b)).toEqual(expected);
+      expect(documented(b, a)).toEqual(expected);
+    }
+  });
+
   it('gives the entry also when an operation declares the parameter again', async () => {
     const at = `${root}/parameters/0/description`;
     const own = { ...options, operation: { parameters: [header('own')] } };
@@ -387,6 +405,16 @@ describe('a path item behind a reference (OpenAPI 3.1.0)', () => {
     ]);
   });
 
+  it('gives each parameter of the component its entry when two names change places', async () => {
+    const before = await used({ parameters: [header('a', 'X-A'), header('b', 'X-B')] });
+    const after = await used({ parameters: [header('a', 'X-B'), header('b', 'X-A')] });
+    const at = '/components/pathItems/Pets/parameters';
+    expect(documented(before, after)).toEqual([
+      [undefined, 'description', `${at}/0/description`, `${at}/1/description`],
+      [undefined, 'description', `${at}/1/description`, `${at}/0/description`],
+    ]);
+  });
+
   it('gives the pointer of the path to a keyword beside the reference', async () => {
     const beside = (summary: string) => used({}, { '/pets': { ...ref, summary } });
     const at = '/paths/~1pets/summary';
@@ -490,6 +518,17 @@ describe.each<Kind>(['webhook', 'callback'])('a parameter that the API sends (%s
     ]);
   });
 
+  it('gives no copy to an operation with an edit when two names change places', async () => {
+    const edited = (summary: string) => ({ operation: { summary } });
+    const before = await api(kind, { parameters: [header('a', 'X-A'), header('b', 'X-B')] }, edited('a'));
+    const after = await api(kind, { parameters: [header('a', 'X-B'), header('b', 'X-A')] }, edited('b'));
+    expect(documented(before, after)).toEqual([
+      [labels[kind]('post'), 'summary', `${root}/post/summary`, `${root}/post/summary`],
+      [undefined, 'description', `${at}/description`, `${root}/parameters/1/description`],
+      [undefined, 'description', `${root}/parameters/1/description`, `${at}/description`],
+    ]);
+  });
+
   // Twin: the parameter of the operation keeps its entry with the operation.
   it('keeps the text of a parameter of the operation with the operation', async () => {
     const own = (description: string) => ({ operation: { parameters: [header(description)] } });
@@ -549,5 +588,46 @@ describe('a value of a path item that is no text and no list', () => {
     expect(documented(before, after)).toEqual([
       [undefined, 'description', '/paths/~1pets/parameters/1/description', '/paths/~1pets/parameters/2/description'],
     ]);
+  });
+});
+
+describe('the keys of the parameters of a path item', () => {
+  const keys = (declared: unknown[], template?: string) => pathItemParameterKeys(declared, template);
+
+  it('gives the location and the name, and folds the name of a header', () => {
+    expect(
+      keys([
+        { name: 'X-Trace', in: 'header' },
+        { name: 'x-trace', in: 'header' },
+        { name: 'Limit', in: 'query' },
+        { name: 'limit', in: 'query' },
+        { name: 'sid', in: 'cookie' },
+      ]),
+    ).toEqual(['header:x-trace', 'header:x-trace', 'query:Limit', 'query:limit', 'cookie:sid']);
+  });
+
+  it('gives a path parameter the key of its slot in the template', () => {
+    const declared = [
+      { name: 'petId', in: 'path' },
+      { name: 'ownerId', in: 'path' },
+      { name: 'other', in: 'path' },
+    ];
+    expect(keys(declared, '/owners/{ownerId}/pets/{petId}')).toEqual(['path:#2', 'path:#1', 'path:other']);
+    // A webhook and a callback have no template.
+    expect(keys(declared)).toEqual(['path:petId', 'path:ownerId', 'path:other']);
+  });
+
+  it('numbers the entries with no usable name or location in the order of the list', () => {
+    const declared = [
+      null,
+      { name: 'q', in: 'query' },
+      { in: 'query' },
+      { name: 'q' },
+      { name: 3, in: 'query' },
+      'x',
+      [],
+    ];
+    expect(keys(declared)).toEqual(['#0', 'query:q', '#1', '#2', '#3', '#4', '#5']);
+    expect(keys([])).toEqual([]);
   });
 });

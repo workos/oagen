@@ -1,6 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { pathItemChange, wireDetails, withoutCopies } from './wire-details.js';
 import { parameterKey } from '../ir/parameter-key.js';
+import { pathItemParameterKeys } from './endpoint-pointers.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS } from '../utils/schema-shape.js';
 import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
 import { compatibleCredentials, diffAuthSchemes, sameCredentials, scopesInUse } from './auth.js';
@@ -330,6 +331,30 @@ function compare(
   }
 }
 
+/** Tell if a parameter of a path item has another annotation in the new
+ * document. Pair the parameters by location and name, as the located
+ * entries pair them (`pathItemParameterKeys`). The walk of the path item
+ * pairs its `parameters` list by position. That walk does not see an edit
+ * of a parameter that also has a new position: two parameters can change
+ * places while each text stays at its position. Compare the entries as the
+ * documents declare them: the document has the edits of a component. */
+function pathParametersChanged(a: Endpoint, b: Endpoint) {
+  const declared = ({ doc, node, pathItem }: Endpoint) => {
+    const list: unknown[] = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
+    const keys = pathItemParameterKeys(
+      list.map((entry) => resolve(doc, entry)),
+      'path' in node ? node.path : undefined,
+    );
+    return new Map(keys.map((key, i) => [key, object(list[i])]));
+  };
+  const next = declared(b);
+  for (const [key, param] of declared(a)) {
+    const other = next.get(key);
+    if (other && documentationChanged([a.doc, b.doc], param, other)) return true;
+  }
+  return false;
+}
+
 /** Give one documentation verdict to each pair of path items. A path item
  * can have many operations, so its verdict has no operation. Its
  * `summary`, `description`, extensions, `parameters` and `servers` are then
@@ -342,7 +367,9 @@ function pathItemChanges(oldOps: Map<string, Endpoint>, newOps: Map<string, Endp
     const pair = b && JSON.stringify([a.place, b.place]);
     if (!b || !pair || compared.has(pair)) continue;
     compared.add(pair);
-    if (documentationChanged([a.doc, b.doc], a.pathItem, b.pathItem)) changes.push(pathItemChange(b.operation));
+    if (documentationChanged([a.doc, b.doc], a.pathItem, b.pathItem) || pathParametersChanged(a, b)) {
+      changes.push(pathItemChange(b.operation));
+    }
   }
   return changes;
 }
