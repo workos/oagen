@@ -428,6 +428,164 @@ describe('compatSummaryCommand — code spans in the table (#1059)', () => {
     ]);
   });
 
+  // ── Follow-up of #1079: the `Detail` cell of a change with no message ─────
+
+  // Before: the cell had a key only when its new value was truthy. A new
+  // value that is an empty string, `null`, `0` or `false` gave no text, and a
+  // property that `new` inherits (`constructor`) gave the text of a function.
+  describe('the values of a change with no message', () => {
+    /** The `Detail` cell of one change with the given `old` and `new`. */
+    async function detailOf(old: unknown, updated: unknown, more: Partial<Change> = {}): Promise<string> {
+      stdoutSpy.mockClear();
+      const rows = await rowsOf(
+        breaking([change({ old: old as Change['old'], new: updated as Change['new'], ...more })]),
+      );
+      expect(rows).toHaveLength(1);
+      const cells = readTableRow(rows[0]);
+      expect(cells).toHaveLength(3);
+      return cells[2];
+    }
+
+    /** The text that the cell shows for a value: `(empty)` for an empty string, and a code span for each other value. */
+    const shown = (value: unknown): string => (value === '' ? '(empty)' : `\`${String(value)}\``);
+
+    const VALUES: unknown[] = ['', 'none', 'zero', null, 0, false, true];
+    const pairs = VALUES.flatMap((old) => VALUES.map((updated) => ({ old, updated })));
+
+    it.each(pairs)('old $old, new $updated: the cell has the pair when the values are not equal', async (pair) => {
+      const cell = await detailOf({ value: pair.old }, { value: pair.updated });
+      expect(cell).toBe(pair.old === pair.updated ? '' : `value: ${shown(pair.old)} → ${shown(pair.updated)}`);
+    });
+
+    it('shows an empty new value as `(empty)`', async () => {
+      // The case of the report: an enum member whose value became an empty string.
+      expect(await detailOf({ value: 'none' }, { value: '' })).toBe('value: `none` → (empty)');
+      expect(await detailOf({ value: 'none' }, { value: null })).toBe('value: `none` → `null`');
+      expect(await detailOf({ value: 'none' }, { value: 0 })).toBe('value: `none` → `0`');
+      expect(await detailOf({ value: 'none' }, { value: false })).toBe('value: `none` → `false`');
+      // As before: an empty old value, and two equal values.
+      expect(await detailOf({ value: '' }, { value: 'none' })).toBe('value: (empty) → `none`');
+      expect(await detailOf({ value: 'none' }, { value: 'none' })).toBe('');
+      expect(await detailOf({ value: '' }, { value: '' })).toBe('');
+    });
+
+    it('gives no text for a key that only one side has', async () => {
+      for (const value of VALUES) {
+        // Only `old` has the key.
+        expect(await detailOf({ value }, {}), `old ${String(value)}`).toBe('');
+        // Only `new` has the key.
+        expect(await detailOf({}, { value }), `new ${String(value)}`).toBe('');
+      }
+      expect(await detailOf({}, {})).toBe('');
+      // The key that the two sides have shows, and the other keys do not.
+      expect(await detailOf({ type: 'string', value: 'a' }, { type: 'number' })).toBe('type: `string` → `number`');
+      expect(await detailOf({ type: 'string' }, { type: 'number', value: '' })).toBe('type: `string` → `number`');
+    });
+
+    it('lists the keys in the order of `old`, each with its pair', async () => {
+      const old = { type: 'string', value: 'a' };
+      expect(await detailOf(old, { type: 'number', value: '' })).toBe(
+        'type: `string` → `number`, value: `a` → (empty)',
+      );
+      expect(await detailOf(old, { value: '', type: 'number' })).toBe(
+        'type: `string` → `number`, value: `a` → (empty)',
+      );
+      expect(await detailOf(old, { type: '', value: '' })).toBe('type: `string` → (empty), value: `a` → (empty)');
+      expect(await detailOf(old, { type: 'string', value: '' })).toBe('value: `a` → (empty)');
+    });
+
+    it.each(['constructor', 'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf'])(
+      'does not read the inherited property %s of `new` as a value',
+      async (key) => {
+        // Before: ``constructor: `a` → `function Object() { [native code] }` ``.
+        expect(await detailOf({ [key]: 'a' }, {})).toBe('');
+        // The key is a value when `new` has it as its own key.
+        expect(await detailOf({ [key]: 'a' }, { [key]: '' })).toBe(`${key}: \`a\` → (empty)`);
+        expect(await detailOf({ [key]: 'a' }, { [key]: 'b' })).toBe(`${key}: \`a\` → \`b\``);
+        expect(await detailOf({ [key]: 'a' }, { [key]: 'a' })).toBe('');
+      },
+    );
+
+    it('reads the own key `__proto__` of a report file as a value', async () => {
+      // `JSON.parse` makes `__proto__` an own key.
+      const path = resolve(tmpDir, 'proto.json');
+      const text = JSON.stringify(breaking([change({ old: {}, new: {} })])).replace(
+        '"old":{},"new":{}',
+        '"old":{"__proto__":"a"},"new":{"__proto__":""}',
+      );
+      expect(text).toContain('"__proto__":"a"');
+      writeFileSync(path, text);
+      stdoutSpy.mockClear();
+      await compatSummaryCommand({ report: path });
+      const output = stdoutSpy.mock.calls.map((c: unknown[]) => c[0]).join('');
+      expect(output).toContain('| `field_type_changed` | `Pet.kind` | __proto__: `a` → (empty) |');
+    });
+
+    it('reads an empty message as no message', async () => {
+      // Before: an empty cell. `generateReport` writes no `message` key for an empty message.
+      expect(await detailOf({ value: 'none' }, { value: '' }, { message: '' })).toBe('value: `none` → (empty)');
+      expect(await detailOf({ value: 'none' }, { value: 'zero' }, { message: '' })).toBe('value: `none` → `zero`');
+      expect(await detailOf({ value: 'none' }, { value: '' }, { message: null as unknown as string })).toBe(
+        'value: `none` → (empty)',
+      );
+      // As before: a message with text is the cell, and the values are not in it.
+      expect(await detailOf({ value: 'none' }, { value: '' }, { message: 'Value changed' })).toBe('Value changed');
+      expect(await detailOf({}, {}, { message: 'Symbol removed' })).toBe('Symbol removed');
+      // A message of one space is a message.
+      expect(await detailOf({ value: 'none' }, { value: '' }, { message: ' ' })).toBe('');
+    });
+
+    it('writes the same cell in the soft-risk table and in the additive table', async () => {
+      const rows = await rowsOf(
+        makeReport({
+          summary: { breaking: 0, softRisk: 1, additive: 1 },
+          changes: [
+            change({ severity: 'soft-risk', symbol: 'Order.None', old: { value: 'none' }, new: { value: '' } }),
+            change({ severity: 'additive', symbol: 'Order.Zero', old: { value: '0' }, new: { value: '' } }),
+          ],
+        }),
+      );
+      expect(rows).toEqual([
+        '| `field_type_changed` | `Order.None` | value: `none` → (empty) |',
+        '| `field_type_changed` | `Order.Zero` | value: `0` → (empty) |',
+      ]);
+    });
+
+    it('keeps a pipe and a backtick of a key and of a value in one cell', async () => {
+      stdoutSpy.mockClear();
+      const rows = await rowsOf(breaking([change({ old: { 'a|b': 'x|`y`' }, new: { 'a|b': '' } })]));
+      expect(rows).toEqual(['| `field_type_changed` | `Pet.kind` | a\\|b: `` x\\|`y` `` → (empty) |']);
+      const cells = readTableRow(rows[0]);
+      expect(cells).toHaveLength(3);
+      expect(readCodeSpans(cells[2])).toEqual(['x|`y`']);
+    });
+
+    it('writes the row that docs/cli.md shows', async () => {
+      // A checkout can have `\r\n` line endings.
+      const docs = readFileSync(fileURLToPath(new URL('../../docs/cli.md', import.meta.url)), 'utf-8').replace(
+        /\r\n/g,
+        '\n',
+      );
+      const rows = await rowsOf(
+        breaking([
+          change({
+            category: 'enum_member_value_changed',
+            symbol: 'Order.None',
+            old: { type: 'string', value: 'none' },
+            new: { type: 'number', value: '' },
+          }),
+        ]),
+      );
+      expect(rows).toEqual([
+        '| `enum_member_value_changed` | `Order.None` | type: `string` → `number`, value: `none` → (empty) |',
+      ]);
+      expect(docs).toContain(`\n\`\`\`\n${rows[0]}\n\`\`\`\n`);
+      // The page gives the two sides of the change as they are in the report.
+      expect(docs).toContain('`"old": { "type": "string", "value": "none" }`');
+      expect(docs).toContain('`"new": { "type": "number", "value": "" }`');
+    });
+  });
+
   it('writes a symbol that holds a backtick or a pipe as one cell', async () => {
     const symbol = 'Pets.`get`|list';
     const rows = await rowsOf(breaking([change({ category: 'symbol_removed', symbol, message: 'Symbol removed' })]));

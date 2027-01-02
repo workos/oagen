@@ -850,12 +850,14 @@ function withEdit(
   } else if (replacement) {
     Object.defineProperty(node, targetKey, { value: replacement.value, enumerable: true, configurable: true });
     if (keyword === 'schemas') supplyReferences(root, replacement.document, [replacement.value]);
-  } else if (!wrapsReference && keyword !== 'schemas' && referenced(site, parent.at(key))) {
+  } else if (!wrapsReference && keyword !== 'schemas' && referenced(site, parent.at(key), true)) {
     // A new variant can point into a declaration that another edit adds.
     // Keep a declaration that a reference of this site still needs. Its
     // removal would leave that reference with no target, and the missing
-    // target would make an additive edit look like a break. A dispatched
-    // child is not such a declaration: its removal is the membership edit.
+    // target would make an additive edit look like a break. The comparison
+    // reads each child that a parent dispatches to, so a reference in such
+    // a child needs the declaration too. A dispatched child is not such a
+    // declaration itself: its removal is the membership edit.
     return site;
   } else if (alone && keyword === 'schemas' && referenced(site, parent.at(key), true)) {
     // The membership edit alone is a different case. A reference that the
@@ -867,6 +869,19 @@ function withEdit(
   } else delete node[key];
   if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
   return new Source(root).at(...tokens(site))!;
+}
+
+/** List the edits that keep the declaration of an edit in one document:
+ * the value that such an edit has in that document refers to the
+ * declaration, or into it. The other value of such an edit does not. */
+function holders(site: Source, edit: Edit, reverse: boolean, others: Edit[]) {
+  const declaration = (reverse ? edit.b : edit.a).at(edit.key);
+  if (!declaration) return [];
+  const inside = (pointer: string) => pointer === declaration.pointer || pointer.startsWith(declaration.pointer + '/');
+  return others.filter((other) => {
+    const value = new Source(site.document).at(...tokens(reverse ? other.b : other.a), other.key);
+    return !!value && [...referenceTargets(value)].some(inside);
+  });
 }
 
 /** List the schemas that a `discriminator` edit gives a mapping key, and
@@ -1124,6 +1139,43 @@ function deepest(move: Move): Edit[] {
   return move.moves.reduce((edits, nested) => withInside(edits, nested, deepest(nested)) ?? edits, move.inner);
 }
 
+/** Tell if the two documents have the declaration of an edit at one
+ * pointer. A member of a new list is at another pointer than the old
+ * declaration, and so is each declaration below the member. */
+const inPlace = ({ a, b }: Edit) => a.pointer === b.pointer;
+
+/** List the edits inside a move that are in no member of it: the walk of
+ * the move found them behind a reference, in a component that the two
+ * documents have at one pointer. Such a component did not move. List
+ * the moves in such components too. */
+function behind(move: Move, found: { edits: Edit[]; moves: Move[] } = { edits: [], moves: [] }) {
+  found.edits.push(...move.inner.filter(inPlace));
+  for (const nested of move.moves) {
+    if (nested.coarse.length && nested.coarse.every(inPlace)) found.moves.push(nested);
+    else behind(nested, found);
+  }
+  return found;
+}
+
+/** Give each edit of a move that stays at its declaration the edits of
+ * that move. They are one change. An edit can be in two such moves: two
+ * lists of one declaration share it. The two moves are one change then,
+ * because no part of that change has the shared edit to itself. */
+function staying(moves: Move[], all: Edit[]) {
+  const listed = new Set(all);
+  const parts = new Map<Edit, Edit[]>();
+  const pending = [...moves];
+  for (const move of pending) {
+    pending.push(...move.moves);
+    const group = move.coarse.filter((edit) => listed.has(edit));
+    if (group.length < 2) continue;
+    const joined = new Set(group.flatMap((edit) => [edit, ...(parts.get(edit) ?? [])]));
+    const change = all.filter((edit) => joined.has(edit));
+    for (const edit of change) parts.set(edit, change);
+  }
+  return parts;
+}
+
 /** A real edit can be inside a part that moves into a new allOf member,
  * or into the branches of a new union. Then the edits at the declaration
  * hold the move and the real edit together. Replace them by the edits
@@ -1134,7 +1186,10 @@ function deepest(move: Move): Edit[] {
  * that passes this check holds each edit that the report can list, so a
  * skipped move hides no break. A member can hold a second move. Thus try
  * the edits inside all the moves of a declaration first, then the edits
- * inside the outermost move only. */
+ * inside the outermost move only. A move that stays at its declaration
+ * keeps the edits inside its members to itself. An edit that the walk of
+ * the move found in a component that did not move is no part of the move:
+ * it goes into the list, after the edits of the move. */
 function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare: Compare, paired: Paired) {
   if (!moves.length) return all;
   const whole = compare(a, b);
@@ -1149,6 +1204,7 @@ function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare:
   let edits = all;
   const pending = [...moves];
   for (const move of pending) {
+    let taken = false;
     for (const inner of move.moves.length ? [deepest(move), move.inner] : [move.inner]) {
       const next = withInside(edits, move, inner);
       // The site has a verdict, so one edit stays in the list.
@@ -1163,10 +1219,19 @@ function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare:
       if (compare(...applied) || compare(...reverted)) continue;
       if (steps(applied) !== whole || steps(reverted) !== whole) continue;
       edits = next;
+      taken = true;
       // The moves of the members are still in the list after the second try.
       if (inner === move.inner) pending.push(...move.moves);
       break;
     }
+    if (taken) continue;
+    // A move in a component that did not move gets its own check.
+    const kept = behind(move);
+    const fresh = kept.edits.filter((edit) => !edits.includes(edit));
+    const last = Math.max(...move.coarse.map((edit) => edits.indexOf(edit)));
+    const at = last < 0 ? edits.length : last + 1;
+    edits = [...edits.slice(0, at), ...fresh, ...edits.slice(at)];
+    pending.push(...kept.moves);
   }
   return edits;
 }
@@ -1209,6 +1274,7 @@ function split(
     const all = compare ? editsInMoves(a, b, found, moves, compare, paired) : found;
     // A document judges only the edits that it has a place for.
     const apart = [false, true].map((reverse) => (compare ? unheld(all, reverse, paired) : new Set<Edit>()));
+    const atDeclaration = staying(moves, all);
     const unchanged = compare && all.length > 2 ? equivalentRewrites(a, b, all, compare, paired, apart) : undefined;
     // One edit beside a rewrite is the complete change. It takes the
     // site verdict without isolation, as the only edit of a site does.
@@ -1264,6 +1330,17 @@ function split(
           const together = verdicts([edit, ...children], true);
           if (together[0] || together[1]) [first, last] = together;
         }
+        // The edits of a move that stays at its declaration are one change.
+        // One of them alone can look like a break: a new union alone, with
+        // no keyword of the old declaration beside it, refuses each old
+        // value. Thus such an edit is no break when the move together is
+        // additive in the two documents. A move with no verdict together
+        // changes nothing here: its edits keep their own verdicts.
+        const move = atDeclaration.get(edit);
+        if (move && (first === 'breaking' || last === 'breaking')) {
+          const together = verdicts(move, true);
+          if (together.includes('additive') && !together.includes('breaking')) [first, last] = together;
+        }
         if (first || last)
           classification =
             change.classification === 'breaking' && (first === 'breaking' || last === 'breaking')
@@ -1296,6 +1373,21 @@ function split(
     const [old, next] = apart.map((set) => [breaks, others].map((list) => list.some((edit) => set.has(edit))));
     if (old[0] && !next[1]) applied = others.reduce(applier(true, true, paired), b);
     if (next[0] && !old[1]) residual = others.reduce(applier(false, true, paired), a);
+    // An edit that is no break can have the reference that keeps the
+    // declaration of a break in a document. The break then takes that edit
+    // with it: the two go into the document together. The other document
+    // still has that edit among its remaining edits, so the check below
+    // reads it there.
+    for (const edit of needed) {
+      const free = (site: Source, step: typeof apply, reverse: boolean) => {
+        if (step(site, edit) !== site) return site;
+        const held = holders(site, edit, reverse, others).reduce(step, site);
+        const next = step(held, edit);
+        return next === held ? site : next;
+      };
+      applied = free(applied, apply, false);
+      residual = free(residual, revert, true);
+    }
     // A break can bring such a child through a reference, into the document
     // that does not have the child. The key then goes with the child.
     // Without the key, the child has another value there than in the

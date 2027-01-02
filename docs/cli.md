@@ -152,6 +152,8 @@ A schema can move into a union whose branches give one keyword different values.
 
 Two schemas can move into one shared component. Each of the two schemas then has its own entry. For example, the `id` of `owner` has `maxLength: 12`, the `id` of `keeper` has `maxLength: 15`, and the two schemas become `allOf: [{ $ref: "#/components/schemas/Person" }]` with `maxLength: 9`. The report has two breaking entries with the `newPointer` `/components/schemas/Person/properties/id/maxLength`, and each entry has the `oldPointer` of its old limit.
 
+A move that changes the accepted values stays at its declaration, with the edits inside the part that moves. An edit in a component that the moved schema refers to is not inside that part, so it has its own entry. For example, `owner` becomes `anyOf: [<the same object>, { type: string }]`, and the `Pet` component of its `pet` property gets `maxLength: 9` for `name`. The report lists the move at `owner`, and one entry with `keyword: "maxLength"` and the `newPointer` `/components/schemas/Pet/properties/name/maxLength`. When the edits of such a move together are additive, no entry of the move is breaking. In this example the new branch is additive for a request, so a rule for the limit gives exit `1`.
+
 - Exit `0` means no HTTP change. Edits to summaries, descriptions, tags or `x-*` annotations count separately in `summary.documentation`. An annotation below the `encoding` of a form body counts too. A part with no entry in `encoding` has the default entry, so an annotation in a new entry is an edit also. The entry of a part that only one document declares belongs to the addition or the removal of the part. So does an annotation below `definitions` or `additionalItems` in a schema, and an extension of an OAuth flow. For example, a new `description` for the header `X-Trace` of the multipart part `photo` is one `documentation-changed` entry. The entry has `keyword: "description"` and a pointer that ends in `/encoding/photo/headers/X-Trace/description`.
 - Exit `1` means there are compatible changes or approved breaks and no unapproved breaks.
 - Exit `2` means at least one break remains unapproved, or an approval is invalid or matches nothing.
@@ -180,6 +182,8 @@ For example, the body property `note` also changes from a string to an integer. 
 A component key is on the wire only as the value of a child that no `mapping` key names. When a child with no `mapping` key only gets another key (`Cat` becomes `Feline`), its value changes, and the child has one breaking entry. The entry of the child has `keyword: "schemas"`, `oldPointer: "/components/schemas/Cat"` and `newPointer: "/components/schemas/Feline"`. A child that keeps its value through a `mapping` key (`cat: Cat` becomes `cat: Feline`) has no entry for its new key. A parent that only gets another key (`Pet` becomes `Animal`) has no entry for its new key. A reference that follows a child or a parent to its new key has no entry.
 
 When one child or one parent has a new key, each other edit of the same body keeps its own classification. This rule applies when no document has the two keys. For example, `Cat` becomes `Feline`, the body property `friend` refers to `Feline`, and the new document removes the `maxLength` of the body property `note`. In a request, the `schemas` entry is breaking and the `maxLength` entry is additive. A second example is `Pet` that becomes `Animal`, with the new child `Bird` and a new body property `friend` that refers to `Bird`. In a request, the `Bird` entry is additive and the `friend` entry is breaking, as with a parent that keeps the key `Pet`.
+
+An edit can have a reference into a declaration that another edit of the same body adds or removes. For example, the component `Toys` has `additionalProperties: false`, and the new document adds the property `ball` to it. In the same example, the child `Dog` gets the property `toy` with `$ref: "#/components/schemas/Toys/properties/ball"`. Each of the two edits has its own entry: in a request, the `ball` entry is additive and the `toy` entry is breaking. When the new document removes the two properties, the `ball` entry is breaking and the `toy` entry is additive in a request. The classifications are the same when a body property has `$ref: "#/components/schemas/Dog"` and when only the parent dispatches to `Dog`.
 
 #### Approving an HTTP change
 
@@ -782,6 +786,12 @@ A changes table shows the category and the symbol of a change as code spans. The
 
 ```
 | `field_type_changed` | `Pet.kind` | Type changed for `Pet.kind` from `"cat" \| "dog"` to `PetKind` |
+```
+
+For a change with no message, the `Detail` cell lists each key that `old` and `new` have, when the two values are not equal. An empty `message` is no message. A value that is an empty string shows as `(empty)`. The values `null`, `0` and `false` show as `null`, `0` and `false`. A key that only one of the two sides has gives no text. For example, a change with `"old": { "type": "string", "value": "none" }` and `"new": { "type": "number", "value": "" }` has this row:
+
+```
+| `enum_member_value_changed` | `Order.None` | type: `string` → `number`, value: `none` → (empty) |
 ```
 
 ## `oagen verify`
