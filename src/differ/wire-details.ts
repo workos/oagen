@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import type { Operation, Webhook } from '../ir/types.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS as lists } from '../utils/schema-shape.js';
 import { compatibleCredentials } from './auth.js';
-import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
+import { declaredParameters, endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { unpairedParts } from './form-encoding.js';
 import { Source } from './schema-pointers.js';
 import { pairedServers } from './servers.js';
@@ -32,6 +32,8 @@ interface Site extends WireSpec {
   operation: string;
 }
 type Compare = (a: Source, b: Source) => Verdict;
+/** The parameters of the two documents that pair by location and name. */
+type Named = [Map<string, Source>, Map<string, Source>];
 
 function pointers(keyword: string, a?: Source, b?: Source) {
   return { keyword, ...(a && { oldPointer: a.pointer }), ...(b && { newPointer: b.pointer }) };
@@ -255,6 +257,8 @@ type Paired = [Map<string, Use[]>, Map<string, Use[]>];
  * of the two documents reads the same component. An annotation edit that
  * the document lists is thus not an edit of the operation.
  * `paired` gets each pair of declarations.
+ * `named` gives the parameters of a path item: they pair by location and
+ * name, so the walk does not read the `parameters` list of the path item.
  * `aliased` gets the two keys of each declaration that has another key in
  * the new document: a parent of this site, and a child with a new key. */
 function edits(
@@ -266,6 +270,7 @@ function edits(
   moved: Move[] = [],
   listed?: ReadonlySet<string>,
   paired?: Paired,
+  named?: Named,
   aliased: [string, string][] = [],
 ) {
   let found: Edit[] = [];
@@ -609,7 +614,12 @@ function edits(
     // moves into a list has its own edit.
     if (!map && !documentation && !leftTarget && !rightTarget) membersMoved(a, b, from, response, excluded);
   }
-  visit(before, after);
+  // The exclusion holds behind the reference of a path item too.
+  visit(before, after, undefined, false, named && new Set(['parameters']));
+  for (const [name, param] of named?.[0] ?? []) {
+    const next = named?.[1].get(name);
+    if (next) visit(param, next);
+  }
   if (documentation && inbound) {
     // Pair inherited and reordered parameters just as the wire verdict does.
     for (const [name, param] of inbound[0].parameters) {
@@ -1158,6 +1168,7 @@ function split(
   compare?: Compare,
   inbound?: [Endpoint, Endpoint],
   listed?: ReadonlySet<string>,
+  named?: Named,
 ): WireChange[] {
   if (before && after && (compare || change.classification === 'documentation')) {
     const moves: Move[] = [];
@@ -1172,6 +1183,7 @@ function split(
       moves,
       listed,
       paired,
+      named,
       aliased,
     );
     // For the comparisons, each document knows the key that the other
@@ -1346,6 +1358,64 @@ function effective(site: Endpoint, status: string) {
   );
 }
 
+// A path item can have many operations, so its documentation entries have
+// no operation. Keep one operation of the path item beside each such
+// change, and not in the report, to find the path item in each document.
+const pathItems = new WeakMap<WireChange, string>();
+
+/** Make the documentation verdict of a path item. `operation` is one
+ * operation of the path item in the new document. */
+export function pathItemChange(operation: string): WireChange {
+  const change: WireChange = { kind: 'documentation-changed', classification: 'documentation' };
+  pathItems.set(change, operation);
+  return change;
+}
+
+/** List the parameters of the path item of a site, by location and name. A
+ * path parameter has the key of its slot in the template, as in the
+ * compatibility check. A new name in the template is then the same
+ * parameter. An entry with no usable name or location is no parameter for
+ * the parser. Such entries pair with each other by position, so a text
+ * edit in one of them keeps its entry. */
+function pathLevel(site: Endpoint) {
+  const slots = 'path' in site.node ? Array.from(site.node.path.matchAll(/\{([^{}]+)\}/g), (match) => match[1]) : [];
+  const result = new Map<string, Source>();
+  const declared = declaredParameters(site.item);
+  for (const [key, param] of declared) {
+    const slot = key.startsWith('path:') ? slots.indexOf(key.slice(5)) : -1;
+    result.set(slot < 0 ? key : `path:#${slot + 1}`, param);
+  }
+  const read = new Set([...declared.values()].map((param) => param.pointer));
+  let rest = 0;
+  for (const [, entry] of site.item.at('parameters')?.entries() ?? []) {
+    const param = entry.resolve();
+    if (!read.has(param.pointer)) result.set(`#${rest++}`, param);
+  }
+  return result;
+}
+
+/** Give one entry to one documentation edit of a path item. The walk of a
+ * path item goes behind its references, and the document has the edits of
+ * each component. Two path items can use one component. Thus keep the
+ * first entry with no operation for one keyword and one pair of pointers.
+ * The walk of a webhook operation reads the parameters of its path item
+ * also. Thus remove the copy that an operation has of an entry that only
+ * a path item gives. */
+export function withoutCopies(entries: WireChange[]) {
+  const id = ({ keyword, oldPointer, newPointer }: WireChange) => JSON.stringify([keyword, oldPointer, newPointer]);
+  const text = (entry: WireChange) => entry.kind === 'documentation-changed';
+  const listed = new Set<string>();
+  const ofPathItems = new Set<string>();
+  const first = entries.filter((entry) => {
+    if (!text(entry) || entry.operation) return true;
+    if (listed.has(id(entry))) return false;
+    listed.add(id(entry));
+    if (pathItems.has(entry)) ofPathItems.add(id(entry));
+    return true;
+  });
+  return first.filter((entry) => !text(entry) || !entry.operation || !ofPathItems.has(id(entry)));
+}
+
 function index(input: WireSpec) {
   const root = new Source(input.doc);
   const sites = new Map([...endpoints(input.spec, root).values()].map((entry) => [entry.node, entry]));
@@ -1406,6 +1476,18 @@ export function wireDetails(
         }
       }
       return details.length ? details : split(change, 'securitySchemes', left, right);
+    }
+    // The walk of a path item starts where the document declares the path
+    // item. It reaches a component through its references, as the walk of
+    // an operation does, and does not list an entry of the document again.
+    // Each of its entries is an entry of a path item for `withoutCopies`.
+    const site = pathItems.get(change);
+    if (site !== undefined) {
+      const { a, b } = pairs.get(site) ?? {};
+      const parameters: Named | undefined = a && b && [pathLevel(a), pathLevel(b)];
+      const entries = split(change, 'documentation', a?.site, b?.site, undefined, undefined, ofDocument(), parameters);
+      for (const entry of entries) pathItems.set(entry, site);
+      return entries;
     }
     if (!change.operation) return split(change, 'documentation', old.root, next.root);
     const { a, b } = pairs.get(change.operation) ?? {};

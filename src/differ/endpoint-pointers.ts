@@ -5,6 +5,9 @@ import type { Source } from './schema-pointers.js';
 
 export interface Endpoint {
   node: Operation | Webhook;
+  /** The path item at the place where the document declares it. */
+  site: Source;
+  /** The path item behind its reference. */
   item: Source;
   method: Source;
   parameters: Map<string, Source>;
@@ -14,22 +17,26 @@ export function callbackKey(callback: CallbackParent): string[] {
   return [callback.name, callback.expression, callback.httpMethod];
 }
 
-/** Match the parser's parameter override order, including inherited
- * parameters and case-insensitive header names. */
-function parameters(item: Source, method: Source) {
+/** List the parameters that a path item or an operation declares, by
+ * location and name. A header name is case-insensitive. */
+export function declaredParameters(site: Source) {
   const result = new Map<string, Source>();
-  for (const site of [item, method]) {
-    for (const [, entry] of site.at('parameters')?.entries() ?? []) {
-      const param = entry.resolve();
-      const name = param.at('name')?.value;
-      const loc = param.at('in')?.value;
-      if (typeof name !== 'string') continue;
-      if (loc === 'path' || loc === 'query' || loc === 'cookie' || loc === 'header') {
-        result.set(parameterKey(loc, name), param);
-      }
+  for (const [, entry] of site.at('parameters')?.entries() ?? []) {
+    const param = entry.resolve();
+    const name = param.at('name')?.value;
+    const loc = param.at('in')?.value;
+    if (typeof name !== 'string') continue;
+    if (loc === 'path' || loc === 'query' || loc === 'cookie' || loc === 'header') {
+      result.set(parameterKey(loc, name), param);
     }
   }
   return result;
+}
+
+/** Match the parser's parameter override order, including inherited
+ * parameters and case-insensitive header names. */
+function parameters(item: Source, method: Source) {
+  return new Map([...declaredParameters(item), ...declaredParameters(method)]);
 }
 
 /** Index only operations the parser actually read. Keep callback path
@@ -39,8 +46,8 @@ export function endpoints(spec: ApiSpec, root: Source) {
   function add(node: Operation | Webhook, path: Source | undefined, key: string[]) {
     const item = path?.resolve();
     const method = item?.at(node.httpMethod);
-    if (!item || !method) return;
-    index.set(JSON.stringify(key), { node, item, method, parameters: parameters(item, method) });
+    if (!path || !item || !method) return;
+    index.set(JSON.stringify(key), { node, site: path, item, method, parameters: parameters(item, method) });
     for (const callback of node.callbacks ?? []) {
       const site = method.at('callbacks', callback.name)?.resolve().at(callback.expression);
       add(callback, site, [...key, ...callbackKey(callback)]);
