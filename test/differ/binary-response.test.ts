@@ -285,6 +285,20 @@ describe.each(['application/cbor', 'application/zip', 'application/octet-stream'
       );
     });
 
+    it.each(['response', 'request'] as const)(
+      'keeps the children of a discriminator beside a null member on a %s',
+      (side) => {
+        // A parent is not a byte string, so its null member stays.
+        const nullable = { [media]: { schema: { oneOf: [{ $ref: pet }, { type: 'null' }] } } };
+        const before = pets({ type: 'string' });
+        const after = pets({ type: 'integer' });
+        expect(contentVerdict(before, nullable, after, nullable, side)).toBe('breaking');
+        expect(contentVerdict(before, nullable, before, nullable, side)).toBeUndefined();
+        expect(contentVerdict(before, content(media), after, nullable, side)).toBe('breaking');
+        expect(contentVerdict(before, nullable, after, content(media), side)).toBe('breaking');
+      },
+    );
+
     it('reads an omitted schema as a byte string only where the media type can name only bytes', () => {
       const doc = pets({ type: 'string' });
       const verdict = (a: object, b: object, side: 'response' | 'request') => contentVerdict(doc, a, doc, b, side);
@@ -542,3 +556,270 @@ it('gives one answer for a media type that can name only bytes and for the diffe
     expect([media, added]).toEqual([media, isBytesOnlyMediaType(media) ? 'breaking' : 'additive']);
   }
 });
+
+// Follow-up of #1077: `null` cannot travel as raw bytes, so the null marker
+// of a byte string says nothing.
+const nothing = { type: 'null' };
+const nullFile = { ...binary, nullable: true };
+const markedDoc = (openapi: string) => ({
+  openapi,
+  components: { schemas: { File: binary, NullFile: nullFile, Nothing: nothing, Item: item } },
+});
+// Each entry declares the bytes with a null marker.
+const marked = [
+  { schema: nullFile },
+  { schema: { type: ['string', 'null'], format: 'binary' } },
+  { schema: { type: ['null', 'string'] } },
+  { schema: { type: 'string', nullable: true } },
+  { schema: { nullable: true } },
+  { schema: { format: 'binary', nullable: true } },
+  { schema: { $ref: '#/components/schemas/NullFile' } },
+  { schema: { allOf: [fileRef], nullable: true } },
+  { schema: { oneOf: [binary, nothing] } },
+  { schema: { anyOf: [nothing, fileRef] } },
+  { schema: { oneOf: [binary, { const: null }] } },
+  { schema: { oneOf: [binary, { enum: [null] }] } },
+  { schema: { oneOf: [binary, { $ref: '#/components/schemas/Nothing' }] } },
+  { schema: { oneOf: [binary, nothing, nothing] } },
+  { schema: { oneOf: [binary], nullable: true } },
+  { schema: { oneOf: [{ oneOf: [binary, nothing] }] } },
+  { schema: { oneOf: [{ type: ['string', 'null'], format: 'binary' }, nothing] } },
+  { schema: { oneOf: [{}, nothing] } },
+];
+// Each entry declares the bytes without a marker.
+const unmarked = [
+  {},
+  { schema: {} },
+  { schema: binary },
+  { schema: { type: 'string' } },
+  { schema: fileRef },
+  { schema: { contentMediaType: 'application/zip' } },
+  { schema: { oneOf: [binary] } },
+];
+const bytes = [...unmarked, ...marked];
+
+describe.each([
+  'application/zip',
+  'audio/mpeg',
+  'application/cbor',
+  'application/octet-stream',
+  'application/pdf',
+  'image/png',
+])('the null marker under %s (follow-up of #1077)', (media) => {
+  const verdict = (a: object, b: object, side: (typeof sides)[number], openapi = '3.1.0') =>
+    contentVerdict(markedDoc(openapi), { [media]: a }, markedDoc(openapi), { [media]: b }, side);
+
+  describe.each(versions)('OpenAPI %s', (openapi) => {
+    it.each(sides)('reads the marker on a %s as no change, in the two directions', (side) => {
+      for (const body of marked) {
+        for (const other of marked) expect(verdict(body, other, side, openapi)).toBeUndefined();
+        for (const other of unmarked) {
+          expect(verdict(body, other, side, openapi)).toBeUndefined();
+          expect(verdict(other, body, side, openapi)).toBeUndefined();
+        }
+      }
+    });
+  });
+
+  it.each(sides)('keeps contentEncoding beside the marker breaking on a %s', (side) => {
+    const encoded = { type: 'string', contentEncoding: 'base64' };
+    for (const schema of [
+      { ...encoded, type: ['string', 'null'] },
+      { ...encoded, nullable: true },
+      { oneOf: [encoded, nothing] },
+    ]) {
+      for (const other of bytes) {
+        expect(verdict({ schema }, other, side)).toBe('breaking');
+        expect(verdict(other, { schema }, side)).toBe('breaking');
+      }
+      // The marker is no change beside the same encoding.
+      expect(verdict({ schema }, { schema: encoded }, side)).toBeUndefined();
+      expect(verdict({ schema: encoded }, { schema }, side)).toBeUndefined();
+    }
+  });
+
+  it.each(['byte', 'base64'])('keeps the OpenAPI 3.0 format %s beside the marker an encoding', (format) => {
+    const encoded = { type: 'string', format };
+    for (const side of sides) {
+      for (const other of bytes) {
+        expect(verdict({ schema: { ...encoded, nullable: true } }, other, side, '3.0.3')).toBe('breaking');
+        expect(verdict(other, { schema: { ...encoded, nullable: true } }, side, '3.0.3')).toBe('breaking');
+      }
+      expect(verdict({ schema: encoded }, { schema: { ...encoded, nullable: true } }, side, '3.0.3')).toBeUndefined();
+      expect(verdict({ schema: { ...encoded, nullable: true } }, { schema: encoded }, side, '3.0.3')).toBeUndefined();
+    }
+  });
+
+  it('keeps a limit beside the marker', () => {
+    const short = { ...binary, maxLength: 32 };
+    for (const schema of [
+      { ...short, type: ['string', 'null'] },
+      { ...short, nullable: true },
+      { oneOf: [short, nothing] },
+      { nullable: true, maxLength: 32 },
+    ]) {
+      for (const other of bytes) {
+        expect(verdict(other, { schema }, 'response')).toBe('additive');
+        expect(verdict({ schema }, other, 'response')).toBe('breaking');
+        expect(verdict(other, { schema }, 'request')).toBe('breaking');
+        expect(verdict({ schema }, other, 'request')).toBe('additive');
+      }
+      expect(verdict({ schema }, { schema: short }, 'response')).toBeUndefined();
+      expect(verdict({ schema: short }, { schema }, 'request')).toBeUndefined();
+    }
+  });
+
+  // The marked byte string is the same body as the byte string. Thus the
+  // two give one result against a third declaration.
+  it.each(sides)('compares each declaration of the bytes on a %s with a schema that accepts only null', (side) => {
+    for (const schema of [
+      nothing,
+      { type: ['null'] },
+      { const: null },
+      { enum: [null] },
+      { $ref: '#/components/schemas/Nothing' },
+      { oneOf: [nothing] },
+      { oneOf: [nothing, nothing] },
+      { anyOf: [false, nothing] },
+      { type: ['string', 'null'], const: null },
+      { type: ['string', 'null'], enum: [null] },
+    ]) {
+      for (const other of bytes) {
+        expect(verdict(other, { schema }, side)).toBe('breaking');
+        expect(verdict({ schema }, other, side)).toBe('breaking');
+      }
+    }
+  });
+
+  it('stops at a union with a null member that refers to itself', () => {
+    const self = { $ref: '#/components/schemas/Loop' };
+    for (const loop of [
+      { oneOf: [self, nothing] },
+      { anyOf: [nothing, self], nullable: true },
+      { oneOf: [binary, { oneOf: [self, nothing] }] },
+      { oneOf: [{ allOf: [self] }, nothing] },
+    ]) {
+      const doc = { openapi: '3.1.0', components: { schemas: { Loop: loop } } };
+      const run = (a: object, b: object, side: (typeof sides)[number]) =>
+        contentVerdict(doc, { [media]: a }, doc, { [media]: b }, side);
+      for (const side of sides) {
+        expect(run({ schema: self }, { schema: self }, side)).toBeUndefined();
+        // The marker of the other version does not change the result.
+        for (const other of marked.slice(0, 4)) {
+          expect(run({ schema: self }, other, side)).toBe(run({ schema: self }, {}, side));
+          expect(run(other, { schema: self }, side)).toBe(run({}, { schema: self }, side));
+        }
+      }
+    }
+  });
+
+  it('reads a list of strings with null as the list of those strings', () => {
+    const list = { schema: { enum: ['a', null] } };
+    const typed = { schema: { type: ['string', 'null'], enum: ['a', null] } };
+    const flagged = { schema: { type: 'string', nullable: true, enum: ['a', null] } };
+    const plain = [{ schema: { enum: ['a'] } }, { schema: { type: 'string', enum: ['a'] } }];
+    for (const body of [list, typed, flagged]) {
+      for (const other of [
+        ...plain,
+        list,
+        typed,
+        flagged,
+        { schema: { type: 'string', nullable: true, enum: ['a'] } },
+      ]) {
+        for (const side of sides) {
+          expect(verdict(body, other, side)).toBeUndefined();
+          expect(verdict(other, body, side)).toBeUndefined();
+        }
+      }
+      // A new value of the list stays a change.
+      const more = { schema: { type: 'string', enum: ['a', 'b'] } };
+      expect(verdict(body, more, 'response')).toBe('breaking');
+      expect(verdict(more, body, 'response')).toBe('additive');
+    }
+    // A list with a number is not a list of byte strings.
+    expect(verdict({ schema: { enum: [1] } }, { schema: { enum: [1, null] } }, 'response')).toBe('breaking');
+    expect(verdict({ schema: { enum: [1, null] } }, { schema: { enum: [1] } }, 'response')).toBe('additive');
+  });
+
+  it('reads an omitted schema with a marker beside an object as an omitted schema', () => {
+    for (const schema of [{ nullable: true }, { oneOf: [{}, nothing] }, { anyOf: [nothing, {}] }]) {
+      for (const side of directions) {
+        for (const none of [{}, { schema: {} }]) {
+          expect(verdict({ schema }, { schema: item }, side)).toBe(verdict(none, { schema: item }, side));
+          expect(verdict({ schema: item }, { schema }, side)).toBe(verdict({ schema: item }, none, side));
+        }
+      }
+      // A byte string is not an object, where the media type can name only
+      // bytes. Another raw bytes media type compares the declared schemas.
+      const only = isBytesOnlyMediaType(media);
+      expect(verdict({ schema }, { schema: item }, 'response')).toBe(only ? 'breaking' : 'additive');
+      expect(verdict({ schema: item }, { schema }, 'response')).toBe('breaking');
+      expect(verdict({ schema }, { schema: item }, 'request')).toBe('breaking');
+      expect(verdict({ schema: item }, { schema }, 'request')).toBe(only ? 'breaking' : 'additive');
+    }
+  });
+
+  it.each(directions)('keeps the marker of a declaration that is not a byte string on a %s', (side) => {
+    const [added, removed] = side === 'response' ? ['breaking', 'additive'] : ['additive', 'breaking'];
+    const field = (name: object) => ({ type: 'object', required: ['name'], properties: { name } });
+    const pairs: Array<[object, object, string?]> = [
+      [{ type: 'object' }, { type: ['object', 'null'] }],
+      [item, { ...item, nullable: true }, '3.0.3'],
+      [itemRef, { oneOf: [itemRef, nothing] }],
+      [{ type: 'integer' }, { type: ['integer', 'null'] }],
+      [field({ type: 'string' }), field({ type: ['string', 'null'] })],
+      [field(binary), field({ ...binary, nullable: true }), '3.0.3'],
+    ];
+    for (const [plain, nullable, openapi] of pairs) {
+      expect(verdict({ schema: plain }, { schema: nullable }, side, openapi)).toBe(added);
+      expect(verdict({ schema: nullable }, { schema: plain }, side, openapi)).toBe(removed);
+    }
+  });
+
+  it('keeps a union with a null member and two other members as written', () => {
+    const two = [binary, { type: 'string', maxLength: 5 }];
+    const plain = { schema: { anyOf: two } };
+    const nullable = { schema: { anyOf: [...two, nothing] } };
+    expect(verdict(plain, nullable, 'response')).toBe('breaking');
+    expect(verdict(nullable, plain, 'response')).toBe('additive');
+    expect(verdict(plain, nullable, 'request')).toBe('additive');
+    expect(verdict(nullable, plain, 'request')).toBe('breaking');
+  });
+});
+
+it.each([
+  'application/json',
+  'application/x-amz-json-1.1',
+  'text/plain',
+  'image/svg+xml',
+  'image/*',
+  'application/*',
+  '*/*',
+])('keeps the null marker significant under %s (follow-up of #1077)', (media) => {
+  const verdict = (a: object, b: object, side: (typeof directions)[number]) =>
+    contentVerdict(markedDoc('3.1.0'), { [media]: a }, markedDoc('3.1.0'), { [media]: b }, side);
+  const plain = { schema: binary };
+  for (const schema of [nullFile, { type: ['string', 'null'], format: 'binary' }, { oneOf: [binary, nothing] }]) {
+    expect(verdict(plain, { schema }, 'response')).toBe('breaking');
+    expect(verdict({ schema }, plain, 'response')).toBe('additive');
+    expect(verdict(plain, { schema }, 'request')).toBe('additive');
+    expect(verdict({ schema }, plain, 'request')).toBe('breaking');
+  }
+});
+
+it.each(['application/octet-stream', 'application/pdf'])(
+  'reads the null marker as no change in the SDK report of a response under %s (follow-up of #1077)',
+  async (media) => {
+    const plain = await response(media, binary);
+    const cases: Array<[unknown, string]> = [
+      [nullFile, '3.0.3'],
+      [{ type: ['string', 'null'], format: 'binary' }, '3.1.0'],
+      [{ oneOf: [binary, nothing] }, '3.1.0'],
+    ];
+    for (const [schema, openapi] of cases) {
+      const nullable = await response(media, schema, openapi);
+      expect(compare(plain, nullable)).toEqual({ sdk: [], wire: undefined });
+      expect(compare(nullable, plain)).toEqual({ sdk: [], wire: undefined });
+    }
+  },
+);
