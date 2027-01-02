@@ -430,7 +430,7 @@ In wire mode, an `unevaluatedItems` rule reads the branch that each `oneOf` and 
 
 Wire mode compares each combination of branches, up to 64 combinations of the unions that stand together. A union in a branch starts a new count. Where a schema of one of the two documents has more combinations, wire mode compares each union alone in the two documents. When wire mode compares each union alone, the rule reads the branch of that one union only. Wire mode can compare each union alone where an `anyOf` has `contains` in one member and `contains` or `prefixItems` in another. Wire mode compares each union alone where `unevaluatedProperties` stands beside the unions, unless the two schemas have `type: array`.
 
-In an OpenAPI 3.0 document, an `unevaluatedItems` rule reads no keyword beside a `$ref`, because OpenAPI 3.0 ignores such a keyword.
+In an OpenAPI 3.0 document, wire mode reads no keyword beside a `$ref` for an `unevaluatedItems` rule, because OpenAPI 3.0 ignores such a keyword. For example, `items` beside a `$ref` in a `oneOf` branch evaluates no item in OpenAPI 3.0, and evaluates each item in OpenAPI 3.1.
 
 The differ compares subschemas by structure, ignoring documentation, object key order and the order of names in `required`. It compares `dependentSchemas` per property. A branch requires an `if` in the same schema. If neither direction of a rewrite can be established, such as changing the exclusion in `not` or replacing a media type, the differ conservatively reports a breaking change in either direction.
 
