@@ -352,9 +352,9 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
         // Before: each line said `is no longer defined in the OpenAPI spec`.
         expect(await staleBetween({ owners: 'public' }, { owners: 'confidential' }, true)).toEqual([
           'Found 3 stale symbol(s):',
-          stale('Admin', 'Class "Admin"', OFF_SURFACE),
-          stale('Owner', 'Interface "Owner"', OFF_SURFACE),
-          stale('OwnerKind', 'Enum "OwnerKind"', OFF_SURFACE),
+          stale('Admin', 'Class `Admin`', OFF_SURFACE),
+          stale('Owner', 'Interface `Owner`', OFF_SURFACE),
+          stale('OwnerKind', 'Enum `OwnerKind`', OFF_SURFACE),
         ]);
       });
 
@@ -362,9 +362,9 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
         // The operation and its types leave the document.
         expect(await staleBetween({ owners: 'public' }, { owners: 'absent' }, true)).toEqual([
           'Found 3 stale symbol(s):',
-          stale('Admin', 'Class "Admin"', GONE),
-          stale('Owner', 'Interface "Owner"', GONE),
-          stale('OwnerKind', 'Enum "OwnerKind"', GONE),
+          stale('Admin', 'Class `Admin`', GONE),
+          stale('Owner', 'Interface `Owner`', GONE),
+          stale('OwnerKind', 'Enum `OwnerKind`', GONE),
         ]);
       });
 
@@ -373,9 +373,9 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
         // reader. The service class left the spec. The types did not.
         expect(await staleBetween({ owners: 'public' }, { owners: 'orphan' }, true)).toEqual([
           'Found 3 stale symbol(s):',
-          stale('Admin', 'Class "Admin"', GONE),
-          stale('Owner', 'Interface "Owner"', OFF_SURFACE),
-          stale('OwnerKind', 'Enum "OwnerKind"', OFF_SURFACE),
+          stale('Admin', 'Class `Admin`', GONE),
+          stale('Owner', 'Interface `Owner`', OFF_SURFACE),
+          stale('OwnerKind', 'Enum `OwnerKind`', OFF_SURFACE),
         ]);
       });
 
@@ -383,11 +383,11 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
         // `DELETE /pets/{id}` loses the mark, and `GET /pets` keeps it.
         expect(await staleBetween({ deletePet: 'public' }, { deletePet: 'confidential' }, true)).toEqual([
           'Found 1 stale symbol(s):',
-          stale('Pets.delete_pet', 'Method "Pets.delete_pet"', OFF_SURFACE),
+          stale('Pets.delete_pet', 'Method `Pets.delete_pet`', OFF_SURFACE),
         ]);
         expect(await staleBetween({ deletePet: 'public' }, { deletePet: 'absent' }, true)).toEqual([
           'Found 1 stale symbol(s):',
-          stale('Pets.delete_pet', 'Method "Pets.delete_pet"', GONE),
+          stale('Pets.delete_pet', 'Method `Pets.delete_pet`', GONE),
         ]);
       });
 
@@ -407,10 +407,10 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
           ),
         ).toEqual([
           'Found 4 stale symbol(s):',
-          stale('Staff', 'Class "Staff"', OFF_SURFACE),
-          stale('Owner', 'Interface "Owner"', OFF_SURFACE),
-          stale('OwnerKind', 'Enum "OwnerKind"', OFF_SURFACE),
-          stale('Animals.remove', 'Method "Animals.remove"', OFF_SURFACE),
+          stale('Staff', 'Class `Staff`', OFF_SURFACE),
+          stale('Owner', 'Interface `Owner`', OFF_SURFACE),
+          stale('OwnerKind', 'Enum `OwnerKind`', OFF_SURFACE),
+          stale('Animals.remove', 'Method `Animals.remove`', OFF_SURFACE),
         ]);
         expect(
           await staleBetween(
@@ -421,10 +421,10 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
           ),
         ).toEqual([
           'Found 4 stale symbol(s):',
-          stale('Staff', 'Class "Staff"', GONE),
-          stale('Owner', 'Interface "Owner"', GONE),
-          stale('OwnerKind', 'Enum "OwnerKind"', GONE),
-          stale('Animals.remove', 'Method "Animals.remove"', GONE),
+          stale('Staff', 'Class `Staff`', GONE),
+          stale('Owner', 'Interface `Owner`', GONE),
+          stale('OwnerKind', 'Enum `OwnerKind`', GONE),
+          stale('Animals.remove', 'Method `Animals.remove`', GONE),
         ]);
       });
 
@@ -459,9 +459,9 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
         expect(await verify(setup, old.held, { oldSpec: old.spec })).toBeUndefined();
         expect(found().filter((line) => line.includes('stale'))).toEqual([
           'Found 2 stale symbol(s):',
-          stale('Grant.client_secret', 'Field "Grant.client_secret"', OFF_SURFACE),
+          stale('Grant.client_secret', 'Field `Grant.client_secret`', OFF_SURFACE),
           // `GET /grants` left the document.
-          stale('Tokens.list_grants', 'Method "Tokens.list_grants"', GONE),
+          stale('Tokens.list_grants', 'Method `Tokens.list_grants`', GONE),
         ]);
       });
 
@@ -479,9 +479,9 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
         expect(await verify(setup, old.held, { oldSpec: old.spec })).toBeUndefined();
         expect(log.filter((line) => line.includes('stale'))).toEqual([
           'Found 3 stale symbol(s):',
-          '  [staleness] warning: Admin — Class "Admin" is in the OpenAPI spec, but it is not on the public-client surface',
-          '  [staleness] warning: Owner — Interface "Owner" is in the OpenAPI spec, but it is not on the public-client surface',
-          '  [staleness] warning: Pets.delete_pet — Method "Pets.delete_pet" is no longer defined in the OpenAPI spec',
+          '  [staleness] warning: Admin — Class `Admin` is in the OpenAPI spec, but it is not on the public-client surface',
+          '  [staleness] warning: Owner — Interface `Owner` is in the OpenAPI spec, but it is not on the public-client surface',
+          '  [staleness] warning: Pets.delete_pet — Method `Pets.delete_pet` is no longer defined in the OpenAPI spec',
         ]);
       });
 
@@ -510,13 +510,13 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
       it('keeps the message of before for a symbol that left the spec', async () => {
         expect(await staleBetween({ owners: 'confidential' }, { owners: 'absent' }, false)).toEqual([
           'Found 3 stale symbol(s):',
-          stale('Admin', 'Class "Admin"', GONE),
-          stale('Owner', 'Interface "Owner"', GONE),
-          stale('OwnerKind', 'Enum "OwnerKind"', GONE),
+          stale('Admin', 'Class `Admin`', GONE),
+          stale('Owner', 'Interface `Owner`', GONE),
+          stale('OwnerKind', 'Enum `OwnerKind`', GONE),
         ]);
         expect(await staleBetween({ deletePet: 'confidential' }, { deletePet: 'absent' }, false)).toEqual([
           'Found 1 stale symbol(s):',
-          stale('Pets.delete_pet', 'Method "Pets.delete_pet"', GONE),
+          stale('Pets.delete_pet', 'Method `Pets.delete_pet`', GONE),
         ]);
       });
 
@@ -534,9 +534,9 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
         // Before: each line said `is no longer defined in the OpenAPI spec`.
         expect(await staleBetween({ owners: 'confidential' }, { owners: 'orphan' }, false)).toEqual([
           'Found 3 stale symbol(s):',
-          stale('Admin', 'Class "Admin"', GONE),
-          stale('Owner', 'Interface "Owner"', NO_READER),
-          stale('OwnerKind', 'Enum "OwnerKind"', NO_READER),
+          stale('Admin', 'Class `Admin`', GONE),
+          stale('Owner', 'Interface `Owner`', NO_READER),
+          stale('OwnerKind', 'Enum `OwnerKind`', NO_READER),
         ]);
       });
     });
@@ -786,8 +786,8 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
           expect(await verify(setup, baseline, { ...options, maxRetries: 0 })).toBe(VIOLATIONS);
           expect(found()).toEqual([
             `compat: ${Math.round((symbols / (symbols + 1)) * 100)}% (${symbols}/${symbols + 1} symbols preserved)`,
-            '[symbol_removed] breaking: Webhooks — Symbol "Webhooks" was removed',
-            '[symbol_removed] breaking: Webhooks.verify — Symbol "Webhooks.verify" was removed',
+            '[symbol_removed] breaking: Webhooks — Symbol `Webhooks` was removed',
+            '[symbol_removed] breaking: Webhooks.verify — Symbol `Webhooks.verify` was removed',
           ]);
         }
 
@@ -815,9 +815,9 @@ describe('#G15 verify: the staleness message and the compat line say what is tru
       expect(found()).toEqual([
         '(scoped to spec: 3/6 baseline symbols in scope)',
         'compat: 67% (2/3 symbols preserved)',
-        '[symbol_removed] breaking: Pet — Symbol "Pet" was removed',
-        '[symbol_removed] breaking: Pet.id — Symbol "Pet.id" was removed',
-        '[symbol_removed] breaking: Pet.status — Symbol "Pet.status" was removed',
+        '[symbol_removed] breaking: Pet — Symbol `Pet` was removed',
+        '[symbol_removed] breaking: Pet.id — Symbol `Pet.id` was removed',
+        '[symbol_removed] breaking: Pet.status — Symbol `Pet.status` was removed',
       ]);
     });
 
@@ -992,12 +992,12 @@ export default {
           flags.length > 0
             ? [
                 'Found 4 stale symbol(s):',
-                stale('Admin', 'Class "Admin"', OFF_SURFACE),
-                stale('Owner', 'Interface "Owner"', OFF_SURFACE),
-                stale('OwnerKind', 'Enum "OwnerKind"', OFF_SURFACE),
-                stale('Pets.delete_pet', 'Method "Pets.delete_pet"', GONE),
+                stale('Admin', 'Class `Admin`', OFF_SURFACE),
+                stale('Owner', 'Interface `Owner`', OFF_SURFACE),
+                stale('OwnerKind', 'Enum `OwnerKind`', OFF_SURFACE),
+                stale('Pets.delete_pet', 'Method `Pets.delete_pet`', GONE),
               ]
-            : ['Found 1 stale symbol(s):', stale('Pets.delete_pet', 'Method "Pets.delete_pet"', GONE)];
+            : ['Found 1 stale symbol(s):', stale('Pets.delete_pet', 'Method `Pets.delete_pet`', GONE)];
 
         // 1. No change: exit 0. Before: `compat: 100% (0/0 symbols preserved)`.
         const passDir = await run('pass');
@@ -1049,9 +1049,9 @@ export default {
         expect(linesOf(lost.stdout)).toEqual([
           scope,
           `compat: ${Math.round(((symbols - 1) / symbols) * 100)}% (${symbols - 1}/${symbols} symbols preserved)`,
-          '[symbol_removed] breaking: Pet — Symbol "Pet" was removed',
-          '[symbol_removed] breaking: Pet.id — Symbol "Pet.id" was removed',
-          '[symbol_removed] breaking: Pet.status — Symbol "Pet.status" was removed',
+          '[symbol_removed] breaking: Pet — Symbol `Pet` was removed',
+          '[symbol_removed] breaking: Pet.id — Symbol `Pet.id` was removed',
+          '[symbol_removed] breaking: Pet.status — Symbol `Pet.status` was removed',
         ]);
         const lostDiagnostics = JSON.parse(readFileSync(join(lostDir, 'verify-diagnostics.json'), 'utf-8')) as {
           compatCheck: Record<string, unknown>;

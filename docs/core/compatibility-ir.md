@@ -284,8 +284,8 @@ The differ classifies a change of the list as it classifies a change of the cons
 A parameter that is added or removed before another moves each later parameter, and each moved parameter has its own row.
 
 ```
-[parameter_requiredness_increased] Pet.constructor — Required parameter "owner" added to "new Pet"
-[constructor_reordered_named_friendly] Pet.constructor — Parameter "name" reordered on "new Pet" (named-friendly language)
+[parameter_requiredness_increased] Pet.constructor — Required parameter `owner` added to `new Pet`
+[constructor_reordered_named_friendly] Pet.constructor — Parameter `name` reordered on `new Pet` (named-friendly language)
 ```
 
 Three rules apply to the constructor of a model only:
@@ -394,7 +394,7 @@ interface ParameterSensitivity {
 `field_requiredness_increased` is the counterpart of `parameter_requiredness_increased` for the members of the types a callable takes (see [Which types callers build](#types-and-their-members)): an options object's fields are its parameters in all but name. It replaces the `symbol_added` such a field was reported as; a field is never reported as both. `new.takenBy` names the callable or constructor whose parameters lead to the type.
 
 ```
-[field_requiredness_increased] UpdatePetOptions.ownerId — Required field "ownerId" added to "UpdatePetOptions", which callers of "PetsClient.update" pass in
+[field_requiredness_increased] UpdatePetOptions.ownerId — Required field `ownerId` added to `UpdatePetOptions`, which callers of `PetsClient.update` pass in
 ```
 
 A required field added to a type no callable takes, and an optional field added anywhere, stays an additive `symbol_added`. Where the snapshot records the constructor of the type (see "The constructor of a model" under [Types and Their Members](#types-and-their-members)), the constructor has its own row for the new parameter: a breaking `parameter_requiredness_increased` for a parameter without a default.
@@ -402,7 +402,7 @@ A required field added to a type no callable takes, and an optional field added 
 `field_type_changed` is reported for a field or a property whose type text changed, and for a field that went required → optional on a type callers read. `name: string` → `name?: string` on an interface or a type alias leaves the type text as it was (`string`) and changes the field's `optional`, and a reader gets the `string | undefined` that `name: string | undefined` or a class's `name?: string` hands it, each of which is a `field_type_changed` by its text. So the three spellings of the edit are one line in one category:
 
 ```
-[field_type_changed] Pet.name — Field "name" became optional on "Pet", which callers read through "PetsClient.get": its value ("string") may now be missing
+[field_type_changed] Pet.name — Field `name` became optional on `Pet`, which callers read through `PetsClient.get`: its value (`string`) may now be missing
 ```
 
 `old.type` and `new.type` are the texts the field is compared by, which are one text here; `old.required` is `"true"`, `new.required` is `"false"`, and `new.handedBy` names the callable or property that hands the type to callers. The line is reported

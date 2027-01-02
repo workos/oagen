@@ -221,12 +221,12 @@ const orphanSymbols: Partial<ApiSurface> = {
   enums: { OrphanKind: enumOf('OrphanKind', 'a', 'b') },
 };
 const orphanRemoved = [
-  '[symbol_removed] breaking: Orphan — Symbol "Orphan" was removed',
-  '[symbol_removed] breaking: Orphan.id — Symbol "Orphan.id" was removed',
-  '[symbol_removed] breaking: Orphan.kind — Symbol "Orphan.kind" was removed',
-  '[symbol_removed] breaking: OrphanKind — Symbol "OrphanKind" was removed',
-  '[symbol_removed] breaking: OrphanKind.a — Symbol "OrphanKind.a" was removed',
-  '[symbol_removed] breaking: OrphanKind.b — Symbol "OrphanKind.b" was removed',
+  '[symbol_removed] breaking: Orphan — Symbol `Orphan` was removed',
+  '[symbol_removed] breaking: Orphan.id — Symbol `Orphan.id` was removed',
+  '[symbol_removed] breaking: Orphan.kind — Symbol `Orphan.kind` was removed',
+  '[symbol_removed] breaking: OrphanKind — Symbol `OrphanKind` was removed',
+  '[symbol_removed] breaking: OrphanKind.a — Symbol `OrphanKind.a` was removed',
+  '[symbol_removed] breaking: OrphanKind.b — Symbol `OrphanKind.b` was removed',
 ];
 
 /**
@@ -606,7 +606,7 @@ describe('verify: the compat scope of a full SDK holds what the full run writes 
         writeFileSync(join(setup.sdk, 'models/Orphan.ts'), record({ name: 'Orphan', fields: ['id'] }));
         expect(await verify(setup, baseline)).toBeUndefined();
         expect(await verify(setup, baseline, { scope: 'full' })).toBe(violations);
-        expect(found()).toEqual(['[symbol_removed] breaking: Orphan.kind — Symbol "Orphan.kind" was removed']);
+        expect(found()).toEqual(['[symbol_removed] breaking: Orphan.kind — Symbol `Orphan.kind` was removed']);
       });
 
       it('gives verify --public-client the scope that it had', async () => {
@@ -662,7 +662,7 @@ describe('verify: the compat scope of a full SDK holds what the full run writes 
         rmSync(join(setup.sdk, file));
 
         expect(await verify(setup, baseline, { maxRetries: 0 })).toBe(violations);
-        expect(found()).toContain(`[symbol_removed] breaking: ${name} — Symbol "${name}" was removed`);
+        expect(found()).toContain(`[symbol_removed] breaking: ${name} — Symbol \`${name}\` was removed`);
         expect(found().filter((line) => line.includes('Orphan') || line.includes('Shape'))).toEqual([]);
         expect(await verify(setup, baseline)).toBeUndefined();
         expect(found()).toContain('Compat: converged after 1 retry iteration(s)');
@@ -675,7 +675,7 @@ describe('verify: the compat scope of a full SDK holds what the full run writes 
         rmSync(join(setup.sdk, 'models/WebhookPayload.ts'));
 
         expect(await verify(setup, merge(setup.held, notWritten), { maxRetries: 0 })).toBe(violations);
-        expect(found()).toContain('[symbol_removed] breaking: WebhookPayload — Symbol "WebhookPayload" was removed');
+        expect(found()).toContain('[symbol_removed] breaking: WebhookPayload — Symbol `WebhookPayload` was removed');
       });
 
       it('keeps the derived name of a written model in scope, and not the derived name of a type with no file', async () => {
@@ -697,8 +697,8 @@ describe('verify: the compat scope of a full SDK holds what the full run writes 
         // Before: `N+3/N+3`, and the 6 lines of the three interfaces.
         expect(found()).toEqual([
           `(scoped to spec: ${held + 1}/${held + 3} baseline symbols in scope)`,
-          '[symbol_removed] breaking: ThingResponse — Symbol "ThingResponse" was removed',
-          '[symbol_removed] breaking: ThingResponse.id — Symbol "ThingResponse.id" was removed',
+          '[symbol_removed] breaking: ThingResponse — Symbol `ThingResponse` was removed',
+          '[symbol_removed] breaking: ThingResponse.id — Symbol `ThingResponse.id` was removed',
         ]);
       });
     });
@@ -748,7 +748,7 @@ describe('verify: the compat scope of a full SDK holds what the full run writes 
         expect(await verify(setup, baseline, { maxRetries: 0 })).toBe(violations);
         expect(found()).toEqual([
           '(scoped to spec: 5/6 baseline symbols in scope)',
-          '[symbol_removed] breaking: Tokens.token_with_password — Symbol "Tokens.token_with_password" was removed',
+          '[symbol_removed] breaking: Tokens.token_with_password — Symbol `Tokens.token_with_password` was removed',
         ]);
       });
     });
@@ -768,9 +768,9 @@ describe('verify: the compat scope of a full SDK holds what the full run writes 
           '(scoped to spec: 2/4 baseline symbols in scope)',
           'Compat: passed',
           'Found 3 stale symbol(s):',
-          '[staleness] warning: Orphan — Interface "Orphan" is in the OpenAPI spec, but no operation reads it',
-          '[staleness] warning: OrphanKind — Enum "OrphanKind" is in the OpenAPI spec, but no operation reads it',
-          '[staleness] warning: Pets.list_orphans — Method "Pets.list_orphans" is no longer defined in the OpenAPI spec',
+          '[staleness] warning: Orphan — Interface `Orphan` is in the OpenAPI spec, but no operation reads it',
+          '[staleness] warning: OrphanKind — Enum `OrphanKind` is in the OpenAPI spec, but no operation reads it',
+          '[staleness] warning: Pets.list_orphans — Method `Pets.list_orphans` is no longer defined in the OpenAPI spec',
         ]);
         expect(emitterRuns).toBe(0);
       });
@@ -784,9 +784,9 @@ describe('verify: the compat scope of a full SDK holds what the full run writes 
           '(scoped to spec: 2/4 baseline symbols in scope)',
           'Compat: passed',
           'Found 3 stale symbol(s):',
-          '[staleness] warning: Orphan — Interface "Orphan" is no longer defined in the OpenAPI spec',
-          '[staleness] warning: OrphanKind — Enum "OrphanKind" is no longer defined in the OpenAPI spec',
-          '[staleness] warning: Pets.list_orphans — Method "Pets.list_orphans" is no longer defined in the OpenAPI spec',
+          '[staleness] warning: Orphan — Interface `Orphan` is no longer defined in the OpenAPI spec',
+          '[staleness] warning: OrphanKind — Enum `OrphanKind` is no longer defined in the OpenAPI spec',
+          '[staleness] warning: Pets.list_orphans — Method `Pets.list_orphans` is no longer defined in the OpenAPI spec',
         ]);
       });
 
@@ -931,20 +931,20 @@ export default {
       expect(stale.stdout).toContain('Compat: passed');
       expect(stale.stdout).toContain('Found 2 stale symbol(s):');
       expect(stale.stdout).toContain(
-        '[staleness] warning: Orphan — Interface "Orphan" is in the OpenAPI spec, but no operation reads it',
+        '[staleness] warning: Orphan — Interface `Orphan` is in the OpenAPI spec, but no operation reads it',
       );
       expect(stale.stdout).toContain(
-        '[staleness] warning: OrphanKind — Enum "OrphanKind" is in the OpenAPI spec, but no operation reads it',
+        '[staleness] warning: OrphanKind — Enum `OrphanKind` is in the OpenAPI spec, but no operation reads it',
       );
 
       const full = await cli('verify', '--spec', spec, ...files, '--scope', 'full');
       expect(full.code).toBe(1);
-      expect(full.stdout).toContain('[symbol_removed] breaking: Orphan — Symbol "Orphan" was removed');
-      expect(full.stdout).toContain('[symbol_removed] breaking: OrphanKind — Symbol "OrphanKind" was removed');
+      expect(full.stdout).toContain('[symbol_removed] breaking: Orphan — Symbol `Orphan` was removed');
+      expect(full.stdout).toContain('[symbol_removed] breaking: OrphanKind — Symbol `OrphanKind` was removed');
 
       const noSpec = await cli('verify', ...files);
       expect(noSpec.code).toBe(1);
-      expect(noSpec.stdout).toContain('[symbol_removed] breaking: Orphan — Symbol "Orphan" was removed');
+      expect(noSpec.stdout).toContain('[symbol_removed] breaking: Orphan — Symbol `Orphan` was removed');
       expect(noSpec.stdout).not.toContain('scoped to spec');
       expect(readTree(sdk)).toEqual(before);
     }, 90_000);

@@ -271,14 +271,14 @@ describe('the compat scope and the overlay read the types that a run writes, bel
       it('finds a field of a type with a name of the SDK stale', async () => {
         // Before: no stale symbol.
         expect(await stale(doc(openapi), doc(openapi, { body: ['email', 'name', 'password'] }), existingSdk())).toEqual(
-          ['Field "UserOptions.locale" is no longer defined in the OpenAPI spec'],
+          ['Field `UserOptions.locale` is no longer defined in the OpenAPI spec'],
         );
       });
 
       it('finds a type with a name of the SDK stale when its model left the spec', async () => {
         // Before: no stale symbol.
         expect(await stale(doc(openapi), doc(openapi, { sessions: false }), existingSdk())).toEqual([
-          'Interface "UserSession" is no longer defined in the OpenAPI spec',
+          'Interface `UserSession` is no longer defined in the OpenAPI spec',
         ]);
         // Without the overlay of the old spec, the type has no model.
         expect(await stale(doc(openapi), doc(openapi, { sessions: false }), existingSdk(), false)).toEqual([]);
