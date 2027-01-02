@@ -1,6 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
-import { wireDetails } from './wire-details.js';
+import { pathItemChange, wireDetails, withoutCopies } from './wire-details.js';
 import { parameterKey } from '../ir/parameter-key.js';
+import { pathItemParameterKeys } from './endpoint-pointers.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS } from '../utils/schema-shape.js';
 import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
 import { compatibleCredentials, diffAuthSchemes, sameCredentials, scopesInUse } from './auth.js';
@@ -32,6 +33,9 @@ export interface WireSpec {
 
 interface Endpoint extends WireSpec {
   operation: string;
+  /** The place of the path item in its document. The operations of one
+   * path item have one place. */
+  place: string;
   pathItem: WireObject;
   raw: WireObject;
   node: Operation | Webhook;
@@ -64,18 +68,20 @@ const placeholder = /\{([^{}]+)\}/g;
  * before SDK extraction can rename or fold their schemas. */
 function endpoints({ doc, spec }: WireSpec) {
   const entries = new Map<string, Endpoint>();
-  function add(node: Operation | Webhook, item: unknown, identity: string[], label: string) {
+  function add(node: Operation | Webhook, item: unknown, at: string[], identity: string[], label: string) {
     const pathItem = object(resolve(doc, item));
     const raw = object(pathItem[node.httpMethod]);
     const key = JSON.stringify(identity);
     if (entries.has(key)) throw new Error(`Ambiguous wire operation: ${label}`);
-    entries.set(key, { doc, spec, operation: label, pathItem, raw, node, inbound: !('path' in node) });
+    const place = JSON.stringify(at);
+    entries.set(key, { doc, spec, operation: label, place, pathItem, raw, node, inbound: !('path' in node) });
     for (const callback of node.callbacks ?? []) {
       const expressions = object(resolve(doc, object(raw.callbacks)[callback.name]));
       const { name, expression, httpMethod } = callback;
       add(
         callback,
         expressions[expression],
+        [...identity, name, expression],
         [...identity, name, expression, httpMethod],
         `${label} callback ${name} ${httpMethod.toUpperCase()} ${expression}`,
       );
@@ -86,6 +92,7 @@ function endpoints({ doc, spec }: WireSpec) {
       add(
         op,
         object(doc.paths)[op.path],
+        ['paths', op.path],
         ['paths', op.httpMethod, op.path.replace(placeholder, '{}')],
         `${op.httpMethod.toUpperCase()} ${op.path}`,
       );
@@ -95,6 +102,7 @@ function endpoints({ doc, spec }: WireSpec) {
     add(
       hook,
       object(doc.webhooks)[hook.name],
+      ['webhooks', hook.name],
       ['webhooks', hook.httpMethod, hook.name],
       `webhook ${hook.name} ${hook.httpMethod.toUpperCase()}`,
     );
@@ -314,13 +322,56 @@ function compare(
       ? { requestBody: endpoint.raw.requestBody, parameters: Object.fromEntries(params) }
       : { responses: endpoint.raw.responses };
   const docs: [WireObject, WireObject] = [a.doc, b.doc];
+  // The path item has its own verdict (`pathItemChanges`).
   if (
     documentationChanged(docs, a.raw, b.raw) ||
-    documentationChanged(docs, a.pathItem, b.pathItem) ||
     documentationChanged(docs, sentByApi(a, oldParams), sentByApi(b, newParams), true)
   ) {
     changes.push({ kind: 'documentation-changed', operation, classification: 'documentation' });
   }
+}
+
+/** Tell if a parameter of a path item has another annotation in the new
+ * document. Pair the parameters by location and name, as the located
+ * entries pair them (`pathItemParameterKeys`). The walk of the path item
+ * pairs its `parameters` list by position. That walk does not see an edit
+ * of a parameter that also has a new position: two parameters can change
+ * places while each text stays at its position. Compare the entries as the
+ * documents declare them: the document has the edits of a component. */
+function pathParametersChanged(a: Endpoint, b: Endpoint) {
+  const declared = ({ doc, node, pathItem }: Endpoint) => {
+    const list: unknown[] = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
+    const keys = pathItemParameterKeys(
+      list.map((entry) => resolve(doc, entry)),
+      'path' in node ? node.path : undefined,
+    );
+    return new Map(keys.map((key, i) => [key, object(list[i])]));
+  };
+  const next = declared(b);
+  for (const [key, param] of declared(a)) {
+    const other = next.get(key);
+    if (other && documentationChanged([a.doc, b.doc], param, other)) return true;
+  }
+  return false;
+}
+
+/** Give one documentation verdict to each pair of path items. A path item
+ * can have many operations, so its verdict has no operation. Its
+ * `summary`, `description`, extensions, `parameters` and `servers` are then
+ * one change, not one change for each operation. */
+function pathItemChanges(oldOps: Map<string, Endpoint>, newOps: Map<string, Endpoint>) {
+  const changes: WireChange[] = [];
+  const compared = new Set<string>();
+  for (const [key, a] of oldOps) {
+    const b = newOps.get(key);
+    const pair = b && JSON.stringify([a.place, b.place]);
+    if (!b || !pair || compared.has(pair)) continue;
+    compared.add(pair);
+    if (documentationChanged([a.doc, b.doc], a.pathItem, b.pathItem) || pathParametersChanged(a, b)) {
+      changes.push(pathItemChange(b.operation));
+    }
+  }
+  return changes;
 }
 
 /** One verdict per changed HTTP site, separate from SDK symbols and
@@ -365,8 +416,11 @@ export function diffWire(before: WireSpec, after: WireSpec, detailed = false) {
   if (documented) {
     changes.push({ kind: 'documentation-changed', classification: 'documentation' });
   }
+  changes.push(...pathItemChanges(oldOps, newOps));
 
-  const results = detailed ? changes.flatMap(wireDetails(before, after, oldOps, newOps, documented)) : changes;
+  const results = detailed
+    ? withoutCopies(changes.flatMap(wireDetails(before, after, oldOps, newOps, documented)))
+    : changes;
   const summary = { breaking: 0, additive: 0, documentation: 0 };
   for (const change of results) summary[change.classification]++;
   // Approvals may name the declared operationId. Use the old declaration

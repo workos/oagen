@@ -5,6 +5,9 @@ import type { Source } from './schema-pointers.js';
 
 export interface Endpoint {
   node: Operation | Webhook;
+  /** The path item at the place where the document declares it. */
+  site: Source;
+  /** The path item behind its reference. */
   item: Source;
   method: Source;
   parameters: Map<string, Source>;
@@ -12,6 +15,29 @@ export interface Endpoint {
 
 export function callbackKey(callback: CallbackParent): string[] {
   return [callback.name, callback.expression, callback.httpMethod];
+}
+
+/** Give a key to each parameter of a path item, in the order of its list.
+ * `declared` holds each entry of the list behind its reference. Two
+ * parameters with one key are one parameter in the two documents: the key
+ * is the location and the name, and a header name is case-insensitive. A
+ * path parameter has the key of its slot in `template`, as in the
+ * compatibility check, so a new name in the template is the same
+ * parameter. An entry with no usable name or location is no parameter for
+ * the parser. Such entries pair with each other by position.
+ *
+ * The documentation verdict and the located entries of a path item pair
+ * its parameters with this one function. */
+export function pathItemParameterKeys(declared: unknown[], template = '') {
+  const slots = Array.from(template.matchAll(/\{([^{}]+)\}/g), (match) => match[1]);
+  let rest = 0;
+  return declared.map((entry) => {
+    const { name, in: location } = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+    const usable = location === 'path' || location === 'query' || location === 'cookie' || location === 'header';
+    if (typeof name !== 'string' || !usable) return `#${rest++}`;
+    const slot = location === 'path' ? slots.indexOf(name) : -1;
+    return slot < 0 ? parameterKey(location, name) : `path:#${slot + 1}`;
+  });
 }
 
 /** Match the parser's parameter override order, including inherited
@@ -39,8 +65,8 @@ export function endpoints(spec: ApiSpec, root: Source) {
   function add(node: Operation | Webhook, path: Source | undefined, key: string[]) {
     const item = path?.resolve();
     const method = item?.at(node.httpMethod);
-    if (!item || !method) return;
-    index.set(JSON.stringify(key), { node, item, method, parameters: parameters(item, method) });
+    if (!path || !item || !method) return;
+    index.set(JSON.stringify(key), { node, site: path, item, method, parameters: parameters(item, method) });
     for (const callback of node.callbacks ?? []) {
       const site = method.at('callbacks', callback.name)?.resolve().at(callback.expression);
       add(callback, site, [...key, ...callbackKey(callback)]);
