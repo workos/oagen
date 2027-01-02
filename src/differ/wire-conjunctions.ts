@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util';
-import { readsBranches } from './wire-items.js';
+import { readsBranches, type References } from './wire-items.js';
 import type { WireObject } from './wire-schema.js';
 
 const unions = Symbol('conjoined unions');
@@ -80,7 +80,6 @@ export function unionConjuncts(schema: Conjunction): WireObject[] | undefined {
 // the unions beside it are not independent. The comparison for such a rule
 // opens the unions one inside the other, and visits each combination of
 // branches. The count of combinations is the product of the member counts.
-// Above this count, a schema keeps one independent group for each union.
 const MAX_COMBINATIONS = 64;
 
 function members(rule: WireObject): unknown[] {
@@ -90,14 +89,11 @@ function members(rule: WireObject): unknown[] {
 function combinable(rules: WireObject[]): boolean {
   let count = 1;
   for (const rule of rules) {
-    count *= members(rule).length;
+    // A union with no member opens no branch. It must not hide the other counts.
+    count *= Math.max(members(rule).length, 1);
     if (count > MAX_COMBINATIONS) return false;
   }
   return true;
-}
-
-function reads(schema: Conjunction, rules: WireObject[], lookup: (ref: string) => unknown): boolean {
-  return rules.length > 1 && combinable(rules) && readsBranches(schema, rules.map(members), lookup);
 }
 
 // Choose the union that a schema opens first. The two schemas open the
@@ -116,24 +112,30 @@ function firstUnion(rules: WireObject[], others: WireObject[], lead?: WireObject
 // Give one group that opens the first union. The other unions stay in an
 // `allOf`, and thus go into each branch. The branch then opens the next one.
 function nest(schema: Conjunction, rules: WireObject[], first?: WireObject): WireObject[] | undefined {
-  if (rules.length < 2) return;
-  if (!first || !combinable(rules)) return split(schema, rules);
+  if (rules.length < 2 || !first) return;
   const { [unions]: _groups, oneOf: _one, anyOf: _any, discriminator: _dispatch, ...shared } = schema;
   return [{ ...shared, ...first, allOf: rules.filter((rule) => rule !== first) }];
 }
 
 /** Give the groups of the two schemas of one comparison where an
  * `unevaluatedItems` rule of one of them reads a branch of its unions.
- * Give nothing where the unions of the two schemas are independent. */
+ * Give nothing where the unions of the two schemas are independent.
+ *
+ * Give `false` where such a rule reads a union and a schema has too many
+ * combinations. One group for each union is not a sound stand-in for the
+ * sender there, so the caller must not use the two comparisons together. */
 export function nestedUnions(
   a: Conjunction,
-  lookupA: (ref: string) => unknown,
+  referencesA: References,
   b: Conjunction,
-  lookupB: (ref: string) => unknown,
-): [WireObject[] | undefined, WireObject[] | undefined] | undefined {
+  referencesB: References,
+): [WireObject[] | undefined, WireObject[] | undefined] | false | undefined {
   const left = unionRules(a);
   const right = unionRules(b);
-  if (!reads(a, left, lookupA) && !reads(b, right, lookupB)) return;
+  const reads = (schema: Conjunction, rules: WireObject[], references: References) =>
+    rules.length > 1 && readsBranches(schema, rules.map(members), references);
+  if (!reads(a, left, referencesA) && !reads(b, right, referencesB)) return;
+  if (!combinable(left) || !combinable(right)) return false;
   const lead = firstUnion(right, left);
   return [nest(a, left, firstUnion(left, right, lead)), nest(b, right, lead)];
 }

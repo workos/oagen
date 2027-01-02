@@ -19,6 +19,7 @@ const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const components = {
   Strings: strings,
   Empty: empty,
+  One: one,
   Filled: { oneOf: [strings, empty] },
   Named: { anyOf: [{ minItems: 0 }, { title: 'Tags' }] },
 };
@@ -34,7 +35,7 @@ const DONE = { description: 'OK' };
 const json = (schema: unknown) => ({ 'application/json': { schema } });
 
 /** The document with `tags` at one site, and its IR. */
-async function read(tags: unknown, site: Site): Promise<WireSpec> {
+async function read(tags: unknown, site: Site, openapi = '3.1.0'): Promise<WireSpec> {
   const Pet = { type: 'object', required: ['name'], properties: { name: string, tags } };
   const body = json(ref('Pet'));
   const paths: Record<string, unknown> = {};
@@ -61,7 +62,7 @@ async function read(tags: unknown, site: Site): Promise<WireSpec> {
   // A document from a file is a tree: no two places hold the same object.
   const doc = JSON.parse(
     JSON.stringify({
-      openapi: '3.1.0',
+      openapi,
       info: { title: 'Pets', version: '1' },
       paths,
       ...(webhooks && { webhooks }),
@@ -77,9 +78,9 @@ function verdict({ breaking, additive }: { breaking: number; additive: number })
 }
 
 /** The verdict of the HTTP report for the edit and for its reverse. */
-async function http(before: unknown, after: unknown, site: Site = 'request'): Promise<Verdict[]> {
-  const old = await read(before, site);
-  const next = await read(after, site);
+async function http(before: unknown, after: unknown, site: Site = 'request', openapi?: string): Promise<Verdict[]> {
+  const old = await read(before, site, openapi);
+  const next = await read(after, site, openapi);
   return [verdict(diffWire(old, next).summary), verdict(diffWire(next, old).summary)];
 }
 
@@ -108,6 +109,8 @@ describe('an unevaluatedItems rule beside two unions (#1067)', () => {
     ['a union in a branch', { ...array, oneOf: [{ anyOf: [strings, integers] }, empty], anyOf: second }],
     ['a prefix in one union and its limit in the other', { ...array, oneOf: [head, empty], anyOf: [one, empty] }],
     ['an array that the branches type', { oneOf: first.map((branch) => ({ ...array, ...branch })), anyOf: second }],
+    ['an array with no type', { oneOf: first, anyOf: second }],
+    ['an array or null', { type: ['array', 'null'], oneOf: first, anyOf: second }],
   ];
 
   it.each(covered)('reports no change for %s', async (_name, tags) => {
@@ -255,6 +258,87 @@ describe('an edit under an unevaluatedItems rule beside two unions (#1067)', () 
     const before = closed({ ...array, oneOf: first, anyOf: [{ maxItems: 2 }, { title: 'Tags' }] });
     const after = closed({ ...array, oneOf: first, anyOf: [{ maxItems: 3 }, { title: 'Tags' }] });
     expect(await http(before, after)).toEqual(['none', 'none']);
+  });
+});
+
+describe('a schema that the comparison by combination does not take (#1067)', () => {
+  // Lists of integers with 128 combinations, and lists of strings with 4.
+  const many = closed({
+    ...array,
+    allOf: [
+      { anyOf: [integers, empty] },
+      { anyOf: [strings, { minItems: 0 }] },
+      ...Array.from({ length: 5 }, () => ({ anyOf: [{ items: true }, { minItems: 9 }] })),
+    ],
+  });
+  const few = closed({ ...array, allOf: [{ anyOf: first }, { anyOf: second }] });
+
+  it('reports a lost value when one of the two schemas is above 64 combinations', async () => {
+    // One group for each union of `many` sends lists of strings only.
+    expect((await http(many, few))[0]).toBe('breaking');
+    expect((await http(few, many, 'response'))[0]).toBe('breaking');
+  });
+
+  it('reports a lost value when a branch is above 64 combinations', async () => {
+    // The two unions stand in one branch: 9 members and 8 members.
+    const wide = (members: object[], count: number) => [
+      ...members,
+      ...Array.from({ length: count - members.length }, () => false),
+    ];
+    const inner = { allOf: [{ anyOf: wide([integers, empty], 9) }, { anyOf: wide([strings, { minItems: 0 }], 8) }] };
+    const before = closed({ ...array, oneOf: [inner] });
+    expect((await http(before, few))[0]).toBe('breaking');
+    expect((await http(few, before, 'response'))[0]).toBe('breaking');
+  });
+
+  it('counts a union with no member as one combination', async () => {
+    const sizes = Array.from({ length: 150 }, (_, size) => ({ minItems: size, maxItems: size }));
+    const tags = closed({ ...array, anyOf: [], allOf: [{ oneOf: sizes }, { oneOf: sizes }] });
+    const started = performance.now();
+    expect(await http(tags, { ...tags, description: 'The tags of the pet.' })).toEqual(['none', 'none']);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  // An object passes the two members of the `oneOf`, so the new schema
+  // refuses it. The members of the second union are no proof against that.
+  const objects: [string, object][] = [
+    ['an object schema', { type: 'object' }],
+    ['a schema for arrays and objects', { type: ['array', 'object'] }],
+  ];
+
+  it.each(objects)('reports a lost object for anyOf changed to oneOf in %s', async (_name, typed) => {
+    const members = [{ properties: { x: string } }, { title: 'A' }];
+    const rest = { ...typed, unevaluatedProperties: false, allOf: [{ anyOf: [{ required: ['x'] }] }] };
+    expect(await http(closed({ ...rest, anyOf: members }), closed({ ...rest, oneOf: members }))).toEqual([
+      'breaking',
+      'additive',
+    ]);
+  });
+
+  it('reports a value that passes two members of a sending anyOf', async () => {
+    // `["a", 1]` passes the two members: the prefix evaluates the first item,
+    // and `contains` evaluates the second. The comparison gives the rule one
+    // member of an `anyOf`, so this sender is not compared by combination.
+    const before = closed({ ...array, anyOf: [{ prefixItems: [string] }, { contains: integer }] });
+    const after = closed({
+      ...array,
+      anyOf: [{ prefixItems: [string], maxItems: 1 }, { items: integer }],
+      oneOf: [{ minItems: 0 }],
+    });
+    expect((await http(before, after))[0]).toBe('breaking');
+    expect((await http(after, before, 'response'))[0]).toBe('breaking');
+  });
+
+  it('ignores a keyword beside a reference in an OpenAPI 3.0 document', async () => {
+    // `One` is `{ maxItems: 1 }`. OpenAPI 3.0 ignores the `items` beside the
+    // reference. Thus no keyword evaluates an item, and the rule rejects it.
+    const branch = { $ref: '#/components/schemas/One', items: string };
+    const before = { ...array, maxItems: 1 };
+    for (const after of [closed({ ...array, oneOf: [branch] }), closed({ ...array, oneOf: [branch], anyOf: second })]) {
+      expect(await http(before, after, 'request', '3.0.3')).toEqual(['breaking', 'additive']);
+      // In OpenAPI 3.1 that `items` evaluates each item, and the rule is void.
+      expect(await http({ ...before, items: string }, after, 'request', '3.1.0')).toEqual(['none', 'none']);
+    }
   });
 });
 

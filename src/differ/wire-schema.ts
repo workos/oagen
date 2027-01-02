@@ -19,7 +19,14 @@ import {
   retainsMultiples,
   unionConjuncts,
 } from './wire-conjunctions.js';
-import { arrayItems, retainItemScopes, scopeItems, selectItems } from './wire-items.js';
+import {
+  arrayItems,
+  readsMixedMembers,
+  type References,
+  retainItemScopes,
+  scopeItems,
+  selectItems,
+} from './wire-items.js';
 import { completeMapping, componentKey, mappedBranch, parentDispatches } from '../utils/discriminator.js';
 
 // Keep additional rules separate from raw allOf members still awaiting resolution.
@@ -1233,13 +1240,25 @@ export function clientWrites(side: SchemaSide): boolean {
   return side === 'request' || side === 'reply';
 }
 
+// The comparison of unions beside an `unevaluatedItems` rule: `use` asks
+// for the comparison by combination of branches, and `refused` tells that
+// a schema of the pair did not permit it.
+interface Combinations {
+  use: boolean;
+  refused: boolean;
+}
+
+function references(doc: WireObject): References {
+  return { lookup: (ref) => pointer(doc, ref), siblings: String(doc.openapi).startsWith('3.1') };
+}
+
 /**
  * Check the declared values a sender can produce against what a reader
  * accepts. For a compatible change, the reverse check distinguishes the
  * same shape from an additive change. It also counts optional fields and
  * defaults that differ without affecting which values are accepted.
  */
-function accepted(
+function inclusion(
   sender: WireObject,
   sent: unknown,
   receiver: WireObject,
@@ -1247,6 +1266,7 @@ function accepted(
   side: SchemaSide,
   parameter: ParameterMode,
   checkReverse: boolean,
+  combinations: Combinations,
 ): boolean {
   const response = side === 'response' || side === 'payload';
   const style = typeof parameter === 'object' ? parameter.style : undefined;
@@ -1284,6 +1304,8 @@ function accepted(
   const pair = internConjunctions();
   const fromSender = declarations(sender);
   const byReceiver = declarations(receiver);
+  const senderReferences = references(sender);
+  const receiverReferences = references(receiver);
   let inexact: boolean | undefined;
   function includes(left: unknown, right: unknown, spelled = 0, supplied = false): boolean {
     const { active, completed } = caches[spelled][supplied ? 'required' : 'ordinary'];
@@ -1391,18 +1413,26 @@ function accepted(
         ),
     );
   }
+  // Give the groups of the unions of the two schemas. Each group of the
+  // receiver must take the values of one group of the sender.
+  function unionGroups(a: WireObject, b: WireObject) {
+    // An `unevaluatedItems` rule reads the branch that each union beside it
+    // selects. Such unions are not independent groups.
+    let nested = combinations.use ? nestedUnions(a, senderReferences, b, receiverReferences) : undefined;
+    // The branches of a nested `oneOf` hold the members of the other unions.
+    // Beside `unevaluatedProperties`, the check that one member alone takes
+    // an object reads those members too. Only arrays are safe from it.
+    const arrays = (schema: WireObject) => equal(types(schema, false), ['array']);
+    if (nested && (evaluatesRemainder(a) || evaluatesRemainder(b)) && !(arrays(a) && arrays(b))) nested = false;
+    // The comparison does not read each value of such a sender (see `readsMixedMembers`).
+    if (nested === false || (combinations.use && readsMixedMembers(a, senderReferences))) combinations.refused = true;
+    return nested || [unionConjuncts(a), unionConjuncts(b)];
+  }
   function compare(a: WireObject, b: WireObject, spelled: number, namedEnum: boolean, supplied: boolean): boolean {
     // A reference the bundle could not resolve cannot safely stand for
     // the empty schema. Two references with the same spelling still pair.
     if (a.$ref !== b.$ref) return false;
-    // An `unevaluatedItems` rule reads the branch that each union beside it
-    // selects. Such unions are not independent groups.
-    const [groupsA, groupsB] = nestedUnions(
-      a,
-      (ref) => pointer(sender, ref),
-      b,
-      (ref) => pointer(receiver, ref),
-    ) ?? [unionConjuncts(a), unionConjuncts(b)];
+    const [groupsA, groupsB] = unionGroups(a, b);
     if (groupsA || groupsB) {
       return (groupsB ?? [b]).every((target) =>
         (groupsA ?? [a]).some((source) => compare(source, target, spelled, namedEnum, supplied)),
@@ -1589,8 +1619,8 @@ function accepted(
     )
       return false;
     if (applicable.array) {
-      const left = arrayItems(a, (ref) => pointer(sender, ref), pair, fromSender);
-      const right = arrayItems(b, (ref) => pointer(receiver, ref), pair, byReceiver);
+      const left = arrayItems(a, senderReferences, pair, fromSender);
+      const right = arrayItems(b, receiverReferences, pair, byReceiver);
       if (left.capacity > right.capacity) return false;
       const end = Math.max(left.prefix.length, right.prefix.length);
       // An array shorter than the tuple leaves a slot empty. minItems
@@ -1672,6 +1702,28 @@ function accepted(
     return includes(sent, read, parameter.content ? 0 : SPELLED_LEVELS, alwaysSent(parameter.required === true));
   }
   return includes(sent, read, parameter ? SPELLED_LEVELS : 0);
+}
+
+/**
+ * Compare the unions beside an `unevaluatedItems` rule by combination of
+ * branches. Where a schema of the pair does not permit that, compare each
+ * union alone in the complete pair, as for a schema with no such rule. A
+ * sender that the comparison does not read completely is not sound
+ * against a receiver that is compared by combination.
+ */
+function accepted(
+  sender: WireObject,
+  sent: unknown,
+  receiver: WireObject,
+  read: unknown,
+  side: SchemaSide,
+  parameter: ParameterMode,
+  checkReverse: boolean,
+): boolean {
+  const combinations = { use: true, refused: false };
+  const result = inclusion(sender, sent, receiver, read, side, parameter, checkReverse, combinations);
+  if (!combinations.refused) return result;
+  return inclusion(sender, sent, receiver, read, side, parameter, checkReverse, { use: false, refused: false });
 }
 
 /**
