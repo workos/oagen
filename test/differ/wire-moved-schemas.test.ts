@@ -1971,3 +1971,55 @@ it('judges two moves of one declaration that share an edit as one change', async
     ['breaking', 'allOf', undefined, properties + '/note/allOf/0'],
   ]);
 });
+
+it('judges the move of one union branch as one change beside a break of the list', async () => {
+  const integer = { type: 'integer' };
+  const boolean = { type: 'boolean' };
+  const nested = { anyOf: [string, integer] };
+  // The first branch was a union of two types and is now one type. That is
+  // one change, and a receiver accepts it. The union alone goes away, and
+  // the branch then permits each value. The new array member is the break.
+  const response = sites.response.root + '/properties/label/anyOf';
+  const members = [id({ maxLength: 9 }), integer, { type: 'array', items: string }, boolean];
+  expect(
+    located(
+      await load({ label: { anyOf: [nested, boolean] } }, 'response'),
+      await load({ label: { anyOf: members } }, 'response'),
+    ),
+  ).toEqual([
+    ['additive', 'anyOf', response + '/0/anyOf', undefined],
+    ['additive', 'type', undefined, response + '/0/type'],
+    ['additive', 'maxLength', undefined, response + '/0/maxLength'],
+    ['breaking', 'anyOf', response, response],
+  ]);
+  // The first slot of a tuple becomes a union that accepts more. The
+  // second slot is the break.
+  const slots = properties + '/pair/prefixItems';
+  expect(
+    located(
+      await load({ pair: { type: 'array', prefixItems: [id({ maxLength: 9 }), integer, boolean] } }),
+      await load({ pair: { type: 'array', prefixItems: [nested, boolean] } }),
+    ),
+  ).toEqual([
+    ['additive', 'type', slots + '/0/type', undefined],
+    ['additive', 'maxLength', slots + '/0/maxLength', undefined],
+    ['additive', 'anyOf', undefined, slots + '/0/anyOf'],
+    ['breaking', 'type', slots + '/1/type', slots + '/1/type'],
+    ['additive', 'prefixItems', slots, slots],
+  ]);
+  // Two branches change. The second branch becomes a union that accepts
+  // more. The first branch alone loses `integer`, so its entries stay.
+  const request = properties + '/label/anyOf';
+  expect(
+    located(
+      await load({ label: { anyOf: [nested, boolean] } }),
+      await load({ label: { anyOf: [id({ maxLength: 9 }), { anyOf: [integer, boolean] }] } }),
+    ),
+  ).toEqual([
+    ['additive', 'anyOf', request + '/0/anyOf', undefined],
+    ['breaking', 'type', undefined, request + '/0/type'],
+    ['breaking', 'maxLength', undefined, request + '/0/maxLength'],
+    ['additive', 'type', request + '/1/type', undefined],
+    ['additive', 'anyOf', undefined, request + '/1/anyOf'],
+  ]);
+});
