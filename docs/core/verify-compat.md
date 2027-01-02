@@ -16,12 +16,12 @@
 
 ### New Flags (Classified Compat)
 
-| Flag                       | Description                                                  |
-| -------------------------- | ------------------------------------------------------------ |
-| `--compat-report <path>`   | Write machine-readable classified compat report to this path |
-| `--compat-fail-on <level>` | Override fail threshold: `none`, `breaking`, or `soft-risk`  |
-| `--compat-baseline <path>` | Baseline API surface JSON. See [The Baseline](#the-baseline) |
-| `--compat-explain`         | Include provenance explanations in terminal output           |
+| Flag                       | Description                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `--compat-report <path>`   | Write machine-readable classified compat report to this path                                             |
+| `--compat-fail-on <level>` | Override fail threshold: `none`, `breaking`, or `soft-risk`                                              |
+| `--compat-baseline <path>` | Baseline API surface JSON. See [The Baseline](#the-baseline)                                             |
+| `--compat-explain`         | Print the summary of the classified compat changes. See [Human Summary](#human-summary---compat-explain) |
 
 CLI flags take precedence over `oagen.config.ts` settings.
 
@@ -65,49 +65,74 @@ Compat: passed
 
 ## Report Outputs
 
+The report and the summary below are the output of one run. The baseline names the second parameter of `Pets.list_pets` `max`, and it types `Toy.id` as a `number`. The SDK names the parameter `limit`, and it types `Toy.id` as a `string`:
+
+```bash
+oagen verify --lang node --output ./sdk --spec openapi.yml --api-surface baseline.json --compat-report compat-report.json --compat-explain
+```
+
 ### Machine-Readable Report (`--compat-report`)
 
 ```json
 {
   "schemaVersion": "1",
-  "language": "php",
+  "language": "node",
   "summary": {
-    "breaking": 3,
-    "softRisk": 2,
-    "additive": 11
+    "breaking": 1,
+    "softRisk": 1,
+    "additive": 0
   },
   "changes": [
     {
-      "severity": "breaking",
+      "severity": "soft-risk",
       "category": "parameter_renamed",
-      "symbol": "Authorization.check",
-      "conceptualChangeId": "chg_parameter_renamed_authorization.check_resourceid",
-      "provenance": "emitter_template_change",
-      "old": { "parameter": "resourceId" },
-      "new": { "parameter": "resourceTarget" }
+      "symbol": "Pets.list_pets",
+      "conceptualChangeId": "chg_parameter_renamed_pets.list_pets_max",
+      "provenance": "unknown",
+      "old": { "parameter": "max" },
+      "new": { "parameter": "limit" },
+      "message": "Parameter `max` renamed to `limit` on `Pets.list_pets`"
+    },
+    {
+      "severity": "breaking",
+      "category": "field_type_changed",
+      "symbol": "Toy.id",
+      "conceptualChangeId": "chg_field_type_changed_toy.id",
+      "provenance": "unknown",
+      "old": { "type": "number" },
+      "new": { "type": "string" },
+      "message": "Type changed for `Toy.id` from `number` to `string`"
     }
   ]
 }
 ```
 
+The classifier gives each change the provenance `unknown`, so `provenance` is `unknown` in each report.
+
+`language` is the language of the run: the value of `--lang`. `oagen compat-diff --output` writes a report of the same form, with the language of the baseline snapshot (see [The language of the report](../cli.md#the-language-of-the-report)). `oagen compat-summary` shows the language in its status header, and as the label of a report in a rollup.
+
 ### Human Summary (`--compat-explain`)
 
+With `--compat-explain`, `verify` prints a summary of the classified changes below the lines of the compat step. `explain: true` in the `compat` section of the config gives the same summary without the flag:
+
 ```
-Compat report for php:
-  3 breaking, 2 soft-risk, 11 additive
+Compat report:
+  1 breaking, 1 soft-risk, 0 additive
 
   Breaking:
-    [parameter_renamed] Authorization.check — Parameter `resourceId` renamed to `resourceTarget`
-      provenance: emitter_template_change
-    [parameter_removed] UserManagement.createUser — Parameter `passwordHashType` removed
-      provenance: spec_shape_change
+    [field_type_changed] Toy.id — Type changed for `Toy.id` from `number` to `string`
 
   Soft-risk:
-    [constructor_reordered_named_friendly] CreateUser.constructor — reordered (named-friendly)
-      provenance: normalization_change
-
-  Additive: 11 new symbol(s)
+    [parameter_renamed] Pets.list_pets — Parameter `max` renamed to `limit` on `Pets.list_pets`
 ```
+
+- The first line names no language. The report of `--compat-report` names the language of the run.
+- The line of a change has the `category`, the `symbol` and the `message` that the change has in the report. See [The text of a message](../cli.md#the-text-of-a-message).
+- A change with a remediation hint has a second line, which starts with `hint:`. See [Remediation Hints](compatibility-policy.md#remediation-hints).
+- The summary does not list the additive changes. Its last line gives their count, for example `Additive: 2 new symbol(s)`. A run with no additive change has no such line.
+- A line `provenance: …` comes below a change only when the `provenance` of the change is not `unknown`. Each change has the provenance `unknown`, so a run prints no such line.
+
+`oagen compat-diff` prints a summary of this form for each run. Its `--explain` flag adds the `provenance:` lines only, so the flag changes no line of the output.
 
 ### Diagnostics (`--diagnostics`)
 
@@ -341,7 +366,7 @@ A compat violation is a change that fails the run by the fail policy. See [Failu
 
 ### Breaking Changes
 
-1. Check the `provenance` field — is this from a spec change or an emitter change?
+1. Find the source of the change: a change of the spec, or a change of the emitter. The `provenance` field does not give the source, because it is `unknown` for each change.
 2. If spec-driven: this may need a major version release
 3. If emitter-driven: fix the emitter to preserve backward compatibility
 4. If intentional: add an approval to `oagen.config.ts`

@@ -5162,9 +5162,10 @@ function oneTypeOfList(schema: SchemaObject): string | undefined {
 /**
  * Use a simple unevaluatedItems tail when present (#988), keeping complex
  * rules as constraints. Otherwise supply `items: {}` where omitted (#866).
- * A rule with no position to check gives no tail, and an untyped union
- * branch that is a closed tuple gets `items: false` and the `type` of its
- * array schema (`limitedTupleBranches`; #1067).
+ * A `false` rule with no position to check, on an array with no prefix,
+ * gives no tail. An untyped union branch that is a closed tuple gets
+ * `items: false` and the `type` of its array schema
+ * (`limitedTupleBranches`; #1067).
  * JSON Schema reads an array without item constraints as
  * an array of any value, and `items: {}` says the same thing. The readers
  * read `items: {}` as `unknown[]`. Thus each reader reads the two spellings
@@ -5219,22 +5220,19 @@ export function arraysWithItems<T>(document: T, siblings: SiblingDocs = document
     // our prefix. Leave the rule on Constraints in that case. With no
     // prefix the IR has no closed tuple to carry a false tail either.
     if (canEvaluateTail(source, written.components)) continue;
-    // A rule with no position to check gives no tail (workos/oagen#1067):
-    // the array reads as one without the rule. That is a tuple whose
-    // length limit leaves no position after the prefix, which the reader
-    // of its type closes (`closedByLimit`), and an array whose limit
-    // admits no item. A false rule on such a tuple is the closed tail
-    // that it is below.
     const prefix = tuplePrefix(twin).length;
-    const idle =
-      prefix > 0
-        ? tail !== false && admitsNoItemFrom(source, prefix, written.components, siblings)
-        : evaluatesEachItem(source, written.components, siblings);
-    if (idle) {
-      implicitArrayItems.add((twin.items = {}));
+    // A false rule on an array with no prefix stays on Constraints. Where
+    // a length limit admits no item, that rule has no position to check
+    // (workos/oagen#1067): the array reads as one without the rule.
+    if (!prefix && namedSchema(tail, read.components) === false) {
+      if (evaluatesEachItem(source, written.components, siblings)) implicitArrayItems.add((twin.items = {}));
       continue;
     }
-    if (!prefix && namedSchema(tail, read.components) === false) continue;
+    // Each other rule is the tail, with a length limit or without one. A
+    // false rule on a tuple is the closed tail. A rule that is a schema
+    // types the tail, as the same schema written as `items` does (#988).
+    // Thus the item type stays when the limit goes, and the reader of the
+    // type closes only a tuple whose tail types no item (`closedByLimit`).
     if (tail === false || isSchemaObject(tail)) Object.assign(twin, { items: tail });
   }
   return copy;

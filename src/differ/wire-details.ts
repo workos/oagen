@@ -5,6 +5,7 @@ import { compatibleCredentials } from './auth.js';
 import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { unpairedParts } from './form-encoding.js';
 import { Source } from './schema-pointers.js';
+import { pairedServers } from './servers.js';
 import { server as locateServer, servers } from './source-pointers.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from './wire-content.js';
 import {
@@ -13,6 +14,7 @@ import {
   hasDefaultEntries,
   isAnnotation,
   namesDeclaration,
+  pairsByUrl,
 } from './wire-keywords.js';
 import {
   clientWrites,
@@ -75,28 +77,83 @@ function uniqueTags(members: Source[]) {
   return tags;
 }
 
-// Tuple slots are positional. For unions, match unchanged variants and
-// recognizable declarations before pairing remaining edits in order.
-// This keeps a prepended variant from displacing a referenced schema.
-function retainedMembers(left: Source, right: Source, positional: boolean) {
+const isSchemaObject = (member: Source) => !!member.value && typeof member.value === 'object';
+
+const nameSet = (names: unknown[]) => [...new Set(names.filter((name) => typeof name === 'string'))].sort();
+
+// A variant with no tag can have a key that stays the same when its other
+// keywords change. Each key reads only the keywords of the variant itself.
+// The order of this list is the order of use.
+const stableKeys: ((member: Source) => unknown)[] = [
+  (member) => {
+    const title = member.at('title')?.value;
+    return typeof title === 'string' && title ? title : undefined;
+  },
+  (member) => {
+    const members = member.at('allOf')?.value;
+    return Array.isArray(members) && members.length ? members : undefined;
+  },
+  // The order of the names is not a part of this key.
+  (member) => {
+    const required = member.at('required')?.value;
+    const names = [Array.isArray(required) ? required : [], Object.keys(object(member.at('properties')?.value))];
+    return names.some((list) => list.length) ? names.map(nameSet) : undefined;
+  },
+  (member) => {
+    const types = [member.at('type')?.value].flat();
+    return types.length && types.every((type) => typeof type === 'string') ? nameSet(types) : undefined;
+  },
+];
+
+/** Pair the members of two lists. Give the index of each pair, in the
+ * order of the old list. Tuple slots pair by position. The variants of a
+ * union pair by content, for each length of the list: equal variants
+ * first, then a tag, then an equal `$ref`, then equal `properties`, then
+ * a stable key, then the document order. Thus a new variant, or a new
+ * order, does not give a schema another counterpart. A variant that is
+ * not an object (`true` or `false`) has no keyword to pair, so it pairs
+ * only with an equal variant. A member with no pair is not in the result. */
+export function retainedMembers(left: Source, right: Source, positional = false) {
   const before = left.entries().map(([, source]) => source);
   const after = right.entries().map(([, source]) => source);
   const oldSlots = new Set(before.keys());
   const newSlots = new Set(after.keys());
   const pairs: [number, number][] = [];
+  function take(i: number, j: number) {
+    pairs.push([i, j]);
+    oldSlots.delete(i);
+    newSlots.delete(j);
+  }
   function pair(matches: (a: Source, b: Source) => boolean) {
     for (const i of oldSlots) {
       for (const j of newSlots) {
         if (!matches(before[i], after[j])) continue;
-        pairs.push([i, j]);
-        oldSlots.delete(i);
-        newSlots.delete(j);
+        take(i, j);
         break;
       }
     }
   }
-  if (!positional) {
+  // A key pairs two variants only when no other variant that still has
+  // no pair has that key, in the old list and in the new list. Thus a
+  // small edit cannot move a variant to another counterpart.
+  function pairByKey(read: (member: Source) => unknown) {
+    const keyed = (members: Source[], slots: Set<number>) =>
+      [...slots].flatMap((slot) => {
+        const key = read(members[slot]);
+        return key === undefined ? [] : [{ slot, key }];
+      });
+    const old = keyed(before, oldSlots);
+    const next = keyed(after, newSlots);
+    for (const { slot, key } of old) {
+      const same = next.filter((entry) => equal(entry.key, key));
+      if (same.length === 1 && old.filter((entry) => equal(entry.key, key)).length === 1) take(slot, same[0].slot);
+    }
+  }
+  if (positional) pair(() => true);
+  else {
     pair((a, b) => equal(a.value, b.value));
+    // Most lists only have equal variants. The other steps read each variant.
+    if (!oldSlots.size || !newSlots.size) return pairs;
     const tags = uniqueTags(after);
     const matches = new Map<Source, Source | undefined>();
     function link(a: Source, b: Source) {
@@ -115,9 +172,11 @@ function retainedMembers(left: Source, right: Source, positional: boolean) {
     for (const field of ['$ref', 'properties']) {
       pair((a, b) => !!a.at(field) && equal(a.at(field)?.value, b.at(field)?.value));
     }
+    for (const read of stableKeys) pairByKey(read);
+    pair((a, b) => isSchemaObject(a) && isSchemaObject(b));
   }
-  pair(() => true);
-  return pairs;
+  // The order of the old list, whichever step gives a pair.
+  return pairs.sort(([i], [j]) => i - j);
 }
 
 const compositions = ['oneOf', 'anyOf', 'allOf'];
@@ -367,6 +426,13 @@ function edits(
       let left = a.at(key);
       let right = b.at(key);
       if (documentation && inbound && a === before && key === 'parameters') continue;
+      // The servers of a list pair by `url`, as in the compatibility check.
+      // A server with a new position keeps its pair, and each pointer of
+      // an edit names the position in its own document.
+      if (documentation && !map && pairsByUrl(key)) {
+        for (const [i, j] of pairedServers(left?.value, right?.value)) visit(left!.at(i)!, right!.at(j)!);
+        continue;
+      }
       if (documentation && response === true && !map && key === 'headers') {
         for (const [name] of left?.entries() ?? []) {
           const oldHeader = headerAt(a, name);
@@ -424,20 +490,29 @@ function edits(
         typeof left.value === 'object' &&
         typeof right.value === 'object'
       ) {
-        if (
-          !documentation &&
-          !map &&
-          key !== 'allOf' &&
-          lists.has(key) &&
-          left.entries().length !== right.entries().length
-        ) {
-          const retained = retainedMembers(left, right, key === 'prefixItems');
+        // Pair the variants of a union for each length of the list: the
+        // order of the variants is not a change. The members of allOf
+        // pair by position, as the slots of a tuple do.
+        let retained: [number, number][] | undefined;
+        let size = 0;
+        if (!documentation && !map && key !== 'allOf' && lists.has(key)) {
+          const [before, after] = [left.value, right.value];
+          if (Array.isArray(before) && Array.isArray(after)) {
+            retained = retainedMembers(left, right, key === 'prefixItems');
+            size = Math.max(before.length, after.length);
+            // When each pair is in place, the walk by index gives the same pairs.
+            if (before.length === after.length && retained.every(([i, j]) => i === j)) retained = undefined;
+          }
+        }
+        if (retained) {
           for (const [i, j] of retained) {
             visit(left.at(i)!, right.at(j)!, undefined, response);
             children(left.at(i)!, right.at(j)!);
           }
-          // Revert membership last so nested edits still use their own indices.
-          found.push({ a, b, key, keyword: key, retained });
+          // A list that only has a new order has a counterpart for each
+          // member, and thus no membership edit. Revert membership last
+          // so nested edits still use their own indices.
+          if (retained.length < size) found.push({ a, b, key, keyword: key, retained });
         } else {
           const schema = map
             ? NAMED_SCHEMA_MAPS.has(map) || (lists.has(map) && map !== 'allOf')
@@ -650,6 +725,29 @@ function withEdit(
   } else delete node[key];
   if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
   return new Source(root).at(...tokens(site))!;
+}
+
+/** List the schemas that a `discriminator` edit gives a mapping key, and
+ * the schemas that it takes a key from. Such a key is in one of the two
+ * mappings only. A key that the two mappings have is not in the list,
+ * also when it selects another schema. Read each key as the comparison
+ * reads it: a bare name and an alias give the schema that the key selects,
+ * and a key with no schema gives nothing. */
+function keyedChildren({ a, b, key, keyword }: Edit) {
+  const names = new Set<string>();
+  if (keyword !== 'discriminator') return names;
+  const sides = [a, b].map((parent) => ({
+    written: object(object(parent.at(key)?.value).mapping),
+    // Take the table of this parent, and not the table of one of its bases.
+    table: dispatchTables(parent.document, parent.value).find((table) => table.schemas[table.key] === parent.value),
+  }));
+  for (const [own, other] of [sides, [sides[1], sides[0]]]) {
+    for (const value of Object.keys(own.written)) {
+      const name = own.table?.mapping.get(value);
+      if (name !== undefined && !Object.hasOwn(other.written, value)) names.add(name);
+    }
+  }
+  return names;
 }
 
 /** Tell if the key of an edit is an entry of a map or of a list. Each such
@@ -883,6 +981,7 @@ function split(
     const pending = all.filter((edit) => !unchanged?.has(edit));
     const details: WireChange[] = [];
     const needed: Edit[] = [];
+    const keyed: [Edit, Edit[]][] = [];
     let applied = a;
     let residual = b;
     const apply = applier(false, true);
@@ -892,18 +991,43 @@ function split(
       if (compare && pending.length > 1) {
         // Judge the edit alone in each document. When no document can judge
         // a dispatched child that way, remove the child as a group does.
-        const verdicts = (alone: boolean) => [
-          compare(a, withEdit(a, edit, false, false, alone)),
-          compare(withEdit(b, edit, true, false, alone), b),
-        ];
-        let [first, last] = verdicts(true);
-        if (!first && !last && edit.keyword === 'schemas') [first, last] = verdicts(false);
+        // An edit with no isolated document gives no verdict from that
+        // document. The same holds for a group that has such an edit.
+        const verdicts = (group: Edit[], alone: boolean) => {
+          const isolate = (site: Source, reverse: boolean) => {
+            let isolated = site;
+            for (const part of group) {
+              const next = withEdit(isolated, part, reverse, false, alone);
+              if (next === isolated) return site;
+              isolated = next;
+            }
+            return isolated;
+          };
+          return [compare(a, isolate(a, false)), compare(isolate(b, true), b)];
+        };
+        let [first, last] = verdicts([edit], true);
+        if (!first && !last && edit.keyword === 'schemas') [first, last] = verdicts([edit], false);
         if (!first && !last) continue;
+        // A mapping key and the child that it names are one change, and
+        // only one document has the child. The key alone gives the child
+        // another value in that document, which is no edit of the two
+        // documents. Thus judge the `discriminator` edit together with the
+        // membership edit of each such child. The child keeps its own
+        // entry and its own verdict. A group with no verdict changes nothing.
+        const names = keyedChildren(edit);
+        const children = names.size
+          ? pending.filter((other) => other.keyword === 'schemas' && !other.renamed && names.has(other.key))
+          : [];
+        if (children.length) {
+          const together = verdicts([edit, ...children], true);
+          if (together[0] || together[1]) [first, last] = together;
+        }
         if (first || last)
           classification =
             change.classification === 'breaking' && (first === 'breaking' || last === 'breaking')
               ? 'breaking'
               : 'additive';
+        if (children.length && classification !== 'breaking') keyed.push([edit, children]);
       }
       if (compare && all.length > 1 && classification === 'breaking') {
         // Each of the two documents is compared with the document that
@@ -922,6 +1046,15 @@ function split(
     for (const edit of needed) {
       applied = apply(applied, edit);
       residual = revert(residual, edit);
+    }
+    // A break can bring such a child through a reference, into the document
+    // that does not have the child. The key then goes with the child.
+    // Without the key, the child has another value there than in the
+    // document that the check below compares it with.
+    const holds = (site: Source, name: string) => !!new Source(site.document).at('components', 'schemas', name);
+    for (const [edit, children] of keyed) {
+      if (children.some(({ key }) => holds(applied, key) && !holds(a, key))) applied = apply(applied, edit);
+      if (children.some(({ key }) => holds(residual, key) && !holds(b, key))) residual = revert(residual, edit);
     }
     // Revert identified breaks together, and apply them together. If the
     // remaining edits still break this site in one of the two

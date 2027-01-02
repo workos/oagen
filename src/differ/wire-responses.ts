@@ -35,6 +35,13 @@ function effective(entries: Map<string, WireObject>, status: string) {
   return entries.get(status) ?? entries.get(status[0] + 'XX') ?? entries.get('default');
 }
 
+/** A 2xx status code or the `2XX` range. Each key is a status code, a range
+ * in upper case or `default`. */
+function listsSuccess(entries: Map<string, WireObject>) {
+  for (const key of entries.keys()) if (key.startsWith('2')) return true;
+  return false;
+}
+
 /** Compare the responses an operation can return. On webhook and callback
  * operations the client sends the acknowledgement, so the sides reverse. */
 export function responseChanges(
@@ -57,8 +64,18 @@ export function responseChanges(
       // it to read an unrecognized status code as the x00 code of its class.
       // The old document makes no statement about the body of a status
       // that no exact code, range or default covers.
+      // A document that lists a 2xx names its success response. Its default
+      // is then the statement for the statuses that it does not list. The
+      // other document makes no statement about those statuses.
       // For acknowledgements, the client benefits from more accepted codes.
-      const additive = side === 'request' ? !!b : /^[45]/.test(status);
+      // The API is the HTTP client of an acknowledgement. It reads a 4xx or
+      // 5xx that the new document does not list as the x00 of its class.
+      // Thus the removal is compatible when the new document lists that x00.
+      const error = /^[45]/.test(status);
+      const additive =
+        side === 'request'
+          ? !!b || (error && after.has(status[0] + '00'))
+          : error || (status === 'default' && listsSuccess(before) && listsSuccess(after));
       changes.push({
         kind: b ? 'response-added' : 'response-removed',
         status,

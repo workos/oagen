@@ -124,13 +124,21 @@ Wire mode checks which requests the schema accepts. For example, an open object 
 
 When a server stops returning an error such as `403`, existing clients can keep their error handlers. Wire mode reports the removal of a 4xx or 5xx response as additive. A new 4xx or 5xx status is also additive. OpenAPI does not expect the Responses Object to list every status code. [RFC 9110 section 15](https://www.rfc-editor.org/rfc/rfc9110.html#section-15) tells a client to read an unrecognized status code as the `x00` code of its class. The `--sdk` comparison treats a removed error status as breaking because the SDK can lose an error class.
 
-If a range such as `4XX` or a `default` response covers the status in the other document, wire mode compares the effective responses. A listed `500` does not cover a `503`, because the old document makes no statement about the body of a `503`. For example, a new `503` beside a listed `500` is an additive `response-added`, whatever its body. A new 1xx, 2xx or 3xx status and a new `default` response stay breaking. A changed body or header of an error that the old document lists also stays breaking.
+If a range such as `4XX` or a `default` response covers the status in the other document, wire mode compares the effective responses. A listed `500` does not cover a `503`, because the old document makes no statement about the body of a `503`. For example, a new `503` beside a listed `500` is an additive `response-added`, whatever its body. A new 1xx, 2xx or 3xx status stays breaking. A changed body or header of an error that the old document lists also stays breaking.
+
+A new or removed `default` response is additive when each of the two documents lists a 2xx status code or the `2XX` range. For example, when the new document adds a `default` error response beside a listed `200`, the report has an additive `response-added`. The listed 2xx is the success response, and the `default` is the statement for each status that the document does not list. When one of the two documents lists no 2xx, the `default` can be the success response, and a new or removed `default` is breaking. A listed status that a new `default` covers keeps the comparison of the effective responses.
+
+A webhook or callback handler sends the acknowledgement and the API reads it, so a new acknowledgement status is additive. A removed acknowledgement status is breaking, with one exception for the 4xx and 5xx classes. The removal of a 4xx or 5xx acknowledgement status or range is additive when the new document lists the `x00` code of its class. The API is the HTTP client of the acknowledgement, so RFC 9110 section 15 tells it to read an unlisted `503` as a `500`. For example, a removed `503` beside a listed `500` is an additive `response-removed`. The removed `503` is breaking when the new document has no `500`, no `5XX` range and no `default`.
 
 The HTTP report includes `reportVersion: 2`, `mode: "wire"`, `oldVersion`, `newVersion`, `changes`, `summary` and `approvals`. Each change names the affected `keyword` and includes a JSON Pointer for each side that declares it. A new redirect, for instance, has `kind: "response-added"`, `operation: "POST /pets"`, `status: "303"`, `classification: "breaking"` and `newPointer: "/paths/~1pets/post/responses/303"`. A media type key with only a new spelling stays one declaration, for example when `application/json` becomes `application/json; charset=utf-8`. An edit below it has its own entry: `oldPointer` uses the old key and `newPointer` uses the new key. A key that the new document adds beside the old key is an addition with only a `newPointer`.
 
-When a `oneOf` or `anyOf` list has more or fewer variants in the new document, the report pairs the variants before it compares them. It pairs equal variants first, then variants with the same tag, then variants with the same `$ref` or the same `properties`. The other variants pair in document order. A tag is a required property with one permitted value (`const`, or an `enum` of one value) that no other variant of the list has. The report reads a tag from the variant, from the target of its `$ref`, and from the members of its `allOf` together. Thus one `allOf` member can require the property while another member gives its constant.
+The report pairs the variants of a `oneOf` or `anyOf` list before it compares them, for each length of the list. It pairs equal variants first, then variants with the same tag, then variants with the same `$ref` or the same `properties`. Then it pairs variants that have the same key, and the other variants pair in document order. A tag is a required property with one permitted value (`const`, or an `enum` of one value) that no other variant of the list has. The report reads a tag from the variant, from the target of its `$ref`, and from the members of its `allOf` together. Thus one `allOf` member can require the property while another member gives its constant.
 
 For example, each variant of the request body of `POST /pets` is a closed object with `allOf: [{ required: ["kind"], properties: { kind: { const: "dog" } } }]` and its own constant. The new document puts a `bird` variant first and removes `collar` from `dog`. The removal is a breaking entry with the `oldPointer` of `dog`, `/paths/~1pets/post/requestBody/content/application~1json/schema/oneOf/1/properties/collar`. The `oneOf` entry for the new variant is additive. Two members that give different constants to one property permit no value, so they give no tag.
+
+The keys are, in this order: the same `title`, the same `allOf`, the same `required` names with the same property names, and the same `type`. The report reads a key from the keywords of the variant itself, and not from the target of a `$ref`. A key pairs two variants only when no other variant with no counterpart has that key, in either list. The order of the variants is not a change: a list with a new order and no other edit has no entry. A variant that is `true` or `false` pairs only with an equal variant.
+
+For example, the request body of `POST /pets` is `oneOf: [<cat>, <dog>]`, and the new document has `oneOf: [<dog>, <cat>]` with no `collar` in `dog`. The report has one breaking entry, with `keyword: "properties"` and the `oldPointer` `/paths/~1pets/post/requestBody/content/application~1json/schema/oneOf/1/properties/collar`. Two variants with no tag that require `a` and `b` pair by those names when they change places. An edit of `maxLength` in the variant with `a` then has an `oldPointer` below `oneOf/0` and a `newPointer` below `oneOf/1`.
 
 Some edits change only how a schema is written, and such an edit has no entry. Two examples are a schema that moves into `allOf: [<schema>]` and a type list that becomes `anyOf`. A real edit inside the part that moves has its own entry with its own pointer. For example, `owner` in the request body of `POST /pets` becomes `allOf: [<the same object>]`, and its `id` gets `maxLength: 9`. The report has one breaking entry with `keyword: "maxLength"` and the `newPointer` `/paths/~1pets/post/requestBody/content/application~1json/schema/properties/owner/allOf/0/properties/id/maxLength`. When the move also changes the values that the schema accepts, the report lists the move at the declaration instead.
 
@@ -139,7 +147,17 @@ Some edits change only how a schema is written, and such an edit has no entry. T
 - Exit `2` means at least one break remains unapproved, or an approval is invalid or matches nothing.
 - Exit `3` means the comparison failed.
 
+The text of a server is documentation. A `description` or an `x-*` annotation of a server of the document or of an operation has its own `documentation-changed` entry. A `description` or an `x-*` annotation of a server variable has its own entry. For example, a new `description` for the second server of the document is one entry with `keyword: "description"` and the pointer `/servers/1/description`.
+
+The report pairs the servers of the two documents by `url`, as the compatibility check pairs them. A `servers` list with a new order has no entry. When a server has a new position, `oldPointer` and `newPointer` give its position in each document. A server with a new `url` is a removal and an addition, and its text has no `documentation-changed` entry. The entries of the list that have no `url` pair with each other by position.
+
+The report reads no annotation from a name or from data. A key of a Security Requirement Object is the name of a scheme. The value of `enum`, `const` or `default` is data in each schema, for example in a component that no operation uses. For example, new scopes for a scheme with the name `description` give one `security-changed` entry and no `documentation-changed` entry. The report reads annotations in the members of these lists only: `allOf`, `anyOf`, `oneOf`, `prefixItems`, `parameters` and `servers`. The value of an `x-*` annotation is the annotation, so an edit in a list value of `x-samples` is one entry.
+
 A component with a `discriminator` and no `oneOf` or `anyOf` is a parent. Each component that names the parent in its `allOf` list is a child. A child that the new document adds has its own entry with `keyword: "schemas"` and `newPointer: "/components/schemas/Bird"`. This entry is additive in a request and breaking in a response. A reference to the child from another edit of the same body does not change the entry. For example, a new body property `friend` with `$ref: "#/components/schemas/Bird"` has its own breaking entry, and the `Bird` entry stays additive in a request.
+
+A `mapping` key of the parent and the child that the key names are one change. For example, the new document adds the child `Bird` and the key `bird` for it. The key `bird` has its own entry with `keyword: "discriminator"`, and the two pointers of the entry are `/components/schemas/Pet/discriminator`. The `discriminator` entry of this example is additive in a request and breaking in a response. When the new document removes the child `Bird` and the key `bird`, the `discriminator` entry is breaking in a request and additive in a response. An edit of another declaration of the same body does not change the `discriminator` entry.
+
+For example, the body property `note` also changes from a string to an integer. The `note` entry is breaking, and the `discriminator` entry of the key `bird` stays additive in a request. A key that gives another value to a child of the old document is a different change. For example, when `kitty` replaces `cat` as the key of `Cat`, the `discriminator` entry is breaking. A child that no key names has its component key as its value, so a key that is equal to the component key changes nothing. When such a key is the only edit of the `discriminator`, the report has no `discriminator` entry.
 
 #### Approving an HTTP change
 
@@ -406,7 +424,7 @@ The differ follows references inside rules, including references to components t
 
 Moving `unevaluatedProperties: false` from beside `properties: { x: { type: string } }` into its own `allOf` member rejects objects containing `x`. The new member cannot see the parent’s evaluated names. This narrows a request and breaks existing callers. Moving the rule back widens a response, which can break existing readers.
 
-An `unevaluatedItems` rule checks only the positions that no other keyword evaluates. A length limit can leave no such position, because no item can stand at a position from `maxItems` on (#1067). Thus `oagen diff --sdk` reads no rule on an array with `maxItems: 0`, and on a tuple with `maxItems` at or below the count of its `prefixItems` positions. For example, `unevaluatedItems: false` added to `{ type: array, maxItems: 0 }`, or to `{ type: array, prefixItems: [{ type: string }], maxItems: 1 }`, is no change, as without `--sdk`. The limit can be on the array, in an `allOf` member, in a `$ref` target, or in a branch of a `oneOf` or `anyOf` that types the array. With `maxItems: 2` after one prefix position, the rule still counts. The rule also counts where the SDK types carry no such limit or prefix, as in `{ type: array, anyOf: [{ maxItems: 0 }, { maxItems: 0 }] }`. Thus an edit that brings the limit together with the rule stays breaking on a request. A rule on one side counts for nothing where the `maxItems` of the other side keeps each array in the tuple prefix. Thus `{ type: array, maxItems: 0 }` changed to `{ type: array, maxItems: 5, unevaluatedItems: false }` is additive on a request: the rule admits the empty array, and no other array was valid before.
+An `unevaluatedItems` rule checks only the positions that no other keyword evaluates. A length limit can leave no such position, because no item can stand at a position from `maxItems` on (#1067). Thus `oagen diff --sdk` reads no `unevaluatedItems: false` on an array with `maxItems: 0`, and on a tuple with `maxItems` at or below the count of its `prefixItems` positions. For example, `unevaluatedItems: false` added to `{ type: array, maxItems: 0 }`, or to `{ type: array, prefixItems: [{ type: string }], maxItems: 1 }`, is no change, as without `--sdk`. The limit can be on the array, in an `allOf` member, in a `$ref` target, or in a branch of a `oneOf` or `anyOf` that types the array. With `maxItems: 2` after one prefix position, the rule still counts. The rule also counts where the SDK types carry no such limit or prefix, as in `{ type: array, anyOf: [{ maxItems: 0 }, { maxItems: 0 }] }`. Thus an edit that brings the limit together with the rule stays breaking on a request. A rule on one side counts for nothing where the `maxItems` of the other side keeps each array in the tuple prefix. Thus `{ type: array, maxItems: 0 }` changed to `{ type: array, maxItems: 5, unevaluatedItems: false }` is additive on a request: the rule admits the empty array, and no other array was valid before. A rule that is a schema is the type of the items after the prefix, with a length limit and without one, as the same schema in `items` is. Thus `{ type: array, unevaluatedItems: { type: integer }, maxItems: 0 }` without the limit is additive on a request, and `unevaluatedItems: { type: integer }` added to `{ type: array, maxItems: 0 }` is a type change. In an OAS 3.0 document a `maxItems` beside a `$ref` has no effect, so the rule counts beside it: `unevaluatedItems: false` added to `{ type: array, allOf: [{ $ref: Any, maxItems: 0 }] }` is breaking on a request in OAS 3.0, and no change in OAS 3.1.
 
 In wire mode, an `unevaluatedItems` rule reads the branch that each `oneOf` and each `anyOf` beside it selects (#1067). The unions can stand beside the rule, in its `allOf` members or in a `$ref` target. For example, `unevaluatedItems: false` added to `{ type: array, oneOf: [{ items: { type: string }, minItems: 1 }, { maxItems: 0 }], anyOf: [{ minItems: 0 }, { title: Tags }] }` is no change. The branch with `items` evaluates each item, and the branch with `maxItems: 0` has no item. With `{ maxItems: 1 }` as the second `oneOf` branch, the rule rejects the array `[1]`, so the edit is breaking on a request. Under the rule, a change of `items` in that first branch to `{ type: integer }` is breaking on a request and on a response.
 
@@ -435,6 +453,10 @@ A style also writes each item of an array and each property value of an object a
 OpenAPI defines no text for a value below an item or a property value, such as an array in an array. That value keeps its JSON types. A `null` item and a `null` property value also keep their JSON type, because no style gives them a text. A parameter declared with `content` and a request body keep their JSON types at each level.
 
 Items and property values also keep their JSON types beside a rule that reads their values. Such rules are `contains`, `not`, `if`, `dependentSchemas`, and an `enum` or `const` of arrays or objects. For example, `contains: { "const": true }` matches the boolean `true` and not the string `"true"`.
+
+`uniqueItems` compares JSON values too: `1` and `"1"` are two items, and they are the text `1` two times. Thus the items keep their JSON types beside `uniqueItems: true` when the sender can write a value and its text as two items. For example, a change of `items: { "enum": [1, "1"] }` to `items: { "enum": ["1"] }` is breaking for a request, because the new schema refuses `1,1`. Items with one text for each value compare by their text.
+
+For an item or a property value, a type list that holds `boolean` beside another type is the texts `true` and `false` beside the texts of the other types. It is not an open string. For example, a change of `items: { "type": ["boolean", "integer"] }` to `items: { "type": ["string", "integer"] }` is additive for a request, because the text `abc` is new.
 
 A response-only default documents the value a caller receives, so its change is additive and stays out of `behaviorChanges`. Webhook and callback payloads count as responses. A list envelope also follows the response rule and carries the entry in `envelopeFieldChanges`.
 
@@ -507,7 +529,11 @@ For `application/octet-stream` and `application/pdf`, a [binary response](https:
 
 Wire mode also applies these rules to requests, webhook payloads and replies. It applies them under each concrete media type that is not structured, because the body of such a media type is raw bytes. For example, if you remove `{ type: "string", format: "binary" }` from an `application/zip` response, the report shows no change and the command exits `0`. The result is the same under `audio/mpeg`, `image/tiff` and `video/mp4`. A parameter or a different letter case (`Application/Zip; x=1`) does not change the result. The SDK report compares the replies of a webhook with the same rule.
 
-These media types are structured: JSON, XML and YAML (also with the `+json`, `+xml` and `+yaml` suffixes), `text/*`, `application/x-www-form-urlencoded` and `multipart/*`. A JSON sequence (`application/x-ndjson`, `application/jsonl`, `application/json-seq` and the `+json-seq` suffix) is structured too. Under a structured media type, and under a media range such as `image/*`, `application/*` or `*/*`, wire mode compares the declared schemas. A range also includes structured media types: `image/*` includes `image/svg+xml`, and `*/*` includes JSON. For example, if you remove `{ type: "string", format: "binary" }` from an `image/*` response, the change is breaking. Keep the schema explicit to preserve that response contract.
+A `oneOf` or `anyOf` with one member reads as that member, so `oneOf: [{ type: "string", format: "binary" }]` is the same body as the binary string. Some of these media types can contain a value that a client parses, for example `application/cbor` and `application/msgpack`. When one version declares an object, an array, a number or a boolean there, wire mode compares the declared schemas. An omitted schema then permits each value, so the first object schema of an `application/cbor` response is additive. `application/octet-stream`, `application/pdf` and the image types can contain only bytes. There, an omitted schema is always a byte string, and an object schema in the other version is breaking.
+
+These media types are structured: JSON, XML and YAML, `text/*`, `application/x-www-form-urlencoded` and `multipart/*`. A media type is JSON or YAML when `json` or `yaml` is one part of its subtype, where `.`, `-` and `+` divide the parts. Examples are `application/vnd.api+json`, `application/x-amz-json-1.1` and `application/vnd.yaml`. A media type is XML when it is `application/xml` or has the `+xml` suffix. The JSON line formats (`application/x-ndjson`, `application/jsonl`), `application/json5` and `application/csp-report` are structured too.
+
+Under a structured media type, and under a media range such as `image/*`, `application/*` or `*/*`, wire mode compares the declared schemas. A range also includes structured media types: `image/*` includes `image/svg+xml`, and `*/*` includes JSON. For example, if you remove `{ type: "string", format: "binary" }` from an `image/*` response, the change is breaking. Keep the schema explicit to preserve that response contract.
 
 **Request body media types.** The media types a request body may be sent as — the `content` keys of the Request Body Object, carried as `requestBodyContentTypes` / `requestBodyContents` — are compared the same way, while both specs declare a body (one read as `requestBody`, or one carried in `requestBodyContents` alone: `createPet`'s body under `application/xml` alone gaining `text/csv` is reported although no encoding is read from such a body; a body appearing or disappearing is `requestBodyChanged` alone). On an `operation-modified` change, `requestBodyContentTypesChanged: true` comes with `requestBodyContentTypeChange` listing the media types `added` (additive: callers can newly send it), `removed` (breaking: a representation callers could send is gone) and `retyped` (breaking, unless the body moved to a new model that accepts every body built for the old one: Body types above; only ever a secondary media type, since the body `requestBody` is read from is `requestBodyChanged`'s). As for responses, `retyped` is decided by shape, not by name, unless both specs declare both names: a `<Op><MediaType>Request` model that a parameter edit on a sibling-distinguished key only renamed is not a retype and surfaces as one `model-renamed` change, while a form body beside JSON moved from `Note` to an identical `NoteCopy` that both specs declare is `retyped`, since neither was renamed. A changed parameter other than `charset` is `reparameterized`, additive, on an operation and on a webhook alike (`details` reads `payload media type text/csv; version=1 → text/csv; version=2`). On a `webhook-modified` change the same comparison is read from the receiver's side and sets `requestBodyChanged` with `details` such as `payload media type text/csv added`, beside a `requestBodyContentTypeChange` with the lists: a media type the sender can newly use, or whose body changed to a shape in which the handler no longer finds what it read, is breaking (the handler must decode it); one it can no longer use is additive.
 
@@ -613,6 +639,25 @@ oagen compat-diff \
 
 **Exit codes:** 0 = no changes exceed threshold, 1 = changes exceed threshold. A `--fail-on` level that is not one of the three stops the command with exit code 1.
 
+### The language of the report
+
+The report of `--output` names the language of the comparison in its `language` key. The language is `source.language` of the baseline snapshot. `compat-extract` writes that key: `--lang php` gives `"language": "php"` in the `source` of the snapshot. The report then starts as follows:
+
+```json
+{
+  "schemaVersion": "1",
+  "language": "php",
+  "summary": { "breaking": 1, "softRisk": 0, "additive": 0 }
+}
+```
+
+- A baseline snapshot with no `source.language` names no language. The report then has `source.language` of the candidate snapshot.
+- When no snapshot names a language, the report says `"language": "unknown"`.
+- A language is a string with text. A `source.language` of another kind (`null`, `""`, a number) names no language.
+- When the baseline and the candidate name different languages, the report has the language of the baseline. The command classifies each change with the language of the baseline.
+
+The language of the report does not change the exit code.
+
 ### The text of a message
 
 A message shows each symbol, parameter, type and value as a Markdown code span. In a terminal, the backticks read as quotes. In Markdown, the text between them is literal. Thus the quotes of a string literal type stay apart from the message, and a generic type is not an HTML tag:
@@ -669,6 +714,29 @@ oagen compat-summary --report compat-report.json --output summary.md
 - Per-language summary table (breaking/soft-risk/additive per language)
 - Conceptual changes table showing per-language severity for each change
 - Same conceptual change across languages is shown as one row, not N separate rows
+
+The status header of a single report ends with the `language` of the report: `## :x: Compat check failed — php`. A report that names no language shows `unknown`: a report with no `language` key, and a report with a `language` that is not a string with text.
+
+In a rollup, each report has one row in the summary table and one column in each changes table, in the order of the `--report` arguments. The label of a report is its `language`. When more than one report has the same `language`, the label of each such report is the `language` and the path of the report file. For example, `oagen compat-summary --report php/compat-report.json --report go/compat-report.json` prints this text for two reports that say `"language": "unknown"`:
+
+```
+## :x: Compat check failed — 1 breaking across 2 languages
+
+| Language | Breaking | Soft-risk | Additive |
+| --- | --- | --- | --- |
+| unknown (`php/compat-report.json`) | 1 | 0 | 0 |
+| unknown (`go/compat-report.json`) | 0 | 1 | 0 |
+
+### Breaking changes
+
+| Symbol | Category | unknown (`php/compat-report.json`) | unknown (`go/compat-report.json`) |
+| --- | --- | --- | --- |
+| `Authorization.check` | `parameter_renamed` | :x: breaking | :warning: soft-risk |
+```
+
+A report that an older version of `compat-diff` wrote says `"language": "unknown"`, so two such reports get the path. The severity of one report does not replace the severity of another report: a change that is breaking in one report makes the status header of the rollup `:x: Compat check failed`. When one report has two changes for one row, the cell of the report shows the more severe of the two.
+
+The command writes a label as one table cell: each `|` as `\|`, and each line ending as one space. The language `node|deno` is the cell `node\|deno`.
 
 A changes table shows the category and the symbol of a change as code spans. The `Detail` cell is the message of the change (see [The text of a message](#the-text-of-a-message)). A change with no message shows the values of `old` and `new` that differ, each as a code span. In a cell, the command writes each `|` as `\|`, also inside a code span, and each line ending as one space. GitHub then shows the `|` alone:
 
@@ -859,6 +927,10 @@ oagen parse --spec openapi.yml
 | Argument        | Required | Default                 | Description                                      |
 | --------------- | -------- | ----------------------- | ------------------------------------------------ |
 | `--spec <path>` | No       | `OPENAPI_SPEC_PATH` env | Path to an OpenAPI 3.x spec file (YAML or JSON). |
+
+**Exit codes:** 0 = the command wrote the IR, 1 = the command failed and wrote no IR.
+
+When `parse` cannot read or parse the spec, it writes the error message to stderr and exits with `1`. It writes no stack trace, and it writes nothing to stdout. For example, a `--spec` path that names no file gives `Error: ENOENT: no such file or directory, open '<path>'`.
 
 ## `oagen resolve`
 

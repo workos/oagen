@@ -1,4 +1,4 @@
-import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS } from '../utils/schema-shape.js';
+import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS } from '../utils/schema-shape.js';
 
 // The documentation verdict (`wire.ts`) and the located entries
 // (`wire-details.ts`) follow the keywords below. Keep one list for the two
@@ -35,7 +35,16 @@ export const DECLARATION_MAPS: ReadonlySet<string> = new Set([
   'securitySchemes',
   'flows',
   'scopes',
+  'variables',
 ]);
+
+/** Keywords whose value is a list of declarations. The members of a schema
+ * list pair by position. The walks follow no other array. The value of
+ * `security` holds scheme names, and the value of `enum`, `const` or
+ * `default` is data. A key in such a value is never an annotation.
+ * `parameters` is a list at an operation and a map below `components`. It
+ * is in `DECLARATION_MAPS`: its members pair by position, as keys do. */
+export const DECLARATION_LISTS: ReadonlySet<string> = new Set([...SCHEMA_LIST_KEYWORDS, 'servers']);
 
 /** Keywords whose value is one declaration. */
 export const NESTED_DECLARATIONS: ReadonlySet<string> = new Set([
@@ -50,6 +59,14 @@ export const NESTED_DECLARATIONS: ReadonlySet<string> = new Set([
  * have extensions beside its flows, and an extension is not a flow. */
 export function namesDeclaration(map: string, key: string) {
   return map !== 'flows' || !key.startsWith('x-');
+}
+
+/** Tell if the members of a list pair by their `url`. A server keeps its
+ * identity when its list has a new order, and a server with a new `url` is
+ * another server. `pairedServers` gives the pairs, as the compatibility
+ * check makes them. */
+export function pairsByUrl(list: string) {
+  return list === 'servers';
 }
 
 /** Tell if an absent entry of a map is the default entry. A form part
