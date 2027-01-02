@@ -607,10 +607,10 @@ describe('an edit of a component that the document does not list', () => {
     expect(listed(report, inline, '/components/schemas/Owner/properties/id/description')).toHaveLength(1);
   });
 
-  // The verdict reads the `summary` of the path item, and the walk of the
-  // operation does not locate it. Without the copy of the component text,
-  // the operation still has an entry.
-  it('keeps an entry for an operation that has no other located entry', async () => {
+  // The path item has its own verdict for its `summary`, and its own
+  // entry. The operation has no edit of its own, so it has no entry: the
+  // text of the component is an entry of the document only.
+  it('gives the text of a path item to the path item, and no entry to its operation', async () => {
     const make = (note: string) =>
       api({
         paths: { '/pets': { summary: note, get: { responses: { 200: reply(pet) } } } },
@@ -618,8 +618,10 @@ describe('an edit of a component that the document does not list', () => {
       });
     const report = diffWire(await make('a'), await make('b'), true);
     const at = '/components/schemas/Pet/description';
+    const item = '/paths/~1pets/summary';
     expect(report.summary).toEqual(documentation(2));
     expect(listed(report, at, at)).toEqual([[undefined, 'description', at, at]]);
-    expect(entries(report).filter(([operation]) => operation === 'GET /pets')).toHaveLength(1);
+    expect(listed(report, item, item)).toEqual([[undefined, 'summary', item, item]]);
+    expect(entries(report).filter(([operation]) => operation === 'GET /pets')).toHaveLength(0);
   });
 });

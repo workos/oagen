@@ -55,6 +55,18 @@ export function responseChanges(
   const after = responses(newDoc, newResponses);
   const changes: ResponseChange[] = [];
   const site = side === 'request' ? 'reply' : 'response';
+  /** The body and header changes between two responses. The loop and the
+   * rule for a new 2xx status use this one comparison. */
+  const compared = (status: string, a: WireObject, b: WireObject) => {
+    const found: ResponseChange[] = [];
+    const lostBody = Object.keys(object(a.content)).length > 0 && Object.keys(object(b.content)).length === 0;
+    const body = lostBody ? 'breaking' : contentVerdict(oldDoc, a.content, newDoc, b.content, site);
+    if (body) found.push({ kind: 'response-body-changed', status, classification: body });
+    for (const change of responseHeaderChanges(oldDoc, a, newDoc, b, site)) {
+      found.push({ kind: 'response-header-changed', status, ...change });
+    }
+    return found;
+  };
   for (const status of new Set([...before.keys(), ...after.keys()])) {
     const a = effective(before, status);
     const b = effective(after, status);
@@ -71,11 +83,20 @@ export function responseChanges(
       // The API is the HTTP client of an acknowledgement. It reads a 4xx or
       // 5xx that the new document does not list as the x00 of its class.
       // Thus the removal is compatible when the new document lists that x00.
+      // A client reads a 2xx status that it does not know as the 200. Thus a
+      // new 2xx is compatible when the client can read it as the 200 entry
+      // of the old document. A removed 2xx stays a change for the client.
       const error = /^[45]/.test(status);
+      const ok = before.get('200');
+      const readAsOk = () =>
+        !!b &&
+        !!ok &&
+        status[0] === '2' &&
+        compared(status, ok, b).every((change) => change.classification !== 'breaking');
       const additive =
         side === 'request'
           ? !!b || (error && after.has(status[0] + '00'))
-          : error || (status === 'default' && listsSuccess(before) && listsSuccess(after));
+          : error || readAsOk() || (status === 'default' && listsSuccess(before) && listsSuccess(after));
       changes.push({
         kind: b ? 'response-added' : 'response-removed',
         status,
@@ -83,13 +104,7 @@ export function responseChanges(
       });
       continue;
     }
-    const lostBody = Object.keys(object(a.content)).length > 0 && Object.keys(object(b.content)).length === 0;
-    const body = lostBody ? 'breaking' : contentVerdict(oldDoc, a.content, newDoc, b.content, site);
-    if (body) changes.push({ kind: 'response-body-changed', status, classification: body });
-
-    for (const change of responseHeaderChanges(oldDoc, a, newDoc, b, site)) {
-      changes.push({ kind: 'response-header-changed', status, ...change });
-    }
+    changes.push(...compared(status, a, b));
   }
   return changes;
 }
