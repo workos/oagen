@@ -12,6 +12,7 @@ import {
   object,
   resolve,
   schemaVerdict,
+  values,
   type BodySite,
   type WireObject,
 } from './wire-schema.js';
@@ -98,12 +99,65 @@ function binaryDeclaration(document: WireObject, resolved: unknown) {
   return resolved;
 }
 
+/** Whether a declaration accepts no value but `null`: each of its types
+ * is `null`, or each value that it lists is `null`. */
+function acceptsOnlyNull(resolved: unknown): boolean {
+  const schema = object(resolved);
+  const allowed =
+    values(schema, false)?.map((value) => (value === null ? 'null' : typeof value)) ??
+    [schema.type].flat().filter((type) => type !== undefined);
+  return allowed.length > 0 && allowed.every((type) => type === 'null');
+}
+
+/** Whether a declaration describes a byte string under the raw bytes
+ * reading: its one type is `string`, with or without `null`, or it has no
+ * type and lists only strings, with or without `null`. A declaration that
+ * accepts only `null` is not a byte string. */
+function isByteString(resolved: unknown): boolean {
+  const schema = object(resolved);
+  if (acceptsOnlyNull(schema)) return false;
+  const declared = [schema.type].flat().filter((type) => type !== undefined);
+  if (declared.length) {
+    return declared.includes('string') && declared.every((type) => type === 'string' || type === 'null');
+  }
+  const listed = values(schema, false);
+  return !!listed?.length && listed.every((value) => value === null || typeof value === 'string');
+}
+
+/** The spellings of the null marker on a byte string: the OpenAPI 3.0
+ * flag, `null` in the `type` list and `null` in the listed values. The
+ * result is `undefined` for a byte string without a marker, and for a
+ * declaration that is not a byte string. */
+function nullMarker(resolved: unknown): string | undefined {
+  const schema = object(resolved);
+  if (!isByteString(schema)) return undefined;
+  const spellings = [
+    schema.nullable === true && 'nullable',
+    [schema.type].flat().includes('null') && 'type',
+    Array.isArray(schema.enum) && schema.enum.includes(null) && 'enum',
+  ].filter(Boolean);
+  return spellings.length ? spellings.join(' ') : undefined;
+}
+
+/** Take the null marker off a byte string. `null` cannot travel as raw
+ * bytes, so the marker says nothing about a raw bytes body. The function
+ * gives back the same object for a declaration without a marker. */
+function withoutNullMarker(resolved: unknown): unknown {
+  if (nullMarker(resolved) === undefined) return resolved;
+  const schema = { ...object(resolved) };
+  if (schema.type !== undefined) schema.type = 'string';
+  delete schema.nullable;
+  if (Array.isArray(schema.enum)) schema.enum = schema.enum.filter((value) => value !== null);
+  return schema;
+}
+
 /** OpenAPI 3.1 allows a binary body to omit its schema. The media
  * type comes from the content key. Keep restrictions on the bytes and
  * normalize only the outer declaration, never nested string fields.
  * `bodySchemaVerdict` applies this under each media type whose body is
  * raw bytes (`isRawBytesMediaType`). The function gives back the same
- * object for a declaration that it does not rewrite. */
+ * object for a declaration that it does not rewrite. The null marker
+ * stays here: `withoutNullMarker` takes it off. */
 function binarySchema(resolved: unknown) {
   if (resolved === false) return false;
   const schema = { ...object(resolved) };
@@ -115,7 +169,7 @@ function binarySchema(resolved: unknown) {
   }
   if (schema.type === undefined) {
     const keys = Object.keys(object(assertionShape(schema)));
-    if (keys.every((key) => ['minLength', 'maxLength', 'pattern', 'contentEncoding'].includes(key))) {
+    if (keys.every((key) => ['minLength', 'maxLength', 'pattern', 'contentEncoding', 'nullable'].includes(key))) {
       schema.type = 'string';
       rewritten = true;
     }
@@ -129,24 +183,52 @@ type Resolver = ReturnType<typeof declarations>;
 // guard after the check for a member that comes back.
 const soleMemberLimit = 16;
 
+/** How `soleMember` read a declaration. `union` says that the reading went
+ * through a union. `nullMember` says that it left out a member that
+ * accepts only `null`. */
+interface Reading {
+  declared: unknown;
+  union: boolean;
+  nullMember: boolean;
+}
+
 /** Read a union with one member as that member, with the keywords beside
  * it. `oneOf: [X]` and `anyOf: [X]` accept the values of `X`, so each rule
- * for raw bytes must see `X`. The loop stops at a member that comes back:
- * that is a union that refers to itself. */
-function soleMember(read: Resolver, schema: unknown): unknown {
+ * for raw bytes must see `X`. A member that accepts only `null` is no
+ * alternative of a raw bytes body, so `oneOf: [X, { type: 'null' }]` reads
+ * as `X` too. `oneOf: [false, { type: 'null' }]` accepts only `null`, and
+ * it stays a union. The loop stops at a member that comes back: that is a
+ * union that refers to itself. */
+function soleMember(read: Resolver, schema: unknown): Reading {
   let resolved = read(schema);
+  let union = false;
+  let nullMember = false;
   const seen = new Set<unknown>();
   for (let depth = 0; depth < soleMemberLimit; depth++) {
     const current = object(resolved);
-    const unions = ['oneOf', 'anyOf'].filter((key) => Array.isArray(current[key]) && current[key].length === 1);
-    const members = unions.map((key) => (current[key] as unknown[])[0]);
+    const unions: string[] = [];
+    const members: unknown[] = [];
+    let leftOut = false;
+    for (const key of ['oneOf', 'anyOf']) {
+      const list: unknown = current[key];
+      if (!Array.isArray(list)) continue;
+      const others = list.length > 1 ? list.filter((member) => !acceptsOnlyNull(read(member))) : list;
+      if (others.length !== 1) continue;
+      // A union of `false` and of a null member accepts only `null`.
+      if (others.length < list.length && read(others[0]) === false) continue;
+      unions.push(key);
+      members.push(others[0]);
+      if (others.length < list.length) leftOut = true;
+    }
     if (!members.length || members.some((member) => seen.has(member))) break;
     const rest: WireObject = { ...current };
     for (const key of unions) delete rest[key];
     for (const member of members) seen.add(member);
+    union = true;
+    nullMember ||= leftOut;
     resolved = read({ ...rest, allOf: [...(Array.isArray(rest.allOf) ? rest.allOf : []), ...members] });
   }
-  return resolved;
+  return { declared: resolved, union, nullMember };
 }
 
 // A value of one of these types is not a byte string. A client must parse
@@ -224,10 +306,10 @@ export function bodySchemaVerdict(
     // that can name only bytes (`application/octet-stream`) has no such case.
     const parsed =
       !isBytesOnlyMediaType(essence) &&
-      (declaresParsedValue(readOld, original) || declaresParsedValue(readNew, updated));
+      (declaresParsedValue(readOld, original.declared) || declaresParsedValue(readNew, updated.declared));
     if (!parsed) {
-      const left = binaryDeclaration(before.document, original);
-      const right = binaryDeclaration(after.document, updated);
+      const left = binaryDeclaration(before.document, original.declared);
+      const right = binaryDeclaration(after.document, updated.declared);
       // Switching between raw bytes and encoded text changes what the client
       // has to decode, whichever direction the schema comparison runs.
       if (object(left).contentEncoding !== object(right).contentEncoding) return 'breaking';
@@ -244,9 +326,21 @@ export function bodySchemaVerdict(
       // declaration. Then an object schema stays as written, so a parent
       // keeps the children that its discriminator selects.
       const untouched = from === left && to === right;
-      if (left !== original || right !== updated || !(sameFormat || untouched)) {
-        a = from;
-        b = to;
+      // `null` cannot travel as raw bytes, so the null marker of a byte
+      // string says nothing. The declarations stay as written only when
+      // the two have the same marker on the declaration itself. The
+      // rewrite always takes off a marker at a union that the reading went
+      // through. A declaration that is not a byte string keeps its marker.
+      const marked = (reading: Reading, declaration: unknown) =>
+        nullMarker(declaration) !== undefined || (reading.nullMember && isByteString(declaration));
+      const sameMarker =
+        original.union || updated.union
+          ? !marked(original, from) && !marked(updated, to)
+          : nullMarker(from) === nullMarker(to);
+      const asWritten = left === original.declared && right === updated.declared && (sameFormat || untouched);
+      if (!asWritten || !sameMarker) {
+        a = withoutNullMarker(from);
+        b = withoutNullMarker(to);
       }
     }
   }

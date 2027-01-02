@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import type { Operation, Webhook } from '../ir/types.js';
 import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS as lists } from '../utils/schema-shape.js';
 import { compatibleCredentials } from './auth.js';
-import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
+import { declaredParameters, endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { unpairedParts } from './form-encoding.js';
 import { Source } from './schema-pointers.js';
 import { pairedServers } from './servers.js';
@@ -32,6 +32,8 @@ interface Site extends WireSpec {
   operation: string;
 }
 type Compare = (a: Source, b: Source) => Verdict;
+/** The parameters of the two documents that pair by location and name. */
+type Named = [Map<string, Source>, Map<string, Source>];
 
 function pointers(keyword: string, a?: Source, b?: Source) {
   return { keyword, ...(a && { oldPointer: a.pointer }), ...(b && { newPointer: b.pointer }) };
@@ -254,7 +256,11 @@ type Paired = [Map<string, Use[]>, Map<string, Use[]>];
  * That walk reaches a component through its references, and the comparison
  * of the two documents reads the same component. An annotation edit that
  * the document lists is thus not an edit of the operation.
- * `paired` gets each pair of declarations. */
+ * `paired` gets each pair of declarations.
+ * `named` gives the parameters of a path item: they pair by location and
+ * name, so the walk does not read the `parameters` list of the path item.
+ * `aliased` gets the two keys of each declaration that has another key in
+ * the new document: a parent of this site, and a child with a new key. */
 function edits(
   before: Source,
   after: Source,
@@ -264,6 +270,8 @@ function edits(
   moved: Move[] = [],
   listed?: ReadonlySet<string>,
   paired?: Paired,
+  named?: Named,
+  aliased: [string, string][] = [],
 ) {
   let found: Edit[] = [];
   let moves = moved;
@@ -379,6 +387,9 @@ function edits(
       dispatched.add(pair);
       const a = new Source(left.document).at('components', 'schemas')!;
       const b = new Source(right.document).at('components', 'schemas')!;
+      // The site pairs two parents. They are one declaration with two keys
+      // when no document has the key of the other document.
+      if (from.key !== to.key && !a.at(to.key) && !b.at(from.key)) aliased.push([from.key, to.key]);
       const oldNames = new Set(from.mapping.values());
       const newNames = new Set(to.mapping.values());
       const removed: string[] = [];
@@ -396,6 +407,7 @@ function edits(
           ? [...newNames].find((name) => !a.at(name) && equal(a.at(key)?.value, b.at(name)?.value))
           : undefined;
         if (renamed) newNames.delete(renamed);
+        if (renamed) aliased.push([key, renamed]);
         found.push({ a, b, key, keyword: 'schemas', renamed });
       }
       for (const key of newNames) {
@@ -602,7 +614,12 @@ function edits(
     // moves into a list has its own edit.
     if (!map && !documentation && !leftTarget && !rightTarget) membersMoved(a, b, from, response, excluded);
   }
-  visit(before, after);
+  // The exclusion holds behind the reference of a path item too.
+  visit(before, after, undefined, false, named && new Set(['parameters']));
+  for (const [name, param] of named?.[0] ?? []) {
+    const next = named?.[1].get(name);
+    if (next) visit(param, next);
+  }
   if (documentation && inbound) {
     // Pair inherited and reordered parameters just as the wire verdict does.
     for (const [name, param] of inbound[0].parameters) {
@@ -664,6 +681,38 @@ function supplyReferences(root: WireObject, donor: WireObject, values: unknown[]
     if (target?.pointer.startsWith('/components/schemas/')) supply(target);
     for (const child of Object.values(entry)) pending.add(child);
   }
+}
+
+// One alias object for each key: the comparison finds a cycle by the
+// identity of a schema. The reference reads back as the same key.
+const aliases = new Map<string, WireObject>();
+function alias(key: string) {
+  const token = key.replaceAll('%', '%25').replaceAll('~', '~0').replaceAll('/', '~1');
+  let schema = aliases.get(key);
+  if (!schema) aliases.set(key, (schema = { $ref: '#/components/schemas/' + token }));
+  return schema;
+}
+
+/** Give the document of one site the keys that the other document has
+ * for its declarations. The two documents can give one declaration two
+ * keys: a parent that the site reaches by each key, or a child with a new
+ * key. A value that goes from one document to the other names the key of
+ * its own document. That key is an alias here: a plain reference, which is
+ * no child, no parent and no base of its own. Thus the value finds the
+ * declaration of this document, and no second copy of it comes with the
+ * value. No reference of this document names the alias, so the alias
+ * changes no verdict of the document. */
+function withKeys(site: Source, aliased: [string, string][], reverse: boolean) {
+  if (!aliased.length) return site;
+  const root = { ...site.document };
+  const components: WireObject = (root.components = { ...object(root.components) });
+  const schemas: WireObject = (components.schemas = { ...object(components.schemas) });
+  for (const [before, after] of aliased) {
+    const [own, other] = reverse ? [after, before] : [before, after];
+    if (Object.hasOwn(schemas, other)) continue;
+    Object.defineProperty(schemas, other, { value: alias(own), enumerable: true, configurable: true });
+  }
+  return new Source(root).at(...tokens(site))!;
 }
 
 /** List the pointers that the references below one site name. Do not
@@ -745,7 +794,17 @@ function withEdit(
     else node[token] = { ...object(child) };
     node = node[token] as WireObject;
   }
-  if (renamed) delete node[reverse ? renamed : key];
+  // A child with a new key keeps its other key as an alias in a group of
+  // edits. A reference to that key then follows the child, and has a
+  // target. The edit alone has the child with one key only, as before.
+  if (renamed && alone) delete node[reverse ? renamed : key];
+  else if (renamed) {
+    Object.defineProperty(node, reverse ? renamed : key, {
+      value: alias(targetKey),
+      enumerable: true,
+      configurable: true,
+    });
+  }
   if (wrapsReference) {
     if (replacement) delete node.$ref;
     else node.$ref = (reverse ? a : b).at('$ref')!.value;
@@ -1150,25 +1209,33 @@ function editsInMoves(a: Source, b: Source, all: Edit[], moves: Move[], compare:
 function split(
   change: WireChange,
   keyword: string,
-  a?: Source,
-  b?: Source,
+  before?: Source,
+  after?: Source,
   compare?: Compare,
   inbound?: [Endpoint, Endpoint],
   listed?: ReadonlySet<string>,
+  named?: Named,
 ): WireChange[] {
-  if (a && b && (compare || change.classification === 'documentation')) {
+  if (before && after && (compare || change.classification === 'documentation')) {
     const moves: Move[] = [];
     const paired: Paired = [new Map(), new Map()];
+    const aliased: [string, string][] = [];
     const found = edits(
-      a,
-      b,
+      before,
+      after,
       change.classification === 'documentation',
       change.kind === 'request-body-changed' || change.kind === 'response-body-changed',
       inbound,
       moves,
       listed,
       paired,
+      named,
+      aliased,
     );
+    // For the comparisons, each document knows the key that the other
+    // document has for one of its declarations. See `withKeys`.
+    const a = compare ? withKeys(before, aliased, false) : before;
+    const b = compare ? withKeys(after, aliased, true) : after;
     // An edit inside a schema that only moves has its own entry.
     const all = compare ? editsInMoves(a, b, found, moves, compare, paired) : found;
     // A document judges only the edits that it has a place for.
@@ -1308,7 +1375,7 @@ function split(
       return [...distinct.values()];
     }
   }
-  return [{ ...change, ...pointers(keyword, a, b) }];
+  return [{ ...change, ...pointers(keyword, before, after) }];
 }
 
 function body(side: BodySite, readContent?: WireSpec['readContent']): Compare {
@@ -1347,6 +1414,64 @@ function effective(site: Endpoint, status: string) {
   return (
     responseAt(site.method, status) ?? responseAt(site.method, status[0] + 'XX') ?? responseAt(site.method, 'default')
   );
+}
+
+// A path item can have many operations, so its documentation entries have
+// no operation. Keep one operation of the path item beside each such
+// change, and not in the report, to find the path item in each document.
+const pathItems = new WeakMap<WireChange, string>();
+
+/** Make the documentation verdict of a path item. `operation` is one
+ * operation of the path item in the new document. */
+export function pathItemChange(operation: string): WireChange {
+  const change: WireChange = { kind: 'documentation-changed', classification: 'documentation' };
+  pathItems.set(change, operation);
+  return change;
+}
+
+/** List the parameters of the path item of a site, by location and name. A
+ * path parameter has the key of its slot in the template, as in the
+ * compatibility check. A new name in the template is then the same
+ * parameter. An entry with no usable name or location is no parameter for
+ * the parser. Such entries pair with each other by position, so a text
+ * edit in one of them keeps its entry. */
+function pathLevel(site: Endpoint) {
+  const slots = 'path' in site.node ? Array.from(site.node.path.matchAll(/\{([^{}]+)\}/g), (match) => match[1]) : [];
+  const result = new Map<string, Source>();
+  const declared = declaredParameters(site.item);
+  for (const [key, param] of declared) {
+    const slot = key.startsWith('path:') ? slots.indexOf(key.slice(5)) : -1;
+    result.set(slot < 0 ? key : `path:#${slot + 1}`, param);
+  }
+  const read = new Set([...declared.values()].map((param) => param.pointer));
+  let rest = 0;
+  for (const [, entry] of site.item.at('parameters')?.entries() ?? []) {
+    const param = entry.resolve();
+    if (!read.has(param.pointer)) result.set(`#${rest++}`, param);
+  }
+  return result;
+}
+
+/** Give one entry to one documentation edit of a path item. The walk of a
+ * path item goes behind its references, and the document has the edits of
+ * each component. Two path items can use one component. Thus keep the
+ * first entry with no operation for one keyword and one pair of pointers.
+ * The walk of a webhook operation reads the parameters of its path item
+ * also. Thus remove the copy that an operation has of an entry that only
+ * a path item gives. */
+export function withoutCopies(entries: WireChange[]) {
+  const id = ({ keyword, oldPointer, newPointer }: WireChange) => JSON.stringify([keyword, oldPointer, newPointer]);
+  const text = (entry: WireChange) => entry.kind === 'documentation-changed';
+  const listed = new Set<string>();
+  const ofPathItems = new Set<string>();
+  const first = entries.filter((entry) => {
+    if (!text(entry) || entry.operation) return true;
+    if (listed.has(id(entry))) return false;
+    listed.add(id(entry));
+    if (pathItems.has(entry)) ofPathItems.add(id(entry));
+    return true;
+  });
+  return first.filter((entry) => !text(entry) || !entry.operation || !ofPathItems.has(id(entry)));
 }
 
 function index(input: WireSpec) {
@@ -1409,6 +1534,18 @@ export function wireDetails(
         }
       }
       return details.length ? details : split(change, 'securitySchemes', left, right);
+    }
+    // The walk of a path item starts where the document declares the path
+    // item. It reaches a component through its references, as the walk of
+    // an operation does, and does not list an entry of the document again.
+    // Each of its entries is an entry of a path item for `withoutCopies`.
+    const site = pathItems.get(change);
+    if (site !== undefined) {
+      const { a, b } = pairs.get(site) ?? {};
+      const parameters: Named | undefined = a && b && [pathLevel(a), pathLevel(b)];
+      const entries = split(change, 'documentation', a?.site, b?.site, undefined, undefined, ofDocument(), parameters);
+      for (const entry of entries) pathItems.set(entry, site);
+      return entries;
     }
     if (!change.operation) return split(change, 'documentation', old.root, next.root);
     const { a, b } = pairs.get(change.operation) ?? {};

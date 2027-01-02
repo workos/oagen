@@ -537,6 +537,96 @@ describe('two values with one text in a parameter member (#1064)', () => {
   });
 });
 
+describe('an enum or a const of the array or of the object itself (#1064)', () => {
+  const senders = [{ in: 'query' }, { in: 'query', style: 'form', explode: false }, { in: 'header' }];
+  const narrower = ['breaking', 'additive'];
+  const wider = ['additive', 'breaking'];
+
+  describe.each(['enum', 'const'])('a value of %s beside uniqueItems', (key) => {
+    // An `enum` holds one more array, which stays a value in each case.
+    const only = (value: unknown[], rest: Schema = {}): Schema => ({
+      type: 'array',
+      uniqueItems: true,
+      [key]: key === 'enum' ? [value, [2]] : value,
+      ...rest,
+    });
+
+    it('drops an array with two equal items on each side', () => {
+      for (const parameter of senders) {
+        // `[1, "1"]` is the text `1,1`. `["1", "1"]` has the same text, but it is no value.
+        expect(verdicts(parameter, only([1, '1']), only(['1', '1']))).toEqual(narrower);
+        expect(verdicts(parameter, only([true, 'true']), only(['true', 'true']))).toEqual(narrower);
+        expect(verdicts(parameter, only(['1', 1]), only([1, 1]))).toEqual(narrower);
+        // The two arrays are values, and they have one text.
+        expect(verdicts(parameter, only([1, '1']), only(['1', 1]))).toEqual(noChange);
+        expect(verdicts(parameter, only([1, 2]), only(['1', '2']))).toEqual(noChange);
+        // No array of the two is a value.
+        expect(verdicts(parameter, only(['1', '1']), only([1, 1]))).toEqual(noChange);
+      }
+      // A response header and a webhook parameter have the API as the sender.
+      for (const side of ['response', 'payload'] as const) {
+        const [before, after] = [{ schema: only([1, '1']) }, { schema: only(['1', '1']) }];
+        expect(parameterVerdict(doc, before, doc, after, side)).toBe('additive');
+        expect(parameterVerdict(doc, after, doc, before, side)).toBe('breaking');
+      }
+    });
+
+    it('drops an array that is too long or too short', () => {
+      for (const parameter of senders) {
+        const one = { maxItems: 1 };
+        expect(verdicts(parameter, only(['1', '1'], one), only([1, '1'], one))).toEqual(noChange);
+        expect(verdicts(parameter, only([1, '1'], one), only([3, 4], one))).toEqual(noChange);
+        const two = { minItems: 2 };
+        expect(verdicts(parameter, only([1, '1'], two), only(['1', '1'], two))).toEqual(narrower);
+        expect(verdicts(parameter, only([1], two), only(['3'], two))).toEqual(noChange);
+      }
+    });
+
+    it('keeps JSON types for a parameter with content and for a request body', () => {
+      const [before, after] = [only([1, '1']), only(['1', 1])];
+      const content = (schema: unknown) => ({ in: 'query', content: { 'application/json': { schema } } });
+      expect(parameterVerdict(doc, content(before), doc, content(after), 'request')).toBe('breaking');
+      expect(schemaVerdict(doc, before, doc, after, 'request')).toBe('breaking');
+    });
+  });
+
+  it.each(['3.0.3', '3.1.0'])('reads uniqueItems beside an enum of arrays (OpenAPI %s)', (openapi) => {
+    const version = { openapi };
+    const listed = (...values: unknown[]) => ({ type: 'array', uniqueItems: true, enum: values });
+    const [before, after] = [listed([1, '1'], [2]), listed(['1', '1'], [2])];
+    expect(verdicts({ in: 'query' }, before, after, version, version)).toEqual(narrower);
+    expect(verdicts({ in: 'header' }, before, after, version, version)).toEqual(narrower);
+    // The rule on the new side only: `["1", "1"]` is a value of the old schema.
+    const free = { type: 'array', enum: [['1', '1'], [2]] };
+    expect(verdicts({ in: 'query' }, free, after, version, version)).toEqual(narrower);
+  });
+
+  it('keeps the JSON types of the values beside a rule for the members', () => {
+    const query = { in: 'query' };
+    // The verdict of main; the texts would permit additive. `[1, "1"]` is
+    // no value of the old schema, because `1` is not a string.
+    const words = (...values: unknown[]) => ({ type: 'array', items: string, enum: values });
+    expect(verdicts(query, words([1, '1'], ['2']), words(['1', '1'], ['2']))).toEqual(breaking);
+    // The verdict of main; the texts would permit additive.
+    const named = (value: unknown) => ({ type: 'object', properties: { tame: string }, enum: [value] });
+    expect(verdicts(query, named({ tame: 1 }), named({ tame: '1' }))).toEqual(breaking);
+    for (const rule of [
+      { prefixItems: [integer] },
+      { contains: { const: 1 } },
+      { not: { contains: { const: '1' } } },
+      { unevaluatedItems: integer },
+    ]) {
+      const listed = (...values: unknown[]) => ({ type: 'array', enum: values, ...rule });
+      expect(verdicts(query, listed([1, 1]), listed(['1', 1]))).not.toEqual(noChange);
+      expect(verdicts(query, listed([1, 1]), listed([1, 1]))).toEqual(noChange);
+    }
+    // No rule reads the members: the values compare by their text.
+    const free = (...values: unknown[]) => ({ type: 'array', enum: values });
+    expect(verdicts(query, free([1, '1'], [2]), free(['1', '1'], ['2']))).toEqual(noChange);
+    expect(verdicts(query, free([1, '1']), free(['1', '1'], [2]))).toEqual(wider);
+  });
+});
+
 describe('located entries of a parameter member (#1064)', () => {
   type Parameter = Schema & { name: string; in: string };
   const filter = (schema: unknown, rest: Schema = {}): Parameter => ({ name: 'filter', in: 'query', schema, ...rest });
@@ -608,6 +698,12 @@ describe('located entries of a parameter member (#1064)', () => {
       const values = root + '/items/enum';
       expect(located(diffWire(old, next, true).changes)).toEqual([['breaking', 'enum', values, values]]);
       expect(located(diffWire(next, old, true).changes)).toEqual([['additive', 'enum', values, values]]);
+      const listed = (value: unknown) => ({ type: 'array', uniqueItems: true, enum: [value, [2]] });
+      const pairs = await load(filter(listed([1, '1']), { in: location }), '3.1.0');
+      const equal = await load(filter(listed(['1', '1']), { in: location }), '3.1.0');
+      const list_ = root + '/enum';
+      expect(located(diffWire(pairs, equal, true).changes)).toEqual([['breaking', 'enum', list_, list_]]);
+      expect(located(diffWire(equal, pairs, true).changes)).toEqual([['additive', 'enum', list_, list_]]);
       const flags = await load(filter(list({ type: ['boolean', 'integer'] }), { in: location }), '3.1.0');
       const open = await load(filter(list({ type: ['string', 'integer'] }), { in: location }), '3.1.0');
       const type = root + '/items/type';
