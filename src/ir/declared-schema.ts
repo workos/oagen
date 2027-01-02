@@ -73,6 +73,17 @@ export function copyObjectLimits<T extends object>(source: object, target: T): T
   return target;
 }
 
+/**
+ * The constraints whose `maxItems` has no effect in the document: the
+ * limit stands beside a `$ref` in an OAS 3.0 document, which gives such a
+ * keyword no effect. The parser keeps the limit in `constraints`. The SDK
+ * diff does not read it as a limit that keeps the arrays short, so an
+ * `unevaluatedItems` rule still counts against it (workos/oagen#1067).
+ * The record is by identity, so it lives in the process: an IR that was
+ * written to a file and read again has no record.
+ */
+export const idleLengthLimits = new WeakSet<Constraints>();
+
 /** A direct alias reaches its parent's dispatch table. Unlike an allOf
  * child it can carry any of the parent tags in an operation body. */
 export const dispatchAliases = new WeakMap<Model, string>();
