@@ -116,6 +116,11 @@ describe('the SDK report and the HTTP report agree on a new unevaluatedItems rul
       { ...array, ...head, anyOf: [{ maxItems: 1 }, { maxItems: 0 }] },
     ],
     ['maxItems: 0 beside a union', { ...array, maxItems: 0, anyOf: [{ minItems: 0 }, { title: 'Tags' }] }],
+    // The SDK types carry the limit that each branch of a union that types nothing writes.
+    [
+      'maxItems: 0 in each branch of a union that types nothing',
+      { ...array, anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'Tags' }] },
+    ],
     ['a branch that is a $ref', { ...array, anyOf: [strings, ref('Empty')] }],
     ['typed $ref branches without a prefix', { anyOf: [ref('Strings'), ref('NoTags')] }],
     ['typed $ref branches with a prefix', { anyOf: [ref('Strings'), ref('OneTag')] }],
@@ -145,6 +150,11 @@ describe('the SDK report and the HTTP report agree on a new unevaluatedItems rul
     ['a contains beside maxItems: 1', { ...array, contains: integer, maxItems: 1 }],
     ['a contains beside maxItems above the prefix', { ...array, ...head, contains: integer, maxItems: 2 }],
     ['maxItems in a not', { ...array, not: { maxItems: 0 } }],
+    [
+      'maxItems: 0 in one branch of a union that types nothing',
+      { ...array, anyOf: [{ maxItems: 0 }, { minItems: 2 }] },
+    ],
+    ['branch limits that leave a position', { ...array, anyOf: [{ maxItems: 1 }, { maxItems: 2 }] }],
     ['maxItems of an item', { ...array, prefixItems: [{ ...array, maxItems: 0 }] }],
   ];
 
@@ -168,10 +178,6 @@ describe('the SDK report and the HTTP report agree on a new unevaluatedItems rul
     [
       'branch prefixes in a union that types nothing',
       { ...array, maxItems: 2, anyOf: [pair, { prefixItems: [integer, string] }] },
-    ],
-    [
-      'branch limits in a union that types nothing',
-      { ...array, anyOf: [{ maxItems: 0 }, { maxItems: 0, title: 'Tags' }] },
     ],
     ['a branch tuple in a union that types nothing', { ...array, anyOf: [{ ...head, maxItems: 1 }, { maxItems: 0 }] }],
   ];
