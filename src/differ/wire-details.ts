@@ -835,12 +835,14 @@ function withEdit(
   } else if (replacement) {
     Object.defineProperty(node, targetKey, { value: replacement.value, enumerable: true, configurable: true });
     if (keyword === 'schemas') supplyReferences(root, replacement.document, [replacement.value]);
-  } else if (!wrapsReference && keyword !== 'schemas' && referenced(site, parent.at(key))) {
+  } else if (!wrapsReference && keyword !== 'schemas' && referenced(site, parent.at(key), true)) {
     // A new variant can point into a declaration that another edit adds.
     // Keep a declaration that a reference of this site still needs. Its
     // removal would leave that reference with no target, and the missing
-    // target would make an additive edit look like a break. A dispatched
-    // child is not such a declaration: its removal is the membership edit.
+    // target would make an additive edit look like a break. The comparison
+    // reads each child that a parent dispatches to, so a reference in such
+    // a child needs the declaration too. A dispatched child is not such a
+    // declaration itself: its removal is the membership edit.
     return site;
   } else if (alone && keyword === 'schemas' && referenced(site, parent.at(key), true)) {
     // The membership edit alone is a different case. A reference that the
@@ -852,6 +854,19 @@ function withEdit(
   } else delete node[key];
   if (supply && replacement) supplyReferences(root, replacement.document, [replacement.value]);
   return new Source(root).at(...tokens(site))!;
+}
+
+/** List the edits that keep the declaration of an edit in one document:
+ * the value that such an edit has in that document refers to the
+ * declaration, or into it. The other value of such an edit does not. */
+function holders(site: Source, edit: Edit, reverse: boolean, others: Edit[]) {
+  const declaration = (reverse ? edit.b : edit.a).at(edit.key);
+  if (!declaration) return [];
+  const inside = (pointer: string) => pointer === declaration.pointer || pointer.startsWith(declaration.pointer + '/');
+  return others.filter((other) => {
+    const value = new Source(site.document).at(...tokens(reverse ? other.b : other.a), other.key);
+    return !!value && [...referenceTargets(value)].some(inside);
+  });
 }
 
 /** List the schemas that a `discriminator` edit gives a mapping key, and
@@ -1281,6 +1296,21 @@ function split(
     const [old, next] = apart.map((set) => [breaks, others].map((list) => list.some((edit) => set.has(edit))));
     if (old[0] && !next[1]) applied = others.reduce(applier(true, true, paired), b);
     if (next[0] && !old[1]) residual = others.reduce(applier(false, true, paired), a);
+    // An edit that is no break can have the reference that keeps the
+    // declaration of a break in a document. The break then takes that edit
+    // with it: the two go into the document together. The other document
+    // still has that edit among its remaining edits, so the check below
+    // reads it there.
+    for (const edit of needed) {
+      const free = (site: Source, step: typeof apply, reverse: boolean) => {
+        if (step(site, edit) !== site) return site;
+        const held = holders(site, edit, reverse, others).reduce(step, site);
+        const next = step(held, edit);
+        return next === held ? site : next;
+      };
+      applied = free(applied, apply, false);
+      residual = free(residual, revert, true);
+    }
     // A break can bring such a child through a reference, into the document
     // that does not have the child. The key then goes with the child.
     // Without the key, the child has another value there than in the
