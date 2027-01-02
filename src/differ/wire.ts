@@ -5,6 +5,7 @@ import { NAMED_SCHEMA_MAPS, SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS } from '../uti
 import type { ApiSpec, Operation, Webhook } from '../ir/types.js';
 import { compatibleCredentials, diffAuthSchemes, sameCredentials, scopesInUse } from './auth.js';
 import { effectiveServerChanges } from './operations.js';
+import { pairedServers } from './servers.js';
 import { securityEqual, securitySatisfied } from './security.js';
 import type { SecuritySchemeChange, ServerChange } from './types.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Side, type Verdict } from './wire-content.js';
@@ -12,11 +13,13 @@ import { responseChanges, responseHeaders } from './wire-responses.js';
 import { defaultShift } from './classify.js';
 import { unpairedParts } from './form-encoding.js';
 import {
+  DECLARATION_LISTS,
   DECLARATION_MAPS,
   NESTED_DECLARATIONS,
   hasDefaultEntries,
   isAnnotation,
   namesDeclaration,
+  pairsByUrl,
 } from './wire-keywords.js';
 import { object, resolve, type WireObject } from './wire-schema.js';
 
@@ -181,9 +184,6 @@ function documentationChanged(docs: [WireObject, WireObject], before: WireObject
         }
         continue;
       }
-      // Arrays in enum, const and default are data, even when an object
-      // inside them has a key that looks like a schema annotation.
-      if (schema && (key === 'enum' || key === 'const' || key === 'default')) continue;
       if (annotationDocs && key === 'headers') {
         const next = responseHeaders(b);
         for (const [name, header] of responseHeaders(a)) {
@@ -203,7 +203,15 @@ function documentationChanged(docs: [WireObject, WireObject], before: WireObject
           for (const [oldMedia, newMedia] of pairedMediaTypes(from, to)) {
             if (changed(oldMedia.media, newMedia.media)) return true;
           }
-        } else if (DECLARATION_MAPS.has(key) || Array.isArray(from)) {
+        } else if (pairsByUrl(key)) {
+          const [oldServers, newServers] = [from as WireObject, to as WireObject];
+          for (const [i, j] of pairedServers(from, to)) {
+            if (changed(object(oldServers[i]), object(newServers[j]))) return true;
+          }
+        } else if (DECLARATION_MAPS.has(key) || DECLARATION_LISTS.has(key)) {
+          // Follow no other array. A key of a Security Requirement Object
+          // is a scheme name. The value of enum, const and default is data,
+          // also when an object in it has a key such as "description".
           const [oldEntries, newEntries] = [from as WireObject, to as WireObject];
           const names = implied ? new Set([...Object.keys(from), ...Object.keys(to)]) : Object.keys(from);
           let unpaired: Set<string> | undefined;
@@ -353,11 +361,12 @@ export function diffWire(before: WireSpec, after: WireSpec, detailed = false) {
   for (const [key, b] of newOps) {
     if (!oldOps.has(key)) changes.push({ kind: 'operation-added', operation: b.operation, classification: 'additive' });
   }
-  if (documentationChanged([before.doc, after.doc], before.doc, after.doc)) {
+  const documented = documentationChanged([before.doc, after.doc], before.doc, after.doc);
+  if (documented) {
     changes.push({ kind: 'documentation-changed', classification: 'documentation' });
   }
 
-  const results = detailed ? changes.flatMap(wireDetails(before, after, oldOps, newOps)) : changes;
+  const results = detailed ? changes.flatMap(wireDetails(before, after, oldOps, newOps, documented)) : changes;
   const summary = { breaking: 0, additive: 0, documentation: 0 };
   for (const change of results) summary[change.classification]++;
   // Approvals may name the declared operationId. Use the old declaration

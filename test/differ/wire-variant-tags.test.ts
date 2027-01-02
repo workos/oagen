@@ -299,12 +299,37 @@ it('terminates on a variant that its own allOf member refers to', async () => {
 });
 
 it.each(versions)('gives no tag to members with different constants (OpenAPI %s)', async (openapi) => {
-  // No value is equal to two constants, so the variant has no constant.
-  // The variants then pair in document order: the old `dog` with `bird`.
+  // No value is equal to two constants, so the variant has no constant
+  // and no tag. The old `dog` and the new `dog` have the same `allOf`,
+  // and that key pairs the two.
   const form: Form = (name, fields, pin) => ({
     schema: closed(fields, [
       { required: ['kind'], properties: { kind: pin(name) } },
       { properties: { kind: pin('other-' + name) } },
+    ]),
+  });
+  const collar = request + '/oneOf/1/properties/collar';
+  const keyword = openapi === '3.1.0' ? 'const' : 'enum';
+  for (const reverse of [false, true]) {
+    const changes = await report(form, { openapi }, reverse);
+    // The variant accepts no value, and the comparison reads a break in each edit of it.
+    expect(located(changes)).toEqual([
+      ['breaking', 'properties', ...(reverse ? [undefined, collar] : [collar, undefined])],
+      ['breaking', 'oneOf', request + '/oneOf', request + '/oneOf'],
+    ]);
+    expect(changes.map((change) => change.keyword)).not.toContain(keyword);
+  }
+});
+
+it.each(versions)('pairs in document order when no tag and no key pairs the variants (OpenAPI %s)', async (openapi) => {
+  // No value is equal to two constants, so the variant has no constant.
+  // The `allOf` of a variant of the new document has one more keyword, so
+  // it is not equal to an old `allOf`. The variants then pair in document
+  // order: the old `dog` with `bird`.
+  const form: Form = (name, fields, pin, added) => ({
+    schema: closed(fields, [
+      { required: ['kind'], properties: { kind: pin(name) } },
+      { properties: { kind: pin('other-' + name) }, ...(added && { minProperties: 1 }) },
     ]),
   });
   const keyword = openapi === '3.1.0' ? 'const' : 'enum';
@@ -329,12 +354,18 @@ it.each(versions)('pairs in document order when two variants have the tag (OpenA
   const union = ['oneOf', request + '/oneOf', request + '/oneOf'];
   const pointers = (changes: ReturnType<typeof diffWire>['changes']) =>
     new Set(changes.map((change) => [change.keyword, change.oldPointer, change.newPointer]));
+  // In these forms the `allOf` of a variant names a component of that
+  // variant. Then the `allOf` of `bird` is not that of `dog`, and the
+  // equal `allOf` pairs the old `dog` with the new `dog`. The property
+  // `wings` then belongs to the new variant.
+  const ownMember = ['referenced member', 'referenced constant', 'recursive member'];
   for (const form of ['own', ...others]) {
+    const paired = ownMember.includes(form);
     expect(pointers(await report(form, { openapi, sameTag: true }))).toEqual(
-      new Set([['properties', collar, undefined], ['properties', undefined, wings], union]),
+      new Set([['properties', collar, undefined], ...(paired ? [] : [['properties', undefined, wings]]), union]),
     );
     expect(pointers(await report(form, { openapi, sameTag: true }, true))).toEqual(
-      new Set([['properties', undefined, collar], ['properties', wings, undefined], union]),
+      new Set([['properties', undefined, collar], ...(paired ? [] : [['properties', wings, undefined]]), union]),
     );
   }
 });
