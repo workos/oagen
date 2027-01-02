@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { idleLengthLimits } from '../../src/ir/declared-schema.js';
 import { arraysWithItems } from '../../src/parser/inline-models.js';
 import { parseSpec } from '../../src/parser/parse.js';
 import { admitsNoItemFrom, extractConstraints, type SchemaObject } from '../../src/parser/schemas.js';
@@ -175,12 +176,16 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     expect(plain?.constraints).toEqual({ maxItems: 1 });
     for (const tags of [
       { ...limited, ...rule },
-      { ...limited, unevaluatedItems: integer },
       { ...limited, unevaluatedItems: true },
       { ...limited, items: false },
     ]) {
       expect(await field(tags)).toEqual(plain);
     }
+    // A rule that is a schema types the tail, as the same schema in items does.
+    const typed = await field({ ...limited, unevaluatedItems: integer });
+    expect(typed?.type).toMatchObject({ kind: 'array', items: { kind: 'primitive', type: 'integer' } });
+    expect(typed?.type).not.toHaveProperty('closed');
+    expect(typed).toEqual(await field({ ...limited, items: integer }));
   });
 
   it('reads a written items that types no item as no items', async () => {
@@ -291,7 +296,11 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     expect(plain?.type).not.toHaveProperty('closed');
     expect(plain?.constraints).toEqual({ maxItems: 0 });
     expect(await field({ ...empty, ...rule })).toEqual(plain);
-    expect(await field({ ...empty, unevaluatedItems: string })).toEqual(plain);
+    // A rule that is a schema types the items, as the same schema in items does.
+    const typed = await field({ ...empty, unevaluatedItems: string });
+    expect(typed?.type).toMatchObject({ kind: 'array', items: { kind: 'primitive', type: 'string' } });
+    expect(typed?.constraints).toEqual({ maxItems: 0 });
+    expect(typed).toEqual(await field({ ...empty, items: string }));
   });
 
   it('types a branch with a prefix and no tail as the closed tuple', () => {
@@ -356,12 +365,13 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
     // The reader of the type closes a tuple by its limit. A false rule is the closed tail, as without the limit.
     expect(read.Limited.items).toEqual({});
     expect(read.Ruled.items).toBe(false);
-    // A rule with no position gives no tail.
-    expect(read.RuledTyped.items).toEqual({});
+    // A false rule with no position, on an array with no prefix, gives no tail.
     expect(read.Empty.items).toEqual({});
-    expect(read.EmptyTyped.items).toEqual({});
-    // A rule with a position is the tail, and a written items stays.
+    // A rule that is a schema is the tail, with a position to check or without one.
+    expect(read.RuledTyped.items).toEqual(integer);
+    expect(read.EmptyTyped.items).toEqual(string);
     expect(read.Open.items).toEqual(string);
+    // A written items stays.
     expect(read.Typed.items).toEqual(integer);
     // A second run finds nothing to write.
     expect(arraysWithItems(copy)).toBe(copy);
@@ -372,11 +382,63 @@ describe('a tuple whose length limit leaves no position after the prefix (#1067)
   it('reads the keywords beside a $ref as the document version reads them', () => {
     const doc = document({
       Title: { title: 'Tags' },
-      Tags: { ...array, allOf: [{ ...ref('Title'), maxItems: 0 }], unevaluatedItems: string },
+      Tags: { ...array, allOf: [{ ...ref('Title'), maxItems: 0 }], ...rule },
     });
     const tags = (copy: unknown) =>
       (copy as { components: { schemas: { Tags: { items?: unknown } } } }).components.schemas.Tags;
+    // In OAS 3.1 the limit counts, so the false rule has no position and the array gets no tail.
     expect(tags(arraysWithItems(doc, 'override')).items).toEqual({});
-    expect(tags(arraysWithItems(doc, 'ignore')).items).toEqual(string);
+    // In OAS 3.0 the limit has no effect, so the rule stays for the Constraints.
+    expect(tags(arraysWithItems(doc, 'ignore'))).not.toHaveProperty('items');
+  });
+
+  it('closes no tuple by a maxItems beside a $ref in an OpenAPI 3.0 document', async () => {
+    const schemas = { Head: head, One: { maxItems: 1 }, Title: { title: 'Tags' } };
+    const beside = { ...array, ...head, allOf: [{ ...ref('Head'), maxItems: 1 }] };
+    const type = async (tags: object, openapi: string) => {
+      const read = (await field(tags, schemas, openapi))?.type;
+      return read?.kind === 'nullable' ? read.inner : read;
+    };
+    // The reader of the type gets the members read in place, where the limit stands with no $ref.
+    expect(await type(beside, '3.1.0')).toMatchObject(closed);
+    expect(await type(beside, '3.0.3')).toMatchObject({ kind: 'array', prefixItems: closed.prefixItems });
+    expect(await type(beside, '3.0.3')).not.toHaveProperty('closed');
+    expect(await type({ ...beside, nullable: true }, '3.0.3')).not.toHaveProperty('closed');
+    // The lowest limit that has an effect is 2, which leaves a position after the prefix.
+    const two = { ...array, ...head, allOf: [{ ...ref('Title'), maxItems: 1 }, { maxItems: 2 }] };
+    expect(await type(two, '3.0.3')).not.toHaveProperty('closed');
+    expect(await type(two, '3.1.0')).toMatchObject(closed);
+    // A limit in the $ref target, or in a member with no $ref, has its effect in the two versions.
+    for (const openapi of ['3.0.3', '3.1.0']) {
+      expect(await type({ ...array, ...head, allOf: [ref('One')] }, openapi)).toMatchObject(closed);
+      expect(await type({ ...array, ...head, allOf: [{ maxItems: 1 }] }, openapi)).toMatchObject(closed);
+      expect(
+        await type({ ...array, ...head, allOf: [{ ...ref('Title'), maxItems: 2 }, { maxItems: 1 }] }, openapi),
+      ).toMatchObject(closed);
+    }
+    // With the rule, the tuple of the 3.0 document is closed by the rule and not by the limit.
+    expect(await type({ ...beside, ...rule }, '3.0.3')).toMatchObject(closed);
+  });
+
+  it('records a maxItems that has no effect, for the SDK diff', async () => {
+    const schemas = { Empty: { maxItems: 0 }, Title: { title: 'Tags' } };
+    const idle = async (tags: object, openapi: string) => {
+      const limits = (await field(tags, schemas, openapi))?.constraints;
+      expect(limits).toMatchObject({ maxItems: 0 });
+      return idleLengthLimits.has(limits!);
+    };
+    const beside = { ...array, allOf: [{ ...ref('Title'), maxItems: 0 }] };
+    expect(await idle(beside, '3.0.3')).toBe(true);
+    expect(await idle(beside, '3.1.0')).toBe(false);
+    for (const openapi of ['3.0.3', '3.1.0']) {
+      expect(await idle({ ...array, maxItems: 0 }, openapi)).toBe(false);
+      expect(await idle({ ...array, allOf: [{ maxItems: 0 }] }, openapi)).toBe(false);
+      expect(await idle({ ...array, allOf: [ref('Empty')] }, openapi)).toBe(false);
+      // A second limit with an effect keeps each array as short.
+      expect(await idle({ ...array, maxItems: 0, allOf: [{ ...ref('Title'), maxItems: 0 }] }, openapi)).toBe(false);
+    }
+    // The record is no part of the IR: the constraints are the same in the two versions.
+    const read = async (openapi: string) => (await field(beside, schemas, openapi))?.constraints;
+    expect(await read('3.0.3')).toEqual(await read('3.1.0'));
   });
 });
