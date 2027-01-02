@@ -6,6 +6,7 @@ import {
   NESTED_DECLARATIONS,
   hasDefaultEntries,
   isAnnotation,
+  isTextEntry,
   namesDeclaration,
   pairsByUrl,
 } from '../../src/differ/wire-keywords.js';
@@ -165,5 +166,44 @@ describe('annotations below keywords that the verdict did not follow', () => {
     const after = await oauth({ clientCredentials: flow, 'x-flow': { description: 'b' } });
     const report = diffWire(before, after, true);
     expect(report.changes.map((change) => change.keyword)).not.toContain('documentation');
+  });
+
+  // An extension of `flows` is no flow. It is an annotation of the `flows`
+  // object, and the two walks read it as one.
+  it('gives an extension of `flows` one entry with its own keyword', async () => {
+    const before = await oauth({ clientCredentials: flow, 'x-flow': { description: 'a' } });
+    const after = await oauth({ clientCredentials: flow, 'x-flow': { description: 'b' } });
+    const at = '/components/securitySchemes/petAuth/flows/x-flow';
+    for (const [a, b] of [
+      [before, after],
+      [after, before],
+    ]) {
+      expect(diffWire(a, b).summary).toEqual(one);
+      expect(located(diffWire(a, b, true).changes)).toEqual([[undefined, 'documentation', 'x-flow', at, at]]);
+    }
+  });
+
+  it('reads the value of an entry of `scopes` as the text of the entry', async () => {
+    const scoped = (description: string) => oauth({ clientCredentials: { ...flow, scopes: { read: description } } });
+    const [before, after] = [await scoped('a'), await scoped('b')];
+    const at = '/components/securitySchemes/petAuth/flows/clientCredentials/scopes/read';
+    expect(diffWire(before, after).summary).toEqual(one);
+    expect(located(diffWire(before, after, true).changes)).toEqual([[undefined, 'documentation', 'scopes', at, at]]);
+  });
+
+  it('gives text entries to the `scopes` map only, and not to two objects', () => {
+    expect([...DECLARATION_MAPS].filter((map) => isTextEntry(map, 'a', 'b'))).toEqual(['scopes']);
+    expect([...NESTED_DECLARATIONS, ...DECLARATION_LISTS].filter((key) => isTextEntry(key, 'a', 'b'))).toEqual([]);
+    // Two objects are two declarations, as for each other map.
+    expect(isTextEntry('scopes', { description: 'a' }, { description: 'b' })).toBe(false);
+    for (const [a, b] of [
+      ['a', { description: 'b' }],
+      [null, 'b'],
+      [['a'], ['b']],
+      [1, true],
+    ]) {
+      expect(isTextEntry('scopes', a, b)).toBe(true);
+      expect(isTextEntry('scopes', b, a)).toBe(true);
+    }
   });
 });

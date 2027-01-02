@@ -13,6 +13,7 @@ import {
   NESTED_DECLARATIONS as nested,
   hasDefaultEntries,
   isAnnotation,
+  isTextEntry,
   namesDeclaration,
   pairsByUrl,
 } from './wire-keywords.js';
@@ -493,7 +494,14 @@ function edits(
     for (const key of keys) {
       if (excluded?.has(key) || (reference && !reference.at(key))) continue;
       if (bodyOnly && a === before && key !== 'content' && key !== 'required') continue;
-      if (map && !namesDeclaration(map, key)) continue;
+      if (map && !namesDeclaration(map, key)) {
+        // A key that names no declaration is an annotation of the map
+        // object, such as an extension of `flows`. It has its own keyword.
+        if (documentation && isAnnotation(key) && !equal(a.at(key)?.value, b.at(key)?.value)) {
+          found.push({ a, b, key, keyword: key });
+        }
+        continue;
+      }
       if (!map && key === '$ref') continue;
       if (!documentation && key === wrapper) {
         found.push({ a, b, key, keyword: key, wrapsReference: true });
@@ -502,6 +510,13 @@ function edits(
       let left = a.at(key);
       let right = b.at(key);
       if (documentation && inbound && a === before && key === 'parameters') continue;
+      // The value of a text entry is the text, such as the description of
+      // a scope. The name is data: a scope that one document has is an
+      // addition or a removal, and not a text edit.
+      if (documentation && map && left && right && isTextEntry(map, left.value, right.value)) {
+        if (!equal(left.value, right.value)) found.push({ a, b, key, keyword: map });
+        continue;
+      }
       // The servers of a list pair by `url`, as in the compatibility check.
       // A server with a new position keeps its pair, and each pointer of
       // an edit names the position in its own document.

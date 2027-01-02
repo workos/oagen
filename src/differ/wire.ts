@@ -19,6 +19,7 @@ import {
   NESTED_DECLARATIONS,
   hasDefaultEntries,
   isAnnotation,
+  isTextEntry,
   namesDeclaration,
   pairsByUrl,
 } from './wire-keywords.js';
@@ -231,11 +232,23 @@ function documentationChanged(docs: [WireObject, WireObject], before: WireObject
             );
             return unpaired.has(name) ? undefined : implied;
           };
+          // A key that names no declaration is an annotation of the map
+          // object, such as an extension of `flows`. One document can have it.
+          for (const name of new Set([...Object.keys(from), ...Object.keys(to)])) {
+            if (namesDeclaration(key, name) || !isAnnotation(name)) continue;
+            if (!annotationDocs && !equal(oldEntries[name], newEntries[name])) return true;
+          }
           for (const name of names) {
             if (!namesDeclaration(key, name)) continue;
             const oldEntry = Object.hasOwn(oldEntries, name) ? oldEntries[name] : counterpart(name);
             const newEntry = Object.hasOwn(newEntries, name) ? newEntries[name] : counterpart(name);
             if (oldEntry === undefined || newEntry === undefined) continue;
+            // The value of a text entry is the text, such as the description
+            // of a scope. A name that one document has is no text edit.
+            if (isTextEntry(key, oldEntry, newEntry)) {
+              if (!annotationDocs && !equal(oldEntry, newEntry)) return true;
+              continue;
+            }
             if (changed(object(oldEntry), object(newEntry), schema)) return true;
           }
         } else if (NESTED_DECLARATIONS.has(key)) {
