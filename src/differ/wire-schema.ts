@@ -1649,9 +1649,11 @@ function accepted(
           // Two values of the sender with one text are one text on the
           // wire. One value for each text must have a receiver. A null
           // parameter value can have the empty text of the empty string.
+          // A listed array has the text of its members at the level that
+          // the comparison of the listed values uses.
           const texts = new Map<string, unknown[]>();
           for (const value of finite) {
-            const text = JSON.stringify(httpText(value, spelled, emptyNull));
+            const text = JSON.stringify(httpText(value, listed, emptyNull));
             texts.set(text, [...(texts.get(text) ?? []), value]);
           }
           const { const: _one, ...rest } = a;
