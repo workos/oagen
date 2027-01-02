@@ -121,6 +121,35 @@ describe('a type list with boolean in a parameter value (#1064)', () => {
     expect(verdicts(piped, { enum: [''] }, nullable)).toEqual(breaking);
   });
 
+  it.each(levels)('reads number and integer in one list of %s as one part', (_, at) => {
+    const pair = (before: unknown, after: unknown) => verdicts({ in: 'query' }, at(before), at(after));
+    const list = (...type: string[]) => ({ type });
+    // Each integer is a number. The `number` part of the first list is
+    // `number` and `integer` again, and the comparison must not split it again.
+    expect(pair(list('boolean', 'number', 'integer'), list('boolean', 'number'))).toEqual(noChange);
+    expect(pair(list('integer', 'number', 'boolean'), list('number', 'boolean'))).toEqual(noChange);
+    expect(pair(list('number', 'integer'), list('boolean', 'number'))).toEqual(wider);
+    expect(pair(list('number', 'integer'), list('boolean', 'number', 'integer'))).toEqual(wider);
+    // The text `1.5` goes.
+    expect(pair(list('boolean', 'number', 'integer'), list('boolean', 'integer'))).toEqual(narrower);
+    expect(pair(list('number', 'integer'), list('boolean', 'integer'))).toEqual(breaking);
+    // A limit stays with each part.
+    const limited = { type: ['boolean', 'number', 'integer'], minimum: 1 };
+    expect(pair(limited, list('boolean', 'number'))).toEqual(wider);
+    expect(pair(list('boolean', 'number', 'integer', 'string'), list('boolean', 'number', 'string'))).toEqual(noChange);
+  });
+
+  it('reads number and integer in one list for a value that the API sends', () => {
+    const [before, after] = [{ type: ['boolean', 'number', 'integer'] }, { type: ['boolean', 'number'] }];
+    expect(sent(before, after)).toEqual([...noChange, ...noChange]);
+    expect(sent(before, { type: ['boolean', 'integer'] })).toEqual([...wider, ...wider]);
+    const nullable = { type: ['boolean', 'number', 'integer', 'null'] };
+    expect(verdicts({ in: 'header' }, nullable, { type: ['boolean', 'number', 'null'] })).toEqual(noChange);
+    expect(verdicts({ in: 'query', style: 'pipeDelimited' }, nullable, { type: ['boolean', 'number'] })).toEqual(
+      narrower,
+    );
+  });
+
   it('reads a list that holds boolean beside array or object', () => {
     const query = { in: 'query' };
     const either = (type: string, items: unknown) => ({ type: [type, 'array'], items });
