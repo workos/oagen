@@ -786,6 +786,12 @@ A changes table shows the category and the symbol of a change as code spans. The
 | `field_type_changed` | `Pet.kind` | Type changed for `Pet.kind` from `"cat" \| "dog"` to `PetKind` |
 ```
 
+For a change with no message, the `Detail` cell lists each key that `old` and `new` have, when the two values are not equal. An empty `message` is no message. A value that is an empty string shows as `(empty)`. The values `null`, `0` and `false` show as `null`, `0` and `false`. A key that only one of the two sides has gives no text. For example, a change with `"old": { "type": "string", "value": "none" }` and `"new": { "type": "number", "value": "" }` has this row:
+
+```
+| `enum_member_value_changed` | `Order.None` | type: `string` → `number`, value: `none` → (empty) |
+```
+
 ## `oagen verify`
 
 Verify an already-generated SDK — run smoke tests and optional compat checks. Use after `oagen generate`.
