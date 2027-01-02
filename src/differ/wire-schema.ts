@@ -662,12 +662,12 @@ const NULL_MEMBER = JSON.stringify(assertionShape({ type: 'null' }));
  * matches the same number of them in the two unions. `nulls` tells, for
  * each member of the union it gets, if that member accepts null.
  *
- * The 3.0 flag `nullable` beside one of the unions lets null pass without
- * a member. With no member that accepts null, the flag is one more member
- * that accepts only null. With one such member, the union accepts null
- * without the flag, so the flag adds no value. With two or more such
- * members, only the flag lets null pass, and no list without the flag is
- * the same. */
+ * The 3.0 flag `nullable` beside one of the unions is one more member that
+ * accepts only null. Thus a list with the flag is the same as that list
+ * with a `{ type: 'null' }` member. A list with the flag is also the same
+ * as the list without the flag when exactly one member accepts null: the
+ * union then accepts null without the flag, so the flag adds no value.
+ * With no such member, and with two or more, only the flag lets null pass. */
 function sameAlternatives(
   sender: WireObject,
   before: WireObject,
@@ -687,12 +687,11 @@ function sameAlternatives(
   const left = keys(sender, before.oneOf);
   const right = keys(receiver, after.oneOf);
   if ((before.nullable === true) === (after.nullable === true)) return equal(left, right);
-  const [flagged, plain, answers] =
-    before.nullable === true ? [left, right, nulls(before)] : [right, left, nulls(after)];
-  if (answers.includes(undefined)) return false;
-  const accepting = answers.filter(Boolean).length;
-  if (accepting > 1) return false;
-  return equal(accepting ? flagged : [...flagged, NULL_MEMBER].sort(), plain);
+  const [flagged, plain, union] = before.nullable === true ? [left, right, before] : [right, left, after];
+  if (equal([...flagged, NULL_MEMBER].sort(), plain)) return true;
+  if (!equal(flagged, plain)) return false;
+  const answers = nulls(union);
+  return !answers.includes(undefined) && answers.filter(Boolean).length === 1;
 }
 
 const metacharacter = /[.*+?^$(){}|[\]\\]/;

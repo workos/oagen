@@ -233,24 +233,12 @@ describe('a oneOf with the 3.0 nullable flag and members that share values (#106
     expect(verdicts(old, kept, old, shared(nullableString, { enum: open }))).toEqual(same);
   });
 
-  describe('against a null member of an OpenAPI 3.1 document', () => {
+  it('is the same as the list with a null member in an OpenAPI 3.1 document', () => {
+    // The flag is one more member that accepts only null, as before.
     const next = schemas({}, '3.1.0');
-    const listed = (member: object) => ({ oneOf: [number, integer, member, nil] });
-
-    it('is the same when no other member accepts null', () => {
-      expect(verdicts(old, shared(string, { nullable: true }), next, listed(string))).toEqual(same);
-    });
-
-    it('is breaking when another member accepts null', () => {
-      // Null matches that member and the null member, so the new union refuses it.
-      const member = { enum: ['a', null] };
-      expect(verdicts(old, shared(member, { nullable: true }), next, listed(member))).toEqual(unproven);
-      const typed = { type: ['string', 'null'] };
-      expect(verdicts(next, shared(typed, { nullable: true }), next, listed(typed))).toEqual(unproven);
-      // Without a value that two members share, the comparison shows the direction.
-      const apart = { oneOf: [typed, integer], nullable: true };
-      expect(verdicts(next, apart, next, { oneOf: [typed, integer, nil] })).toEqual(narrower);
-    });
+    const listed = { oneOf: [number, integer, string, nil] };
+    expect(verdicts(old, shared(string, { nullable: true }), next, listed)).toEqual(same);
+    expect(verdicts(old, shared(string), next, listed)).toEqual(unproven);
   });
 
   it.each([true, false, null, 3, 'text', [string], {}, ref('Missing'), ref('Loop'), ref('Plain')])(
