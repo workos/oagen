@@ -361,11 +361,12 @@ export function diffWire(before: WireSpec, after: WireSpec, detailed = false) {
   for (const [key, b] of newOps) {
     if (!oldOps.has(key)) changes.push({ kind: 'operation-added', operation: b.operation, classification: 'additive' });
   }
-  if (documentationChanged([before.doc, after.doc], before.doc, after.doc)) {
+  const documented = documentationChanged([before.doc, after.doc], before.doc, after.doc);
+  if (documented) {
     changes.push({ kind: 'documentation-changed', classification: 'documentation' });
   }
 
-  const results = detailed ? changes.flatMap(wireDetails(before, after, oldOps, newOps)) : changes;
+  const results = detailed ? changes.flatMap(wireDetails(before, after, oldOps, newOps, documented)) : changes;
   const summary = { breaking: 0, additive: 0, documentation: 0 };
   for (const change of results) summary[change.classification]++;
   // Approvals may name the declared operationId. Use the old declaration
