@@ -15,6 +15,7 @@ const head = { prefixItems: [string] };
 const pair = { prefixItems: [string, integer] };
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const components = {
+  Any: { description: 'Any value.' },
   Empty: { maxItems: 0 },
   One: { maxItems: 1 },
   Head: head,
@@ -229,14 +230,59 @@ describe('the SDK report and the HTTP report agree on a new unevaluatedItems rul
     }
   });
 
-  it('reads a rule that is a schema as it reads false', async () => {
+  it('types the tail by a rule that is a schema, with a length limit or without one', async () => {
+    // The rule is the type of the items after the prefix, as the same schema in items is (#988).
+    const typed = { unevaluatedItems: integer };
+    const empty = { ...array, maxItems: 0 };
+    const limited = { ...array, ...head, maxItems: 1 };
     for (const side of ['request', 'response'] as const) {
-      for (const tags of [
-        { ...array, maxItems: 0 },
-        { ...array, ...head, maxItems: 1 },
-      ]) {
-        expect(await reports(tags, { ...tags, unevaluatedItems: integer }, side)).toEqual(unchanged);
-      }
+      expect(await reports({ ...empty, items: integer }, { ...empty, ...typed }, side)).toEqual(unchanged);
+      expect(await reports({ ...limited, items: integer }, { ...limited, ...typed }, side)).toEqual(unchanged);
+      // No array holds an item there, so the HTTP report gives no change. The SDK report gives
+      // the new item type, as it does for a written items.
+      expect(await reports(empty, { ...empty, ...typed }, side)).toEqual({
+        sdk: ['breaking', 'breaking'],
+        http: ['none', 'none'],
+      });
+      expect(await reports(empty, { ...empty, items: integer }, side)).toEqual({
+        sdk: ['breaking', 'breaking'],
+        http: ['none', 'none'],
+      });
+    }
+    // The tuple without the rule is closed by its limit. With the rule it has a typed tail.
+    expect(await reports(limited, { ...limited, ...typed }, 'request')).toEqual({
+      sdk: ['additive', 'breaking'],
+      http: ['none', 'none'],
+    });
+    expect(await reports(limited, { ...limited, ...typed }, 'response')).toEqual({
+      sdk: ['breaking', 'additive'],
+      http: ['none', 'none'],
+    });
+  });
+
+  it('keeps the item type of a rule that is a schema when the limit comes, rises or goes', async () => {
+    const ruled = { ...array, unevaluatedItems: integer };
+    // A limit that comes rejects a request. A limit that rises or goes admits more.
+    expect(await reports(ruled, { ...ruled, maxItems: 0 }, 'request')).toEqual(counted.request);
+    expect(await reports({ ...ruled, maxItems: 0 }, { ...ruled, maxItems: 1 }, 'request')).toEqual({
+      sdk: ['additive', 'breaking'],
+      http: ['additive', 'breaking'],
+    });
+    const tuple = { ...array, ...head, unevaluatedItems: integer };
+    expect(await reports(tuple, { ...tuple, maxItems: 1 }, 'request')).toEqual(counted.request);
+    expect(await reports({ ...tuple, maxItems: 1 }, { ...tuple, maxItems: 2 }, 'request')).toEqual({
+      sdk: ['additive', 'breaking'],
+      http: ['additive', 'breaking'],
+    });
+    // On a response the SDK report gives a changed limit as additive in each direction.
+    for (const [before, after] of [
+      [ruled, { ...ruled, maxItems: 0 }],
+      [tuple, { ...tuple, maxItems: 1 }],
+    ]) {
+      expect(await reports(before, after, 'response')).toEqual({
+        sdk: ['additive', 'additive'],
+        http: ['additive', 'breaking'],
+      });
     }
   });
 
@@ -397,5 +443,92 @@ describe('an unevaluatedItems rule against the length limit of the other side (#
     expect(await sdk({ ...tuple, maxItems: 2 }, { ...tuple, maxItems: 3, unevaluatedItems: false }, 'request')).toEqual(
       ['breaking', 'breaking'],
     );
+  });
+});
+
+// In an OAS 3.0 document a keyword beside a $ref has no effect. The constraints of the SDK types
+// carry a maxItems that stands there, but it closes no tuple and leaves the rule its positions.
+describe('a maxItems beside a $ref against an unevaluatedItems rule (#1067)', () => {
+  const beside = (name: string, maxItems: number) => ({ ...ref(name), maxItems });
+
+  const ruled: [string, object][] = [
+    ['a tuple, with the limit in an allOf member', { ...array, ...head, allOf: [beside('Head', 1)] }],
+    ['an array, with the limit 0 in an allOf member', { ...array, allOf: [beside('Head', 0)] }],
+    ['an array, with a $ref to a schema with no prefix', { ...array, allOf: [beside('Any', 0)] }],
+    [
+      'a tuple, with a higher limit in a second member',
+      { ...array, ...head, allOf: [beside('Any', 1), { maxItems: 2 }] },
+    ],
+  ];
+
+  it.each(ruled)('counts the rule in OpenAPI 3.0.3 on %s', async (_name, tags) => {
+    for (const side of ['request', 'response'] as const) {
+      expect(await reports(tags, closed(tags), side, '3.0.3')).toEqual(counted[side]);
+    }
+  });
+
+  it.each(ruled.slice(0, 3))('counts no rule in OpenAPI 3.1.0 on %s', async (_name, tags) => {
+    for (const side of ['request', 'response'] as const) {
+      expect(await reports(tags, closed(tags), side, '3.1.0')).toEqual(unchanged);
+    }
+  });
+
+  it('reads the lowest limit in OpenAPI 3.1.0, where the limit beside a $ref counts', async () => {
+    // The limit beside the $ref is the lowest one, and it leaves no position after the prefix.
+    const [, tags] = ruled[3];
+    expect(await reports(tags, closed(tags), 'request', '3.1.0')).toEqual(unchanged);
+    const open = { ...array, ...head, allOf: [beside('Any', 2), { maxItems: 3 }] };
+    expect(await reports(open, closed(open), 'request', '3.1.0')).toEqual(counted.request);
+  });
+
+  it('counts the rule in OpenAPI 3.0.3 on a nullable tuple', async () => {
+    const tags = { ...array, nullable: true, ...head, allOf: [beside('Head', 1)] };
+    for (const side of ['request', 'response'] as const) {
+      expect(await reports(tags, closed(tags), side, '3.0.3')).toEqual(counted[side]);
+    }
+  });
+
+  it.each<[string, object, object]>([
+    ['an array', { ...array, allOf: [beside('Any', 0)] }, { ...array, allOf: [ref('Any')] }],
+    ['a tuple', { ...array, ...head, allOf: [beside('Any', 1)] }, { ...array, ...head, allOf: [ref('Any')] }],
+  ])('reads the rule that comes where the limit goes, on %s', async (_name, before, plain) => {
+    const after = closed(plain);
+    // OAS 3.0: the limit had no effect, so the rule rejects arrays that were valid.
+    expect(await reports(before, after, 'request', '3.0.3')).toEqual({
+      sdk: ['breaking', 'breaking'],
+      http: ['breaking', 'additive'],
+    });
+    expect(await reports(before, after, 'response', '3.0.3')).toEqual(counted.response);
+    // OAS 3.1: the limit kept each array in the positions that the rule does not check.
+    expect(await reports(before, after, 'request', '3.1.0')).toEqual({
+      sdk: ['additive', 'breaking'],
+      http: ['none', 'none'],
+    });
+    expect(await reports(before, after, 'response', '3.1.0')).toEqual({
+      sdk: ['additive', 'additive'],
+      http: ['none', 'none'],
+    });
+  });
+
+  // A limit in a $ref target or in a member with no $ref has its effect in the two versions.
+  it.each<[string, object]>([
+    ['a tuple, with the limit in a $ref target', { ...array, ...head, allOf: [ref('One')] }],
+    ['a tuple, with the limit in a member with no $ref', { ...array, ...head, allOf: [{ maxItems: 1 }] }],
+    ['an array, with the limit 0 in a $ref target', { ...array, allOf: [ref('Empty')] }],
+  ])('counts no rule in the two versions on %s', async (_name, tags) => {
+    for (const openapi of ['3.0.3', '3.1.0']) {
+      for (const side of ['request', 'response'] as const) {
+        expect(await reports(tags, closed(tags), side, openapi)).toEqual(unchanged);
+      }
+    }
+  });
+
+  it('keeps the verdict of a limit that comes beside a rule in OpenAPI 3.0.3', async () => {
+    // The limit is the schema's own, so it has its effect, and the parser reads no rule beside it.
+    const ruledArray = closed(array);
+    expect((await reports(ruledArray, { ...ruledArray, maxItems: 0 }, 'request', '3.0.3')).sdk).toEqual([
+      'breaking',
+      'additive',
+    ]);
   });
 });
