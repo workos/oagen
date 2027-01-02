@@ -75,7 +75,9 @@ describe.each(['3.1.0', '3.0.3'])('oagen diff on a length-limited array (OpenAPI
     }
   });
 
-  // The IR does not carry these limits and prefixes, so the rule stays and the edit is breaking.
+  // One edit brings the rule with a limit or a prefix. The IR carries the limit that each branch
+  // writes and no prefix of a branch or of a member, so the rule stays beside those prefixes. Each
+  // edit is breaking.
   it.each<[string, object, object]>([
     [
       'limits in each branch',
