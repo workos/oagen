@@ -11,7 +11,12 @@ import type {
   PrimitiveType,
 } from '../ir/types.js';
 import { assertNever, walkTypeRef, collectModelTypeRefs } from '../ir/types.js';
-import { closedObjectLimits, discriminatorComponents, dispatchAliases } from '../ir/declared-schema.js';
+import {
+  closedObjectLimits,
+  discriminatorComponents,
+  dispatchAliases,
+  idleLengthLimits,
+} from '../ir/declared-schema.js';
 import { CATCH_ALL_FIELD_DESCRIPTION } from '../ir/body-field.js';
 import {
   conjoinSchemaRules,
@@ -1063,7 +1068,20 @@ export function extractConstraints(schema: SchemaObject): Constraints | undefine
   // model that could keep them, so `{ allOf: [{ $ref: Owner }, { $ref:
   // Limited }] }` over `Limited: { minProperties: 1 }` carries the limit,
   // as `{ minProperties: 1 }` written as the member does.
-  return conjoinedKeywords(schema, read, combineConstraints);
+  const limits = conjoinedKeywords(schema, read, combineConstraints);
+  // In an OAS 3.0 document a keyword beside a `$ref` has no effect. The
+  // limits above carry a `maxItems` that stands there, as they did before
+  // workos/oagen#1067. Where the schema as written admits a longer array,
+  // record the limit, so that the SDK diff does not count it against an
+  // `unevaluatedItems` rule (`idleLengthLimits`).
+  if (
+    limits?.maxItems !== undefined &&
+    activeRefSiblings === 'ignore' &&
+    !admitsNoItemFrom(unsplicedAllOf(schema), limits.maxItems, activeComponentSchemas, activeRefSiblings)
+  ) {
+    idleLengthLimits.add(limits);
+  }
+  return limits;
 
   function read(member: SchemaObject): Constraints | undefined {
     const limits = ownConstraints(member);
@@ -1385,10 +1403,18 @@ export function admitsNoItemFrom(
  * those `items` still reads their type. The document keeps what it
  * writes: the closed tuple is in the IR, which is where an
  * `unevaluatedItems` rule must find it to be idle (`evaluatedItems`).
+ *
+ * In an OAS 3.0 document a `maxItems` beside a `$ref` has no effect, so it
+ * closes no tuple. The reader hands in the schema with its `allOf` members
+ * read in place (`spliceNestedAllOf`), where `{ $ref: Head, maxItems: 1 }`
+ * is the member `{ maxItems: 1 }` and the schema of `Head`. The walk
+ * cannot see the `$ref` there. Thus it reads the members as the document
+ * writes them (`unsplicedAllOf`), and skips the keywords beside the `$ref`.
  */
 function closedByLimit(schema: SchemaObject): boolean {
   const prefix = tuplePrefix(schema).length;
-  return prefix > 0 && admitsNoItemFrom(schema, prefix, activeComponentSchemas, activeRefSiblings);
+  const written = activeRefSiblings === 'ignore' ? unsplicedAllOf(schema) : schema;
+  return prefix > 0 && admitsNoItemFrom(written, prefix, activeComponentSchemas, activeRefSiblings);
 }
 
 /** Whether the tail of a tuple types no item: `items` that admit each value and carry no limit. */

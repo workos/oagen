@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   BINARY_RESPONSE_MEDIA_TYPES,
+  isBytesOnlyMediaType,
   isFormMediaType,
   isJsonMediaType,
   isPlainJsonMediaType,
@@ -290,6 +291,91 @@ describe('isRawBytesMediaType', () => {
         requestBodyEncodingOf(mediaType) === 'binary',
       ]);
     }
+  });
+});
+
+describe('isRawBytesMediaType with a parsed syntax that has no `+json` suffix (#1077)', () => {
+  it('is false for a subtype with the token `json` or `yaml`', () => {
+    const parsed = [
+      'application/x-amz-json-1.0',
+      'application/x-amz-json-1.1',
+      'Application/X-Amz-Json-1.1; charset=utf-8',
+      'application/x-json',
+      'application/json-patch',
+      'application/vnd.yaml',
+      'application/x-yaml',
+      'application/yaml',
+    ];
+    expect(parsed.filter(isRawBytesMediaType)).toEqual([]);
+  });
+
+  it('is false for the JSON line formats, JSON5 and a CSP report', () => {
+    const parsed = [
+      'application/jsonl',
+      'application/jsonlines',
+      'application/x-jsonlines',
+      'application/ndjson',
+      'application/x-ndjson',
+      'application/x-ldjson',
+      'application/json5',
+      'application/csp-report',
+      'APPLICATION/CSP-REPORT; charset=utf-8',
+    ];
+    expect(parsed.filter(isRawBytesMediaType)).toEqual([]);
+  });
+
+  it('reads a token, not a part of a word', () => {
+    // No token of these subtypes is `json`, `xml` or `yaml`.
+    const raw = ['application/jsonp', 'application/ubjson', 'application/bson', 'application/vnd.wap.wbxml'];
+    expect(raw.filter((mediaType) => !isRawBytesMediaType(mediaType))).toEqual([]);
+  });
+
+  it('does not change what the parser reads as JSON', () => {
+    const notJsonForTheParser = ['application/x-amz-json-1.1', 'application/x-json', 'application/ndjson'];
+    expect(notJsonForTheParser.filter(isJsonMediaType)).toEqual([]);
+    expect(notJsonForTheParser.map(requestBodyEncodingOf)).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+/**
+ * A raw bytes media type that can name only bytes (#1077). Under another
+ * raw bytes media type, `oagen diff` lets the document say that the body is
+ * a parsed value (`test/differ/binary-response.test.ts`).
+ */
+describe('isBytesOnlyMediaType', () => {
+  it('is true for the binary list of the parser and for each image type that is raw bytes', () => {
+    const bytes = [
+      ...BINARY_RESPONSE_MEDIA_TYPES,
+      'image/png',
+      'image/jpeg',
+      'image/gif',
+      'image/webp',
+      'image/avif',
+      'image/tiff',
+      'Image/PNG; q=0.8',
+      'Application/PDF; version=1.7',
+    ];
+    expect(bytes.filter((mediaType) => !isBytesOnlyMediaType(mediaType))).toEqual([]);
+  });
+
+  it('is false for a raw bytes media type that can name a parsed format', () => {
+    const open = [
+      'application/zip',
+      'application/gzip',
+      'application/cbor',
+      'application/msgpack',
+      'application/x-protobuf',
+      'audio/mpeg',
+      'video/mp4',
+      'font/woff2',
+    ];
+    expect(open.filter(isBytesOnlyMediaType)).toEqual([]);
+    expect(open.filter((mediaType) => !isRawBytesMediaType(mediaType))).toEqual([]);
+  });
+
+  it('is false for a media type that is not raw bytes', () => {
+    const other = ['image/svg+xml', 'image/*', '*/*', 'application/json', 'text/plain', 'multipart/form-data', 'png'];
+    expect(other.filter(isBytesOnlyMediaType)).toEqual([]);
   });
 });
 
