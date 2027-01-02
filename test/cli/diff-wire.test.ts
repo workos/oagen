@@ -231,7 +231,8 @@ describe('wire report and CLI integration', () => {
         classification: 'additive',
       },
     ]);
-    const added = await diff(withoutError, withError, 2);
+    // A client reads a status that it does not recognize as the x00 of its class (#968).
+    const added = await diff(withoutError, withError, 1);
     expect(added.changes).toEqual([
       {
         kind: 'response-added',
@@ -240,7 +241,7 @@ describe('wire report and CLI integration', () => {
         approval: null,
         keyword: 'responses',
         newPointer: '/paths/~1pets/post/responses/403',
-        classification: 'breaking',
+        classification: 'additive',
       },
     ]);
   });

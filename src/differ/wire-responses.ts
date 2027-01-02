@@ -53,8 +53,12 @@ export function responseChanges(
     const b = effective(after, status);
     if (!a || !b) {
       // A client can keep handling an error the server no longer sends.
+      // A client also reads a new error status. RFC 9110 section 15 tells
+      // it to read an unrecognized status code as the x00 code of its class.
+      // The old document makes no statement about the body of a status
+      // that no exact code, range or default covers.
       // For acknowledgements, the client benefits from more accepted codes.
-      const additive = side === 'request' ? !!b : !b && /^[45]/.test(status);
+      const additive = side === 'request' ? !!b : /^[45]/.test(status);
       changes.push({
         kind: b ? 'response-added' : 'response-removed',
         status,
