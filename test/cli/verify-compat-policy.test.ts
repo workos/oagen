@@ -745,6 +745,54 @@ describe('#G12 verify: the fail policy decides the exit code of the compat step'
           }
         }
       });
+
+      it('writes the report and prints the summary that docs/core/verify-compat.md shows', async () => {
+        // Follow-up of #1079. Before: the two examples of "Report Outputs"
+        // were written by hand. They had a language in the first line of the
+        // summary, a `provenance:` line below each change, and messages that
+        // no run prints. This test reads the examples from the page, so that
+        // they stay the output of this run.
+        const page = 'docs/core/verify-compat.md';
+        const lines = readFileSync(fileURLToPath(new URL(`../../${page}`, import.meta.url)), 'utf-8').split('\n');
+        /** The text of the first fenced block below `heading` that opens with `fence`. */
+        const exampleBelow = (heading: string, fence: string): string => {
+          const from = lines.indexOf(heading);
+          if (from === -1) throw new Error(`${page} has no heading "${heading}".`);
+          let open: number | undefined;
+          for (let index = from + 1; index < lines.length; index++) {
+            if (open === undefined) {
+              // The next heading ends the section.
+              if (lines[index].startsWith('#')) break;
+              if (lines[index].startsWith('```')) open = index;
+            } else if (lines[index] === '```') {
+              if (lines[open] === fence) return lines.slice(open + 1, index).join('\n');
+              open = undefined;
+            }
+          }
+          throw new Error(`${page} has no block that opens with ${fence} below "${heading}".`);
+        };
+
+        const run = await scene(['soft', 'breaking']);
+        const compatReport = join(run.dir, 'report.json');
+        expect((await run.verify({}, { compatReport, compatExplain: true })).stop).toBe(VIOLATIONS);
+
+        // One call of `console.log` prints the summary.
+        expect(log.filter((entry) => entry.startsWith('Compat report:'))).toEqual([
+          exampleBelow('### Human Summary (`--compat-explain`)', '```'),
+        ]);
+        // The page shows the values of the report file. The line breaks of the two texts can differ.
+        expect(JSON.parse(readFileSync(compatReport, 'utf-8'))).toEqual(
+          JSON.parse(exampleBelow('### Machine-Readable Report (`--compat-report`)', '```json')),
+        );
+        // The summary of `--compat-explain` shows each change of the report that is not additive.
+        const report = JSON.parse(readFileSync(compatReport, 'utf-8')) as {
+          changes: { severity: string; category: string; symbol: string; message: string }[];
+        };
+        const summary = exampleBelow('### Human Summary (`--compat-explain`)', '```').split('\n');
+        for (const change of report.changes) {
+          expect(summary).toContain(`    [${change.category}] ${change.symbol} — ${change.message}`);
+        }
+      });
     });
 
     // ── The CLI itself: the flag, the config, and the exit codes ───────────
