@@ -442,6 +442,8 @@ Items and property values also keep their JSON types beside a rule that reads th
 
 `uniqueItems` compares JSON values too: `1` and `"1"` are two items, and they are the text `1` two times. Thus the items keep their JSON types beside `uniqueItems: true` when the sender can write a value and its text as two items. For example, a change of `items: { "enum": [1, "1"] }` to `items: { "enum": ["1"] }` is breaking for a request, because the new schema refuses `1,1`. Items with one text for each value compare by their text.
 
+An array or an object in an `enum` or a `const` of the parameter compares by the text of its members only when no rule reads those members. Beside `items`, `properties` or another schema for the members, such a value keeps its JSON types. An array that `uniqueItems`, `minItems` or `maxItems` refuses is no value of the schema. For example, `enum: [["1", "1"]]` beside `uniqueItems: true` accepts no array, so a change from `enum: [[1, "1"]]` is breaking for a request.
+
 For an item or a property value, a type list that holds `boolean` beside another type is the texts `true` and `false` beside the texts of the other types. It is not an open string. For example, a change of `items: { "type": ["boolean", "integer"] }` to `items: { "type": ["string", "integer"] }` is additive for a request, because the text `abc` is new.
 
 A response-only default documents the value a caller receives, so its change is additive and stays out of `behaviorChanges`. Webhook and callback payloads count as responses. A list envelope also follows the response rule and carries the entry in `envelopeFieldChanges`.
