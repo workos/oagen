@@ -1,11 +1,13 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  DECLARATION_LISTS,
   DECLARATION_MAPS,
   NESTED_DECLARATIONS,
   hasDefaultEntries,
   isAnnotation,
   namesDeclaration,
+  pairsByUrl,
 } from '../../src/differ/wire-keywords.js';
 import { diffWire } from '../../src/differ/wire.js';
 import { parseSpec } from '../../src/parser/parse.js';
@@ -49,6 +51,43 @@ describe('the keywords that the two documentation walks follow', () => {
     const at = `${body}/${key}/description`;
     expect(report.summary).toEqual(one);
     expect(located(report.changes)).toEqual([['POST /pets', 'documentation', 'description', at, at]]);
+  });
+
+  // The members of a schema list pair by position, and the members of
+  // `servers` pair by `url`. One member with one `url` is the two cases.
+  it.each([...DECLARATION_LISTS])('follows a member of the list `%s`', async (key) => {
+    const site = (description: string) => ({ ...json(text), [key]: [{ url: 'https://a.example.com', description }] });
+    const report = diffWire(await api(site('a')), await api(site('b')), true);
+    const at = `${body}/${key}/0/description`;
+    expect(report.summary).toEqual(one);
+    expect(located(report.changes)).toEqual([['POST /pets', 'documentation', 'description', at, at]]);
+    expect(diffWire(await api(site('a')), await api(site('b'))).summary).toEqual(one);
+  });
+
+  // A list that is not in `DECLARATION_LISTS` holds names or data. The
+  // key `description` in one of its members is then no annotation.
+  it.each(['security', 'enum', 'const', 'default', 'required', 'samples'])(
+    'follows no member of the list `%s`',
+    async (key) => {
+      const site = (description: string) => ({ ...json(text), [key]: [{ description: [description] }] });
+      const [before, after] = [await api(site('a')), await api(site('b'))];
+      expect(diffWire(before, after).summary.documentation).toBe(0);
+      expect(diffWire(before, after, true).summary.documentation).toBe(0);
+    },
+  );
+
+  it('pairs only the members of `servers` by their `url`', () => {
+    expect([...DECLARATION_LISTS].filter(pairsByUrl)).toEqual(['servers']);
+    expect([...DECLARATION_MAPS, ...NESTED_DECLARATIONS].filter(pairsByUrl)).toEqual([]);
+  });
+
+  it('has the schema lists and `servers` in the lists, and `variables` in the maps', () => {
+    expect([...DECLARATION_LISTS].sort()).toEqual(['allOf', 'anyOf', 'oneOf', 'prefixItems', 'servers']);
+    expect(DECLARATION_MAPS.has('variables')).toBe(true);
+    // One keyword is in one list only, so the two walks read it one way.
+    const all = [...DECLARATION_LISTS, ...DECLARATION_MAPS, ...NESTED_DECLARATIONS];
+    expect(new Set(all).size).toBe(all.length);
+    expect(all.filter(isAnnotation)).toEqual([]);
   });
 
   // Only a part of a form has a default entry. For each other map, an

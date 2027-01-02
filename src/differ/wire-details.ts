@@ -5,6 +5,7 @@ import { compatibleCredentials } from './auth.js';
 import { endpoints, headerAt, responseAt, type Endpoint } from './endpoint-pointers.js';
 import { unpairedParts } from './form-encoding.js';
 import { Source } from './schema-pointers.js';
+import { pairedServers } from './servers.js';
 import { server as locateServer, servers } from './source-pointers.js';
 import { contentVerdict, pairedMediaTypes, parameterVerdict, type Verdict } from './wire-content.js';
 import {
@@ -13,6 +14,7 @@ import {
   hasDefaultEntries,
   isAnnotation,
   namesDeclaration,
+  pairsByUrl,
 } from './wire-keywords.js';
 import {
   clientWrites,
@@ -367,6 +369,13 @@ function edits(
       let left = a.at(key);
       let right = b.at(key);
       if (documentation && inbound && a === before && key === 'parameters') continue;
+      // The servers of a list pair by `url`, as in the compatibility check.
+      // A server with a new position keeps its pair, and each pointer of
+      // an edit names the position in its own document.
+      if (documentation && !map && pairsByUrl(key)) {
+        for (const [i, j] of pairedServers(left?.value, right?.value)) visit(left!.at(i)!, right!.at(j)!);
+        continue;
+      }
       if (documentation && response === true && !map && key === 'headers') {
         for (const [name] of left?.entries() ?? []) {
           const oldHeader = headerAt(a, name);
@@ -652,6 +661,29 @@ function withEdit(
   return new Source(root).at(...tokens(site))!;
 }
 
+/** List the schemas that a `discriminator` edit gives a mapping key, and
+ * the schemas that it takes a key from. Such a key is in one of the two
+ * mappings only. A key that the two mappings have is not in the list,
+ * also when it selects another schema. Read each key as the comparison
+ * reads it: a bare name and an alias give the schema that the key selects,
+ * and a key with no schema gives nothing. */
+function keyedChildren({ a, b, key, keyword }: Edit) {
+  const names = new Set<string>();
+  if (keyword !== 'discriminator') return names;
+  const sides = [a, b].map((parent) => ({
+    written: object(object(parent.at(key)?.value).mapping),
+    // Take the table of this parent, and not the table of one of its bases.
+    table: dispatchTables(parent.document, parent.value).find((table) => table.schemas[table.key] === parent.value),
+  }));
+  for (const [own, other] of [sides, [sides[1], sides[0]]]) {
+    for (const value of Object.keys(own.written)) {
+      const name = own.table?.mapping.get(value);
+      if (name !== undefined && !Object.hasOwn(other.written, value)) names.add(name);
+    }
+  }
+  return names;
+}
+
 /** Tell if the key of an edit is an entry of a map or of a list. Each such
  * entry has its own edit, so the key is a name or an index then, also
  * when a property has the name of a keyword, such as "properties". */
@@ -883,6 +915,7 @@ function split(
     const pending = all.filter((edit) => !unchanged?.has(edit));
     const details: WireChange[] = [];
     const needed: Edit[] = [];
+    const keyed: [Edit, Edit[]][] = [];
     let applied = a;
     let residual = b;
     const apply = applier(false, true);
@@ -892,18 +925,43 @@ function split(
       if (compare && pending.length > 1) {
         // Judge the edit alone in each document. When no document can judge
         // a dispatched child that way, remove the child as a group does.
-        const verdicts = (alone: boolean) => [
-          compare(a, withEdit(a, edit, false, false, alone)),
-          compare(withEdit(b, edit, true, false, alone), b),
-        ];
-        let [first, last] = verdicts(true);
-        if (!first && !last && edit.keyword === 'schemas') [first, last] = verdicts(false);
+        // An edit with no isolated document gives no verdict from that
+        // document. The same holds for a group that has such an edit.
+        const verdicts = (group: Edit[], alone: boolean) => {
+          const isolate = (site: Source, reverse: boolean) => {
+            let isolated = site;
+            for (const part of group) {
+              const next = withEdit(isolated, part, reverse, false, alone);
+              if (next === isolated) return site;
+              isolated = next;
+            }
+            return isolated;
+          };
+          return [compare(a, isolate(a, false)), compare(isolate(b, true), b)];
+        };
+        let [first, last] = verdicts([edit], true);
+        if (!first && !last && edit.keyword === 'schemas') [first, last] = verdicts([edit], false);
         if (!first && !last) continue;
+        // A mapping key and the child that it names are one change, and
+        // only one document has the child. The key alone gives the child
+        // another value in that document, which is no edit of the two
+        // documents. Thus judge the `discriminator` edit together with the
+        // membership edit of each such child. The child keeps its own
+        // entry and its own verdict. A group with no verdict changes nothing.
+        const names = keyedChildren(edit);
+        const children = names.size
+          ? pending.filter((other) => other.keyword === 'schemas' && !other.renamed && names.has(other.key))
+          : [];
+        if (children.length) {
+          const together = verdicts([edit, ...children], true);
+          if (together[0] || together[1]) [first, last] = together;
+        }
         if (first || last)
           classification =
             change.classification === 'breaking' && (first === 'breaking' || last === 'breaking')
               ? 'breaking'
               : 'additive';
+        if (children.length && classification !== 'breaking') keyed.push([edit, children]);
       }
       if (compare && all.length > 1 && classification === 'breaking') {
         // Each of the two documents is compared with the document that
@@ -922,6 +980,15 @@ function split(
     for (const edit of needed) {
       applied = apply(applied, edit);
       residual = revert(residual, edit);
+    }
+    // A break can bring such a child through a reference, into the document
+    // that does not have the child. The key then goes with the child.
+    // Without the key, the child has another value there than in the
+    // document that the check below compares it with.
+    const holds = (site: Source, name: string) => !!new Source(site.document).at('components', 'schemas', name);
+    for (const [edit, children] of keyed) {
+      if (children.some(({ key }) => holds(applied, key) && !holds(a, key))) applied = apply(applied, edit);
+      if (children.some(({ key }) => holds(residual, key) && !holds(b, key))) residual = revert(residual, edit);
     }
     // Revert identified breaks together, and apply them together. If the
     // remaining edits still break this site in one of the two
